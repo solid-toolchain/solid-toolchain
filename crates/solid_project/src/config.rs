@@ -153,9 +153,13 @@ pub struct Config {
 ///   "serverRender": true,
 ///   "serverRuntime": "node",
 ///   "dev": false,
+///   "effectWrapper": true,
 ///   "aliases": { "~": "./src" }
 /// }
 /// ```
+///
+/// `effectWrapper` is the one field with a default when left out: `true`, the compiler's (a
+/// build that passes `effectWrapper: false` writes every value once, and says so here).
 ///
 /// `generate` is `"dom"`, `"ssr"`, `"universal"` or `{ "dynamic": ["div", ...] }` (the native
 /// tags the DOM renderer lays out; every other is the universal renderer's).
@@ -204,6 +208,7 @@ impl RenderSettings {
                 "hydratable" => config.hydratable = boolean(value, key)?,
                 "serverRender" => config.server_render = boolean(value, key)?,
                 "dev" => config.dev = boolean(value, key)?,
+                "effectWrapper" => config.effect_wrapper = boolean(value, key)?,
                 "serverRuntime" => {
                     let runtime = value
                         .as_str()
@@ -786,6 +791,11 @@ mod tests {
         let defaults = render("{}").unwrap();
         assert_eq!(defaults.generate, Known::Unknown);
         assert_eq!(defaults.server_render, Known::Unknown);
+        // The effect wrapper is the compiler's default (on) until the project says otherwise.
+        assert_eq!(defaults.effect_wrapper, Known::Known(true));
+        let off = render(r#"{ "render": { "effectWrapper": false } }"#).unwrap();
+        assert_eq!(off.effect_wrapper, Known::Known(false));
+        assert!(render(r#"{ "render": { "effectWrapper": "effect" } }"#).is_err());
         let set = render(
             r#"{ "render": { "generate": "ssr", "hydratable": true, "serverRender": true,
                 "serverRuntime": "workerd", "dev": false, "aliases": { "~": "./src" } } }"#,

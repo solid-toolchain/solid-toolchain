@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use solid_plan::effective::print::{Printed, Unprinted, print, tokens};
+use solid_plan::effective::print::{
+    ClassArray, INHERITED, Printed, Unprinted, class_array, class_item, print, tokens,
+};
 use solid_plan::effective::{Mode, Sink};
 use solid_semantic::values::{Const, Value};
 
@@ -134,6 +136,110 @@ fn tokens_split_as_html_and_flag_what_javascript_splits_apart() {
         assert!(tokens(text).quirky, "{text:?}");
     }
     assert_eq!(tokens("").list, Vec::<String>::new());
+    // sol-pr33 #1: every name a plain object inherits (`({})[name]` is truthy, so the client's
+    // `className` never removes it), and only as a whole token, in that spelling.
+    assert!(INHERITED.is_sorted(), "binary search");
+    for name in INHERITED {
+        assert!(tokens(name).quirky, "{name}");
+        assert!(tokens(&format!("a {name}\tb")).quirky, "{name}");
+        assert!(!tokens(&format!("{name}s x-{name}")).quirky, "{name}");
+    }
+    assert!(!tokens("tostring valueof Constructor").quirky);
+    // Canonical array indexes, which `Object.keys` lists first.
+    for text in ["0", "a 7", "42 b", "4294967294"] {
+        assert!(tokens(text).indexed, "{text:?}");
+    }
+    for text in ["", "a", "01", "1.5", "-1", "1e3", "4294967295", "7x", "+7"] {
+        assert!(!tokens(text).indexed, "{text:?}");
+    }
+}
+
+/// `class_item`: the tokens a value prints as a string, when the class array holding it prints
+/// the same sequence on a fresh client and on the server (sol-pr33 #1, #3, #6).
+#[test]
+fn a_class_item_prints_the_strings_tokens_or_is_declined() {
+    let list = |tokens: &[&str]| Some(tokens.iter().map(|token| (*token).to_owned()).collect());
+    assert_eq!(class_item(&string(" a  b\tc ")), list(&["a", "b", "c"]));
+    assert_eq!(class_item(&string("")), list(&[]));
+    assert_eq!(class_item(&string(" \n")), list(&[]));
+    assert_eq!(class_item(&Const::Number(1.5)), list(&["1.5"]));
+    for declined in [
+        // The array prints a repeat once.
+        string("a a"),
+        string("a b a"),
+        // The string prints the word, the array nothing.
+        Const::Bool(true),
+        Const::Bool(false),
+        Const::Null,
+        Const::Undefined,
+        Const::Number(f64::NAN),
+        // An index is printed first; an inherited name is never removed; `undefined` skipped.
+        Const::Number(0.0),
+        Const::Number(7.0),
+        string("a 7"),
+        string("toString"),
+        string("a valueOf"),
+        string("__proto__"),
+        string("undefined"),
+        // JavaScript splits where HTML does not; the parser changes the server's text.
+        string("a\u{a0}b"),
+        string("a\rb"),
+        // A string prints an array's commas.
+        Const::Array(vec![string("a")].into()),
+    ] {
+        assert_eq!(class_item(&declined), None, "{declined:?}");
+    }
+}
+
+/// `class_array`: the shapes whose writes, applied as differences, keep item order
+/// (sol-pr33 #2, #3, #6).
+#[test]
+fn a_class_array_keeps_item_order_only_when_its_last_printing_item_changes() {
+    fn item(outcomes: &[&str]) -> Vec<Vec<String>> {
+        outcomes
+            .iter()
+            .map(|text| text.split_whitespace().map(str::to_owned).collect())
+            .collect()
+    }
+    let ask = |items: &[&[&str]], hydrates: bool| {
+        let items: Vec<Vec<Vec<String>>> = items.iter().map(|outcomes| item(outcomes)).collect();
+        class_array(items.iter().map(Vec::as_slice), hydrates)
+    };
+    let shape = |fixed, outcomes| Some(ClassArray { fixed, outcomes });
+    for hydrates in [false, true] {
+        // A fixed prefix, then one item that changes; white space after it prints nothing.
+        assert_eq!(ask(&[&["btn"], &["on", ""]], hydrates), shape(1, 2));
+        assert_eq!(
+            ask(&[&["a b"], &[""], &["c d", "e"], &[""]], hydrates),
+            shape(2, 2)
+        );
+        assert_eq!(
+            ask(&[&["a", "a"], &["on", "off", "on"]], hydrates),
+            shape(1, 2)
+        );
+        // Nothing ever printed, one fixed class, one changing class: shapes, not lists.
+        assert_eq!(ask(&[], hydrates), shape(0, 1));
+        assert_eq!(ask(&[&["", ""]], hydrates), shape(0, 1));
+        assert_eq!(ask(&[&["a"]], hydrates), shape(0, 1));
+        assert_eq!(ask(&[&["on", "off"]], hydrates), shape(0, 2));
+        // An item that changes before one that prints: the class it adds is appended.
+        assert_eq!(ask(&[&["on", ""], &["btn"]], hydrates), None);
+        assert_eq!(ask(&[&["btn"], &["a", ""], &["b", ""]], hydrates), None);
+        assert_eq!(ask(&[&["a", "b"], &["c", "d"]], hydrates), None);
+        // A token two outcomes share stays put while the others move; a repeat is one token.
+        assert_eq!(ask(&[&["base"], &["on shared", "shared"]], hydrates), None);
+        assert_eq!(ask(&[&["base"], &["x y", "y x"]], hydrates), None);
+        assert_eq!(ask(&[&["base"], &["base", ""]], hydrates), None);
+        assert_eq!(ask(&[&["base on off"], &["on", "off"]], hydrates), None);
+        assert_eq!(ask(&[&["a"], &["a"], &["on", ""]], hydrates), None);
+        // An item with no outcome is no item.
+        assert_eq!(ask(&[&["a"], &[], &["on", ""]], hydrates), None);
+    }
+    // A third outcome: in order on a fresh client; a hydrating one may keep the server's.
+    assert_eq!(ask(&[&["base"], &["a", "b", "c"]], false), shape(1, 3));
+    assert_eq!(ask(&[&["base"], &["a", "b", ""]], false), shape(1, 3));
+    assert_eq!(ask(&[&["base"], &["a", "b", "c"]], true), None);
+    assert_eq!(ask(&[&["base"], &["a", "b", ""]], true), None);
 }
 
 /// PR #68 review, finding 4: the server's text reaches the attribute through the HTML parser,

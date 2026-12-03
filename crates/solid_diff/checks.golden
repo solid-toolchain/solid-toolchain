@@ -331,7 +331,6 @@ conformance/solid/packages/web/test/server/async-determinism-4028.spec.tsx:22:8 
 conformance/solid/packages/web/test/server/async-determinism-4028.spec.tsx:52:12 solid/prefer-for
 conformance/solid/packages/web/test/server/async-determinism-4028.spec.tsx:82:12 solid/prefer-for
 conformance/solid/packages/web/test/server/color-picker.bench.tsx:49:9 solid/no-unused-signal
-conformance/solid/packages/web/test/server/color-picker.bench.tsx:60:26 solid/prefer-structured-class
 conformance/solid/packages/web/test/server/document-live-holes.spec.tsx:340:14 solid/prefer-for
 conformance/solid/packages/web/test/server/document-live-holes.spec.tsx:378:14 solid/prefer-for
 conformance/solid/packages/web/test/server/dynamic-static.spec.tsx:137:11 solid/no-unused-signal

@@ -262,8 +262,13 @@ pub enum WritePath {
         effect: bool,
     },
     /// A runtime write whose helper and timing depend on output options the facts were not
-    /// given ([`super::RenderFacts::without_options`]).
-    Unknown,
+    /// given ([`super::RenderFacts::without_options`]). `effect`: whether a DOM write or a
+    /// universal prop is bound in the root's effect (run again when what it reads changes),
+    /// when the caller knew the `effectWrapper` option alone; `None` when it did not, and for
+    /// a listener.
+    Unknown {
+        effect: Option<bool>,
+    },
 }
 
 /// What a write writes.
@@ -693,7 +698,7 @@ fn confine(element: &Element, effective: &mut Effective) {
                         && attribute.writes.iter().all(|write| {
                             !matches!(
                                 write.path,
-                                WritePath::Listener { .. } | WritePath::Ref | WritePath::Unknown
+                                WritePath::Listener { .. } | WritePath::Ref | WritePath::Unknown { .. }
                             ) && (writer
                                 || !matches!(
                                     write.path,
@@ -1253,16 +1258,21 @@ pub(super) fn forget_all(effective: &mut Effective) {
 /// What depends on the output options becomes unknown: a runtime write's helper and timing
 /// (`dev`, `delegateEvents`, `effectWrapper`), and the DOM's `style` writes (`inlineStyles`
 /// decides whether static styles merge and objects split).
-pub(super) fn forget_options(effective: &mut Effective) {
+///
+/// `effect_wrapper`: the facts were computed under the caller's known `effectWrapper` option,
+/// so whether a write is bound in an effect stays known ([`WritePath::Unknown`]'s `effect`).
+pub(super) fn forget_options(effective: &mut Effective, effect_wrapper: bool) {
     let dom = effective.renderer == Renderer::Dom;
     for attribute in &mut effective.attributes {
         for write in &mut attribute.writes {
-            if matches!(
-                write.path,
-                WritePath::Dom { .. } | WritePath::Listener { .. } | WritePath::Prop { .. }
-            ) {
-                write.path = WritePath::Unknown;
-            }
+            let effect = match write.path {
+                WritePath::Dom { effect, .. } | WritePath::Prop { effect } => {
+                    effect_wrapper.then_some(effect)
+                }
+                WritePath::Listener { .. } => None,
+                _ => continue,
+            };
+            write.path = WritePath::Unknown { effect };
         }
         if dom
             && (attribute.name == "style"

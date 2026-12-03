@@ -142,7 +142,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 12] = [
+pub static RULES: [&dyn Check; 13] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     &NoDestructure,

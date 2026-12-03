@@ -122,7 +122,7 @@ fn closed_through_an_angle_bracket_assertion() {
     assert!(matches!(a.data("o"), Data::Closed(_)));
 }
 
-const PRELUDE: &str = "import { createSignal, createMemo, createStore, untrack, isServer } from 'solid-js';\nconst [read, setRead] = createSignal(0);\nconst memo = createMemo(() => read());\nconst [store, setStore] = createStore({ on: true, list: [] });\n";
+const PRELUDE: &str = "import { createSignal, createMemo, createStore, untrack, isServer } from 'solid-js';\nconst [read, setRead] = createSignal(0);\nconst memo = createMemo(() => read());\nconst [store, setStore] = createStore({ on: true, list: [] });\nexport const write = () => { setRead(1); setStore('on', false); };\n";
 
 #[test]
 fn proven_reads_are_yes() {
@@ -149,6 +149,103 @@ fn proven_reads_are_yes() {
     // The evidence is the first tracked read in evaluation order.
     let a = answers(&format!("{PRELUDE}const q = store.on + read();"));
     assert_eq!(yes(a.get("q")), Some(Tracked::Store));
+}
+
+/// sol-pr33 #5: a tracked read of a source the module does not show can change subscribes the
+/// expression and never notifies it: `Unknown` with `Undecided::Unchanging`, never `Yes`
+/// (`Calls::changes`). Held to Solid 2.0.4 by `solid_equiv/tests/evaluation.rs`.
+#[test]
+fn a_source_nothing_changes_is_no_evidence() {
+    let sources = "import { createSignal, createMemo, createStore, createProjection, createOptimistic, untrack } from 'solid-js';
+const [read, setRead] = createSignal(0);
+export const write = () => setRead(1);
+const [bare] = createSignal(0);
+const [idle, setIdle] = createSignal(0);
+const [passed, setPassed] = createSignal(0);
+export const hand = setPassed;
+const [fixed] = createStore({ on: true });
+const [kept, setKept] = createStore({ on: true });
+export const keep = () => setKept('on', false);
+const [hopeful] = createOptimistic(0);
+const m1 = createMemo(() => read());
+const m2 = createMemo(() => m1() + 1);
+const m3 = createMemo(() => { const value = read(); return value; });
+const m4 = createMemo(() => { if (bare()) return 1; return read(); });
+const m5 = createMemo(function () { return read(); });
+const c1 = createMemo(() => true);
+const c2 = createMemo(() => untrack(read));
+const c3 = createMemo(() => untrack(() => read()));
+const c4 = createMemo(() => bare());
+const c5 = createMemo(() => c2());
+const c6 = createMemo(() => false && read());
+const c7 = createMemo(() => (bare() ? read() : 0));
+const c8 = createMemo(() => () => read());
+const c9 = createMemo(() => { for (const x of []) read(); return 0; });
+const c10 = createMemo(() => { try { return read(); } catch { return 0; } });
+const c11 = createMemo(() => <i title={read()} />);
+const c12 = createMemo(async () => read());
+const compute = () => read();
+const c13 = createMemo(compute);
+const c14 = createMemo(() => kept.on);
+const c15 = createMemo(() => idle());
+const p1 = createProjection((draft) => { draft.on = read(); }, { on: 0 });
+const p2 = createProjection((draft) => { draft.on = 1; }, { on: 0 });
+";
+    let asked = "const q1 = read();\nconst q2 = passed();\nconst q3 = kept.on;\nconst q4 = m1();\nconst q5 = m2();\nconst q6 = m3();\nconst q7 = m5();\nconst q9 = bare() + read();\n";
+    let a = answers(&format!("{sources}{asked}"));
+    for (name, kind) in [
+        ("q1", Tracked::Accessor),
+        ("q2", Tracked::Accessor),
+        ("q3", Tracked::Store),
+        ("q4", Tracked::Memo),
+        ("q5", Tracked::Memo),
+        ("q6", Tracked::Memo),
+        ("q7", Tracked::Memo),
+        // The first read that can change is the evidence, after one that cannot.
+        ("q9", Tracked::Accessor),
+    ] {
+        assert_eq!(yes(a.get(name)), Some(kind), "{name}");
+    }
+    let unchanging = [
+        "bare()",
+        "idle()",
+        "fixed.on",
+        "hopeful()",
+        "m4()",
+        "c1()",
+        "c2()",
+        "c3()",
+        "c4()",
+        "c5()",
+        "c6()",
+        "c7()",
+        "c8()",
+        "c9()",
+        "c10()",
+        "c11()",
+        "c12()",
+        "c13()",
+        "c14()",
+        "c15()",
+        "p1.on",
+        "p2.on",
+    ];
+    let asked: String = unchanging
+        .iter()
+        .enumerate()
+        .map(|(index, read)| format!("const q{index} = {read};\n"))
+        .collect();
+    let a = answers(&format!("{sources}{asked}"));
+    for (index, read) in unchanging.iter().enumerate() {
+        assert!(
+            matches!(
+                a.get(&format!("q{index}")),
+                Reruns::Unknown(why) if why.kind == Undecided::Unchanging
+            ),
+            "{read}: {:?}",
+            a.get(&format!("q{index}"))
+        );
+    }
 }
 
 #[test]
@@ -414,7 +511,8 @@ const v = o.label;",
     // The review's reproducer: the guard is not a constant.
     let a = answers(
         "import { createSignal } from 'solid-js';
-const [s] = createSignal(true);
+const [s, setS] = createSignal(true);
+export const write = () => setS(false);
 const o = { f() {} };
 const alias = o.f;
 Object.defineProperty(alias, 'x', { get: s });
@@ -781,7 +879,7 @@ fn asking_every_expression_is_linear() {
         every.visit_program(&module.program);
         every.yes
     }
-    let prelude = "import { createSignal } from 'solid-js';\nconst [a] = createSignal(0);\n";
+    let prelude = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(0);\nexport const write = () => setA(1);\n";
     type Shape = (&'static str, fn(usize) -> String);
     let shapes: [Shape; 12] = [
         // PR #68 review, finding 7: each `.filter(Boolean)` walked its whole receiver chain.

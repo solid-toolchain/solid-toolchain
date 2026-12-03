@@ -33,7 +33,8 @@ pub enum Unrendered {
 }
 
 /// The module's render facts ([`CheckCx::render`]): `solid_plan::effective::RenderFacts` over
-/// its plans, without the host's output options (what depends on them is unknown).
+/// its plans, without the host's output options but its effect wrapper (what depends on the
+/// others is unknown).
 #[derive(Clone, Copy)]
 pub struct Render<'c> {
     plans: &'c Plans,
@@ -101,7 +102,11 @@ impl<'c> CheckCx<'c, '_> {
     /// both paths, so every rule reading the render facts is protected from overflowing the
     /// stack, and a check-only run and a compile with checks agree on such a module (silent).
     /// [`CheckCx::try_render`] gives the reason. The host's output options are not known here:
-    /// what depends on them (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
+    /// what depends on them (a runtime write's helper and timing, the DOM's style merging) is
+    /// unknown, except whether a runtime write is bound in an effect, which is known when the
+    /// host knows its effect wrapper (`RenderConfig::effect_wrapper`: a compile's own option, a
+    /// project's `render.effectWrapper`, the compiler's default there; `WritePath::Unknown`'s
+    /// `effect`), and the
     /// universal mode's facts are known only over plans built universal. No tree is answered
     /// of the server's markup (SSR, hydratable SSR, a hydrating client): it is parsed where
     /// it is written. There, every fate in the module is unknown when it has any `<script>`
@@ -138,11 +143,12 @@ impl<'c> CheckCx<'c, '_> {
                 .as_ref()
                 .ok_or(Unrendered::Refused)?,
         };
-        let facts = self
-            .shared
-            .render
-            .facts
-            .get_or_init(|| solid_plan::effective::RenderFacts::without_options(plans));
+        let facts = self.shared.render.facts.get_or_init(|| {
+            solid_plan::effective::RenderFacts::without_options(
+                plans,
+                self.options.host.render.effect_wrapper.known().copied(),
+            )
+        });
         Ok(Render { plans, facts })
     }
 }

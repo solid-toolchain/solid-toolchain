@@ -12,48 +12,72 @@
 //!   attribute is the class's one planned writer and nothing else on the element may write it
 //!   (`Sole::Yes`: no spread, no `ref` in any form, no repeated or other spelling, no refused
 //!   `classList`/`attr:class`, not a custom element, not a universal renderer's prop), no
-//!   class token is written apart, and its one write sends this expression to `class` in the
-//!   root's effect.
+//!   class token is written apart, and its one write sends this expression to `class`.
+//! - **In an effect** (the render facts' write path): the write is bound in the root's effect,
+//!   `WritePath::Dom { effect: true }` or, without the host's other output options,
+//!   `WritePath::Unknown { effect: Some(true) }`: the host knows its effect wrapper is on (a
+//!   compile's `effectWrapper`, a project's `render.effectWrapper`), and no static marker
+//!   precedes the value. Under `effectWrapper: false` the value is written once: silent. So is
+//!   a compile for the server (`generate: "ssr"`): nothing runs again there.
 //! - **It re-runs** (the evaluation fact, FACTS2 E: `CheckCx::reruns`): `Reruns::Yes`, a proven
-//!   accessor's, memo's or store's read that runs whenever the expression does. A read through
-//!   `untrack`, closed data (`const o = { on: true } as const`, `Object.freeze`, a stylesheet
-//!   import under a host that attests its bundler), a parameter, a prop, an unproven call: not
-//!   `Yes`, silent.
-//! - **The same parts, written as a class array, render the same classes** (the printed text,
-//!   FACTS2 P). The value is split into pieces: a template's quasis and parts; a `+` chain's
-//!   operands from the first one known to be a string (the operands before it are one piece,
-//!   added as numbers or not: `Values` folds them); a `.join`'s items, separated by its
-//!   separator, which must be known, non-empty and HTML white space. The structured form is the
-//!   array of those pieces (for a join, its receiver, `.filter(Boolean)` kept). Each piece's
-//!   outcomes are its result leaves (`Values::leaves`), every one known (`Known`/`OneOf`):
-//!   a leaf not known is declined, except where both forms print nothing whatever it is (a
-//!   join's nullish leaf, a filtered join's falsy leaf, by its `Admits`). For each outcome, the
-//!   text the string form prints (`String`, a join's nullish as nothing) holds clean tokens
-//!   (`print::tokens`: no Unicode space or control character JavaScript would split on, no
-//!   `undefined`/`__proto__`/`constructor`), and the class array of that one value prints the
-//!   same tokens (`print::print`, `Sink::Class`, DOM and SSR: Solid 2.0.4's `className` and
-//!   `ssrClassName`). A known array as a piece's value is declined (a string prints its commas).
+//!   accessor's, memo's or store's read that runs whenever the expression does, of a source
+//!   the module shows can change (a signal or store whose setter is used; a memo that reads
+//!   one). A read through `untrack`, closed data (`const o = { on: true } as const`,
+//!   `Object.freeze`, a stylesheet import under a host that attests its bundler), a parameter,
+//!   a prop, an unproven call, a memo over constants, a signal nothing writes: not `Yes`,
+//!   silent.
+//! - **The same parts, written as a class array, leave the same class tokens in the same
+//!   order** (the printed text, FACTS2 P). The value is split into pieces: a template's quasis
+//!   and parts; a `+` chain's operands from the first one known to be a string (the operands
+//!   before it are one piece, added as numbers or not: `Values` folds them); a `.join`'s items,
+//!   separated by its separator, which must be known, non-empty and HTML white space. The
+//!   structured form is the array of those pieces (for a join, its receiver, `.filter(Boolean)`
+//!   kept). Each piece's outcomes are its result leaves (`Values::leaves`), every one known
+//!   (`Known`/`OneOf`): a leaf not known is declined, except where both forms print nothing
+//!   whatever it is (a join's nullish leaf, a filtered join's falsy leaf, by its `Admits`). Two
+//!   answers of the printed text decide, and the rule models no runtime itself:
+//!   - `print::class_item`, per outcome: its token sequence, the same in the string and as an
+//!     array's item on a fresh client and on the server, every token one an array's later
+//!     writes handle as a string's (no Unicode space JavaScript would split on, no `undefined`,
+//!     no name a plain object inherits such as `toString` or `constructor`, which an array
+//!     never removes once added, no array index, which an array prints first, no repeat,
+//!     which an array prints once);
+//!   - `print::class_array`, over the pieces: after any sequence of writes the array leaves
+//!     its current tokens in piece order. The client applies an array as a difference (kept
+//!     names stay in place, new ones are appended), so this holds when one piece changes, the
+//!     last that prints, with outcomes that share no token, after pieces that always print the
+//!     same: `` `btn ${on() ? "on" : "off"}` ``, not `` `${on() ? "on" : "off"} btn` `` (the
+//!     array leaves `btn off`), not `` `btn ${on() ? "on shared" : "shared"}` `` (`btn shared
+//!     on`), not two parts that change. Where the element may hydrate (the host does not say
+//!     `hydratable: false`), that piece has two outcomes at most: with three, a class only the
+//!     server's value held stays after the array's later writes.
 //! - **Whole class names**: no outcome of a piece starts with a name character where what is
 //!   before it may end with one (a piece printing nothing is transparent): `` `btn-${x}` `` and
 //!   `"un" + (c ? "defined" : "")` build one name, which no structured form avoids.
-//! - **A list**: a piece whose classes may change and may print one, and another piece that
-//!   always prints one (`["a", c ? "b" : ""]`; not `[c ? "a" : "", c ? "" : "b"]`, nor a
-//!   single class, nor only white space).
+//! - **A list**: a class always there (`ClassArray::fixed`) before the piece that changes
+//!   (`ClassArray::outcomes` above one): `["a", c ? "b" : ""]`, not a single class, nor only
+//!   white space.
+//!
+//! What is the same is the sequence of class tokens: what `classList`, a class selector and
+//! `[class~=…]` read. The white space around them is not (the string leaves `"btn "` where the
+//! array leaves `"btn"`): a selector on the attribute's exact text (`[class="btn"]`,
+//! `[class$=" "]`) or code comparing `className` sees the difference, in every report.
 //!
 //! Cost: one pass over the element's attributes; the trigger walks each `class` value once
 //! (iteratively); the analysis runs for that value only, each piece's leaves once (the facts
-//! keep their answers by node), each outcome's text once (bounded by the constants' 8 KiB);
+//! keep their answers by node), each outcome's text once (bounded by 1 KiB);
 //! the render facts are planned on first use, after a candidate passed the cheaper checks.
 //!
 //! No fix: the string form writes the whole attribute on every change and wipes classes code
-//! outside the element adds (a library, another element's `ref`, an effect: the writers do not
-//! see them), the array form keeps them; no fact proves which one the page sees.
+//! outside the element adds (a library, another element's `ref`, an event handler of the
+//! element's own calling `classList.add`, an effect: the writers do not see them), the array
+//! form keeps them; no fact proves which one the page sees.
 
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
-use rustc_hash::FxHashSet;
-use solid_plan::effective::print::{Printed, html_space, print, tokens};
-use solid_plan::effective::{Mode, Sink, Sole, WriteValue};
+use solid_plan::effective::print::{class_array, class_item, html_space};
+use solid_plan::effective::{Mode, Sink, Sole, WritePath, WriteValue};
+use solid_semantic::host::OutputMode;
 use solid_semantic::values::{Admits, Const, Value};
 
 use crate::{Check, CheckCx, Visits};
@@ -107,7 +131,17 @@ impl Check for PreferStructuredClass {
         let [expression] = candidates.as_slice() else {
             return;
         };
-        if cx.depth().is_err() || !structured(cx, expression) || !cx.reruns(expression).is_yes() {
+        // A compile for the server runs nothing again; a hydrating client is the print
+        // fact's to answer, unless the host says nothing hydrates.
+        let config = cx.render_config();
+        if config.generate.known() == Some(&OutputMode::Ssr) {
+            return;
+        }
+        let hydrates = config.hydratable.known() != Some(&false);
+        if cx.depth().is_err()
+            || !structured(cx, expression, hydrates)
+            || !cx.reruns(expression).is_yes()
+        {
             return;
         }
         let Some(render) = cx.render() else {
@@ -141,7 +175,12 @@ impl Check for PreferStructuredClass {
             WriteValue::Dynamic { source: Some(source), reactive: true, marked: false }
                 if source.0 == expression.node_id()
         );
-        if ours && write.target == "class" {
+        // Bound in the root's effect: known only where the host knows its effect wrapper.
+        let effect = matches!(
+            write.path,
+            WritePath::Dom { effect: true, .. } | WritePath::Unknown { effect: Some(true) }
+        );
+        if ours && effect && write.target == "class" {
             cx.report(expression.span(), MESSAGE, Vec::new());
         }
     }
@@ -219,125 +258,77 @@ impl Context {
 struct Piece {
     /// The texts the string form prints for it (an empty one: nothing).
     texts: Vec<String>,
-    /// At least one class token in every outcome.
-    always: bool,
-    /// A class token in some outcome.
-    may: bool,
-    /// Outcomes with different tokens.
-    varies: bool,
+    /// Each text's class tokens, in order (`print::class_item`).
+    outcomes: Vec<Vec<String>>,
 }
 
 impl Piece {
-    /// A piece the string form prints only as its separator (a join's separator): no item of
-    /// the array form.
+    /// A piece the string form prints only as white space (a join's separator, a hole): no
+    /// class of the array form.
     fn separator(text: &str) -> Piece {
         Piece {
             texts: vec![text.to_owned()],
-            ..Piece::default()
+            outcomes: vec![Vec::new()],
         }
+    }
+
+    /// The piece that prints `value` converted to a string, when the class array's item
+    /// prints the same tokens (`print::class_item`).
+    fn add(&mut self, value: &Const) -> Option<()> {
+        if value
+            .as_str()
+            .is_some_and(|text| text.len() > MAX_PIECE_TEXT)
+        {
+            return None;
+        }
+        self.outcomes.push(class_item(value)?);
+        self.texts.push(value.to_js_string());
+        Some(())
+    }
+
+    /// An outcome both forms print nothing for.
+    fn nothing(&mut self) {
+        self.texts.push(String::new());
+        self.outcomes.push(Vec::new());
     }
 
     /// The piece `expression` (its result leaves, in `context`), when every outcome has an
     /// array form that prints the same classes; `None` otherwise.
     fn of(cx: &CheckCx<'_, '_>, expression: &Expression<'_>, context: Context) -> Option<Piece> {
-        let mut values: Vec<Const> = Vec::new();
-        let mut nothing = false;
+        let mut piece = Piece::default();
         for leaf in cx.values().leaves(&cx.facts.scoping, expression) {
             solid_kernel::work::tick();
             match leaf.value.candidates() {
-                Some(candidates) => values.extend(candidates.iter().cloned()),
+                Some(candidates) => {
+                    for value in candidates {
+                        solid_kernel::work::tick();
+                        if context.drops(value) && !matches!(value, Const::Array(_)) {
+                            piece.nothing();
+                        } else {
+                            piece.add(value)?;
+                        }
+                    }
+                }
                 // Not known: only where both forms print nothing whatever it is.
                 None if !context.dropped().is_empty()
                     && context.dropped().contains(leaf.admits) =>
                 {
-                    nothing = true;
+                    piece.nothing();
                 }
                 None => return None,
             }
         }
-        let mut piece = Piece::default();
-        let mut first: Option<Vec<String>> = None;
-        let mut counted = 0usize;
-        let mut add = |piece: &mut Piece, text: String, names: Vec<String>| {
-            let has = !names.is_empty();
-            piece.may |= has;
-            if counted == 0 {
-                piece.always = has;
-            } else {
-                piece.always &= has;
-            }
-            counted += 1;
-            match &first {
-                None => first = Some(names),
-                Some(first) => piece.varies |= *first != names,
-            }
-            piece.texts.push(text);
-        };
-        if nothing {
-            add(&mut piece, String::new(), Vec::new());
-        }
-        for value in values {
-            solid_kernel::work::tick();
-            if matches!(value, Const::Array(_)) {
-                return None;
-            }
-            if context.drops(&value) {
-                add(&mut piece, String::new(), Vec::new());
-                continue;
-            }
-            if value
-                .as_str()
-                .is_some_and(|text| text.len() > MAX_PIECE_TEXT)
-            {
-                return None;
-            }
-            let text = value.to_js_string();
-            let names = same_classes(&text, value)?;
-            add(&mut piece, text, names);
-        }
-        (counted > 0).then_some(piece)
+        (!piece.texts.is_empty()).then_some(piece)
     }
-}
-
-/// The class names `text` prints as a string, sorted and once each, when the class array
-/// holding `value` (whose string is `text`) prints the same ones in the DOM and on the server
-/// (Solid 2.0.4's `className` and `ssrClassName`), and the text's tokens are ones JavaScript
-/// splits the same and the array and object forms keep; `None` otherwise.
-fn same_classes(text: &str, value: Const) -> Option<Vec<String>> {
-    let string = tokens(text);
-    if !string.clean || string.quirky {
-        return None;
-    }
-    let names = sorted(string.list.iter().map(String::as_str));
-    let array = Value::Known(Const::Array(vec![value].into()));
-    for mode in [Mode::Dom, Mode::Ssr] {
-        let printed = match print(&Sink::Class, mode, &array) {
-            Printed::Text(text) => sorted(tokens(&text).list.iter().map(String::as_str)),
-            Printed::Absent => Vec::new(),
-            _ => return None,
-        };
-        if printed != names {
-            return None;
-        }
-    }
-    Some(names)
-}
-
-/// `names` sorted, once each.
-fn sorted<'n>(names: impl Iterator<Item = &'n str>) -> Vec<String> {
-    let set: FxHashSet<&str> = names.collect();
-    let mut names: Vec<String> = set.into_iter().map(str::to_owned).collect();
-    names.sort_unstable();
-    names
 }
 
 /// Whether `expression` builds a class list by hand that the same parts, written as a class
 /// array, render the same (see the module documentation).
-fn structured(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> bool {
+fn structured(cx: &CheckCx<'_, '_>, expression: &Expression<'_>, hydrates: bool) -> bool {
     let Some(pieces) = pieces(cx, expression) else {
         return false;
     };
-    whole_names(&pieces) && listed(&pieces)
+    whole_names(&pieces) && listed(&pieces, hydrates)
 }
 
 /// The pieces of `expression` (see the module documentation); `None` when one has no array
@@ -348,17 +339,9 @@ fn pieces(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> Option<Vec<Piece
         Expression::TemplateLiteral(template) => {
             for (index, quasi) in template.quasis.iter().enumerate() {
                 let text = quasi.value.cooked.as_ref()?.as_str()?;
-                if text.len() > MAX_PIECE_TEXT {
-                    return None;
-                }
-                let value = Const::String(text.into());
-                let names = same_classes(text, value)?;
-                pieces.push(Piece {
-                    texts: vec![text.to_owned()],
-                    always: !names.is_empty(),
-                    may: !names.is_empty(),
-                    varies: false,
-                });
+                let mut piece = Piece::default();
+                piece.add(&Const::String(text.into()))?;
+                pieces.push(piece);
                 if let Some(part) = template.expressions.get(index) {
                     pieces.push(Piece::of(cx, part, Context::Converted)?);
                 }
@@ -500,11 +483,12 @@ fn whole_names(pieces: &[Piece]) -> bool {
     true
 }
 
-/// Whether the pieces are a list: one whose classes may change and that may print one, and
-/// another that always prints one.
-fn listed(pieces: &[Piece]) -> bool {
-    let always = pieces.iter().filter(|piece| piece.always).count();
-    pieces
-        .iter()
-        .any(|piece| piece.varies && piece.may && always > usize::from(piece.always))
+/// Whether the pieces are a list the class array prints in the same order after every write
+/// (`print::class_array`): a class always there, before the one piece that changes.
+fn listed(pieces: &[Piece], hydrates: bool) -> bool {
+    class_array(
+        pieces.iter().map(|piece| piece.outcomes.as_slice()),
+        hydrates,
+    )
+    .is_some_and(|array| array.fixed > 0 && array.outcomes > 1)
 }

@@ -1,4 +1,6 @@
 mod support;
+use solid_kernel::SourceType;
+use solid_semantic::host::{Known, OutputMode, RenderConfig};
 use support::*;
 
 const RULE: &str = "solid/prefer-structured-class";
@@ -48,7 +50,6 @@ fn assert_silent(bodies: &[&str]) {
 fn reported_without_fix() {
     assert_reported(&[
         r#"export const El = () => <div class={`btn ${active() ? "active" : ""}`} />;"#,
-        r#"export const El = () => <div class={`${active() ? "on" : "off"} btn`} />;"#,
         r#"export const El = () => <div class={"btn " + (active() ? "active" : "")} />;"#,
         r#"export const El = () => <div class={"btn " + (active() ? "on" : "off")} />;"#,
         r#"export const El = () => <div class={"btn " + (n() > 1 ? 'many' : '')} />;"#,
@@ -66,10 +67,15 @@ fn reported_without_fix() {
         r#"export const El = () => <div class={"a\t" + (read() ? "b" : "")} />;"#,
         r#"export const El = () => <div class={"a\u000C" + (read() ? "b" : "")} />;"#,
         r#"export const El = () => <div class={["a", read() ? "b" : ""].join("\n")} />;"#,
-        // A number prefix added before the string.
-        r#"export const El = () => <div class={1 + (read() ? 2 : 3) + " btn"} />;"#,
-        // Two parts that change, each always a class.
-        r#"export const El = () => <div class={`${read() ? "a" : "b"} ${active() ? "c" : "d"}`} />;"#,
+        // A number that is no array index, added before the string.
+        r#"export const El = () => <div class={1.5 + 2 + " btn " + (read() ? "on" : "off")} />;"#,
+        // Several classes in a branch, and several fixed ones.
+        r#"export const El = () => <div class={`a b ${read() ? "c d" : "e"}`} />;"#,
+        r#"export const El = () => <div class={["a", "b", read() ? "c" : "d"].join(" ")} />;"#,
+        // The same class from both branches of an earlier part is fixed.
+        r#"export const El = () => <div class={`${active() ? "a" : "a"} ${read() ? "c" : "d"}`} />;"#,
+        // White space after the part that changes is no class.
+        r#"export const El = () => <div class={`btn ${read() ? "on" : ""} `} />;"#,
         // SVG.
         r#"export const El = () => <svg class={"btn " + (read() ? "on" : "")} />;"#,
         // A hole and null in a join print nothing.
@@ -146,6 +152,207 @@ fn eslint_plugin_solid_cases() {
     ]);
 }
 
+// sol-pr33: the six findings and their sibling shapes. Each is held to Solid 2.0.4 in
+// `solid_equiv/tests/structured_class.rs` and `evaluation.rs`.
+
+/// The host of a DOM compile, with `hydratable` and the effect wrapper as given.
+fn host(hydratable: Option<bool>, effect_wrapper: Option<bool>) -> RenderConfig {
+    RenderConfig {
+        hydratable: hydratable.into(),
+        effect_wrapper: effect_wrapper.into(),
+        ..dom_render()
+    }
+}
+
+fn reported_under(body: &str, render: &RenderConfig) -> bool {
+    !check_under(RULE, &module(body), false, SourceType::tsx(), render).is_empty()
+}
+
+#[test]
+fn names_a_plain_object_inherits_are_never_removed_by_an_array() {
+    // sol-pr33 #1: `className` reads `value[key]` before it removes a class it applied, and
+    // `({}).toString` is truthy, so the array form keeps such a class for good.
+    for name in solid_plan::effective::print::INHERITED {
+        for body in [
+            format!(
+                r#"export const El = () => <div class={{`base ${{read() ? "{name}" : ""}}`}} />;"#
+            ),
+            format!(
+                r#"export const El = () => <div class={{"base " + (read() ? "on {name}" : "off")}} />;"#
+            ),
+            format!(
+                r#"export const El = () => <div class={{["base", read() && "{name}"].filter(Boolean).join(" ")}} />;"#
+            ),
+            format!(
+                r#"export const El = () => <div class={{`{name} ${{read() ? "on" : ""}}`}} />;"#
+            ),
+        ] {
+            assert!(!reported(&body), "{body}");
+            assert!(
+                !reported_under(&body, &host(Some(false), Some(true))),
+                "{body}"
+            );
+        }
+    }
+    // A name that only holds one is a class like any other.
+    assert_reported(&[
+        r#"export const El = () => <div class={`base ${read() ? "toStringy" : ""}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "tostring" : ""}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "value-of" : ""}`} />;"#,
+    ]);
+}
+
+#[test]
+fn a_third_outcome_needs_a_host_that_never_hydrates() {
+    // sol-pr33 #2: a hydrating client records its own first value over the server's markup, so
+    // an array never removes a class only the server's value held. With two outcomes the next
+    // different value is the server's; with three it shows.
+    let three = [
+        r#"export const El = () => <div class={`base ${kind() === "a" ? "x" : kind() === "b" ? "y" : "z"}`} />;"#,
+        r#"export const El = () => <div class={"base " + (read() ? "later" : active() ? "server" : "client")} />;"#,
+        r#"export const El = () => <div class={["base", read() ? "a" : active() ? "b" : ""].join(" ")} />;"#,
+        r#"import { isServer } from "@solidjs/web"; export const El = () => <div class={`base ${read() ? "later" : isServer ? "server" : "client"}`} />;"#,
+    ];
+    for body in three {
+        assert!(!reported(body), "{body}");
+        assert!(
+            !reported_under(body, &host(Some(true), Some(true))),
+            "{body}"
+        );
+        assert!(
+            reported_under(body, &host(Some(false), Some(true))),
+            "{body}"
+        );
+    }
+    // Two outcomes are reported whatever hydrates; three of which two print the same are two.
+    for body in [
+        r#"export const El = () => <div class={`base ${read() ? "on" : "off"}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "on" : active() ? "on" : ""}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "on" : active() ? " on " : "off"}`} />;"#,
+    ] {
+        for hydratable in [None, Some(true), Some(false)] {
+            assert!(
+                reported_under(body, &host(hydratable, Some(true))),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_part_changes_and_it_is_the_last_class() {
+    // sol-pr33 #3: an array is applied as a difference, so a class added is appended after the
+    // ones that stay. Any shape where that is not the string's order is silent.
+    for body in [
+        // A class that stays inside the part that changes.
+        r#"export const El = () => <div class={`base ${read() ? "on shared" : "shared"}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "shared on" : "shared"}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "x y" : "y x"}`} />;"#,
+        // A fixed class after the part that changes.
+        r#"export const El = () => <div class={`${active() ? "on" : "off"} btn`} />;"#,
+        r#"export const El = () => <div class={`${read() ? "on" : ""} base`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "on" : ""} end`} />;"#,
+        r#"export const El = () => <div class={[read() ? "on" : "", "base"].join(" ")} />;"#,
+        // Two parts that change.
+        r#"export const El = () => <div class={`${read() ? "a" : "b"} ${active() ? "c" : "d"}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "a" : ""} ${active() ? "c" : ""}`} />;"#,
+        r#"export const El = () => <div class={["base", read() && "a", active() && "b"].filter(Boolean).join(" ")} />;"#,
+        r#"export const El = () => <div class={`a${read() ? " b " : " c "}${active() ? "x" : "y"}`} />;"#,
+        // An array index is printed first by an array, wherever it is written.
+        r#"export const El = () => <div class={`base ${read() ? "1" : "0"}`} />;"#,
+        r#"export const El = () => <div class={"btn " + (read() ? 10 : 2)} />;"#,
+        r#"export const El = () => <div class={["btn", read() ? 0 : 1].join(" ")} />;"#,
+        r#"export const El = () => <div class={1 + (read() ? 2 : 3) + " btn"} />;"#,
+        r#"export const El = () => <div class={`base 7 ${read() ? "on" : ""}`} />;"#,
+        r#"export const El = () => <div class={`4294967294 ${read() ? "on" : ""}`} />;"#,
+    ] {
+        assert!(!reported(body), "{body}");
+        assert!(
+            !reported_under(body, &host(Some(false), Some(true))),
+            "{body}"
+        );
+    }
+    // A number that is no index is a class where it is written.
+    assert_reported(&[
+        r#"export const El = () => <div class={`base 1.5 ${read() ? "on" : ""}`} />;"#,
+        r#"export const El = () => <div class={`base 01 ${read() ? "on" : ""}`} />;"#,
+        r#"export const El = () => <div class={`4294967295 ${read() ? "on" : ""}`} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "-1" : "1e3"}`} />;"#,
+    ]);
+}
+
+#[test]
+fn the_write_is_bound_in_an_effect() {
+    // sol-pr33 #4: `effectWrapper: false` writes every value once; the host says whether it is
+    // on (a compile's option, a project's `render.effectWrapper`), and a host that does not
+    // know is silent. So is a compile for the server, where nothing runs again.
+    let body = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} />;"#;
+    assert!(reported_under(body, &host(None, Some(true))));
+    assert!(!reported_under(body, &host(None, Some(false))));
+    assert!(!reported_under(body, &host(None, None)));
+    assert!(!reported_under(body, &host(Some(false), Some(false))));
+    assert!(!reported_under(body, &RenderConfig::UNKNOWN));
+    let server = RenderConfig {
+        generate: Known::Known(OutputMode::Ssr),
+        ..host(Some(false), Some(true))
+    };
+    assert!(!reported_under(body, &server));
+    // An unknown output mode is the DOM's until the host says otherwise.
+    let unknown_mode = RenderConfig {
+        generate: Known::Unknown,
+        ..host(None, Some(true))
+    };
+    assert!(reported_under(body, &unknown_mode));
+}
+
+#[test]
+fn a_source_nothing_changes_proves_no_re_run() {
+    // sol-pr33 #5: the read subscribes, and nothing ever notifies (`Undecided::Unchanging`).
+    assert_silent(&[
+        r#"const fixed = createMemo(() => untrack(read)); export const El = () => <div class={`base ${fixed() ? "on" : ""}`} />;"#,
+        r#"const fixed = createMemo(() => untrack(() => read())); export const El = () => <div class={`base ${fixed() ? "on" : ""}`} />;"#,
+        r#"const always = createMemo(() => true); export const El = () => <div class={`base ${always() ? "on" : ""}`} />;"#,
+        r#"const initial = read(); const first = createMemo(() => initial); export const El = () => <div class={`base ${first() ? "on" : ""}`} />;"#,
+        r#"const outer = createMemo(() => untrack(read)); const inner = createMemo(() => outer()); export const El = () => <div class={`base ${inner() ? "on" : ""}`} />;"#,
+        r#"const maybe = createMemo(() => false && read()); export const El = () => <div class={`base ${maybe() ? "on" : ""}`} />;"#,
+        r#"const lazy = createMemo(() => () => read()); export const El = () => <div class={`base ${lazy() ? "on" : ""}`} />;"#,
+        r#"const compute = () => read(); const named = createMemo(compute); export const El = () => <div class={`base ${named() ? "on" : ""}`} />;"#,
+        r#"const later = createMemo(async () => { await 0; return read(); }); export const El = () => <div class={`base ${later() ? "on" : ""}`} />;"#,
+        // A signal or a store nothing writes.
+        r#"const [idle] = createSignal(true); export const El = () => <div class={`base ${idle() ? "on" : ""}`} />;"#,
+        r#"const [idle, setIdle] = createSignal(true); export const El = () => <div class={`base ${idle() ? "on" : ""}`} />;"#,
+        r#"const [fixed] = createStore({ on: true }); export const El = () => <div class={`base ${fixed.on ? "on" : ""}`} />;"#,
+        r#"const [idle] = createSignal(true); const over = createMemo(() => idle()); export const El = () => <div class={`base ${over() ? "on" : ""}`} />;"#,
+    ]);
+    assert_reported(&[
+        // A memo over a memo, a block body, a setter only passed on.
+        r#"const outer = createMemo(() => memo()); export const El = () => <div class={`base ${outer() ? "on" : ""}`} />;"#,
+        r#"const block = createMemo(() => { const value = read(); return value; }); export const El = () => <div class={`base ${block() ? "on" : ""}`} />;"#,
+        r#"const [late, setLate] = createSignal(true); export const hand = setLate; export const El = () => <div class={`base ${late() ? "on" : ""}`} />;"#,
+        // A source nothing changes beside one that does.
+        r#"const always = createMemo(() => true); export const El = () => <div class={`base ${read() && always() ? "on" : ""}`} />;"#,
+    ]);
+}
+
+#[test]
+fn a_repeat_of_a_class_is_no_second_class() {
+    // sol-pr33 #6: the string prints the repeat, the array one token.
+    for body in [
+        r#"export const El = () => <div class={`base ${read() ? "base" : ""}`} />;"#,
+        r#"export const El = () => <div class={`base on off ${read() ? "on" : "off"}`} />;"#,
+        r#"export const El = () => <div class={"on " + (read() ? "on" : "")} />;"#,
+        r#"export const El = () => <div class={`base ${read() ? "on on" : "off"}`} />;"#,
+        r#"export const El = () => <div class={`base base ${read() ? "on" : ""}`} />;"#,
+        r#"export const El = () => <div class={["base", "base", read() ? "on" : ""].join(" ")} />;"#,
+    ] {
+        assert!(!reported(body), "{body}");
+        assert!(
+            !reported_under(body, &host(Some(false), Some(true))),
+            "{body}"
+        );
+    }
+}
+
 // gate-pr33 and opus-pr33.
 
 #[test]
@@ -206,7 +413,7 @@ fn an_empty_operand_is_no_boundary() {
     ]);
     assert_reported(&[
         r#"export const El = () => <div class={"btn" + "" + (read() ? " on" : "")} />;"#,
-        r#"export const El = () => <div class={`a${read() ? " b " : " c "}${active() ? "x" : "y"}`} />;"#,
+        r#"export const El = () => <div class={`a${read() ? " b " : " c "}`} />;"#,
     ]);
 }
 
@@ -232,12 +439,11 @@ fn tokens_the_array_forms_treat_apart_have_no_structured_form() {
         r#"export const El = () => <div class={["a", read() || 0].filter(Boolean).join(" ")} />;"#,
         r#"export const El = () => <div class={["a", read() ? true : "b"].filter(Boolean).join(" ")} />;"#,
     ]);
-    // A number's text is a class in both forms; `0` too, unfiltered; filtered, every falsy
-    // value is dropped in both (the structured form keeps the filter).
+    // Filtered, every falsy value is dropped in both forms (the structured form keeps the
+    // filter); a number that is no array index is a class in both.
     assert_reported(&[
         r#"export const El = () => <div class={["a", n() && "b"].filter(Boolean).join(" ")} />;"#,
-        r#"export const El = () => <div class={"btn " + (read() ? 10 : 2)} />;"#,
-        r#"export const El = () => <div class={["btn", read() ? 0 : 1].join(" ")} />;"#,
+        r#"export const El = () => <div class={"btn " + (read() ? 1.5 : 2.5)} />;"#,
     ]);
 }
 
@@ -441,6 +647,18 @@ fn long_chains_cost_linear_time() {
                 many(n, |i| format!(r#"(read() ? " c{i}" : "")"#), " + ")
             ))
         },
+        // More than one part changes.
+        |source| assert_eq!(reports(source), 0),
+    );
+    support::scaling::assert_linear(
+        "long + chain of fixed classes",
+        50,
+        |n| {
+            module(&format!(
+                "export const El = () => <div class={{\"base\" + {} + (read() ? \" on\" : \"\")}} />;",
+                many(n, |i| format!(r#"" c{i}""#), " + ")
+            ))
+        },
         |source| assert_eq!(reports(source), 1),
     );
     support::scaling::assert_linear(
@@ -452,6 +670,17 @@ fn long_chains_cost_linear_time() {
                 many(n, |i| format!(r#"${{read() ? "c{i}" : ""}}"#), " ")
             ))
         },
+        |source| assert_eq!(reports(source), 0),
+    );
+    support::scaling::assert_linear(
+        "long template of fixed classes",
+        200,
+        |n| {
+            module(&format!(
+                "export const El = () => <div class={{`base {} ${{read() ? \"on\" : \"\"}}`}} />;",
+                many(n, |i| format!(r#"${{"c{i}"}}"#), " ")
+            ))
+        },
         |source| assert_eq!(reports(source), 1),
     );
     support::scaling::assert_linear(
@@ -459,7 +688,7 @@ fn long_chains_cost_linear_time() {
         50,
         |n| {
             module(&format!(
-                "export const El = () => <div class={{{} + \" btn \" + (read() ? \"on\" : \"\")}} />;",
+                "export const El = () => <div class={{0.25 + {} + \" btn \" + (read() ? \"on\" : \"\")}} />;",
                 many(n, |i| format!("{i}"), " + ")
             ))
         },
@@ -478,7 +707,31 @@ fn many_conditional_tokens_cost_linear_time() {
                 many(n, |i| format!(r#"read() ? "c{i}" : """#), ", ")
             ))
         },
+        |source| assert_eq!(reports(source), 0),
+    );
+    support::scaling::assert_linear(
+        "join of fixed tokens and one conditional",
+        200,
+        |n| {
+            module(&format!(
+                "export const El = () => <div class={{[\"base\", {}, read() ? \"on\" : \"\"].join(\" \")}} />;",
+                many(n, |i| format!(r#""c{i}""#), ", ")
+            ))
+        },
         |source| assert_eq!(reports(source), 1),
+    );
+    support::scaling::assert_linear(
+        // At most 8n = 200 branches: a chain deeper than the facts' depth gate is silent.
+        "one conditional of many branches",
+        25,
+        |n| {
+            module(&format!(
+                "export const El = () => <div class={{`base ${{{} \"last\"}}`}} />;",
+                many(n, |i| format!(r#"n() === {i} ? "c{i}" :"#), " ")
+            ))
+        },
+        // More than two outcomes where the element may hydrate.
+        |source| assert_eq!(reports(source), 0),
     );
     support::scaling::assert_linear(
         "filtered join of conditional tokens",
@@ -489,7 +742,7 @@ fn many_conditional_tokens_cost_linear_time() {
                 many(n, |i| format!(r#"read() && "c{i}""#), ", ")
             ))
         },
-        |source| assert_eq!(reports(source), 1),
+        |source| assert_eq!(reports(source), 0),
     );
 }
 
@@ -544,7 +797,7 @@ fn many_const_objects_cost_linear_time() {
                 |i| {
                     format!(
                         r#"const o{i} = {{ on: true }} as const;
-export const C{i} = () => <p class={{"c{i} " + (o{i}.on ? "on" : "") + (read() ? " x" : "")}} />;"#
+export const C{i} = () => <p class={{"c{i} " + (read() && o{i}.on ? "x" : "")}} />;"#
                     )
                 },
                 "\n",

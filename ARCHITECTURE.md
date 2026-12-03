@@ -632,14 +632,19 @@ every one tested reported and not reported, every fix applied and re-checked):
   `.join(…)`), decided from the facts only: the writers (FACTS2 W, `Render::writers`, DOM mode:
   the attribute is the class's sole writer, `Sole::Yes`: no spread, no `ref` in any form, no
   other spelling or refused form, not a custom element; no class token written apart; its one
-  write is this value, not under a static marker: `WriteValue::Dynamic { marked }`), the
-  evaluation fact (FACTS2 E, `CheckCx::reruns`: `Reruns::Yes`, a proven signal, memo or store
-  read; `untrack`, closed data, props and unproven calls are not) and the printed text (FACTS2
-  P: each piece's result leaves, `Values::leaves`, every one known, and for each outcome the
-  string's tokens clean, `print::tokens`, and the same as a class array of that value prints in
-  the DOM and on the server, `print::print`), then whole class names (no outcome glued to a
-  name before it) and a list (a piece that may change and print a class beside one that always
-  prints one). Report only: the string form rewrites the whole attribute and wipes classes code
+  write is this value, not under a static marker, `WriteValue::Dynamic { marked }`, and bound
+  in an effect, `WritePath::Unknown { effect }` under the host's `RenderConfig::effect_wrapper`;
+  not a compile for the server), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
+  `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
+  change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
+  nothing writes are not) and the printed text (FACTS2 P: each piece's result leaves,
+  `Values::leaves`, every one known; `print::class_item`: each outcome's token sequence, the
+  same as a class array's item prints in the DOM and on the server, no inherited name, index
+  or repeat; `print::class_array`: the array's writes keep that order, one piece changing, the
+  last that prints, with at most two outcomes where the element may hydrate), then whole class
+  names (no outcome glued to a name before it) and a list (a class always there before the
+  piece that changes). What is promised is the sequence of class tokens after every write, not
+  the white space around them. Report only: the string form rewrites the whole attribute and wipes classes code
   outside the element adds, the array form keeps them; no fact proves which one the page sees.
 <!-- prefer-structured-class:end -->
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made

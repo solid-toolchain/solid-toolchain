@@ -22,11 +22,13 @@
 //! - `Reruns::No` ⇒ the count is 1 after every phase (one evaluation per mount, whatever was
 //!   written);
 //! - `Reruns::Yes(evidence)` ⇒ the count rises in the phase that writes the evidence's own
-//!   source (the binding and member the evidence names), whatever else the expression reads;
-//!   except for the memos the probes declare over nothing the chain writes ([`UNWRITTEN`]:
-//!   `createMemo(() => untrack(s))` is a reactive source whose value never changes; reading it
-//!   subscribes, and nothing ever notifies), where the count stays 1;
-//! - `Reruns::Unknown` is not held to anything, but counted.
+//!   source (the binding and member the evidence names, through the memos that read it),
+//!   whatever else the expression reads;
+//! - `Reruns::Unknown` is not held to anything, but counted; except the probes of sources
+//!   nothing can change ([`UNCHANGING`]: `createMemo(() => untrack(s))`, a memo over a
+//!   constant or a snapshot, a signal or a store without a used setter: reading one
+//!   subscribes, and nothing ever notifies), which must be `Unknown` for that reason
+//!   (`Undecided::Unchanging`, never `Yes`: sol-pr33 #5) and whose count must stay 1.
 //!
 //! Closed data is held directly too ([`DATA`]): `Calls::data` of the probe's binding is asked,
 //! must be what the probe says (closed or not), and `Data::Closed` ⇒ the count is 1.
@@ -209,6 +211,62 @@ const SEEDS: &[(&str, &str, &str)] = &[
         r#""base " + (um() ? "on" : "")"#,
     ),
     ("U9 memo tracked", "", r#""base " + (m() ? "on" : "")"#),
+    // sol-pr33 #5 and its siblings: a source nothing can change is no proof of a re-run.
+    (
+        "U11 memo over a constant",
+        "const mc = createMemo(() => true);",
+        r#""base " + (mc() ? "on" : "")"#,
+    ),
+    (
+        "U12 memo over a snapshot",
+        "const init = s(); const ms = createMemo(() => init);",
+        r#""base " + (ms() ? "on" : "")"#,
+    ),
+    (
+        "U13 signal without a setter",
+        "const [fixed] = createSignal<any>(true);",
+        r#""base " + (fixed() ? "on" : "")"#,
+    ),
+    (
+        "U14 signal whose setter is never used",
+        "const [idle, setIdle] = createSignal<any>(true);",
+        r#""base " + (idle() ? "on" : "")"#,
+    ),
+    (
+        "U15 store without a setter",
+        "const [fs] = createStore<any>({ on: true });",
+        r#""base " + (fs.on ? "on" : "")"#,
+    ),
+    (
+        "U16 memo over a read never reached",
+        "const mn = createMemo(() => false && s());",
+        r#""base " + (mn() ? "on" : "")"#,
+    ),
+    (
+        "U17 memo over a memo over untrack",
+        "const um = createMemo(() => untrack(s)); const um2 = createMemo(() => um());",
+        r#""base " + (um2() ? "on" : "")"#,
+    ),
+    (
+        "U18 memo over a nested function's read",
+        "const mf = createMemo(() => () => s());",
+        r#""base " + (mf() ? "on" : "")"#,
+    ),
+    (
+        "U19 memo over a memo",
+        "const mm = createMemo(() => m());",
+        r#""base " + (mm() ? "on" : "")"#,
+    ),
+    (
+        "U20 memo with a block body",
+        "const mb = createMemo(() => { const v = s(); return v; });",
+        r#""base " + (mb() ? "on" : "")"#,
+    ),
+    (
+        "U21 memo over a signal's alias",
+        "const mu = createMemo(() => u());",
+        r#""base " + (mu() ? "on" : "")"#,
+    ),
     (
         "U10 IIFE untrack",
         "",
@@ -513,8 +571,18 @@ const DATA: &[(&str, &str, bool)] = &[
     ("D27 destructured function", "fd", false),
 ];
 
-/// The memos whose own sources the chain never writes (see the module documentation).
-const UNWRITTEN: &[&str] = &["um"];
+/// The probes of sources nothing can change (see the module documentation), by id.
+const UNCHANGING: &[&str] = &[
+    "U8 memo over untrack",
+    "U11 memo over a constant",
+    "U12 memo over a snapshot",
+    "U13 signal without a setter",
+    "U14 signal whose setter is never used",
+    "U15 store without a setter",
+    "U16 memo over a read never reached",
+    "U17 memo over a memo over untrack",
+    "U18 memo over a nested function's read",
+];
 
 /// Leaves for the generator: (name, expression).
 const LEAVES: &[(&str, &str)] = &[
@@ -620,8 +688,8 @@ struct Answer {
 /// The phase that writes what `evidence` reads: by its binding, and for the store its member.
 fn phase(name: &str, text: &str) -> Option<&'static str> {
     Some(match name {
-        "s" | "m" => "s",
-        "u" => "u",
+        "s" | "m" | "mm" | "mb" => "s",
+        "u" | "mu" => "u",
         "arr" => "arr",
         "st" if text.starts_with("st.on") || text.starts_with("st?.on") => "on",
         "st" if text.starts_with("st.label") => "label",
@@ -741,6 +809,7 @@ fn evaluation_agrees_with_the_runtime() {
     let (mut yes, mut no, mut unknown) = (0usize, 0usize, 0usize);
     let (mut closed, mut open) = (0usize, 0usize);
     let mut reran_unknown = 0usize;
+    let mut unchanging = 0usize;
     let mut failures = Vec::new();
     for ((id, source), result) in probes.iter().zip(&results) {
         assert!(!result.crashed(), "{id}: {:?}", result.crash);
@@ -776,11 +845,8 @@ fn evaluation_agrees_with_the_runtime() {
                     .any(|pair| pair[1].0 == phase && pair[1].1 > pair[0].1)
             };
             let held = match fact {
-                Reruns::Yes(_) => match phase {
-                    Some(phase) => rose(phase),
-                    // A memo over nothing the chain writes.
-                    None => last == 1,
-                },
+                // An evidence no phase writes fails below.
+                Reruns::Yes(_) => phase.is_some_and(rose),
                 Reruns::No(_) => last == 1,
                 Reruns::Unknown(_) => true,
             };
@@ -797,12 +863,28 @@ fn evaluation_agrees_with_the_runtime() {
             if matches!(fact, Reruns::Unknown(_)) && last > 1 && scenario == "client a:dom" {
                 reran_unknown += 1;
             }
+            if UNCHANGING.contains(&id.as_str()) && last != 1 {
+                failures.push(format!(
+                    "{id} ({scenario}): a source nothing changes, but the counts are {counts:?}\n{line}"
+                ));
+            }
+        }
+        if UNCHANGING.contains(&id.as_str()) {
+            unchanging += 1;
+            if !matches!(
+                fact,
+                Reruns::Unknown(why) if why.kind == solid_semantic::evaluation::Undecided::Unchanging
+            ) {
+                failures.push(format!(
+                    "{id}: a source nothing changes is {fact:?}, not `Unchanging`\n{line}"
+                ));
+            }
         }
         match fact {
             Reruns::Yes(evidence) => {
                 yes += 1;
                 let name = evidence_name(source, evidence.span);
-                if phase.is_none() && !UNWRITTEN.iter().any(|memo| name.starts_with(memo)) {
+                if phase.is_none() {
                     failures.push(format!(
                         "{id}: the evidence `{name}` is no source the chain writes\n{line}"
                     ));
@@ -821,6 +903,11 @@ fn evaluation_agrees_with_the_runtime() {
     assert!(yes >= 60 && no >= 60, "{yes} Yes, {no} No");
     assert!(closed >= 8 && open >= 8, "{closed} closed, {open} declined");
     assert!(DATA.len() == closed + open, "a DATA probe is missing");
+    assert_eq!(
+        unchanging,
+        UNCHANGING.len(),
+        "an UNCHANGING probe is missing"
+    );
 }
 
 /// The text of an evidence's read.

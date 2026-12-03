@@ -9,12 +9,27 @@ change, while a string is written again whole on every change.
 ```jsx
 const [active, setActive] = createSignal(false);
 <div class={"btn " + (active() ? "active" : "")} />                // reported
-<div class={`btn ${active() ? "active" : ""}`} />                  // reported
+<div class={`btn ${active() ? "on" : "off"}`} />                   // reported
 <div class={"comment" + (active() ? " collapsed" : "")} />         // reported (the branch carries the space)
 <div class={["base", active() && "on"].filter(Boolean).join(" ")} /> // reported
 <div class={`btn-${active() ? "a" : "b"}`} />                      // not reported: one class name built
 <div class={`btn ${props.kind}`} />                                // not reported: neither the text nor a re-run is proven
+<div class={`${active() ? "on" : ""} btn`} />                      // not reported: the array leaves `btn on`
+<div class={`btn ${active() ? "toString" : ""}`} />                // not reported: the array never removes `toString`
 ```
+
+## What a report promises
+
+The same parts written as a class array (a join's receiver, `.filter(Boolean)` kept) leave
+**the same class tokens in the same order** as the string, after every write, under Solid
+2.0.4: on a fresh client, on the server, and on a hydrating client, whatever state the server
+rendered. That is what `classList`, a class selector and `[class~=…]` read.
+
+The white space around the tokens is not part of it. The string leaves `"btn "` where the array
+leaves `"btn"`, so a selector on the attribute's exact text (`[class="btn"]`, `[class$="btn"]`,
+`[class|="btn"]`) and code comparing `className` see a difference in most reports. Checked in
+Chrome 158 (headless): over six writes of nine shapes, the reported ones differ only on those
+exact-text selectors, in the states where the string ends in white space.
 
 ## What it reads
 
@@ -25,11 +40,14 @@ answer is a fact. The rule reports only what the facts prove; an `Unknown` is si
 | Question | Fact |
 | --- | --- |
 | The attribute is the element's only class writer | writers (FACTS2 W): `Render::writers(node, Mode::Dom).of(&Sink::Class).sole() == Sole::Yes(i)`: one planned writer and no reason (no spread before or after, no `ref` in any form, no other spelling such as `className`, no refused `classList`/`attr:class`, not a custom element, not a universal renderer's prop). No `Sink::ClassToken` written apart. |
-| It writes this value, not once | render facts: attribute `i`'s one write targets `class` with `WriteValue::Dynamic { source: this expression, reactive: true, marked: false }`. `marked` is new in this PR (below). |
-| It re-runs | evaluation (FACTS2 E): `CheckCx::reruns(expression) == Reruns::Yes(evidence)`: a proven accessor's, memo's or store's read that runs whenever the expression does. |
+| It writes this value | render facts: attribute `i`'s one write targets `class` with `WriteValue::Dynamic { source: this expression, reactive: true, marked: false }`. |
+| In an effect | render facts: the write's path is `WritePath::Dom { effect: true }`, or `WritePath::Unknown { effect: Some(true) }` when only the effect wrapper is known. The host says whether `effectWrapper` is on (`RenderConfig::effect_wrapper`: a compile's own option; a project's `render.effectWrapper`, `true` when left out). Off or unknown: silent. |
+| The output runs on a client | host: `RenderConfig::generate` is not `ssr` (a compile for the server runs nothing again). |
+| It re-runs | evaluation (FACTS2 E): `CheckCx::reruns(expression) == Reruns::Yes(evidence)`: a proven accessor's, memo's or store's read that runs whenever the expression does, of a source the module shows can change (`Calls::changes`: a signal or store whose setter is used, a memo whose function reads one whenever it runs). |
 | Each piece's printed texts | constants (FACTS2 P): `Values::leaves(piece)`. Every leaf's value is known (`Known`/`OneOf`), except a leaf whose `Admits` both forms print as nothing: a join's nullish leaf, a filtered join's falsy leaf. |
-| The same classes in a class array | printed text (FACTS2 P): for every outcome, `print::tokens(text)` is `clean` and not `quirky`, and `print::print(&Sink::Class, mode, [value])` prints the same tokens in `Mode::Dom` and `Mode::Ssr`. |
-| A `+` chain is a string concatenation | constants: from its first operand known to be a string; the operands before it are one piece, valued by `Values` (`1 + n + " btn"`). |
+| An outcome prints the same tokens as an array's item | printed text (FACTS2 P): `print::class_item(value)`: the string's token sequence, the same as `[value]` prints in `Mode::Dom` and `Mode::Ssr`, every token clean, not quirky (`undefined`, or a name a plain object inherits: `print::INHERITED`), not an array index, not repeated. |
+| The array keeps that order after every write | printed text: `print::class_array(pieces, hydrates)`: one piece changes, the last that prints, its outcomes share no token, after pieces that always print the same. `hydrates` unless the host says `hydratable: false`: then that piece has at most two outcomes. |
+| A `+` chain is a string concatenation | constants: from its first operand known to be a string; the operands before it are one piece, valued by `Values` (`1.5 + n + " btn"`). |
 | A join's separator | constants: known, non-empty, HTML white space only. |
 
 The pieces are a template's quasis and parts, a `+` chain's operands, or a join's items with
@@ -40,8 +58,37 @@ rule's own, over the pieces' outcomes:
 - **Whole class names.** No outcome that prints something starts with a name character where
   the text before it may end with one. A piece that prints nothing passes on what is before it.
   One pass over the pieces.
-- **A list.** One piece whose classes may change and that may print a class, beside another
-  piece that always prints one.
+- **A list.** A class always there before the piece that changes (`ClassArray::fixed > 0`,
+  `ClassArray::outcomes > 1`).
+
+## Why the order needs a shape
+
+Solid 2.0.4's client applies a class array as a difference against the previous one
+(`className` in `@solidjs/web`): a name still wanted stays where it is, a name gone is removed
+through `classList`, a new name is appended. A string replaces the attribute. So an array
+leaves the string's order only when no write appends a name that belongs before one that stays:
+
+| Shape | String | Array, after a toggle |
+| --- | --- | --- |
+| `` `${on() ? "on" : "off"} btn` `` | `off btn` | `btn off` |
+| `` `base ${on() ? "on shared" : "shared"}` `` | `base on shared` | `base shared on` |
+| `["base", a() && "a", b() && "b"]` joined | `base a b` | `base b a` (when `a` turns on after `b`) |
+| `` `base ${on() ? "1" : "0"}` `` | `base 0` | `0 base` (`Object.keys` lists indexes first) |
+| `` `base ${on() ? "base" : ""}` `` | `base base` | `base` |
+| `` `base ${on() ? "toString" : ""}` `` | `base ` | `base toString`, for good (`({}).toString` is truthy when the client asks whether the name is still wanted) |
+
+`print::class_array` answers by a sufficient shape, assuming nothing about which outcomes
+follow each other: no token in two pieces or in two different outcomes of one, and every piece
+before the last printing one prints a single sequence.
+
+**Hydration.** A hydrating client keeps the server's attribute and records its own first value
+as what it applied. Where the server and the client compute different values (an environment
+test, storage), a string's next changed write replaces the attribute, and an array removes only
+the names of the client's values: a class only the server's value held stays. With two outcomes
+of the changing piece this cannot show (the first value that differs from the client's is the
+server's, already in place); with three it does (`server` / `later` / `client`: the array
+leaves `base server later`). So a third outcome is reported only where the host says
+`hydratable: false`.
 
 ## The fact added: `WriteValue::Dynamic { marked }`
 
@@ -57,27 +104,36 @@ refs, spread sources and content. Tests: `solid_plan/tests/writers.rs`
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/structured_class.rs` runs 62 probes under Solid 2.0.4. Each is the
-original value and the structured form above, from five initial states. The fresh client, the
-server (read back through the parser) and the hydrating client then go through ten writes of
-three signals and a store. The class tokens are compared at every state (7,750 states):
+`crates/solid_equiv/tests/structured_class.rs` runs 93 probes under Solid 2.0.4. Each is the
+original value and the structured form above, from five pairs of initial states: the server's
+and the client's, two agreeing and three not (`isServer` picks), so a hydrating client meets
+markup of a state it does not compute. The fresh client, the server (read back through the
+parser) and the hydrating client then go through twelve writes of three signals and a store,
+each signal on its own schedule. The class tokens are compared at every state as a sequence
+(order and repeats kept; 13,485 states). No run may throw, both forms log every state, and a
+hydration must have adopted the server's element.
 
-- **34 reported shapes**, each reported and identical everywhere. They cover the plugin's
-  shapes, filtered joins over booleans and numbers, holes, `null` and `undefined` items, memo
-  and store reads, `const` text and separators, tab/LF/FF separators, a number prefix, two
-  changing parts, SVG, glued empties, numbers and `0`, duplicates, multi-token and escaped text,
-  `String(const)` and `.trim()`.
-- **21 declines with a witness**: silent, and the two forms differ somewhere. They cover NBSP
-  (direct, nested quasi, `String("…")`, `String(alias)`), VT, the tokens `undefined` and
-  `__proto__`, glued `un`+`defined`, a converted `&&`, `false`/`true`/`null`/`NaN` printed by a
-  string, a name glued to a part, a nested array, an array-returning call, a spread of
-  `"undefined"`, and a `ref` (inline or by name) adding a class.
-- **7 silent, no witness**: `untrack`, closed data, a correlated pair, an unreachable leaf, one
-  class, a spread after, a carriage return. These are missed reports or declines whose forms
-  agree here.
+- **26 reported shapes**, each reported where the element may hydrate, and identical
+  everywhere, the mismatched hydrations included.
+- **3 reported only under `hydratable: false`** (a third outcome): identical on the fresh
+  client and on the server, different in a hydration (the server's class stays).
+- **53 declines with a witness**: silent under either host, and the two forms differ
+  somewhere. Beside the earlier ones (NBSP, VT, `undefined`, glue, converted `&&`, booleans,
+  nested arrays, a `ref`): the twelve inherited names, a token shared by two outcomes, a
+  changing part first or in the middle, two toggles, reordered branches, index keys, a repeat
+  of a class already there, and the reviewed server-only reproducer.
+- **11 silent, no witness**: `untrack`, closed data, a correlated pair, an unreachable leaf,
+  one class, a spread after, a carriage return, a memo over `untrack` or a constant, a signal
+  nothing writes.
+
+Two more tests there: with `effectWrapper` off every reported shape is written once (the class
+never moves; with it on it does), and the reported shapes hold in other placements (JSX outside
+a component, an effect shared with other attributes, under `Show`, in a `For` row) and in dev
+output.
 
 That the reported values re-run is the evaluation fact's own agreement
-(`solid_equiv/tests/evaluation.rs`); the print table's is `solid_equiv/tests/printed.rs`.
+(`solid_equiv/tests/evaluation.rs`: nine probes of sources nothing changes must be `Unknown`
+and evaluate once); the print table's is `solid_equiv/tests/printed.rs`.
 
 ## Every earlier finding
 
@@ -99,6 +155,12 @@ above.
 | sol #4: TS2731, TS2365, TS17001 | a symbol or a bigint is not a known text; a repeated `class` is not `Sole::Yes` |
 | sol2 #4/#5, sol3 #2/#3, rev6 T1/T2: empty or array join fields, `String(literal)`, `String(alias)`, a typed array-returning call | every leaf known (`Values::leaves`); a known array declined |
 | sol3 #1: an unreachable `&&` leaf | `Values::leaves` drops a leaf the operators select away |
+| sol-pr33 #1: `toString` and the other inherited names stick | `print::tokens().quirky` holds every name of `print::INHERITED`; `print::class_item` declines |
+| sol-pr33 #2: a server-only class survives hydration | `print::class_array(…, hydrates)`: at most two outcomes unless the host says `hydratable: false` |
+| sol-pr33 #3: stable tokens move against toggled ones | the promise is the token sequence; `print::class_array`'s shape, `Tokens::indexed` |
+| sol-pr33 #4: `effectWrapper: false` | `WritePath::Unknown { effect }` under `RenderConfig::effect_wrapper`; silent when off or unknown, and under `generate: "ssr"` |
+| sol-pr33 #5: a memo with no dependencies | `Calls::changes`; `Reruns::Unknown(Undecided::Unchanging)` |
+| sol-pr33 #6: a repeat of the anchor | `print::class_item` declines a repeat; `print::class_array` a token in two pieces |
 | rev6 notes O6–O12, TS6/TS13/TS14 (`let`, `export const`, `{...store}`, freeze of an alias, shorthand, quoted key, passed on) | `Reruns` is not `Yes`: silent |
 
 ## False negatives (documented)
@@ -107,12 +169,24 @@ above.
   (`` `btn ${kind()}` ``, `[base, on() && "x"]`). Also any file that may be a classic script
   (no `import`/`export`: the constants are opaque).
 - A re-run the evaluation fact does not prove: a component's props (`Undecided::Props`), a
-  derived accessor (`const on = () => read()`), an imported hook, a read on an undecided branch.
+  derived accessor (`const on = () => read()`), an imported hook, a read on an undecided branch,
+  a memo over a store's member, a prop or another module's accessor, a memo given its function
+  by name, a deferred value, a projection (`Undecided::Unchanging`).
+- More than one part that changes, a part that changes before a fixed class, outcomes that
+  share a class: the array's order differs (above). These are most hand-built class lists.
+- A class that is an array index (`"0"`, `"42"`) or a name a plain object inherits.
+- A third outcome where the host does not say `hydratable: false`.
+- A host that does not know its effect wrapper (a bare `solid_check::run`), or a compile for
+  the server.
 - An element with a spread or a `ref`, a custom element, or a repeated or second spelling of
   `class`.
 - A join with a spread item, an object item, or a receiver that is not an array literal.
 - A piece whose text is longer than 1 KiB (the cost bound below).
 - A value whose classes never change, or with no list.
+
+Not seen by any fact: code that writes the element's classes from outside the render (an event
+handler of the element's own calling `classList.add`, a library, an effect). The string wipes
+what it adds on the next change and the array keeps it; this is why there is no fix.
 
 These are follow-ups in yumemi-thomas/solid-toolchain#70 (the rule), #65 (evaluation), #66
 (printed text) and #52 (scaling).
@@ -124,22 +198,27 @@ These are follow-ups in yumemi-thomas/solid-toolchain#70 (the rule), #65 (evalua
   each piece's leaves once, and each outcome's text once, at most 1 KiB. The facts keep their
   answers by node. The render facts are planned on first use, after the cheaper checks.
 - **Unit tests** (`solid_kernel::work`, n/2n/4n, all at ratio ≤ 2.0): repeated class
-  attributes, a long `+` chain, a long template, a long number prefix, a join and a filtered
-  join of conditional tokens, sibling candidates, one-element components, const objects, reads
-  of one const object, one stylesheet declaration with many bindings and a long specifier, and
-  reads of one 8 KiB `const`.
-- **Scaling catalog**, six new constructs (49 shapes × 7 workloads):
-  - `siblings/class-plus-tokens` and `siblings/class-filtered-join` (expressions);
+  attributes, a long `+` chain and a long template (of changing parts, and of fixed classes
+  before one), a long number prefix, joins and filtered joins of conditional tokens, a join of
+  fixed tokens and one conditional, one conditional of many branches, sibling candidates,
+  one-element components, const objects, reads of one const object, one stylesheet declaration
+  with many bindings and a long specifier, and reads of one 8 KiB `const`.
+- **Scaling catalog**, ten constructs:
+  - `siblings/class-plus-tokens`, `siblings/class-filtered-join` and
+    `siblings/class-fixed-tokens` (expressions);
   - `siblings/class-join-candidates` (children);
   - `siblings/repeated-class-templates` (attributes);
-  - `siblings/class-const-objects` and `references/one-const-object` (module).
+  - `siblings/class-const-objects`, `siblings/class-written-signal` and
+    `references/one-const-object` (module);
+  - `references/memo-chain` and `siblings/memo-readers` (statements: `Calls::changes`, each
+    edge followed once).
 
-  The counter and allocation baselines are recorded with `--off-ci-platform` (macOS). Existing
-  shapes that now reach the rule in the `check` workload were re-recorded: `left-plus@class`,
-  `template-parts@class`, `class-join@class`, `class-candidates@*`. Their curvature moved by
-  +650 (an item's name gains a digit at item 100, and the rule reads each name's text) or fell
-  (the depth gate at 4n). The gate reports 0 new super-linear, 0 rose and 0 missing; the corpus
-  sample is +0.34%.
+  The catalog's shared signal has no used setter, so on the other shapes the rule stops at the
+  evaluation fact; `class-written-signal` declares one that is written and goes on to the
+  render facts and the report. The counter and allocation baselines are recorded with
+  `--off-ci-platform` (macOS), by `--filter` (`class-`, `memo-`, `one-const-object`,
+  `left-plus@class`, `template-parts@class`). The gate reports 0 new super-linear, 0 rose,
+  0 fell and 0 missing over 4,739 cases; the corpus sample is +0.14%.
 - **The 1 KiB cap.** Without it, `check size/long-joined-string@class` showed a cliff: the
   rule read the 8 KiB literal at n, while the constants answer `Unknown` past their `MAX_TEXT`
   (8 KiB, the catalog's n) at 2n and 4n. That reads as super-linear by curvature, and by
@@ -147,28 +226,27 @@ These are follow-ups in yumemi-thomas/solid-toolchain#70 (the rule), #65 (evalua
 
 ## Results
 
-Corpus (`--no-cache --no-types`, 5,384 files): **2** reports. Both were checked by hand and are
-genuine:
+Corpus (`--no-cache --no-types`, 5,384 files): **1** report, checked by hand and genuine:
 
-- solid-start `apps/fixtures/todomvc/src/routes/index.tsx:88`:
-  `` `toggle-all ${!remainingCount() ? "checked" : ""}` ``, where `remainingCount` is a
-  `createMemo`.
-- tanstack `start-convex-better-auth/.../login-signup-form.tsx:136`: a template choosing between
-  two class groups on `loading()`, a `createSignal`.
+- tanstack `start-convex-better-auth/.../login-signup-form.tsx:136`: a template of eight fixed
+  classes, then one of two class groups on `loading()`, a `createSignal` whose setter is
+  called. The groups share no class with each other or with the fixed ones.
 
-The other 552 diagnostics are byte-identical with the rule on and off. Round 6 had 9 reports.
-Seven are now silent because a fact answers `Unknown`:
+The other 552 diagnostics are byte-identical with the rule on and off.
+
+Earlier rounds reported more; each is now silent because a fact answers `Unknown`:
 
 | Reports | Why |
 | --- | --- |
+| solid-start todomvc `index.tsx:88` | `remainingCount` is a memo over `todos()`, a router store's accessor: not shown to change (`Undecided::Unchanging`) |
 | bento, nested-grid, two Spinners | `props.*` reads and `getAccent(…)` text |
 | element-overlay | `placeOnTop()`, a derived accessor |
 | with-trpc `__root` | `isFetching()`, an imported hook |
 | SearchField | `[…, isSearching() && "…"].join(" ")` prints `false`: a correct decline |
 
-`checks.golden` gains 2 entries, both signal reads in the conformance tests:
-`frames-occlusion-client.spec.tsx:86` (`"comment" + (collapsed() ? " collapsed" : "")`) and
-`color-picker.bench.tsx:60` (`"color" + (selectedColorIndex() === i() ? " selected" : "")`).
+`checks.golden` holds 1 entry, `frames-occlusion-client.spec.tsx:86`
+(`"comment" + (collapsed() ? " collapsed" : "")`). `color-picker.bench.tsx:60` left it: its
+`const [selectedColorIndex] = createSignal(0)` binds no setter, so the class never re-runs.
 
 `solid-diff --against`: 0 of 99,166 in-repo and 0 of 263,735 corpus outcomes moved.
 

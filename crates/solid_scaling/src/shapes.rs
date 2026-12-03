@@ -474,6 +474,11 @@ static CONSTRUCTS: &[Construct] = &[
         "\"base\" + {}",
         items(n, " + ", |i| format!("(s() ? \" c{i}\" : \"\")"))
     )),
+    // The printed text's class array (sol-pr33 #2, #3): fixed classes before one that changes.
+    construct!("class-fixed-tokens", Siblings, Expression, |n| format!(
+        "[\"base\", {}, s() ? \"on\" : \"off\"].join(\" \")",
+        items(n, ", ", |i| format!("\"c{i}\""))
+    )),
     construct!("class-filtered-join", Siblings, Expression, |n| format!(
         "[\"base\", {}].filter(Boolean).join(\" \")",
         items(n, ", ", |i| format!("s() > {i} && \"c{i}\""))
@@ -777,6 +782,21 @@ static CONSTRUCTS: &[Construct] = &[
         "\n",
         |i| format!("const c{i} = {i};")
     )),
+    // `Calls::changes` (sol-pr33 #5): a chain of memos each reading the one before, and many
+    // memos reading one signal, each edge followed once.
+    construct!("memo-chain", References, Statements, |n| format!(
+        "const [w, setW] = createSignal(0);\nsetW(1);\nconst m0 = createMemo(() => w());\n{}",
+        items(n, "\n", |i| format!(
+            "const m{} = createMemo(() => m{i}());",
+            i + 1
+        ))
+    )),
+    construct!("memo-readers", Siblings, Statements, |n| format!(
+        "const [w, setW] = createSignal(0);\nsetW(1);\n{}",
+        items(n, "\n", |i| format!(
+            "const r{i} = createMemo(() => w() + {i});"
+        ))
+    )),
     construct!("signals", Siblings, Statements, |n| items(
         n,
         "\n",
@@ -904,6 +924,14 @@ static CONSTRUCTS: &[Construct] = &[
         |i| format!(
             "const o{i} = {{ on: true }} as const;\nexport const C{i} = () => <p class={{\"c \" + (o{i}.on ? \"a\" : \"\") + (s() ? \" b\" : \"\")}} />;"
         )
+    )),
+    // A signal something writes (`Calls::changes`, sol-pr33 #5): the rule goes on to the render
+    // facts and reports each element.
+    construct!("class-written-signal", Siblings, Module, |n| format!(
+        "const [w, setW] = createSignal(0);\nexport const bump = () => setW(1);\n{}",
+        items(n, "\n", |i| format!(
+            "export const W{i} = () => <p class={{`c{i} ${{w() ? \"on\" : \"off\"}}`}} />;"
+        ))
     )),
     construct!("one-const-object", References, Module, |n| format!(
         "const o = {{ on: true }} as const;\nexport const e = <div>{}</div>;",

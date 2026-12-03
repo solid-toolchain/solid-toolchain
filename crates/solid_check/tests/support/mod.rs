@@ -15,6 +15,7 @@ pub fn dom_render() -> RenderConfig {
     RenderConfig {
         generate: Known::Known(OutputMode::Dom),
         server_directive: Known::Known(Some("use server".to_owned())),
+        effect_wrapper: Known::Known(true),
         ..RenderConfig::UNKNOWN
     }
 }
@@ -34,10 +35,6 @@ pub fn check_with(rule: &str, source: &str, universal: bool) -> Vec<Diagnostic> 
 /// [`check_with`] on a source of the dialect `dialect` (`SourceType::jsx()`: JavaScript).
 #[allow(dead_code)]
 pub fn check_in(rule: &str, source: &str, universal: bool, dialect: SourceType) -> Vec<Diagnostic> {
-    let allocator = Allocator::default();
-    let module = solid_syntax::parse_source(&allocator, source, dialect)
-        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
-    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
     let render = RenderConfig {
         generate: Known::Known(if universal {
             OutputMode::Universal
@@ -46,11 +43,27 @@ pub fn check_in(rule: &str, source: &str, universal: bool, dialect: SourceType) 
         }),
         ..dom_render()
     };
+    check_under(rule, source, universal, dialect, &render)
+}
+
+/// [`check_in`] under the host render configuration `render`.
+#[allow(dead_code)]
+pub fn check_under(
+    rule: &str,
+    source: &str,
+    universal: bool,
+    dialect: SourceType,
+    render: &RenderConfig,
+) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, dialect)
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
     let options = AnalysisOptions {
         built_ins: &built_ins,
         universal,
         host: Host {
-            render: &render,
+            render,
             ..Host::default()
         },
         ..AnalysisOptions::default()

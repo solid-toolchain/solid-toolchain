@@ -629,7 +629,9 @@ fn a_static_marker_is_carried_by_the_write() {
     let node = nodes(&plans, "div")[0];
     for facts in [
         RenderFacts::new(&plans, ModeOptions::default()),
-        RenderFacts::without_options(&plans),
+        RenderFacts::without_options(&plans, None),
+        RenderFacts::without_options(&plans, Some(true)),
+        RenderFacts::without_options(&plans, Some(false)),
     ] {
         for mode in WEB {
             let effective = facts.effective(&plans, node, mode).expect("an element");
@@ -677,4 +679,31 @@ fn a_static_marker_is_carried_by_the_write() {
         WritePath::Dom { effect: false, .. }
     ));
     assert!(matches!(path("title"), WritePath::Dom { effect: true, .. }));
+    // The same with the effect wrapper known alone: the marker and the wrapper each stop it.
+    for (wrapper, title) in [(true, true), (false, false)] {
+        let facts = RenderFacts::without_options(&plans, Some(wrapper));
+        let effective = facts.effective(&plans, node, Mode::Dom).unwrap();
+        let effect = |name: &str| {
+            effective
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name == name)
+                .unwrap()
+                .writes[0]
+                .path
+                .clone()
+        };
+        assert_eq!(
+            effect("class"),
+            WritePath::Unknown {
+                effect: Some(false)
+            }
+        );
+        assert_eq!(
+            effect("title"),
+            WritePath::Unknown {
+                effect: Some(title)
+            }
+        );
+    }
 }
