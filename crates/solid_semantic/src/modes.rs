@@ -10,7 +10,9 @@
 //! - [`Run::Never`]: proven never to run in that build: a condition before it that the facts
 //!   fold in that build rules it out, or it follows a `return`, `throw`, `break` or `continue`
 //!   in every way control reaches it, or it is in the body of a function declaration nothing
-//!   references (and that is neither exported nor global).
+//!   references (neither exported, nor seen by a direct `eval`, nor in a file that may be a
+//!   classic script: there a top-level one is global, one in a block is also a `var` of the
+//!   function around it, and nothing is claimed).
 //! - [`Run::Runs`]: every condition on the way to it folds in its favour in that build, so it
 //!   runs whenever its function's body runs to it. It claims nothing the call graph or the
 //!   runtime decides: that its function is called, that a loop before it ends, or that a call
@@ -20,7 +22,8 @@
 //!   reach (it may run in that build when the data allows; another module's data is not
 //!   followed); [`Why::Environment`] when that condition reads the environment;
 //!   [`Why::Entangled`] when it is runtime data in a module where the environment reaches
-//!   state the facts do not follow; [`Why::TooDeep`] for a module nested deeper than
+//!   state the facts do not follow; [`Why::Builtins`] when the condition folds only through a
+//!   built-in a program may replace; [`Why::TooDeep`] for a module nested deeper than
 //!   [`MAX_DEPTH`].
 //!
 //! A rule that needs "runs" is silent on `Unknown`; one whose premise is "not excluded by the
@@ -34,6 +37,15 @@
 //! is not nullish), a default's absence (a parameter's or a pattern's default is data). When
 //! the constants are opaque (a classic script, `eval`), literal tests still fold (`false`,
 //! `0`, `""`, `null`, `void x`, `!lit`, a regular expression, array or object literal).
+//!
+//! A fold is a proof only when nothing a program can change stands behind it. The constants
+//! fold a few built-ins in a realm that kept them (`String(x)`, `.trim()`, `.join()`,
+//! `.filter(Boolean)`, an array converted by an operator or a template:
+//! [`Values::relies_on_builtins`]); a module, or any other script of the page, may replace
+//! `globalThis.String` or `Array.prototype.join`, so a condition that folds through one, or
+//! through a `const` that does, is [`Why::Builtins`], never `Never` nor `Runs` (sol-pr76 §3).
+//! What stays: literals, operators on primitives, `typeof`, a string's or an array's `length`,
+//! the globals nobody can write (`undefined`, `NaN`, `Infinity`), a `const` nothing writes.
 //!
 //! **What a build fixes**, bound through [`Outside`]:
 //!
@@ -52,7 +64,13 @@
 //! build (`return`, `throw`, `break`, `continue`, a block or `if` whose every way out does, a
 //! loop or labelled statement left only by its `break`s, a `try` whose `finally` does) the rest
 //! of the list never runs in that build, except function declarations, which are hoisted and
-//! keep the reach of the list's start. A function's body runs with the reach of the place the
+//! keep the reach of the list's start: of the `switch`'s start for one declared in a case (it is
+//! created with the `switch`'s scope, and any case may call it; sol-pr76 §2). A case's test has
+//! the reach of no earlier case having matched, whatever its own case's is (§1). A jump out of
+//! a `try` with a `finally` goes on only where the finalizer ends normally: its `return`,
+//! `throw` or jump overrides it (§6), through every finalizer the jump leaves. What follows a
+//! `for … in`/`of` whose body leaves for somewhere else (a `return`, a `throw`, a jump past the
+//! loop) is data. A function's body runs with the reach of the place the
 //! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data; so are
 //! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
 //! whether and when it reads them), while a native element's run where the element is created.
@@ -70,7 +88,8 @@
 //! # Cost
 //!
 //! At most two walks of the module, each node visited once, with one condition stack: no fixed
-//! point, no walk per question. The environment walk runs only in a module that reads the
+//! point, no walk per question. The scopes a direct `eval` sees are found once, each scope
+//! entered once, so an unreferenced declaration is decided by one lookup (sol-pr76 §4). The environment walk runs only in a module that reads the
 //! environment, and builds two more constants tables (one per build) only when one of the
 //! module's reads is bound per build. Both walks stop descending past [`MAX_DEPTH`] (the shared
 //! depth guard, `depth::pruned!`), so they never recurse deeper whatever the module; such a
@@ -119,6 +138,10 @@ pub enum Why {
     /// The condition (its span) tests runtime data, in a module where the environment reaches
     /// state the facts do not follow.
     Entangled(Span),
+    /// The condition (its span) folds only in a realm whose built-ins are intact (`String(x)`,
+    /// `.trim()`, `.join()`, `.filter(Boolean)`, an array converted to a primitive): a program
+    /// may replace them, so the fold is no proof.
+    Builtins(Span),
     /// The module nests deeper than [`MAX_DEPTH`].
     TooDeep,
 }
@@ -273,25 +296,15 @@ impl Modes {
             scoping,
             tables,
             environment: &flow,
-            unreferenced: Unreferenced {
-                evals: scoping
-                    .root_unresolved_references()
-                    .get("eval")
-                    .map(|references| {
-                        references
-                            .iter()
-                            .map(|reference| scoping.get_reference(*reference).scope_id())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                script: crate::script::is_script(program),
-            },
-            top_level: true,
+            unreferenced: Unreferenced::find(program, scoping),
             exporting: false,
             reach: Reach::RUNS,
             scope: Reach::RUNS,
             intervals: Vec::new(),
             targets: Vec::new(),
+            finals: Vec::new(),
+            outward: u32::MAX,
+            hoist: None,
             pending: Vec::new(),
             optional: None,
             components: Vec::new(),
@@ -973,11 +986,45 @@ enum TargetKind {
 
 /// Whether an unreferenced function declaration's body provably never runs here.
 struct Unreferenced {
-    /// The scopes of the unresolved `eval` references: a direct `eval` may name any binding
-    /// its scope sees.
-    evals: Vec<ScopeId>,
-    /// A classic script's top-level declarations are global.
+    /// The scopes a direct `eval` sees: the scope of each unresolved `eval` reference and
+    /// every scope around it (a direct `eval` may name any binding those declare). Found once,
+    /// each scope entered once: a walk up from an `eval` stops at a scope already seen.
+    seen: FxHashSet<ScopeId>,
+    /// A classic script: its top-level declarations are global, a function declared in a
+    /// block is also a `var` of the function around it (Annex B), and one may be labelled.
+    /// No declaration of one is proven never called.
     script: bool,
+}
+
+impl Unreferenced {
+    fn find(program: &Program<'_>, scoping: &Scoping) -> Self {
+        let mut seen = FxHashSet::default();
+        if let Some(references) = scoping.root_unresolved_references().get("eval") {
+            for reference in references {
+                let mut scope = Some(scoping.get_reference(*reference).scope_id());
+                while let Some(current) = scope {
+                    solid_kernel::work::tick();
+                    if !seen.insert(current) {
+                        break;
+                    }
+                    scope = scoping.scope_parent_id(current);
+                }
+            }
+        }
+        Unreferenced {
+            seen,
+            script: crate::script::is_script(program),
+        }
+    }
+}
+
+/// The jumps a `try` with a `finally` holds back while its block and handler are walked: each
+/// leaves through the finalizer, which may not let it go on.
+struct Finally {
+    /// How many targets were open where the `try` starts: a jump to one of them leaves it.
+    targets: usize,
+    /// (the target's index, a `continue`, the jump's reach).
+    jumps: Vec<(usize, bool, Reach)>,
 }
 
 /// What a condition decides of its operand's value.
@@ -992,8 +1039,6 @@ struct Walk<'s> {
     tables: Tables<'s>,
     environment: &'s Environment,
     unreferenced: Unreferenced,
-    /// The walk is in the module's top-level statements (no function or block around it).
-    top_level: bool,
     /// The function the walk meets next is an exported declaration.
     exporting: bool,
     /// The reach where the walk is.
@@ -1003,6 +1048,15 @@ struct Walk<'s> {
     /// (start, end, order recorded, reach).
     intervals: Vec<(u32, u32, u32, Reach)>,
     targets: Vec<Target>,
+    /// The `try` statements with a `finally` whose block or handler the walk is in.
+    finals: Vec<Finally>,
+    /// The outermost target a jump left for since the walk entered the current function or
+    /// `for … in`/`of` body (its index in `targets` plus one; 0 for a `return` or a `throw`,
+    /// which leave them all); `u32::MAX` when none did.
+    outward: u32,
+    /// The reach of the function declarations of the statement list the walk enters next,
+    /// when it is not the list's own start: a `switch` case's are created with the `switch`.
+    hoist: Option<Reach>,
     /// Labels written on the loop or `switch` the walk enters next.
     pending: Vec<String>,
     /// In an optional chain, past a `?.`: the condition its object is not nullish.
@@ -1115,19 +1169,26 @@ impl Walk<'_> {
     /// Where `test` deciding `want` lets code run, in each build.
     fn condition(&self, test: &Expression<'_>, want: Want) -> Reach {
         let one = |mode: Mode| {
-            let value = self.values(mode).of(self.scoping, test);
+            let values = self.values(mode);
+            let value = values.of(self.scoping, test);
+            // A fold through a built-in a program may replace is no proof: only what the
+            // test's own text decides stands.
+            let proven = !values.relies_on_builtins(test);
             let decided = match want {
                 Want::Truthy(truthy) => value
                     .truthy()
+                    .filter(|_| proven)
                     .or_else(|| literal_truthiness(test))
                     .map(|value| value == truthy),
                 Want::Nullish(nullish) => decide(&value, Const::nullish)
+                    .filter(|_| proven)
                     .or_else(|| literal_nullish(test))
                     .map(|value| value == nullish),
             };
             match decided {
                 Some(true) => Run::Runs,
                 Some(false) => Run::Never,
+                None if !proven => Run::Unknown(Why::Builtins(test.span())),
                 None => self.undecided(test),
             }
         };
@@ -1147,6 +1208,13 @@ impl Walk<'_> {
                 &values.of(self.scoping, discriminant),
                 &values.of(self.scoping, test),
             );
+            // As for a condition: a fold through a built-in is no proof.
+            let unproven = [discriminant, test]
+                .into_iter()
+                .find(|side| values.relies_on_builtins(side));
+            if let Some(side) = unproven {
+                return Run::Unknown(Why::Builtins(side.span()));
+            }
             match equal {
                 Some(true) => Run::Runs,
                 Some(false) => Run::Never,
@@ -1215,7 +1283,7 @@ impl Walk<'_> {
     /// Records a `break` or `continue` at the walk's reach, which then never goes on.
     fn jump(&mut self, label: Option<&LabelIdentifier<'_>>, is_continue: bool) {
         let reach = self.reach;
-        let target = self.targets.iter_mut().rev().find(|target| match label {
+        let target = self.targets.iter().rposition(|target| match label {
             Some(label) => target.labels.iter().any(|name| name == label.name.as_str()),
             None => {
                 target.kind == TargetKind::Loop
@@ -1223,13 +1291,34 @@ impl Walk<'_> {
             }
         });
         self.cuts += 1;
+        self.outward = self.outward.min(target.map_or(0, |index| index as u32 + 1));
         if let Some(target) = target {
-            if is_continue {
-                target.continues = target.continues.or(reach);
-            } else {
-                target.breaks = target.breaks.or(reach);
-            }
+            self.route(target, is_continue, reach);
         }
+        self.reach = Reach::NEVER;
+    }
+
+    /// Sends a jump to the target at `index`: through the innermost `try` with a `finally` it
+    /// leaves, held until that finalizer is walked; else to the target.
+    fn route(&mut self, index: usize, is_continue: bool, reach: Reach) {
+        if let Some(held) = self.finals.last_mut()
+            && index < held.targets
+        {
+            held.jumps.push((index, is_continue, reach));
+            return;
+        }
+        let target = &mut self.targets[index];
+        if is_continue {
+            target.continues = target.continues.or(reach);
+        } else {
+            target.breaks = target.breaks.or(reach);
+        }
+    }
+
+    /// A `return` or a `throw`: control leaves every target, and never goes on.
+    fn leave(&mut self) {
+        self.cuts += 1;
+        self.outward = 0;
         self.reach = Reach::NEVER;
     }
 
@@ -1251,34 +1340,38 @@ impl Walk<'_> {
     fn function(&mut self, start: Reach, span: Span, walk: impl FnOnce(&mut Self)) {
         let reach = self.reach;
         let targets = std::mem::take(&mut self.targets);
+        let finals = std::mem::take(&mut self.finals);
         let pending = std::mem::take(&mut self.pending);
         let optional = self.optional.take();
-        let top_level = std::mem::replace(&mut self.top_level, false);
+        let hoist = self.hoist.take();
+        let outward = std::mem::replace(&mut self.outward, u32::MAX);
         let cuts = self.cuts;
         self.with_reach(span, start, walk);
         self.cuts = cuts;
-        self.top_level = top_level;
+        self.outward = outward;
+        self.hoist = hoist;
         self.optional = optional;
         self.pending = pending;
+        self.finals = finals;
         self.targets = targets;
         self.reach = reach;
     }
 
     /// Whether `function` is a declaration whose body provably never runs: nothing references
     /// its name (not even itself or a type), it is not exported, no direct `eval` sees it, and
-    /// it is not a classic script's global.
+    /// the module is no classic script (see [`Unreferenced`]).
     fn never_called(&self, function: &Function<'_>) -> bool {
-        if !function.is_declaration() || (self.unreferenced.script && self.top_level) {
+        if !function.is_declaration() || self.unreferenced.script {
             return false;
         }
         let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) else {
             return false;
         };
-        let declared = self.scoping.symbol_scope_id(symbol);
         self.scoping.get_resolved_reference_ids(symbol).is_empty()
-            && !self.unreferenced.evals.iter().any(|eval| {
-                *eval == declared || self.scoping.scope_is_descendant_of(*eval, declared)
-            })
+            && !self
+                .unreferenced
+                .seen
+                .contains(&self.scoping.symbol_scope_id(symbol))
     }
 }
 
@@ -1296,10 +1389,12 @@ fn loop_like(statement: &Statement<'_>) -> bool {
     }
 }
 
-/// Whether a statement is a function declaration, hoisted to its list's start.
+/// Whether a statement is a function declaration, hoisted to its list's start (a labelled one
+/// too, which a classic script allows).
 fn hoisted(statement: &Statement<'_>) -> bool {
     match statement {
         Statement::FunctionDeclaration(_) => true,
+        Statement::LabeledStatement(labeled) => hoisted(&labeled.body),
         Statement::ExportDeclaration(export) => {
             matches!(export.declaration, Declaration::FunctionDeclaration(_))
         }
@@ -1366,8 +1461,8 @@ impl<'a> Visit<'a> for Walk<'_> {
     /// In order: after a statement that completes abruptly in a build, the rest of the list
     /// never runs there, except the hoisted function declarations.
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
-        let start = self.reach;
-        let mut current = start;
+        let mut current = self.reach;
+        let start = self.hoist.take().unwrap_or(current);
         for statement in statements {
             if self.deeper {
                 return;
@@ -1389,22 +1484,14 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.reach = current;
     }
 
-    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
-        let top_level = std::mem::replace(&mut self.top_level, false);
-        walk::walk_block_statement(self, block);
-        self.top_level = top_level;
-    }
-
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         walk::walk_return_statement(self, statement);
-        self.cuts += 1;
-        self.reach = Reach::NEVER;
+        self.leave();
     }
 
     fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
         walk::walk_throw_statement(self, statement);
-        self.cuts += 1;
-        self.reach = Reach::NEVER;
+        self.leave();
     }
 
     fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
@@ -1424,7 +1511,6 @@ impl<'a> Visit<'a> for Walk<'_> {
         let start = self.reach;
         let then = start.and(self.condition(&statement.test, Want::Truthy(true)));
         let otherwise = start.and(self.condition(&statement.test, Want::Truthy(false)));
-        let top_level = std::mem::replace(&mut self.top_level, false);
         let cuts = self.cuts;
         let then_end = self.with_reach(statement.consequent.span(), then, |walk| {
             walk.visit_statement(&statement.consequent);
@@ -1435,7 +1521,6 @@ impl<'a> Visit<'a> for Walk<'_> {
             }),
             None => otherwise,
         };
-        self.top_level = top_level;
         // Neither branch cut anything short: whichever runs, control goes on after the `if`
         // (the join of two complementary undecided conditions would lose that).
         self.reach = if self.cuts == cuts && then_end == then && otherwise_end == otherwise {
@@ -1611,15 +1696,22 @@ impl<'a> Visit<'a> for Walk<'_> {
                 *entry = unmatched;
             }
         }
-        let top_level = std::mem::replace(&mut self.top_level, false);
         let mut fallthrough = Reach::NEVER;
         for (case, entry) in statement.cases.iter().zip(entries) {
             let reach = entry.or(fallthrough);
-            fallthrough = self.with_reach(case.span, reach, |walk| {
+            // The case's statements only: its test has its own reach (above), whatever the
+            // case's is. Its function declarations are created with the `switch`'s scope,
+            // whichever case is entered.
+            let Some(first) = case.consequent.first() else {
+                fallthrough = reach;
+                continue;
+            };
+            let body = Span::new(first.span().start, case.span.end);
+            fallthrough = self.with_reach(body, reach, |walk| {
+                walk.hoist = Some(start);
                 walk.visit_statements(&case.consequent);
             });
         }
-        self.top_level = top_level;
         let target = self.pop_target();
         let mut end = fallthrough.or(target.breaks);
         if !has_default {
@@ -1635,7 +1727,13 @@ impl<'a> Visit<'a> for Walk<'_> {
             return;
         }
         let start = self.reach;
-        let top_level = std::mem::replace(&mut self.top_level, false);
+        // A jump out of the block or the handler leaves through the finalizer.
+        if statement.finalizer.is_some() {
+            self.finals.push(Finally {
+                targets: self.targets.len(),
+                jumps: Vec::new(),
+            });
+        }
         let block_end = self.with_reach(statement.block.span, start, |walk| {
             walk.visit_block_statement(&statement.block);
         });
@@ -1652,22 +1750,26 @@ impl<'a> Visit<'a> for Walk<'_> {
             end = end.or(handler_end);
         }
         if let Some(finalizer) = &statement.finalizer {
+            let held = self.finals.pop().expect("its frame");
+            // Runs however the block and the handler end: its own jumps, `return`s and
+            // `throw`s override theirs.
+            let cuts = self.cuts;
             let finally_end = self.with_reach(finalizer.span, start, |walk| {
                 walk.visit_block_statement(finalizer);
             });
-            let gate = |run: Run, finally: Run| {
-                if finally == Run::Never {
-                    Run::Never
-                } else {
-                    run
+            // What ends the block or the handler goes on only where the finalizer ends
+            // normally: all of it, when the finalizer cuts nothing short.
+            if self.cuts != cuts || finally_end != start {
+                end = end.and(finally_end);
+                for (index, is_continue, reach) in held.jumps {
+                    self.route(index, is_continue, reach.and(finally_end));
                 }
-            };
-            end = Reach {
-                client: gate(end.client, finally_end.client),
-                server: gate(end.server, finally_end.server),
-            };
+            } else {
+                for (index, is_continue, reach) in held.jumps {
+                    self.route(index, is_continue, reach);
+                }
+            }
         }
-        self.top_level = top_level;
         self.reach = end;
         self.depth -= 1;
     }
@@ -1837,11 +1939,9 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
-        let top_level = std::mem::replace(&mut self.top_level, false);
         let optional = self.optional.take();
         walk::walk_class(self, class);
         self.optional = optional;
-        self.top_level = top_level;
     }
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
@@ -1919,6 +2019,7 @@ impl Walk<'_> {
 
     /// A `for … in`/`of` body: runs once per item, runtime data.
     fn each(&mut self, items: Span, body: &Statement<'_>) {
+        let index = self.targets.len() as u32;
         self.push_target(TargetKind::Loop);
         let start = self.reach;
         let data = Run::Unknown(Why::Data(items));
@@ -1926,9 +2027,15 @@ impl Walk<'_> {
             client: data,
             server: data,
         });
+        let outward = std::mem::replace(&mut self.outward, u32::MAX);
         self.with_reach(body.span(), entry, |walk| walk.visit_statement(body));
+        let left = self.outward <= index;
+        self.outward = outward.min(self.outward);
         let target = self.pop_target();
-        self.reach = start.or(target.breaks);
+        // Control goes on after the loop however many items there are, unless the body left
+        // for somewhere else (a `return`, a `throw`, a jump past the loop): then only when no
+        // item made it, or through a `break`.
+        self.reach = if left { entry.or(target.breaks) } else { start };
     }
 
     /// Past a `?.` on `object`: what follows in the chain runs when it is not nullish.

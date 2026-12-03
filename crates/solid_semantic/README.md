@@ -72,7 +72,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   the facts API exposes them as `component_shapes`) and `server::ServerOnly` (`find`: the code
   that runs only on the server: functions and modules with the directive, by the
   server-function pass's own test `server::has_directive`, and to a fixed point the module's
-  unexported functions referenced only from server code; `holds(span)`). The component shapes
+  unexported functions referenced only from server code, found in one walk and one worklist,
+  each function and reference entered once; `holds(span)`). The component shapes
   are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
   parameter, JSX or not): neither set holds the other, and each stays its consumer's.
   And `calls` (`Calls::find`, FACTS.md G, P and U: one walk and one linear pass (nested class bodies
@@ -225,12 +226,17 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `switch` cases by strict equality, an optional chain's object) folded by the constants, in a
   module that reads its environment once per build (`isServer` from `@solidjs/web` bound through
   `values::Outside`, `window`/`document` objects in the client build), literal tests where the
-  constants are opaque; abrupt completions per build, hoisted declarations, unreferenced
-  function declarations `Never`; a function's body takes the reach of its creation; a
+  constants are opaque; abrupt completions per build, hoisted declarations (a `switch` case's
+  with the `switch`), a case's test with the reach of no earlier match, a jump out of a `try`
+  through its finalizers, unreferenced function declarations `Never` (no direct `eval` sees
+  them, found once; none in a file that may be a classic script); a fold through a built-in a
+  program may replace (`Values::relies_on_builtins`: `String(x)`, `.trim()`, `.join()`,
+  `.filter(Boolean)`, an array converted) is `Unknown(Builtins)`, no proof; a function's body
+  takes the reach of its creation; a
   component's props and children, a `catch`, a `for … of` body and a default are data. An
   undecided condition is `Unknown` with its reason: `Data`, `Environment` (a first walk follows
   the environment's reads through operators and `const`s to the tests they reach), `Entangled`
-  (it reaches anything else, or code only one build runs writes), `TooDeep`. Operator chains
+  (it reaches anything else, or code only one build runs writes), `Builtins`, `TooDeep`. Operator chains
   are walked along their left operands; both walks stop past `MAX_DEPTH`. Kept as sorted
   ranges, queried by binary search (`Modes::of`, `Modes::at`). The server-function pass's
   capture check reads it (a reference `Never` in the server build is no capture), as do
@@ -239,8 +245,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `jsx::is_component_tag`: the compiler's component test (Babel's `isComponent`), shared by
   the render plans and the mode facts.
   <!-- no-invalid-server-capture:begin -->
-  `server::invalid_captures` (module, scoping, server options, the mode facts when the caller
-  has them): the server-function pass's capture check walking on past its first error (the
+  `server::invalid_captures` (module, scoping, server options, where the caller keeps the mode
+  facts, asked when a capture first needs them): the server-function pass's capture check walking on past its first error (the
   pass's own `ServerFacts::error` is the first), with the pass's gate (the directive's text;
   never a module-level file): `solid/no-invalid-server-capture` reads it
   (`tests/server_captures.rs`).

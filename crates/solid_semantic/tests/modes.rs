@@ -1,7 +1,7 @@
 //! Mode reachability (`solid_semantic::modes`): each probe marks nodes with `m("name")` and
 //! states each one's answer in both builds as two letters (client, server): `R` runs, `N`
-//! never, `D` unknown for runtime data, `E` unknown for the environment, `X` entangled, `T` too
-//! deep. The runtime's own agreement is `solid_equiv`'s `tests/modes.rs`.
+//! never, `D` unknown for runtime data, `E` unknown for the environment, `X` entangled, `B` a fold
+//! through a built-in, `T` too deep. The runtime's own agreement is `solid_equiv`'s `tests/modes.rs`.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{CallExpression, Expression};
@@ -17,6 +17,7 @@ fn letter(run: Run) -> char {
         Run::Unknown(Why::Data(_)) => 'D',
         Run::Unknown(Why::Environment(_)) => 'E',
         Run::Unknown(Why::Entangled(_)) => 'X',
+        Run::Unknown(Why::Builtins(_)) => 'B',
         Run::Unknown(Why::TooDeep) => 'T',
     }
 }
@@ -531,4 +532,219 @@ fn the_facts_are_linear_on_every_shape() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// sol-pr76: the review's reproducers and the shapes that share their causes.
+
+/// §1: a case's test runs whenever no earlier case matched, whatever its own case's reach.
+#[test]
+fn a_case_test_runs_though_its_case_does_not() {
+    check(
+        &format!(
+            "{PLAIN}function f(x: any) {{
+              switch (0) {{ case (m(\"test\"), 1): m(\"body\"); break; }}
+              switch (0) {{ case 0: break; case (m(\"after match\"), 1): break; }}
+              switch (0) {{ case (m(\"first\"), 1): case (m(\"second\"), 2): m(\"both\"); default: m(\"default\"); }}
+              switch (0) {{ case 1: m(\"skipped\"); case (m(\"later\"), 0): m(\"entered\"); }}
+              switch (x) {{ case (m(\"data\"), 1): m(\"data body\"); }}
+            }}
+            f(0);"
+        ),
+        &[
+            ("test", "RR"),
+            ("body", "NN"),
+            ("after match", "NN"),
+            ("first", "RR"),
+            ("second", "RR"),
+            ("both", "NN"),
+            ("default", "RR"),
+            ("skipped", "NN"),
+            ("later", "RR"),
+            ("entered", "RR"),
+            ("data", "RR"),
+            ("data body", "DD"),
+        ],
+    );
+}
+
+/// §2: a function declared in a case is created with the `switch`'s scope: any case calls it.
+#[test]
+fn a_function_declared_in_a_case_is_the_switchs() {
+    check(
+        &format!(
+            "{PLAIN}function f(x: any) {{
+              switch (0) {{
+                case 0: return g();
+                case 1: function g() {{ m(\"hoisted\"); }} m(\"case 1\");
+              }}
+            }}
+            function h(x: any) {{
+              if (false) {{ switch (x) {{ case 1: function k() {{ m(\"dead switch\"); }} k(); }} }}
+              return;
+              switch (x) {{ case 1: function j() {{ m(\"after return\"); }} j(); }}
+            }}
+            f(0); h(0);"
+        ),
+        &[
+            ("hoisted", "RR"),
+            ("case 1", "NN"),
+            ("dead switch", "NN"),
+            ("after return", "NN"),
+        ],
+    );
+}
+
+/// §3: a fold through a built-in a program may replace is no proof.
+#[test]
+fn folds_through_builtins_prove_nothing() {
+    check(
+        &format!(
+            "{PLAIN}const EMPTY = String(\"\");
+            const VIA = EMPTY + \"\";
+            const LIST = [1, 2];
+            const N = \"ab\".length;
+            if (String(\"\")) m(\"string\");
+            if (\" \".trim()) m(\"trim\");
+            if ([].join(\"\")) m(\"join\");
+            if ([0].filter(Boolean).length) m(\"filter\");
+            if ([] + \"\") m(\"array plus\");
+            if (`${{[]}}`) m(\"array template\");
+            if ([0] == 0) m(\"array loose\"); else m(\"array loose else\");
+            if (+[]) m(\"array number\");
+            if (EMPTY) m(\"const\");
+            if (VIA) m(\"const chain\");
+            if (!EMPTY) m(\"negated\"); else m(\"negated else\");
+            EMPTY && m(\"and\");
+            EMPTY ?? m(\"nullish\");
+            if ([]) m(\"array truthy\");
+            if (![]) m(\"array falsy\");
+            if (typeof [] === \"string\") m(\"array typeof\");
+            if ([1, 2].length === 3) m(\"array length\");
+            if (LIST) m(\"array binding\");
+            if (N === 3) m(\"string length\");
+            if (1 + 1 === 3) m(\"arithmetic\");
+            if (`a${{1}}` === \"b\") m(\"template\");
+            switch (String(1)) {{ case \"2\": m(\"case\"); }}
+            switch (\"2\") {{ case String(1): m(\"case test\"); }}"
+        ),
+        &[
+            ("string", "BB"),
+            ("trim", "BB"),
+            ("join", "BB"),
+            ("filter", "BB"),
+            ("array plus", "BB"),
+            ("array template", "BB"),
+            ("array loose", "BB"),
+            ("array loose else", "BB"),
+            ("array number", "BB"),
+            ("const", "BB"),
+            ("const chain", "BB"),
+            ("negated", "BB"),
+            ("negated else", "BB"),
+            ("and", "BB"),
+            ("nullish", "BB"),
+            ("array truthy", "RR"),
+            ("array falsy", "NN"),
+            ("array typeof", "NN"),
+            ("array length", "NN"),
+            ("array binding", "DD"),
+            ("string length", "NN"),
+            ("arithmetic", "NN"),
+            ("template", "NN"),
+            ("case", "BB"),
+            ("case test", "BB"),
+        ],
+    );
+}
+
+/// §6: a jump out of a `try` leaves through its finalizer, which may not let it go on.
+#[test]
+fn a_finalizer_decides_the_jumps_through_it() {
+    check(
+        &format!(
+            "{WEB}function a() {{
+              while (true) {{ try {{ break; }} finally {{ if (isServer) return; }} }}
+              m(\"break\");
+            }}
+            function b() {{
+              out: {{ try {{ break out; }} finally {{ if (isServer) return; }} }}
+              m(\"labelled\");
+            }}
+            function c() {{
+              do {{ try {{ continue; }} finally {{ if (isServer) break; }} }} while (m(\"test\"), false);
+              m(\"continue\");
+            }}
+            function d() {{
+              while (true) {{ try {{ break; }} finally {{ return; }} }}
+              m(\"always returns\");
+            }}
+            function e() {{
+              while (true) {{ try {{ try {{ break; }} finally {{ m(\"inner\"); }} }} finally {{ if (isServer) return; }} }}
+              m(\"nested\");
+            }}
+            function f() {{
+              while (true) {{ try {{ throw 0; }} catch {{ break; }} finally {{ if (isServer) return; }} }}
+              m(\"handler\");
+            }}
+            function g() {{
+              while (true) {{ try {{ return; }} finally {{ break; }} }}
+              m(\"overridden return\");
+            }}
+            function h() {{
+              try {{ m(\"tried\"); }} finally {{ if (data) return; }}
+              m(\"data finalizer\");
+            }}
+            function i() {{
+              while (true) {{ try {{ break; }} finally {{ if (data) return; }} }}
+              m(\"data break\");
+            }}
+            function j() {{
+              while (true) {{ try {{ break; }} finally {{ m(\"plain\"); }} }}
+              m(\"plain break\");
+            }}
+            a(); b(); c(); d(); e(); f(); g(); h(); i(); j();"
+        ),
+        &[
+            ("break", "RN"),
+            ("labelled", "RN"),
+            ("test", "RN"),
+            ("continue", "RR"),
+            ("always returns", "NN"),
+            ("inner", "RR"),
+            ("nested", "RN"),
+            ("handler", "DN"),
+            ("overridden return", "RR"),
+            ("tried", "RR"),
+            ("data finalizer", "DD"),
+            ("data break", "DD"),
+            ("plain", "RR"),
+            ("plain break", "RR"),
+        ],
+    );
+}
+
+/// A `for … in`/`of` body that leaves for somewhere else: what follows the loop is data.
+#[test]
+fn a_loop_over_items_that_leaves() {
+    check(
+        &format!(
+            "{PLAIN}function a() {{ for (const x of [1]) return; m(\"return\"); }}
+            function b() {{ for (const x of data) {{ if (x) break; }} m(\"break\"); }}
+            function c() {{ for (const x in data) {{ if (x) continue; }} m(\"continue\"); }}
+            function d() {{ out: for (const x of data) {{ for (const y of x) {{ break out; }} m(\"inner\"); }} m(\"outer\"); }}
+            function e() {{ for (const x of data) {{ throw x; }} m(\"throw\"); }}
+            function f() {{ for (const x of data) {{ (() => {{ return; }})(); }} m(\"callback\"); }}
+            a(); b(); c(); d(); e(); f();"
+        ),
+        &[
+            ("return", "DD"),
+            ("break", "RR"),
+            ("continue", "RR"),
+            ("inner", "DD"),
+            ("outer", "RR"),
+            ("throw", "DD"),
+            ("callback", "RR"),
+        ],
+    );
 }

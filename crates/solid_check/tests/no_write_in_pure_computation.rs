@@ -716,3 +716,16 @@ fn writes_the_client_build_never_runs_are_silent() {
         ["setN(5)", "setN(6)"]
     );
 }
+
+/// sol-pr76 §1, §3, §6: a write that does run is reported though a dead range is near it: in a
+/// `switch` case's test that matches nothing, under a fold through a built-in a program may
+/// replace, after a jump a finalizer cancels; a function declared in another case too.
+#[test]
+fn writes_near_dead_code_that_do_run_are_reported() {
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst a = createMemo(() => { switch (0) { case (setN(1), 1): break; } return 1; });\nconst b = createMemo(() => { if (String(\"\")) setN(2); return 1; });\nconst c = createMemo(() => { if (\" \".trim()) setN(3); return 1; });\nconst d = createMemo(() => { out: { try { return 1; } finally { break out; } } setN(4); return 1; });\nconst e = createMemo(() => { while (true) { try { break; } finally { return 1; } } setN(5); return 1; });\nconst f = createMemo(() => { switch (0) { case 0: break; case (setN(6), 1): break; } return 1; });"
+        ),
+        ["setN(1)", "setN(2)", "setN(3)", "setN(4)"]
+    );
+}
