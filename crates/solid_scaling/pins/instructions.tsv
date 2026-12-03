@@ -118,8 +118,8 @@ ssr-hydratable	siblings/aria-attributes@input	2.255	new (this gate): solid_emit_
 ssr	siblings/aria-attributes@custom-element	2.246	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/aria-attributes@custom-element	2.254	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 dom	siblings/booleans@custom-element	2.340	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
-dom-hydratable	siblings/booleans@custom-element	2.080	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
-dom-lower-show	siblings/booleans@custom-element	2.118	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
+dom-hydratable	siblings/booleans@custom-element	2.341	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
+dom-lower-show	siblings/booleans@custom-element	2.348	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
 ssr	references/one-signal@native	2.314	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	references/one-signal@native	2.317	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr	references/one-signal@svg	2.324	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
