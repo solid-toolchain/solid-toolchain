@@ -599,7 +599,7 @@ impl<'o> TransformOptions<'o> {
     }
 
     /// The render configuration of this compile (`solid_semantic::host::RenderConfig`): its own
-    /// output mode, hydration, `dev` and server-function directive, over what the host knows
+    /// output mode, hydration, `dev`, effect wrapper and server-function directive, over what the host knows
     /// beyond it ([`TransformOptions::host`]: whether a server render exists, the server
     /// runtime, aliases). A host builds it before the options that borrow it.
     pub fn render_config(&self) -> solid_semantic::host::RenderConfig {
@@ -616,6 +616,13 @@ impl<'o> TransformOptions<'o> {
         };
         // The universal renderer has no hydration and no development build of its own.
         let universal = matches!(self.generate, Generate::Universal(_));
+        // The server binds nothing in an effect, whatever the option.
+        let effect_wrapper = match &self.generate {
+            Generate::Dom(dom) => Known::Known(dom.effect_wrapper.is_some()),
+            Generate::Dynamic(dynamic) => Known::Known(dynamic.dom.effect_wrapper.is_some()),
+            Generate::Universal(universal) => Known::Known(universal.effect_wrapper.is_some()),
+            Generate::Ssr(_) => Known::Unknown,
+        };
         RenderConfig {
             generate: Known::Known(generate),
             hydratable: if universal {
@@ -634,6 +641,7 @@ impl<'o> TransformOptions<'o> {
                 Known::Unknown
             },
             server_directive: Known::Known(self.server_directive.map(str::to_owned)),
+            effect_wrapper,
             ..RenderConfig::UNKNOWN
         }
         .over(self.host.render.clone())

@@ -1412,11 +1412,44 @@ fn without_the_output_options_what_depends_on_them_is_unknown() {
     let planned = plan_of(
         r#"const v = <div onClick={go} title={t()} style="color: red" style={{ width: w() }} />;"#,
     );
-    let facts = RenderFacts::without_options(&planned.plans);
+    let facts = RenderFacts::without_options(&planned.plans, None);
     let node = nodes(&planned.plans, "div")[0];
     let dom = facts.effective(&planned.plans, node, Mode::Dom).unwrap();
-    assert_eq!(dom.attributes[0].writes[0].path, WritePath::Unknown);
-    assert_eq!(dom.attributes[1].writes[0].path, WritePath::Unknown);
+    assert_eq!(
+        dom.attributes[0].writes[0].path,
+        WritePath::Unknown { effect: None }
+    );
+    assert_eq!(
+        dom.attributes[1].writes[0].path,
+        WritePath::Unknown { effect: None }
+    );
+    // With the effect wrapper known alone, a runtime write still says whether it is bound in
+    // an effect (sol-pr33 #4); a listener never does.
+    for (wrapper, bound) in [(true, Some(true)), (false, Some(false))] {
+        let facts = RenderFacts::without_options(&planned.plans, Some(wrapper));
+        let dom = facts.effective(&planned.plans, node, Mode::Dom).unwrap();
+        assert_eq!(
+            dom.attributes[0].writes[0].path,
+            WritePath::Unknown { effect: None }
+        );
+        assert_eq!(
+            dom.attributes[1].writes[0].path,
+            WritePath::Unknown { effect: bound }
+        );
+        // What the full options say of the same write.
+        let full = RenderFacts::new(
+            &planned.plans,
+            ModeOptions {
+                effect_wrapper: wrapper,
+                ..ModeOptions::default()
+            },
+        );
+        let dom = full.effective(&planned.plans, node, Mode::Dom).unwrap();
+        assert!(matches!(
+            dom.attributes[1].writes[0].path,
+            WritePath::Dom { effect, .. } if Some(effect) == bound
+        ));
+    }
     assert_eq!(dom.attributes[1].fate, UNKNOWN_EVALUATED);
     assert!(dom.attributes[2..].iter().all(|a| a.fate == UNKNOWN));
     assert!(dom.merged.is_empty());
@@ -2752,7 +2785,7 @@ fn a_native_spread_or_a_dynamic_makes_the_servers_module_raw() {
                     .all(|attribute| unknown_fate(&attribute.fate)),
                 "{source} {mode:?}"
             );
-            let without = RenderFacts::without_options(&planned.plans);
+            let without = RenderFacts::without_options(&planned.plans, None);
             let node = nodes(&planned.plans, tag)[0];
             let effective = without.effective(&planned.plans, node, mode).unwrap();
             assert!(

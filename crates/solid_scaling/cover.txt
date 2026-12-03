@@ -1,5 +1,5 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 142 of 634 shapes, under the 7 workloads: 994 cases. Every construct (118) and every pattern@context pair (86)
+# 151 of 677 shapes, under the 7 workloads: 1057 cases. Every construct (128) and every pattern@context pair (86)
 # appears at least once. Instruction pins: 17 of 17 pinned (workload, construct) families and 17 of 73 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
@@ -46,23 +46,24 @@ siblings/static-attributes@native
 siblings/dynamic-attributes@component-props
 siblings/repeated-attribute@spread
 siblings/repeated-class@svg
-siblings/events@input
+siblings/repeated-class-templates@input
 size/long-value@native
 size/long-name@component-props
 size/long-style@spread
 siblings/consts@top
-siblings/signals@function
-siblings/effects@component-body
-siblings/functions@effect
+references/memo-chain@top
+siblings/memo-readers@function
+siblings/signals@component-body
+siblings/effects@effect
 nesting/blocks@top
 nesting/ifs@function
 nesting/functions@component-body
 nesting/loops@effect
-references/one-setter@top
+references/one-setter@function
 size/long-comment@top
 siblings/exports@module
+references/one-const-object@module
 nesting/class-methods@module
-references/one-type@module
 size/long-specifier@module
 siblings/and-chain@const
 siblings/nullish-chain@const
@@ -76,6 +77,9 @@ nesting/jsx-in-expressions@const
 references/one-import@memo
 references/one-import@handler
 size/long-string@handler
+siblings/class-plus-tokens@const
+siblings/class-fixed-tokens@const
+siblings/class-filtered-join@const
 siblings/mapped-array@const
 siblings/mapped-and-chain@const
 nesting/mapped-member-chain@const
@@ -85,6 +89,7 @@ siblings/mapped-optional-chain@const
 siblings/fors@element
 siblings/fragments@element
 siblings/class-candidates@element
+siblings/class-join-candidates@element
 siblings/refs@element
 siblings/handlers@element
 siblings/inputs@element
@@ -98,6 +103,7 @@ references/one-signal@fragment
 size/long-text@for
 size/long-text@fragment
 siblings/style-elements@element
+siblings/events@native
 siblings/delegated-events@native
 siblings/properties@native
 siblings/aria-attributes@native
@@ -117,6 +123,9 @@ siblings/style-repeated-keys@native
 siblings/style-inert-keys@native
 siblings/style-computed-keys@native
 siblings/style-spreads@native
+references/memo-chain@component-body
+references/memo-chain@effect
+siblings/functions@top
 siblings/ifs@top
 siblings/calls@top
 siblings/memos@top
@@ -124,14 +133,13 @@ siblings/lets@top
 siblings/jsx-consts@top
 nesting/tries@top
 nesting/iifes@top
-references/one-const@function
-references/one-const@component-body
-references/one-const@effect
 size/long-string@function
 size/long-string@component-body
 size/long-string@effect
 siblings/constant-guards@top
 siblings/export-consts@module
+siblings/class-const-objects@module
+siblings/class-written-signal@module
 siblings/imports@module
 siblings/imports-one-module@module
 siblings/class-members@module
@@ -143,4 +151,5 @@ siblings/commented-call-components@module
 nesting/namespaces@module
 nesting/types@module
 nesting/exported-functions@module
+references/one-type@module
 size/long-export-string@module

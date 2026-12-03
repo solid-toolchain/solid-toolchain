@@ -19,7 +19,11 @@
 //!
 //! - **`Yes`**: a call of a binding [`Calls::tracked`] proves an accessor or a memo
 //!   (`const [x] = createSignal(…)`, `const m = createMemo(…)`; proven primitives under the host,
-//!   the standard tuple), or the first member read of a proven store ([`Data::Open`]) at a key
+//!   the standard tuple) and [`Calls::changes`] shows can change (a signal or a store whose
+//!   setter is used; a memo whose function, written in place, calls such a source whenever it
+//!   runs: a memo over constants, over `untrack`, or a signal nothing writes subscribes the
+//!   expression and never notifies it, [`Undecided::Unchanging`]), or the first member read of
+//!   a proven store ([`Data::Open`], changing the same way) at a key
 //!   that is known (a static name, or a computed key the constants fold) and names nothing the
 //!   store's target inherits (the proxy hands out `toString`, an array's `map`, `constructor`
 //!   untracked), evaluated whenever the expression is (up to it, as for a call's exception: an
@@ -174,6 +178,12 @@ pub enum Undecided {
     /// logical operator or of a logical assignment, a conditional's branch, a key or an
     /// argument after a `?.` of its optional chain): it may never run.
     Conditional,
+    /// A proven tracked read of a source the module does not show can change
+    /// ([`Calls::changes`]): a signal or a store whose setter is not bound or never used, a
+    /// memo whose function has no proven read of a changing accessor that runs whenever it
+    /// does (`createMemo(() => true)`, `createMemo(() => untrack(on))`), a deferred value, a
+    /// projection. The expression subscribes, and nothing is seen to notify it.
+    Unchanging,
     /// An assignment, an update, `delete`, `new`, a tagged template, `await`, `yield`, `this`,
     /// a class, `in` or `instanceof` over undecided data, a spread of anything but a literal
     /// without accessors.
@@ -1134,11 +1144,14 @@ impl Walk<'_, '_> {
                 } else {
                     Settled::Constant
                 }),
-                Data::Open(kind @ Tracked::Store) if self.own_key(&link) => Reruns::Yes(Evidence {
-                    span: Span::new(identifier.span.start, span.end),
-                    kind,
-                    symbol,
-                }),
+                Data::Open(kind @ Tracked::Store) if self.own_key(&link) => {
+                    let span = Span::new(identifier.span.start, span.end);
+                    if inputs.calls.changes(symbol) {
+                        Reruns::Yes(Evidence { span, kind, symbol })
+                    } else {
+                        unknown(span, Undecided::Unchanging)
+                    }
+                }
                 // A prop is a getter only where the parent passes an expression the compiler
                 // wraps, and that getter may read nothing reactive.
                 Data::Open(Tracked::Props) => unknown(span, Undecided::Props),
@@ -1251,6 +1264,10 @@ impl Walk<'_, '_> {
                 if let Some(kind @ (Tracked::Accessor | Tracked::Memo)) =
                     self.inputs.calls.tracked(symbol)
                 {
+                    // Subscribed, but run again only if the source can change.
+                    if !self.inputs.calls.changes(symbol) {
+                        return Some(unknown(span, Undecided::Unchanging));
+                    }
                     return Some(Reruns::Yes(Evidence { span, kind, symbol }));
                 }
                 if self

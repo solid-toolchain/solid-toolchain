@@ -259,6 +259,8 @@ pub struct RenderFacts {
     plans: crate::PlansId,
     /// `None`: the output options are not known.
     options: Option<ModeOptions>,
+    /// Without `options`: the `effectWrapper` option, when the caller knows it alone.
+    effect_wrapper: Option<bool>,
     /// Per mode: every element's fact, presence and verdicts.
     modes: [OnceCell<ModeFacts>; 5],
     /// Per mode: every element's writers, built on the first question of the mode.
@@ -385,6 +387,7 @@ impl RenderFacts {
         Self {
             plans: plans.id(),
             options: Some(options),
+            effect_wrapper: None,
             modes: Default::default(),
             writers: Default::default(),
             components: OnceCell::new(),
@@ -392,11 +395,15 @@ impl RenderFacts {
     }
 
     /// The facts of `plans` when the output options are not known: what depends on them is
-    /// unknown.
-    pub fn without_options(plans: &Plans) -> Self {
+    /// unknown. `effect_wrapper`: whether `effectWrapper` is on (the compiler binds reactive
+    /// values in an effect), when the caller knows that one option (a lint host's render
+    /// configuration): a runtime write then still says whether it is bound in an effect
+    /// ([`WritePath::Unknown`]'s `effect`); `None` leaves that unknown too.
+    pub fn without_options(plans: &Plans, effect_wrapper: Option<bool>) -> Self {
         Self {
             plans: plans.id(),
             options: None,
+            effect_wrapper,
             modes: Default::default(),
             writers: Default::default(),
             components: OnceCell::new(),
@@ -655,7 +662,10 @@ impl RenderFacts {
                     Effective::with_planned_fates(
                         element,
                         mode,
-                        self.options.as_ref().unwrap_or(&ModeOptions::default()),
+                        self.options.as_ref().unwrap_or(&ModeOptions {
+                            effect_wrapper: self.effect_wrapper.unwrap_or(true),
+                            ..ModeOptions::default()
+                        }),
                         placement,
                     );
                 // Universal facts of an element planned for another renderer are unknown.
@@ -670,7 +680,7 @@ impl RenderFacts {
                     writer_reasons |= Reasons::UNPLANNED;
                     fact::forget_all(&mut effective);
                 } else if self.options.is_none() {
-                    fact::forget_options(&mut effective);
+                    fact::forget_options(&mut effective, self.effect_wrapper.is_some());
                 }
                 if context.emitted == Some(false) && !incompatible {
                     fact::forget_unemitted(&mut effective);
@@ -930,7 +940,7 @@ impl RenderFacts {
                             || attribute.writes.iter().any(|write| {
                                 matches!(
                                     write.path,
-                                    WritePath::Unknown
+                                    WritePath::Unknown { .. }
                                         | WritePath::Dom {
                                             shape: dom::WriteShape::Member { .. }
                                                 | dom::WriteShape::Stateful { .. }

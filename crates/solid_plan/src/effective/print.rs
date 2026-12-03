@@ -65,8 +65,32 @@
 //! A text's class tokens as HTML splits them (on the five ASCII white space characters), and
 //! whether JavaScript would split it the same (`clean`: no other Unicode space, no control
 //! character: what the array and object class forms split on is JavaScript's `\s`), and whether
-//! a token is one the array and object forms treat apart (`quirky`: `undefined`, `__proto__`,
-//! `constructor`). Linear in the text.
+//! a token is one the array and object forms treat apart (`quirky`: `undefined`, and every name
+//! a plain object inherits from `Object.prototype`, [`INHERITED`]: the client's `className`
+//! asks `value[key]` of the new class object before it removes a name it applied, and
+//! `value.toString` is a function whatever the object holds, so such a class, once added, is
+//! never removed), and whether a token is a canonical array index (`indexed`: `Object.keys`
+//! lists those first, ascending, wherever they were written). Linear in the text.
+//!
+//! # A class array against the same text ([`class_item`], [`class_array`])
+//!
+//! Two questions a rule comparing a class string with a class array asks, answered here so no
+//! rule models the runtime itself:
+//!
+//! - [`class_item`]: the class tokens, in order and with their repeats, that a value prints
+//!   converted to a string, when the class array holding that one value prints the same
+//!   sequence on a fresh client and on the server, and every token is one the array form's
+//!   later writes handle as the string's do (clean, not quirky, not indexed).
+//! - [`class_array`]: whether a class array of such items leaves, after any sequence of
+//!   writes, exactly its current tokens in item order (the previous write's difference, above:
+//!   kept names stay where they were, new names are appended), on a fresh client and, when
+//!   asked, on a hydrating one.
+//!
+//! A hydrating client keeps the server's attribute and records the *client's* first value as
+//! what it applied, so a class only the server's value held is never removed by an array (a
+//! string's next write replaces the attribute). Whether the server's value and the client's
+//! first value are the same is no fact here: [`class_array`] answers a hydrating client only
+//! for the shapes where the difference cannot show.
 //!
 //! # Style declarations ([`style_declarations`])
 //!
@@ -316,16 +340,19 @@ fn class_list(items: &[Const], server: bool) -> Vec<String> {
         .collect()
 }
 
+/// `key` as a canonical array index (`0`, `7`, `42`; below 2^32 - 1), when it is one.
+fn array_index(key: &str) -> Option<u32> {
+    let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty());
+    if !canonical || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u32>().ok().filter(|index| *index != u32::MAX)
+}
+
 /// `Object.keys` order of a plain object's own string keys: array indexes ascending, then the
 /// others in insertion order.
 fn object_keys(keys: Vec<String>) -> Vec<String> {
-    let index = |key: &str| -> Option<u32> {
-        let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty());
-        if !canonical || !key.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        key.parse::<u32>().ok().filter(|index| *index != u32::MAX)
-    };
+    let index = array_index;
     let (mut indexes, others): (Vec<String>, Vec<String>) =
         keys.into_iter().partition(|key| index(key).is_some());
     indexes.sort_by_key(|key| index(key));
@@ -340,10 +367,32 @@ pub struct Tokens {
     pub list: Vec<String>,
     /// JavaScript's `\s` splits it the same: no other Unicode space, no control character.
     pub clean: bool,
-    /// A token the array and object class forms treat apart: `undefined`, `__proto__`,
-    /// `constructor`.
+    /// A token the array and object class forms treat apart: `undefined`, or a name a plain
+    /// object inherits ([`INHERITED`]).
     pub quirky: bool,
+    /// A token that is a canonical array index (`0`, `7`, `42`; below 2^32 - 1): `Object.keys`
+    /// lists it before every other key, so an array form prints it first.
+    pub indexed: bool,
 }
+
+/// The names every plain object inherits from `Object.prototype` (ECMAScript 2024, Annex B's
+/// accessors included): `({})[name]` is truthy for each, so the client's `className`, which
+/// reads `value[key]` of its class object to decide whether a name it applied is still wanted,
+/// never removes one (and `__proto__` as a key sets the prototype instead). Sorted.
+pub const INHERITED: [&str; 12] = [
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
 
 /// HTML's white space: tab, line feed, form feed, carriage return, space.
 pub fn html_space(c: char) -> bool {
@@ -362,11 +411,13 @@ pub fn tokens(text: &str) -> Tokens {
         .collect();
     let quirky = list
         .iter()
-        .any(|token| matches!(token.as_str(), "undefined" | "__proto__" | "constructor"));
+        .any(|token| token == "undefined" || INHERITED.binary_search(&token.as_str()).is_ok());
+    let indexed = list.iter().any(|token| array_index(token).is_some());
     Tokens {
         list,
         clean,
         quirky,
+        indexed,
     }
 }
 
@@ -628,5 +679,125 @@ pub fn plain_style_value(text: &str) -> bool {
     text.bytes().all(|byte| {
         byte.is_ascii_alphanumeric()
             || matches!(byte, b' ' | b'.' | b',' | b'%' | b'#' | b'+' | b'-' | b'_')
+    })
+}
+
+/// The class tokens `value` prints when it is converted to a string (a template's part, a `+`
+/// operand, a join's item), in order and with their repeats, when a class array holding that
+/// one value prints the same sequence on a fresh client and on the server (Solid 2.0.4's
+/// `className` and `ssrClassName`), and every token is one the array form's later writes
+/// handle as a string's do: split the same by JavaScript ([`Tokens::clean`]), removed when it
+/// is gone (not [`Tokens::quirky`]), kept in its place (not [`Tokens::indexed`]). `None`
+/// otherwise: an array (a string prints its commas), `true` or `false` (a string prints the
+/// word), a repeated token (the array keeps one), `undefined`, an inherited name, a number
+/// that is an index. Linear in the text.
+pub fn class_item(value: &Const) -> Option<Vec<String>> {
+    if matches!(value, Const::Array(_)) {
+        return None;
+    }
+    let string = tokens(&value.to_js_string());
+    if !string.clean || string.quirky || string.indexed {
+        return None;
+    }
+    let array = Value::Known(Const::Array(vec![value.clone()].into()));
+    for mode in [Mode::Dom, Mode::Ssr] {
+        let same = match print(&Sink::Class, mode, &array) {
+            Printed::Text(text) => tokens(&text).list == string.list,
+            Printed::Absent => string.list.is_empty(),
+            _ => false,
+        };
+        if !same {
+            return None;
+        }
+    }
+    Some(string.list)
+}
+
+/// What a class array's writes leave ([`class_array`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassArray {
+    /// The tokens the items before the last printing one always print.
+    pub fixed: usize,
+    /// The different token sequences the last printing item prints (an empty one counts).
+    pub outcomes: usize,
+}
+
+/// Whether a class array, written again and again to one client element with any of its
+/// items' outcomes, always leaves exactly the tokens of its current items, in item order; and
+/// then its shape ([`ClassArray`]). `items`: per item, in order, the token sequence of each of
+/// its outcomes, each as [`class_item`] answers it (the premise: no repeat inside one, nothing
+/// quirky or indexed). `hydrates`: the element may be server markup a hydrating client adopts
+/// (`false` only where the host says nothing hydrates).
+///
+/// The client's `className` applies an array as a difference against the previous one
+/// ([`Unprinted::Previous`]): a name still wanted stays where it is, a name gone is removed, a
+/// new name is appended. So the attribute keeps item order after every write exactly when no
+/// write appends a name that belongs before one that stays, which this answers by a
+/// sufficient shape (any two joint outcomes may follow each other; no correlation between
+/// items is assumed):
+///
+/// - no token is printed by two items, nor by two different outcomes of one (a name both the
+///   old and the new value hold stays put while the others move around it);
+/// - every item before the last one that may print a token prints one sequence, whatever its
+///   outcome (a name it adds would be appended after the later items' names).
+///
+/// The last printing item's outcomes are then disjoint sequences after a fixed prefix: each
+/// write removes one and appends another, in its own order.
+///
+/// A hydrating client keeps the server's attribute and records its *own* first value as what
+/// it applied. Where the two differ (state the server and the client compute differently: an
+/// environment test, storage), a string's next changed write replaces the attribute, while the
+/// array's removes only the names of the client's values: a class only the server's value held
+/// stays for good. With at most two outcomes of the last item this cannot show: the first
+/// value that differs from the client's first is the server's, whose names the attribute
+/// already holds in place (adding them again changes nothing), and from there each write
+/// removes exactly what the previous one held. So under `hydrates` a third outcome is declined.
+///
+/// `None` when not proven; an array that never prints a token is `fixed: 0, outcomes: 1`.
+/// Linear in the tokens.
+pub fn class_array<'t>(
+    items: impl IntoIterator<Item = &'t [Vec<String>]>,
+    hydrates: bool,
+) -> Option<ClassArray> {
+    let items: Vec<&[Vec<String>]> = items.into_iter().collect();
+    let Some(last) = items
+        .iter()
+        .rposition(|outcomes| outcomes.iter().any(|tokens| !tokens.is_empty()))
+    else {
+        return Some(ClassArray {
+            fixed: 0,
+            outcomes: 1,
+        });
+    };
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
+    let mut sequences: FxHashSet<&[String]> = FxHashSet::default();
+    let mut fixed = 0;
+    for (index, outcomes) in items[..=last].iter().enumerate() {
+        let first = outcomes.first()?;
+        if index < last && outcomes.iter().any(|tokens| tokens != first) {
+            return None;
+        }
+        sequences.clear();
+        for tokens in outcomes.iter() {
+            // The same sequence again is the same outcome.
+            if !sequences.insert(tokens.as_slice()) {
+                continue;
+            }
+            for token in tokens {
+                if !seen.insert(token.as_str()) {
+                    return None;
+                }
+            }
+        }
+        if index < last {
+            fixed += first.len();
+        }
+    }
+    if hydrates && sequences.len() > 2 {
+        return None;
+    }
+    Some(ClassArray {
+        fixed,
+        outcomes: sequences.len(),
     })
 }

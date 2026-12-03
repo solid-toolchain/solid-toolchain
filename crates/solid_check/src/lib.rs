@@ -142,7 +142,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 12] = [
+pub static RULES: [&dyn Check; 13] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     &NoDestructure,
@@ -160,6 +160,9 @@ pub static RULES: [&dyn Check; 12] = [
     &NoWriteInPureComputation,
     // no-write-in-pure-computation: end
     &PreferFor,
+    // prefer-structured-class:begin
+    &rules::PreferStructuredClass,
+    // prefer-structured-class:end
     &Reactivity,
     // self-closing-comp:begin
     &SelfClosingComp::DEFAULT,

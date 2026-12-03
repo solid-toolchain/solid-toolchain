@@ -262,8 +262,13 @@ pub enum WritePath {
         effect: bool,
     },
     /// A runtime write whose helper and timing depend on output options the facts were not
-    /// given ([`super::RenderFacts::without_options`]).
-    Unknown,
+    /// given ([`super::RenderFacts::without_options`]). `effect`: whether a DOM write or a
+    /// universal prop is bound in the root's effect (run again when what it reads changes),
+    /// when the caller knew the `effectWrapper` option alone; `None` when it did not, and for
+    /// a listener.
+    Unknown {
+        effect: Option<bool>,
+    },
 }
 
 /// What a write writes.
@@ -281,6 +286,11 @@ pub enum WriteValue {
     Dynamic {
         source: Option<ExprRef>,
         reactive: bool,
+        /// A static-marker comment (`/*@static*/`, the configured marker) precedes the value
+        /// (an attribute's, or a class or style object's property's): the compiler writes it
+        /// once, outside any effect, whatever it reads. The emitters read the marker on those
+        /// values only: `false` for an event handler, a ref, a spread source or the content.
+        marked: bool,
     },
 }
 
@@ -688,7 +698,7 @@ fn confine(element: &Element, effective: &mut Effective) {
                         && attribute.writes.iter().all(|write| {
                             !matches!(
                                 write.path,
-                                WritePath::Listener { .. } | WritePath::Ref | WritePath::Unknown
+                                WritePath::Listener { .. } | WritePath::Ref | WritePath::Unknown { .. }
                             ) && (writer
                                 || !matches!(
                                     write.path,
@@ -1248,16 +1258,21 @@ pub(super) fn forget_all(effective: &mut Effective) {
 /// What depends on the output options becomes unknown: a runtime write's helper and timing
 /// (`dev`, `delegateEvents`, `effectWrapper`), and the DOM's `style` writes (`inlineStyles`
 /// decides whether static styles merge and objects split).
-pub(super) fn forget_options(effective: &mut Effective) {
+///
+/// `effect_wrapper`: the facts were computed under the caller's known `effectWrapper` option,
+/// so whether a write is bound in an effect stays known ([`WritePath::Unknown`]'s `effect`).
+pub(super) fn forget_options(effective: &mut Effective, effect_wrapper: bool) {
     let dom = effective.renderer == Renderer::Dom;
     for attribute in &mut effective.attributes {
         for write in &mut attribute.writes {
-            if matches!(
-                write.path,
-                WritePath::Dom { .. } | WritePath::Listener { .. } | WritePath::Prop { .. }
-            ) {
-                write.path = WritePath::Unknown;
-            }
+            let effect = match write.path {
+                WritePath::Dom { effect, .. } | WritePath::Prop { effect } => {
+                    effect_wrapper.then_some(effect)
+                }
+                WritePath::Listener { .. } => None,
+                _ => continue,
+            };
+            write.path = WritePath::Unknown { effect };
         }
         if dom
             && (attribute.name == "style"
@@ -1356,6 +1371,7 @@ fn dom_value(value: &PlanValue<'_>) -> WriteValue {
         } => WriteValue::Dynamic {
             source: Some(*container),
             reactive: matches!(slot, AttrSlot::Write { dynamic: true, .. }),
+            marked: matches!(slot, AttrSlot::Write { marked: true, .. }),
         },
         PlanValue::Part { property, .. } => match &property.evaluated {
             Some(ConfidentValue::Str(text)) => WriteValue::Folded(Confident::Str(text.clone())),
@@ -1364,6 +1380,7 @@ fn dom_value(value: &PlanValue<'_>) -> WriteValue {
             Some(ConfidentValue::Nullish | ConfidentValue::Object) | None => WriteValue::Dynamic {
                 source: Some(property.value),
                 reactive: property.dynamic,
+                marked: property.marked,
             },
         },
         PlanValue::NoInline(inner) => dom_value(inner),
@@ -1379,19 +1396,27 @@ fn slot_value(slot: &AttrSlot) -> WriteValue {
     match slot {
         AttrSlot::Inline { value, .. } => inline_value(value),
         AttrSlot::Write { nullish: true, .. } => WriteValue::Nullish,
-        AttrSlot::Write { value, dynamic, .. } => WriteValue::Dynamic {
+        AttrSlot::Write {
+            value,
+            dynamic,
+            marked,
+            ..
+        } => WriteValue::Dynamic {
             source: source(value),
             reactive: *dynamic,
+            marked: *marked,
         },
         AttrSlot::Event {
             handler, dynamic, ..
         } => WriteValue::Dynamic {
             source: source(&handler.value),
             reactive: *dynamic,
+            marked: false,
         },
         AttrSlot::Ref(shape) => WriteValue::Dynamic {
             source: source(&shape.value),
             reactive: false,
+            marked: false,
         },
         AttrSlot::Children(children) => match &children.folded {
             Some(value) => inline_value(value),
@@ -1404,6 +1429,7 @@ fn slot_value(slot: &AttrSlot) -> WriteValue {
                     .child
                     .as_ref()
                     .is_some_and(|child| child.kind == crate::InsertKind::Dynamic),
+                marked: false,
             },
         },
     }
@@ -1507,7 +1533,13 @@ fn dom_fact(
     let mut merged = Vec::new();
     let mut writers = Vec::new();
     for plan in &planned.attributes {
-        let value = dom_value(&plan.value);
+        let mut value = dom_value(&plan.value);
+        // A marker before an object marks each of its properties (`dom::bound_in_effect`).
+        if plan.marked
+            && let WriteValue::Dynamic { marked, .. } = &mut value
+        {
+            *marked = true;
+        }
         let write = |path: WritePath, target: String| Write {
             target,
             path,
@@ -1992,6 +2024,7 @@ fn spread_fact(
                     value: WriteValue::Dynamic {
                         source: Some(*value),
                         reactive: *dynamic,
+                        marked: false,
                     },
                 }),
                 true,
@@ -2180,6 +2213,7 @@ fn spread_value(value: &SpreadValue) -> WriteValue {
             None => WriteValue::Dynamic {
                 source: Some(*value),
                 reactive: *dynamic,
+                marked: false,
             },
         },
     }

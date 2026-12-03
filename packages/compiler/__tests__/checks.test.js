@@ -30,6 +30,9 @@ const RULES = [
   "solid/no-unused-signal",
   "solid/no-write-in-pure-computation",
   "solid/prefer-for",
+  // prefer-structured-class:begin
+  "solid/prefer-structured-class",
+  // prefer-structured-class:end
   "solid/reactivity",
   // self-closing-comp:begin
   "solid/self-closing-comp",
@@ -135,6 +138,9 @@ export function List(props) {
         "solid/no-unused-signal": "warn",
         "solid/no-write-in-pure-computation": "warn",
         "solid/prefer-for": "warn",
+        // prefer-structured-class:begin
+        "solid/prefer-structured-class": "warn",
+        // prefer-structured-class:end
         "solid/reactivity": "warn",
         // self-closing-comp:begin
         "solid/self-closing-comp": "warn",
@@ -154,6 +160,9 @@ export function List(props) {
         "solid/no-unused-signal": "warn",
         "solid/no-write-in-pure-computation": "warn",
         "solid/prefer-for": "warn",
+        // prefer-structured-class:begin
+        "solid/prefer-structured-class": "warn",
+        // prefer-structured-class:end
         "solid/reactivity": "warn",
         // self-closing-comp:begin
         "solid/self-closing-comp": "warn",
@@ -166,6 +175,9 @@ export function List(props) {
     const strict = compiler.resolveChecks("solid/v2-strict");
     expect(strict.rules["solid/no-accessor-as-prop"]).toBe("error");
     expect(strict.rules["solid/reactivity"]).toBe("warn");
+    // prefer-structured-class:begin
+    expect(strict.rules["solid/prefer-structured-class"]).toBe("error");
+    // prefer-structured-class:end
     expect(strict.rules["solid/no-invalid-server-capture"]).toBe("error");
     expect(compiler.resolveChecks("solid/v2").rules["solid/no-invalid-server-capture"]).toBe("error");
     // Every rule lands in exactly one of the two maps, at its level: the single-file ones are

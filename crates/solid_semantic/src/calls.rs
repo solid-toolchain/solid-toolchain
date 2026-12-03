@@ -1059,6 +1059,10 @@ pub struct Use {
     /// The function whose body holds it.
     pub from: FnId,
     pub kind: UseKind,
+    /// It is evaluated whenever its function runs up to it: in no branch, loop, short-circuit,
+    /// default or JSX, and after no `return`, `throw`, `break` or `continue` (as
+    /// [`Site::certain`]). An exported binding's is `true` (the export is no evaluation).
+    pub certain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1185,6 +1189,8 @@ pub struct Calls {
     data: FxHashMap<SymbolId, Data>,
     /// What each binding that holds a reactive source holds ([`Calls::tracked`]).
     tracked: FxHashMap<SymbolId, Tracked>,
+    /// The tracked sources the module shows can change ([`Calls::changes`]).
+    changing: FxHashSet<SymbolId>,
     /// Each alias's end of chain.
     canonical: FxHashMap<SymbolId, SymbolId>,
     uses: Vec<(SymbolId, Use)>,
@@ -1411,6 +1417,27 @@ impl Calls {
             return None;
         }
         self.tracked.get(&symbol).copied()
+    }
+
+    /// Whether the module shows that what the tracked source `symbol` ([`Calls::tracked`])
+    /// holds can change, so that a computation subscribed to it can be run again:
+    ///
+    /// - a signal's accessor or a store (`createSignal`, `createOptimistic`, `createStore`,
+    ///   `createOptimisticStore`) whose setter is bound in the tuple and used at least once
+    ///   (called, passed on, exported): `const [mode] = createSignal("dark")` never changes,
+    ///   nor does a signal whose setter nothing names;
+    /// - a memo's accessor (`createMemo`) whose function is written in place, is neither
+    ///   `async` nor a generator, and calls, in its own code and whenever it runs up to there
+    ///   ([`Use::certain`]), an accessor or a memo that changes: `createMemo(() => true)`,
+    ///   `createMemo(() => untrack(on))` and `createMemo(() => flag && on())` are not shown to.
+    ///
+    /// `false` is "not shown", not "never": a memo over a store's member, over a prop, over
+    /// another module's accessor, or given a function by name, a deferred value
+    /// (`createDeferred`), a projection (`createProjection`), a derived signal without a used
+    /// setter, and anything in an opaque module are `false`. `true` is the possibility only
+    /// (the setter may never run, a memo may compute an equal value). Constant time.
+    pub fn changes(&self, symbol: SymbolId) -> bool {
+        !self.opaque && self.changing.contains(&symbol)
     }
 
     /// The primitive call at `call` (a `CallExpression`'s node), proven or candidate
@@ -2112,6 +2139,7 @@ impl Walk<'_> {
                 span: identifier.span,
                 from: self.from(),
                 kind,
+                certain: self.flow.certain(),
             },
             link: call,
         });
@@ -2443,6 +2471,7 @@ impl Walk<'_> {
                     span: id.span,
                     from: self.from(),
                     kind: UseKind::Export,
+                    certain: true,
                 },
                 link: None,
             });
@@ -2497,6 +2526,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 span: identifier.span,
                 from: self.from(),
                 kind,
+                certain: self.flow.certain(),
             },
             link: None,
         });
@@ -3903,6 +3933,58 @@ impl Walk<'_> {
             let end = uses_at[symbol.index() + 1] as usize;
             &uses[start..end]
         };
+
+        // What can change ([`Calls::changes`]): a signal or a store whose setter is used; then,
+        // to a fixed point along the reads, a memo whose function, written in place, calls a
+        // changing accessor or memo whenever it runs. One pass over the
+        // primitives, one over the uses, one over the edges.
+        let mut changing: FxHashSet<SymbolId> = FxHashSet::default();
+        if !opaque {
+            use SolidPrimitive::*;
+            let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
+            for call in primitives.values().filter(|call| call.proven) {
+                match call.primitive {
+                    CreateSignal | CreateOptimistic | CreateStore | CreateOptimisticStore => {
+                        if let (Some(getter), Some(setter)) = (call.getter, call.setter)
+                            && !uses_of(setter).is_empty()
+                        {
+                            changing.insert(getter);
+                        }
+                    }
+                    CreateMemo => {
+                        let function = call
+                            .callbacks
+                            .iter()
+                            .find(|(index, _)| *index == 0)
+                            .map(|(_, function)| *function);
+                        if let (Some(result), Some(function)) = (call.result, function)
+                            && !functions[function.index()].deferred
+                        {
+                            computed.insert(function, result);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut readers: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+            for (symbol, used) in &uses {
+                if used.certain
+                    && matches!(used.kind, UseKind::Call { .. })
+                    && matches!(tracked.get(symbol), Some(Tracked::Accessor | Tracked::Memo))
+                    && let Some(reader) = computed.get(&used.from)
+                {
+                    readers.entry(*symbol).or_default().push(*reader);
+                }
+            }
+            let mut pending: Vec<SymbolId> = changing.iter().copied().collect();
+            while let Some(source) = pending.pop() {
+                for reader in readers.get(&source).map_or(&[][..], Vec::as_slice) {
+                    if changing.insert(*reader) {
+                        pending.push(*reader);
+                    }
+                }
+            }
+        }
         let depths = &self.depths;
         let plain_writes = &self.plain_writes;
         let closed = |symbol: SymbolId, shape: Shape, origin: DataOrigin| {
@@ -3993,6 +4075,7 @@ impl Walk<'_> {
             bindings,
             data,
             tracked,
+            changing,
             canonical: canonical_of,
             uses,
             uses_at,

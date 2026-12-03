@@ -591,6 +591,7 @@ fn element_value(
             } if *at == span => Some(WriteValue::Dynamic {
                 source: Some(*value),
                 reactive: *dynamic,
+                marked: false,
             }),
             _ => None,
         });
@@ -600,10 +601,12 @@ fn element_value(
             span: at,
             value: solid_plan::PlanExpr::Source(value),
             dynamic,
+            marked,
             ..
         } if *at == span => Some(WriteValue::Dynamic {
             source: Some(*value),
             reactive: *dynamic,
+            marked: *marked,
         }),
         _ => None,
     })

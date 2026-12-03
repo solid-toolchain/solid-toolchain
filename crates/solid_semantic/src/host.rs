@@ -6,7 +6,7 @@
 //!   [`TypeScope::Checked`]: it reports only what TypeScript would not, whatever the answer.
 //! - **Host render configuration** ([`RenderConfig`]): what the project builds (output mode,
 //!   hydration, whether a server render exists, the server runtime, the server-function
-//!   directive, import aliases, development or production). Each field is [`Known`] or
+//!   directive, import aliases, development or production, the effect wrapper). Each field is [`Known`] or
 //!   [`Known::Unknown`]; a rule whose premise is a field reports only when it is known.
 //!
 //! Neither is a fact any analysis computes from the tree: they come in through
@@ -172,6 +172,9 @@ pub struct RenderConfig {
     pub aliases: Known<Vec<Alias>>,
     /// A development build (`dev`), or production.
     pub dev: Known<bool>,
+    /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
+    /// default): with it off, every value is written once and nothing is run again.
+    pub effect_wrapper: Known<bool>,
 }
 
 impl RenderConfig {
@@ -184,6 +187,7 @@ impl RenderConfig {
         server_directive: Known::Unknown,
         aliases: Known::Unknown,
         dev: Known::Unknown,
+        effect_wrapper: Known::Unknown,
     };
 
     /// `self`'s known fields, then `under`'s where `self` does not know.
@@ -196,6 +200,7 @@ impl RenderConfig {
             server_directive: self.server_directive.or(under.server_directive),
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
+            effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
         }
     }
 

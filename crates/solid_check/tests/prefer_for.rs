@@ -133,3 +133,27 @@ fn only_where_the_compiler_re_creates_elements() {
         assert_none(RULE, source);
     }
 }
+
+/// Crash parity (PR #33's CI, `nesting/mapped-member-chain@child`): the rule asks the
+/// evaluation fact of a `.map` child, which builds the origins, whose constant check
+/// (`solid_semantic::jsx::is_static_expression`) recursed on a `const`'s initializer however
+/// deep. On a 2 MiB thread (a multi-file run's worker), at a depth the parser survives.
+#[test]
+fn a_deep_member_chain_does_not_overflow_a_worker() {
+    let size = if cfg!(debug_assertions) {
+        1_500
+    } else {
+        16_500
+    };
+    let source = format!(
+        "export const e = <div>{{props{}.map((v) => <i>{{v}}</i>)}}</div>;",
+        ".a".repeat(size)
+    );
+    let count = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || check(RULE, &source).len())
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+    assert_eq!(count, 1);
+}

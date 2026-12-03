@@ -76,13 +76,16 @@ impl Default for Checks {
 }
 
 impl Checks {
-    /// What a project knows of its build with no configuration: the server-function
-    /// directive's default (`use server`), nothing else.
+    /// What a project knows of its build with no configuration: the compiler's defaults for
+    /// the server-function directive (`use server`) and the effect wrapper (on: reactive
+    /// values are bound in an effect; `render.effectWrapper: false` says a build turns it
+    /// off), nothing else.
     pub fn default_render() -> RenderConfig {
         RenderConfig {
             server_directive: Known::Known(Some(
                 solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned(),
             )),
+            effect_wrapper: Known::Known(true),
             ..RenderConfig::UNKNOWN
         }
     }

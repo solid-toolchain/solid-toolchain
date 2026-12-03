@@ -467,6 +467,22 @@ static CONSTRUCTS: &[Construct] = &[
         "[\"{}\", s() ? \"x\" : \"\"].join(\" \")",
         "a".repeat(n)
     )),
+    // `solid/prefer-structured-class` (PR #33): what it reads per class value grows with its
+    // pieces (a `+` chain, a filtered join), per class attribute, per element and per const
+    // object, each read once.
+    construct!("class-plus-tokens", Siblings, Expression, |n| format!(
+        "\"base\" + {}",
+        items(n, " + ", |i| format!("(s() ? \" c{i}\" : \"\")"))
+    )),
+    // The printed text's class array (sol-pr33 #2, #3): fixed classes before one that changes.
+    construct!("class-fixed-tokens", Siblings, Expression, |n| format!(
+        "[\"base\", {}, s() ? \"on\" : \"off\"].join(\" \")",
+        items(n, ", ", |i| format!("\"c{i}\""))
+    )),
+    construct!("class-filtered-join", Siblings, Expression, |n| format!(
+        "[\"base\", {}].filter(Boolean).join(\" \")",
+        items(n, ", ", |i| format!("s() > {i} && \"c{i}\""))
+    )),
     // The evaluation fact (FACTS2 E): `solid/prefer-for` asks it of a `.map` child, which walks
     // the receiver.
     construct!("mapped-array", Siblings, Expression, |n| format!(
@@ -542,6 +558,11 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "",
         |i| format!("<p class={{\"a \" + (s() ? \"b{i}\" : \"\")}} />")
+    )),
+    construct!("class-join-candidates", Siblings, Children, |n| items(
+        n,
+        "",
+        |i| format!("<p class={{[\"c{i}\", s() ? \"on\" : \"\"].join(\" \")}} />")
     )),
     construct!("refs", Siblings, Children, |n| items(n, "", |i| format!(
         "<p ref={{r{i}}} />"
@@ -639,6 +660,11 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         " ",
         |i| format!("class={{s() ? \"c{i}\" : \"\"}}")
+    )),
+    construct!("repeated-class-templates", Siblings, Attributes, |n| items(
+        n,
+        " ",
+        |i| format!("class={{`c{i} ${{s() ? \"on\" : \"\"}}`}}")
     )),
     construct!("events", Siblings, Attributes, |n| items(
         n,
@@ -755,6 +781,21 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "\n",
         |i| format!("const c{i} = {i};")
+    )),
+    // `Calls::changes` (sol-pr33 #5): a chain of memos each reading the one before, and many
+    // memos reading one signal, each edge followed once.
+    construct!("memo-chain", References, Statements, |n| format!(
+        "const [w, setW] = createSignal(0);\nsetW(1);\nconst m0 = createMemo(() => w());\n{}",
+        items(n, "\n", |i| format!(
+            "const m{} = createMemo(() => m{i}());",
+            i + 1
+        ))
+    )),
+    construct!("memo-readers", Siblings, Statements, |n| format!(
+        "const [w, setW] = createSignal(0);\nsetW(1);\n{}",
+        items(n, "\n", |i| format!(
+            "const r{i} = createMemo(() => w() + {i});"
+        ))
     )),
     construct!("signals", Siblings, Statements, |n| items(
         n,
@@ -876,6 +917,27 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "\n",
         |i| format!("export function C{i}(props) {{ return <div class={{props.c}}>{i}</div>; }}")
+    )),
+    construct!("class-const-objects", Siblings, Module, |n| items(
+        n,
+        "\n",
+        |i| format!(
+            "const o{i} = {{ on: true }} as const;\nexport const C{i} = () => <p class={{\"c \" + (o{i}.on ? \"a\" : \"\") + (s() ? \" b\" : \"\")}} />;"
+        )
+    )),
+    // A signal something writes (`Calls::changes`, sol-pr33 #5): the rule goes on to the render
+    // facts and reports each element.
+    construct!("class-written-signal", Siblings, Module, |n| format!(
+        "const [w, setW] = createSignal(0);\nexport const bump = () => setW(1);\n{}",
+        items(n, "\n", |i| format!(
+            "export const W{i} = () => <p class={{`c{i} ${{w() ? \"on\" : \"off\"}}`}} />;"
+        ))
+    )),
+    construct!("one-const-object", References, Module, |n| format!(
+        "const o = {{ on: true }} as const;\nexport const e = <div>{}</div>;",
+        items(n, "", |i| format!(
+            "<p class={{\"c{i} \" + (o.on ? \"a\" : \"\") + (s() ? \" b\" : \"\")}} />"
+        ))
     )),
     construct!("imports", Siblings, Module, |n| items(
         n,
