@@ -415,6 +415,42 @@ Go/no-go: **no-go** for shipping per-function or per-element rule memoization no
 correct but slower. **Go** for step 1 if editor latency on large files is a goal. The anchors,
 firewall and fuzzer built here are the parts it reuses.
 
+## 6b. Follow-up: would a per-export cutoff help main's per-file model?
+
+`examples/hub.rs` loads the whole codeimage repository into main's project store: 1,222 files,
+with 3,484 imports resolved by the CLI's resolver. For the 10 most imported modules it times
+two edits, each a median of 21 runs:
+- **(A)** a body edit: the summary is unchanged, so propagation stops at the hub.
+- **(B)** an export added that no file imports: the summary changes, so every importer is
+  rechecked today. A per-export cutoff would recheck none of them.
+
+It also counts **(C)**: for a change to one existing export, how many importers read that
+name. Those are the files a per-export cutoff would still recheck. Namespace imports,
+re-exports and dynamic imports count as reading every name.
+
+| hub | importers | (A) | (B) | (B)−(A), the importers' recheck cost | dirty files (B) | (C) mean (max) of importers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `i18n/index.ts` | 114 | 75 µs | 104 µs | 29 µs | 183 | 57.5 (114) |
+| `state/editor/index.ts` | 68 | 47 µs | 67 µs | 19 µs | 183 | 18.2 (41) |
+| `highlight/.../core/index.ts` | 60 | 5 µs | 13 µs | 8 µs | 61 | 8.4 (31) |
+| `UnifiedEditor/model.tsx` | 34 | 494 µs | 541 µs | 48 µs | 42 | 4.3 (16) |
+| (6 more) | 25–39 | | | 0–9 µs | | |
+
+Rechecking all importers of a hub costs 0–48 µs per edit, 145 µs summed over the 10 hubs. The
+cross-module rules rerun on each importer's recorded uses, without a parse. A per-export
+cutoff would save that time for an added export, and about 113 µs summed for a changed one.
+That is not worth a dependency-tracking runtime, nor even a hand-wired per-export hash.
+
+Not measured here:
+- the language server publishing diagnostics for the dirty files;
+- any type-layer questions the dirty files ask again.
+
+Those happen outside `Project::update`.
+
+```sh
+cargo run --release -p solid_fine --example hub -- <codeimage root> --hubs 10 --rounds 21
+```
+
 ## 7. Running it
 
 Unit tests (no corpus):

@@ -25,3 +25,6 @@ solid_compile.workspace = true
 solid_frontend.workspace = true
 solid_project.workspace = true
 solid_incr.workspace = true
+
+[dev-dependencies]
+solid_resolve.workspace = true
