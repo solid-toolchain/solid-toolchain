@@ -101,7 +101,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `Written` only for a tag naming the function's own binding (a function declaration or a
   `const`) under Solid's JSX. `Site::props`: a site written in the props or children of a
   component element other than Solid's `Show`/`Switch` and a `Match` element written directly among a
-  trusted `Switch`'s children (not inside `{…}`) (`SOLID_FLOW`, proven imports; `For` reads its props lazily), and those only where a native element holds them
+  trusted `Switch`'s children (not inside `{…}`) (the prop table `SolidComponent::reads`, `ReadIn::{OwnMemo, Eager, Lazy, PassedOn}`, held to Solid 2.0.4's development build; proven imports; `For` reads its props lazily), and those only where a native element holds them
   (directly among its JSX children: the flow is a memo whose accessor could otherwise reach a
   foreign cleanup); a fragment's `{…}` outside a native element counts as such a site too: a getter the component reads where it likes, so never `No` through it. `Calls::uses`
   classifies every value use (a member chain once, by where its value ends). `Calls::data`
@@ -112,7 +112,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   member read, a chain passed on deeper than any object it holds, or a member written with a
   primitive (`Closed::written`); a stylesheet import too when the host knows its bundler
   (`Host::bundled`); `Open` for a reactive source (`Calls::tracked`: a proven accessor, memo
-  or store, a rendered component's props parameter). `solid_check`
+  or store, a rendered component's props parameter). `Calls::runs` (FACTS2 S): `When::{Now,
+  Later(Later), Unknown}` relative to the function a function is written in (`Later`:
+  `Computation`, `Effect`, `Cleanup`, `Timer`, `Handler`, `Render`), and `Runs::outside` (code
+  outside the module may run it). `solid_check`
   exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
   (no reverse query over importers).
   And `values` (`Values::find`, FACTS.md C: constants, folded once): what JavaScript computes

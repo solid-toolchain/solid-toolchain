@@ -168,7 +168,8 @@
 //!   IIFE, `new`, a tagged template, a role above, a component tag. Only the `runWithOwner`
 //!   sites above are [`Site::certain`] (the literal itself may still be a generator or `async`,
 //!   which [`Calls::region`] never answers `Yes` for). A site written in the props or children
-//!   of a component element other than Solid's own eager control flow ([`SOLID_FLOW`]) is
+//!   of a component element other than Solid's own that reads them under its own owner
+//!   ([`SolidComponent::reads`], [`SolidComponent::trusted`]) is
 //!   [`Site::props`]: the compiler makes it a getter, which runs wherever that component reads
 //!   it (another module's cleanup included), not only where `from` runs.
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function (any, by
@@ -194,6 +195,28 @@
 //! ([`Site::props`]), are [`Reach::Unknown`] wherever they are not contexts, and so is
 //! everything they run. An `async` function or a generator escapes: never `Yes` (not even as a
 //! context), never `No`.
+//!
+//! # When a function runs (FACTS2 S)
+//!
+//! [`Calls::runs`]: when each function runs relative to the function it is written in
+//! ([`When`]: [`When::Now`] for a direct call, an IIFE, `createRoot`, `runWithOwner`, a
+//! setter given a function, the module body; [`When::Later`] with its reason ([`Later`]): a
+//! computation's compute function, an effect's effect half, a function given in place to a
+//! proven `onCleanup`, to a global timer (`setTimeout`, `setInterval`, `requestAnimationFrame`,
+//! `requestIdleCallback`, `queueMicrotask`, unshadowed), a native element's event handler, a
+//! component rendered by a tag; [`When::Unknown`] otherwise), and whether code outside the
+//! module can run it ([`Runs::outside`]: one breadth-first pass over the sites, from every
+//! function that escapes and every function a site in a foreign component's props runs).
+//! Computed once, in the walk's linear pass.
+//!
+//! Which components are foreign comes from one table ([`SolidComponent::reads`]): where each of
+//! Solid 2.0.4's built-in components reads each prop ([`ReadIn::OwnMemo`], [`ReadIn::Eager`],
+//! [`ReadIn::Lazy`], [`ReadIn::PassedOn`]), held to the development build by
+//! `solid_equiv/tests/pure_writes.rs`. A component is trusted ([`SolidComponent::trusted`])
+//! when every prop is read in its own memo (`Show`, `Switch`), or when it is a `Match` held by
+//! a component that reads its `Match` children's props in its own memo (`Switch`); a trusted
+//! component whose value is a memo's accessor ([`SolidComponent::memo_valued`]) is trusted only
+//! where a native element holds that value (merge gate 5, B7).
 //!
 //! # Component use sites
 //!
@@ -617,26 +640,230 @@ pub struct Site {
     /// The site runs whenever `from` runs up to it (see the module documentation).
     pub certain: bool,
     /// Written in `from`'s own code inside the props or children of a component element that
-    /// is not one of Solid's own control flow ([`SOLID_FLOW`]): the compiler wraps them in
+    /// is not one of Solid's own that reads them under its own owner
+    /// ([`SolidComponent::trusted`]): the compiler wraps them in
     /// getters (`get children() { return createComponent(Bye) }`), which run wherever the
     /// receiving component reads them, its cleanups included. Not `from`'s site alone.
     pub props: bool,
 }
 
-/// Solid 2.0.4's control-flow components that read their children and props only in their own
-/// eager memos (`Show`, `Switch`'s conditions and value; `Match` returns its props to `Switch`,
-/// so it counts only written directly among a trusted `Switch`'s
-/// JSX children (or a fragment's there; not inside `{…}`)), never in a cleanup: checked
-/// against `solid-js`' `solid.dev.js`. Each is itself a memo whose accessor is its value, so
-/// it is trusted only where a native element holds that value (directly among its JSX
-/// children, or a trusted flow's there): anywhere else another module may read the accessor in
-/// a cleanup while an owner is disposed in a flush, and the memo recomputes with the guard
-/// down (merge gate 5, B7). A fragment's `{…}` outside a native element is foreign too. Not `For` (its `mapArray` reads `each`, `children` and
-/// `fallback` only when its returned list is first called, which may be in a cleanup), nor
-/// `Loading`, `Errored` or `Reveal` (a disposed boundary unregisters from its reveal order,
-/// which re-derives its other slots' output), `Repeat`, `Dynamic` (its children go to whatever
-/// it renders), `Portal`, `NoHydration` or `Hydration`.
-pub const SOLID_FLOW: [&str; 3] = ["Show", "Switch", "Match"];
+/// The global functions whose first argument runs later, from the host's event loop.
+const TIMERS: [&str; 5] = [
+    "setTimeout",
+    "setInterval",
+    "requestAnimationFrame",
+    "requestIdleCallback",
+    "queueMicrotask",
+];
+
+/// When a function runs ([`Calls::runs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Runs {
+    pub when: When,
+    /// Code outside this module may run it: it escapes, a site in a foreign component's props
+    /// runs it ([`Site::props`]), or a function that may run from outside runs it through any
+    /// site of the module.
+    pub outside: bool,
+}
+
+/// When a function runs, relative to the function it is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// While the function holding it runs (a direct call, an IIFE, `createRoot`,
+    /// `runWithOwner`, a setter given a function), or the module body itself; possibly not at
+    /// all (a branch), never later.
+    Now,
+    /// After the function holding it ran, possibly again.
+    Later(Later),
+    /// It escapes, or no site of the module shows when it runs.
+    Unknown,
+}
+
+/// Why a function runs later ([`When::Later`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Later {
+    /// A native element's event handler (`onClick`, `on:click`), bound by the DOM output.
+    Handler,
+    /// A computation's compute function ([`Role::Compute`]): run when created, and again
+    /// whenever something reads it or what it reads changes.
+    Computation,
+    /// An effect's effect half ([`Role::Effect`], [`Role::RenderEffect`]).
+    Effect,
+    /// A function given to a proven `onCleanup`: run when its owner is disposed.
+    Cleanup,
+    /// A global timer's callback (`setTimeout`, `setInterval`, `requestAnimationFrame`,
+    /// `requestIdleCallback`, `queueMicrotask`).
+    Timer,
+    /// A component rendered by a tag ([`Role::Render`]): its setup runs when the JSX is
+    /// created, which the compiler may defer.
+    Render,
+}
+
+/// One of Solid 2.0.4's built-in components (`solid-js`, re-exported by `@solidjs/web`), by
+/// the name it is exported as ([`SolidComponent::named`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SolidComponent {
+    Show,
+    Switch,
+    Match,
+    For,
+    Repeat,
+    Errored,
+    Loading,
+    Reveal,
+    Dynamic,
+    Portal,
+    NoHydration,
+    Hydration,
+}
+
+/// Where a Solid component reads a prop it is given ([`SolidComponent::reads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReadIn {
+    /// In its own memo, computed eagerly when created and in the flush (never on a first read
+    /// elsewhere), which only its owner's disposal stops: what the prop's getter runs, it runs
+    /// under the component's owner.
+    OwnMemo,
+    /// When the component is created, but under something the table does not trust: a
+    /// boundary that re-derives its other slots' output when one is disposed (`Errored`,
+    /// `Loading`, `Reveal`: a disposed boundary unregisters from its reveal order), a
+    /// hydration context, the component `Dynamic` renders, or a computation not verified.
+    Eager,
+    /// Lazily: only when something calls the accessor the component returns (which may be a
+    /// cleanup of another module while an owner is disposed), or only on a state the creation
+    /// does not reach (a fallback shown while loading, after an error).
+    Lazy,
+    /// Handed out: the component returns the props (or passes them to what it renders), and
+    /// whoever holds the value reads them where it likes.
+    PassedOn,
+}
+
+/// Each component's props, as its own table rows list them ([`SolidComponent::reads`]).
+const PROPS: [(SolidComponent, &[&str]); 12] = [
+    (
+        SolidComponent::Show,
+        &["when", "keyed", "children", "fallback"],
+    ),
+    (SolidComponent::Switch, &["children", "fallback"]),
+    (SolidComponent::Match, &["when", "keyed", "children"]),
+    (
+        SolidComponent::For,
+        &["each", "children", "fallback", "keyed"],
+    ),
+    (
+        SolidComponent::Repeat,
+        &["count", "from", "children", "fallback"],
+    ),
+    (SolidComponent::Errored, &["children", "fallback"]),
+    (SolidComponent::Loading, &["children", "fallback"]),
+    (SolidComponent::Reveal, &["children"]),
+    (SolidComponent::Dynamic, &["component", "children"]),
+    (SolidComponent::Portal, &["mount", "children"]),
+    (SolidComponent::NoHydration, &["children"]),
+    (SolidComponent::Hydration, &["children"]),
+];
+
+const SOLID_COMPONENTS: [(&str, SolidComponent); 12] = [
+    ("Show", SolidComponent::Show),
+    ("Switch", SolidComponent::Switch),
+    ("Match", SolidComponent::Match),
+    ("For", SolidComponent::For),
+    ("Repeat", SolidComponent::Repeat),
+    ("Errored", SolidComponent::Errored),
+    ("Loading", SolidComponent::Loading),
+    ("Reveal", SolidComponent::Reveal),
+    ("Dynamic", SolidComponent::Dynamic),
+    ("Portal", SolidComponent::Portal),
+    ("NoHydration", SolidComponent::NoHydration),
+    ("Hydration", SolidComponent::Hydration),
+];
+
+impl SolidComponent {
+    /// The component exported as `name`.
+    pub fn named(name: &str) -> Option<SolidComponent> {
+        SOLID_COMPONENTS
+            .iter()
+            .find(|(export, _)| *export == name)
+            .map(|(_, component)| *component)
+    }
+
+    pub fn name(self) -> &'static str {
+        SOLID_COMPONENTS
+            .iter()
+            .find(|(_, component)| *component == self)
+            .map_or("", |(name, _)| name)
+    }
+
+    /// Where it reads `prop` (`children` for its JSX children; any prop its row does not list
+    /// is read as its listed ones are, or never), checked against `solid-js` and
+    /// `@solidjs/web` 2.0.4's development builds by `solid_equiv/tests/pure_writes.rs` (which
+    /// reads happen before anything inserts the element) and against their sources (merge
+    /// gates 3–5 of #10):
+    ///
+    /// | Component | Prop | Read in |
+    /// | --- | --- | --- |
+    /// | `Show` | `when`, `keyed`, `children`, `fallback` | its own memos (`computed`, not `lazy`: they recompute in the flush even unobserved) |
+    /// | `Switch` | `children` (its `Match` elements' props too), `fallback` | its own memo |
+    /// | `Match` | all | handed out: `Match(props)` returns `props` to its holder |
+    /// | `For` | all | lazily: `mapArray` runs when the returned list is first called |
+    /// | `Repeat` | all | when created (its rows' own computations are not verified) |
+    /// | `Errored`, `Loading` | `children` | when created, under a boundary; `fallback` only on an error or while loading |
+    /// | `Reveal` | `children` | when created, under a boundary |
+    /// | `Dynamic` | `component` | when created; every other prop handed to what it renders |
+    /// | `Portal` | all | when created, rendered into another root |
+    /// | `NoHydration`, `Hydration` | `children` | when created, under the hydration context |
+    pub fn reads(self, prop: &str) -> ReadIn {
+        use SolidComponent::*;
+        match (self, prop) {
+            (Show | Switch, _) => ReadIn::OwnMemo,
+            (Match, _) => ReadIn::PassedOn,
+            (For, _) => ReadIn::Lazy,
+            (Repeat | Portal, _) => ReadIn::Eager,
+            (Errored | Loading | Reveal, "children") => ReadIn::Eager,
+            (Errored | Loading | Reveal, _) => ReadIn::Lazy,
+            (Dynamic, "component") => ReadIn::Eager,
+            (Dynamic, _) => ReadIn::PassedOn,
+            (NoHydration | Hydration, _) => ReadIn::Eager,
+        }
+    }
+
+    /// Its row's props ([`SolidComponent::reads`]).
+    pub fn props(self) -> &'static [&'static str] {
+        PROPS
+            .iter()
+            .find(|(component, _)| *component == self)
+            .map_or(&[], |(_, props)| props)
+    }
+
+    /// Whether its own memo reads the props its JSX children hand out ([`ReadIn::PassedOn`]):
+    /// `Switch` reads each `Match` element written directly among its children (or a
+    /// fragment's there; not inside `{…}`, where the expression may hand the props anywhere).
+    pub fn reads_children_props(self) -> bool {
+        self == SolidComponent::Switch
+    }
+
+    /// Whether its value is a memo's accessor (`Show`, `Switch`, `Match` through its holder):
+    /// trusted only where a native element holds that value (directly among its JSX children,
+    /// or a trusted flow's there): elsewhere another module may read the accessor in a cleanup
+    /// while an owner is disposed in a flush, and the memo recomputes with the guard down
+    /// (merge gate 5, B7). A fragment's `{…}` outside a native element is foreign too.
+    pub fn memo_valued(self) -> bool {
+        matches!(
+            self,
+            SolidComponent::Show | SolidComponent::Switch | SolidComponent::Match
+        )
+    }
+
+    /// Whether every prop it is given runs only under its own owner: every row is
+    /// [`ReadIn::OwnMemo`], or it is a `Match` (every row [`ReadIn::PassedOn`]) that is `held`:
+    /// written directly among the children of a trusted component that reads its `Match`
+    /// children's props in its own memo ([`reads_children_props`](Self::reads_children_props)).
+    /// Derived from the table: `Show`, `Switch`, and a `Match` a `Switch` holds.
+    pub fn trusted(self, held: bool) -> bool {
+        let every = |read: ReadIn| self.props().iter().all(|prop| self.reads(prop) == read);
+        every(ReadIn::OwnMemo) || (held && self == SolidComponent::Match && every(ReadIn::PassedOn))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
@@ -825,6 +1052,8 @@ pub struct Calls {
     opaque: bool,
     /// From each offset on, up to the next, the innermost function ([`Calls::enclosing`]).
     bounds: Vec<(u32, FnId)>,
+    /// When each function runs ([`Calls::runs`]), by `FnId`.
+    runs: Vec<Runs>,
 }
 
 impl Calls {
@@ -932,6 +1161,10 @@ impl Calls {
             sites_at: vec![0, 0],
             out_at: vec![0, 0],
             opaque: true,
+            runs: vec![Runs {
+                when: When::Now,
+                outside: true,
+            }],
             ..Calls::default()
         }
     }
@@ -1042,6 +1275,13 @@ impl Calls {
     /// [`Calls::sites`] and [`Calls::rendered`].
     pub fn callbacks(&self) -> impl Iterator<Item = (FnId, Role, NodeId)> + '_ {
         self.callbacks.iter().copied()
+    }
+
+    /// When `id` runs, relative to the function it is written in, and whether code outside the
+    /// module can run it (FACTS2 S; see the module documentation, "When a function runs").
+    /// Constant time.
+    pub fn runs(&self, id: FnId) -> Runs {
+        self.runs[id.index()]
     }
 
     /// Whether each function can run inside `contexts` (see the module documentation): two
@@ -1165,6 +1405,9 @@ enum Pending {
     Member,
     /// A JSX attribute's or child's value.
     Jsx,
+    /// A native element's event handler (`onClick`, `on:click`): a JSX attribute's value
+    /// ([`Escape::Jsx`]) the DOM output binds as a listener ([`Later::Handler`]).
+    Handler,
 }
 
 /// What a callee is, as written.
@@ -1201,6 +1444,10 @@ struct CallRecord {
     null_first: bool,
     /// In a foreign component element's props ([`Site::props`]).
     props: bool,
+    /// The callee is an unshadowed global timer (`setTimeout`, `setInterval`,
+    /// `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`): its first argument
+    /// runs later ([`Later::Timer`]).
+    timer: bool,
 }
 
 struct RawUse {
@@ -1247,7 +1494,8 @@ struct Flow {
     /// Inside the props or children of so many component elements that are not Solid's own
     /// control flow ([`Site::props`]).
     props: u32,
-    /// Directly among the JSX children of a trusted `Switch` ([`SOLID_FLOW`]), or of a fragment
+    /// Directly among the JSX children of a trusted `Switch`
+    /// ([`SolidComponent::reads_children_props`]), or of a fragment
     /// there, not inside `{…}`, where a `Match` is
     /// read by `Switch`'s memo; anywhere else a `Match` hands its props to whoever holds it.
     switch_children: bool,
@@ -1799,18 +2047,20 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether an element named `name` is a component other than Solid's own control flow
-    /// ([`SOLID_FLOW`], imported under its own name from a module the host proves Solid
-    /// 2.0.4's, or a member of such a namespace import): its props and children are getters it
-    /// reads where it likes ([`Site::props`]). A tag Solid's compiler emits as an element
-    /// (`<div>`, `<svg:rect>`, a lowercase or non-ASCII initial) is not; a member tag
-    /// (`<UI.Button>`) and `<this>` are.
+    /// Whether an element named `name` is a component other than one of Solid's own that reads
+    /// every prop under its own owner ([`SolidComponent::trusted`], from the table
+    /// [`SolidComponent::reads`]: `Show`, `Switch`, and a `Match` its `Switch` holds; imported
+    /// under its own name from a module the host proves Solid 2.0.4's, or a member of such a
+    /// namespace import): its props and children are getters it reads where it likes
+    /// ([`Site::props`]). A tag Solid's compiler emits as an element (`<div>`, `<svg:rect>`, a
+    /// lowercase or non-ASCII initial) is not; a member tag (`<UI.Button>`) and `<this>` are.
     fn foreign(&self, name: &JSXElementName<'_>) -> bool {
         // `solid-js` exports them, and `@solidjs/web` re-exports them; `@solidjs/signals` not.
         // The name as written is checked first (no lookup for any other tag): an import
         // renamed (`import { Show as When }`) counts as foreign.
+        let held = self.flow.switch_children;
         let flow = |identifier: &IdentifierReference<'_>, name: &str, namespace: bool| {
-            SOLID_FLOW.contains(&name)
+            SolidComponent::named(name).is_some_and(|component| component.trusted(held))
                 && identifier
                     .reference_id
                     .get()
@@ -1828,16 +2078,13 @@ impl Walk<'_> {
             JSXElementName::IdentifierReference(identifier) => {
                 identifier.name.starts_with(|first: char| {
                     first.is_ascii_uppercase() || first == '_' || first == '$'
-                }) && !(flow(identifier, &identifier.name, false)
-                    && (identifier.name != "Match" || self.flow.switch_children))
+                }) && !flow(identifier, &identifier.name, false)
             }
-            JSXElementName::MemberExpression(member) => {
-                !(matches!(
-                    &member.object,
-                    JSXMemberExpressionObject::IdentifierReference(object)
-                        if flow(object, &member.property.name, true)
-                ) && (member.property.name != "Match" || self.flow.switch_children))
-            }
+            JSXElementName::MemberExpression(member) => !matches!(
+                &member.object,
+                JSXMemberExpressionObject::IdentifierReference(object)
+                    if flow(object, &member.property.name, true)
+            ),
             JSXElementName::ThisExpression(_) => true,
         }
     }
@@ -1993,6 +2240,11 @@ impl Walk<'_> {
             value_first,
             null_first,
             props: self.flow.props > 0,
+            timer: matches!(strip(callee), Expression::Identifier(identifier)
+            if TIMERS.contains(&identifier.name.as_str())
+                && identifier.reference_id.get().is_some_and(|reference| {
+                    self.scoping.get_reference(reference).symbol_id().is_none()
+                })),
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -2448,26 +2700,22 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
         let name = &element.opening_element.name;
-        let flow = match name {
+        let component = match name {
             JSXElementName::IdentifierReference(identifier) => {
-                SOLID_FLOW.contains(&identifier.name.as_str())
+                SolidComponent::named(&identifier.name)
             }
             JSXElementName::MemberExpression(member) => {
-                SOLID_FLOW.contains(&member.property.name.as_str())
+                SolidComponent::named(&member.property.name)
             }
-            _ => false,
+            _ => None,
         };
-        // Solid's control flow is a memo: trusted only where a native element holds its value
-        // (merge gate 5, B7).
-        let foreign = u32::from(self.foreign(name) || (flow && !self.flow.contained));
-        // A trusted `Switch` (not foreign, and named so): its direct `Match` children are read
-        // by its memo. Any other element ends that.
-        let switch = foreign == 0
-            && match &element.opening_element.name {
-                JSXElementName::IdentifierReference(identifier) => identifier.name == "Switch",
-                JSXElementName::MemberExpression(member) => member.property.name == "Switch",
-                _ => false,
-            };
+        // Solid's control flow whose value is a memo's accessor: trusted only where a native
+        // element holds its value (merge gate 5, B7).
+        let memo = component.is_some_and(SolidComponent::memo_valued);
+        let foreign = u32::from(self.foreign(name) || (memo && !self.flow.contained));
+        // A trusted component that reads its children's props in its own memo (`Switch`): its
+        // direct `Match` children are held. Any other element ends that.
+        let switch = foreign == 0 && component.is_some_and(SolidComponent::reads_children_props);
         let saved = self.flow.switch_children;
         let saved_contained = self.flow.contained;
         self.flow.switch_children = false;
@@ -2632,6 +2880,8 @@ impl<'a> Visit<'a> for Walk<'_> {
         // what it renders depends on Solid's internals, which a bundler may replace).
         let foreign = std::mem::take(&mut self.opening_foreign);
         self.flow.props += foreign;
+        // A native element (a lowercase identifier tag): its event attributes are listeners.
+        let native = matches!(&element.name, JSXElementName::Identifier(_));
         for attribute in &element.attributes {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 continue;
@@ -2642,8 +2892,22 @@ impl<'a> Visit<'a> for Walk<'_> {
             let Some(value) = container.expression.as_expression() else {
                 continue;
             };
+            let handler = native
+                && match &attribute.name {
+                    JSXAttributeName::Identifier(name) => crate::jsx::is_event_name(&name.name),
+                    JSXAttributeName::NamespacedName(name) => {
+                        matches!(name.namespace.name.as_str(), "on" | "oncapture")
+                    }
+                };
             self.classify(value, UseKind::JsxAttribute, None);
-            self.pend(value, Pending::Jsx);
+            self.pend(
+                value,
+                if handler {
+                    Pending::Handler
+                } else {
+                    Pending::Jsx
+                },
+            );
         }
         walk::walk_jsx_opening_element(self, element);
         self.flow.props -= foreign;
@@ -3106,6 +3370,7 @@ impl Walk<'_> {
         let mut bindings: FxHashMap<SymbolId, FnId> = FxHashMap::default();
         let mut sites: Vec<Site> = Vec::new();
         let mut callbacks: Vec<(FnId, Role, NodeId, usize)> = Vec::new();
+        let mut later: Vec<Option<Later>> = vec![None; functions.len()];
         let escape = |functions: &mut Vec<FnInfo>, id: FnId, why: Escape| {
             let function = &mut functions[id.index()];
             if function.escape.is_none() {
@@ -3167,11 +3432,28 @@ impl Walk<'_> {
                                 escape(&mut functions, id, Escape::Exposed);
                             }
                         }
-                        None => escape(&mut functions, id, Escape::Passed),
+                        None => {
+                            escape(&mut functions, id, Escape::Passed);
+                            let record = &self.calls[call as usize];
+                            if direct && index == 0 {
+                                let cleanup = primitives.get(&record.node).is_some_and(|call| {
+                                    call.proven && call.primitive == SolidPrimitive::OnCleanup
+                                });
+                                if cleanup {
+                                    later[id.index()] = Some(Later::Cleanup);
+                                } else if record.timer {
+                                    later[id.index()] = Some(Later::Timer);
+                                }
+                            }
+                        }
                     },
                     Pending::Exported => escape(&mut functions, id, Escape::Exported),
                     Pending::Member => escape(&mut functions, id, Escape::Member),
                     Pending::Jsx => escape(&mut functions, id, Escape::Jsx),
+                    Pending::Handler => {
+                        escape(&mut functions, id, Escape::Jsx);
+                        later[id.index()] = Some(Later::Handler);
+                    }
                 }
             }
         }
@@ -3315,6 +3597,61 @@ impl Walk<'_> {
             *slot += 1;
         }
 
+        // When each function runs, relative to the function it is written in, and whether code
+        // outside the module can run it (FACTS2 S): one breadth-first pass over the sites from
+        // every function that escapes or that a site in a foreign component's props runs.
+        let mut outside = vec![false; count];
+        let mut queue: Vec<FnId> = Vec::new();
+        let own_sites =
+            |index: usize| &sites[sites_at[index] as usize..sites_at[index + 1] as usize];
+        for (index, function) in functions.iter().enumerate() {
+            if function.escape.is_some() || own_sites(index).iter().any(|site| site.props) {
+                outside[index] = true;
+                queue.push(FnId(index as u32));
+            }
+        }
+        while let Some(id) = queue.pop() {
+            for &site in &out[out_at[id.index()] as usize..out_at[id.index() + 1] as usize] {
+                let to = sites[site as usize].to;
+                if !outside[to.index()] {
+                    outside[to.index()] = true;
+                    queue.push(to);
+                }
+            }
+        }
+        let runs: Vec<Runs> = (0..count)
+            .map(|index| {
+                let own = own_sites(index);
+                let role = own.iter().find_map(|site| match site.kind {
+                    SiteKind::Callback(role) => Some(role),
+                    SiteKind::Call => None,
+                });
+                let when = if index == 0 {
+                    When::Now
+                } else if let Some(later) = later[index] {
+                    When::Later(later)
+                } else if let Some(role) = role {
+                    match role {
+                        Role::Compute => When::Later(Later::Computation),
+                        Role::Effect | Role::RenderEffect => When::Later(Later::Effect),
+                        Role::Render => When::Later(Later::Render),
+                        Role::Root | Role::WithOwner | Role::Setter => When::Now,
+                    }
+                } else if functions[index].escape.is_none()
+                    && !own.is_empty()
+                    && own.iter().all(|site| site.kind == SiteKind::Call)
+                {
+                    When::Now
+                } else {
+                    When::Unknown
+                };
+                Runs {
+                    when,
+                    outside: outside[index],
+                }
+            })
+            .collect();
+
         // Uses by symbol, in walk order within each (a counting sort: linear).
         let symbols = scoping.symbols_len();
         let mut uses_at = vec![0u32; symbols + 1];
@@ -3456,6 +3793,7 @@ impl Walk<'_> {
                 .collect(),
             opaque,
             bounds,
+            runs,
         }
     }
 }

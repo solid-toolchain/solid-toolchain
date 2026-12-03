@@ -2809,3 +2809,70 @@ fn props_sites_of_foreign_components() {
     let f = facts(&source);
     assert_eq!(f.reach(&[Role::Root], "/*H*/"), Reach::Unknown);
 }
+
+// ---- FACTS2 S: when a function runs, and Solid's components' prop table ---------------------
+
+#[test]
+fn when_functions_run() {
+    use solid_semantic::calls::{Later, When};
+    let f = facts(
+        "import { createMemo, createEffect, onCleanup, createRoot } from 'solid-js';\nconst [s] = [() => 1];\nfunction helper() { return 1; }\nhelper();\n(() => 'iife')();\ncreateMemo(() => 'memo');\ncreateEffect(() => s(), () => 'effect');\nonCleanup(() => 'cleanup');\ncreateRoot(() => 'root');\nsetTimeout(() => 'timer');\nconst Row = () => <i />;\nconst e = <><Row /><button onClick={() => 'handler'} /><Row onClick={() => 'prop'} /></>;\nexport function out() { return 'out'; }\nfunction inner() { return 'inner'; }\nexport const runner = () => inner();",
+    );
+    let when = |marker: &str| f.calls.runs(f.at(marker)).when;
+    assert_eq!(when("return 1"), When::Now);
+    assert_eq!(when("'iife'"), When::Now);
+    assert_eq!(when("'memo'"), When::Later(Later::Computation));
+    assert_eq!(when("'effect'"), When::Later(Later::Effect));
+    assert_eq!(when("'cleanup'"), When::Later(Later::Cleanup));
+    assert_eq!(when("'root'"), When::Now);
+    assert_eq!(when("'timer'"), When::Later(Later::Timer));
+    assert_eq!(when("<i />"), When::Later(Later::Render));
+    assert_eq!(when("'handler'"), When::Later(Later::Handler));
+    // A component's prop: the component runs it where it likes.
+    assert_eq!(when("'prop'"), When::Unknown);
+    assert_eq!(when("'out'"), When::Unknown);
+    // Code outside the module may run what escapes, and what that runs.
+    assert!(f.calls.runs(f.at("'out'")).outside);
+    assert!(f.calls.runs(f.at("'inner'")).outside);
+    assert!(!f.calls.runs(f.at("return 1")).outside);
+    // A shadowed timer is no timer.
+    let f = facts("const setTimeout = (f) => f();\nsetTimeout(() => 'local');");
+    assert_ne!(
+        f.calls.runs(f.at("'local'")).when,
+        When::Later(Later::Timer)
+    );
+}
+
+#[test]
+fn the_solid_component_table() {
+    use solid_semantic::calls::{ReadIn, SolidComponent};
+    let trusted: Vec<&str> = [
+        "Show",
+        "Switch",
+        "Match",
+        "For",
+        "Repeat",
+        "Errored",
+        "Loading",
+        "Reveal",
+        "Dynamic",
+        "Portal",
+        "NoHydration",
+        "Hydration",
+    ]
+    .into_iter()
+    .filter(|name| SolidComponent::named(name).unwrap().trusted(false))
+    .collect();
+    assert_eq!(trusted, ["Show", "Switch"]);
+    assert!(SolidComponent::Match.trusted(true));
+    assert!(!SolidComponent::For.trusted(true));
+    assert_eq!(SolidComponent::For.reads("each"), ReadIn::Lazy);
+    assert_eq!(SolidComponent::Match.reads("children"), ReadIn::PassedOn);
+    assert_eq!(SolidComponent::Loading.reads("fallback"), ReadIn::Lazy);
+    assert_eq!(SolidComponent::Dynamic.reads("component"), ReadIn::Eager);
+    assert!(SolidComponent::Switch.reads_children_props());
+    assert_eq!(
+        SolidComponent::named("Show").map(SolidComponent::name),
+        Some("Show")
+    );
+}

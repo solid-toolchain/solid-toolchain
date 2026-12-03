@@ -329,7 +329,12 @@ A/A on the DOM probes, an option on and off, the render facts' agreement, and
 `tests/evaluation.rs`: the evaluation fact and closed data (FACTS2 E + D) against an evaluation
 counter under Solid 2.0.4 in DOM and hydration, seeded with the #33 reviews' rev5/rev6 probes
 and a generator over the fact's leaf kinds and the class-string combinators: `No` evaluates
-once per mount, `Yes` re-runs when its source is written); they need `pnpm install`.
+once per mount, `Yes` re-runs when its source is written; `tests/printed.rs`: the printed
+text table, FACTS2 P, every answer rendered in DOM, SSR and hydration; `tests/pure_writes.rs`:
+`solid/no-write-in-pure-computation` and the Solid component prop table, FACTS2 S, against
+Solid 2.0.4's development build through `runner/dev_writes.cjs`, the #10 merge gates' probes:
+every reported write throws `REACTIVE_WRITE_IN_OWNED_SCOPE`, every table cell is read before
+anything inserts the element exactly when it says so); they need `pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
 --release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>
 --expected crates/solid_equiv/official-expected.tsv`. The corpus (3,542 modules, about 20 s per
