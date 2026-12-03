@@ -251,7 +251,8 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
   confident core and every reason it answers `Unknown`; a question outside the core is `Unknown`
   with that reason, never a guess.
 - **Linear, and gated.** An O(n) design. Every fact and rule PR passes the scaling gate
-  (`crates/solid_scaling`, CI job `scaling gate`): each shape of its catalog (n siblings, n-deep
+  (`crates/solid_scaling`; CI: the work gate on every pull request, the instruction gate on
+  demand for perf and facts PRs, see its README): each shape of its catalog (n siblings, n-deep
   nesting, n references to one thing, one item of size n; every construct in every context: a
   few hundred shapes) under every workload (the compiler in each output mode, `solid-check`
   with every rule) at n, 2n and 4n, by work counted, never timed: each step at most 2.2× and the
@@ -261,7 +262,8 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
   feature `count-work`, no code without it), exact on any platform: every `oxc_ast_visit` walk
   counts in its `enter_node` (a new walk adds `solid_kernel::work::tick()` there), and a loop
   over something that grows with the module counts what it looks at (`work::add`); and the
-  **instructions** callgrind counts (Linux, CI), which see every loop, counted or not.
+  **instructions** callgrind counts (Linux; the manual and weekly `scaling-instructions.yml`
+  workflow on `ubuntu-24.04-arm`), which see every loop, counted or not.
   Locally, on macOS too:
   `cargo run -p solid_scaling --release -- work` (`--filter <text>`, `--verbose` for the counts,
   `--record` for the pin lines of every super-linear case); on Linux with valgrind,

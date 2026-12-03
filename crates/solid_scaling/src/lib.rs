@@ -5,8 +5,8 @@
 //!   `oxc_ast_visit` walk of the compiler and the checker enters, and what the instrumented scans
 //!   look at), exact on every platform, in `cargo test` (`tests/gate.rs`) and on macOS;
 //! - **instructions** ([`Meter::Instructions`]): the instructions the process executes, counted
-//!   by Valgrind's callgrind (Linux; the CI job `scaling gate`), which sees every loop, ours and
-//!   oxc's, counted or not.
+//!   by Valgrind's callgrind (Linux; the manual and weekly workflow `scaling-instructions.yml`,
+//!   on arm64), which sees every loop, ours and oxc's, counted or not.
 //!
 //! A case is linear when its work at 2n is at most [`MAX_RATIO`] times its work at n, the same
 //! from 2n to 4n, and the growth from 2n to 4n is at most [`MAX_RATIO`] times the growth from n to

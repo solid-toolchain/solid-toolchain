@@ -237,20 +237,20 @@ jobs:
       - name: Fuzz gate
         run: cargo test -p solid_fuzz --release --test short
 
-  # The scaling gate (crates/solid_scaling, FACTS2 Z): every shape of the catalog (siblings,
-  # nesting, references, size; each construct in each context) under every workload (the compiler
-  # in every output mode, solid-check with every rule) at n, 2n and 4n, its work measured exactly:
-  # by the work counter (solid_kernel's count-work, the walks' nodes and the instrumented scans)
-  # and by the instructions callgrind counts (every loop, ours and oxc's). Linear or pinned
-  # (crates/solid_scaling/pins/*.tsv: a known quadratic may not spread nor grow; a fixed one drops
-  # its pin). The nesting shapes double as the stack-safety check: every rule on survives every
-  # module no rule survives, on 2 MB and 8 MB threads.
+  # The scaling gate (crates/solid_scaling, FACTS2 Z), on every pull request: every shape of the
+  # catalog (siblings, nesting, references, size; each construct in each context) under every
+  # workload (the compiler in every output mode, solid-check with every rule) at n, 2n and 4n,
+  # by the work counter (solid_kernel's count-work: exact, the same on every platform). Linear
+  # or pinned (crates/solid_scaling/pins/work.tsv: a known quadratic may not spread nor grow; a
+  # fixed one drops its pin). The nesting shapes double as the stack-safety check: every rule
+  # on survives every module no rule survives, on 2 MB and 8 MB threads. The instruction-count
+  # gate (callgrind) is its own workflow, scaling-instructions.yml: manual and weekly.
   scaling:
-    name: scaling gate (work, instructions, crash parity)
+    name: scaling gate (work units, crash parity)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
@@ -259,12 +259,8 @@ jobs:
         with:
           key: scaling
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install valgrind
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
       - name: Work units, the catalog, crash parity (cargo test --release)
         run: cargo test -p solid_scaling --release
-      - name: Instructions (callgrind)
-        run: cargo run -p solid_scaling --release -- instructions
 
   # The runtime-equivalence harness (crates/solid_equiv, ARCHITECTURE.md §3.2): the conformance
   # set and the probes compiled by two sides and executed in Node + jsdom against the pinned

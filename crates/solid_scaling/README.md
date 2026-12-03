@@ -14,7 +14,29 @@ which a shipped build never has.
 ## Depends on / Used by
 
 - **Depends on:** `solid_compile`, `solid_project`, `solid_kernel` (`count-work`).
-- **Used by:** CI (`.github/workflows/ci.yml`, job `scaling`).
+- **Used by:** CI: `.github/workflows/ci.yml`'s `scaling` job on every pull request (the work
+  gate, the catalog's validity, crash parity: `cargo test -p solid_scaling --release`), and
+  `.github/workflows/scaling-instructions.yml`, the instruction gate (below).
+
+## When to run the instruction gate
+
+The work gate runs on every pull request and protects every one: every walk and the
+instrumented scans count, exactly, on any platform. The instruction gate (callgrind) sees every
+loop, counted or not, but takes several minutes of valgrind, so it is not on every pull request.
+Run it:
+
+- on a pull request that changes a fact, a pass or an emitter's cost (a perf or facts PR);
+- before merging a change to `pins/instructions.tsv` (a fix that removes pins, a new pin);
+- weekly on main (the workflow's schedule, Mondays).
+
+How:
+
+- in CI, on `ubuntu-24.04-arm`: `gh workflow run scaling-instructions.yml --ref <branch>`
+  (verify), or with `-f mode=record` (prints the pin lines of every super-linear case and
+  uploads them as the `instructions-record` artifact);
+- locally, in arm64 Linux (an `ubuntu:24.04` container on an Apple-silicon Mac, with `valgrind`
+  and the pinned toolchain): `cargo run -p solid_scaling --release -- instructions` (verify) or
+  `… -- instructions --record`.
 
 ## Key types and entry points
 
@@ -58,8 +80,11 @@ which a shipped build never has.
   one adds what the host's scheduling decides), with every random seed fixed (the binary defines
   `getrandom`/`getentropy`: std's hash tables probe by their seed); each size runs twice after a
   warm-up, the fewer counting (a run pays about 1% for the state the run before left). Two
-  runs, at any `--jobs`, give identical counts. The pins are recorded on x86-64 Linux with
-  valgrind 3.22 (the CI job's); aarch64's counts differ by up to about 7%.
+  runs, at any `--jobs`, give identical counts. The instruction pins are arm64's: the CI job
+  runs on `ubuntu-24.04-arm` (valgrind 3.22); record/verify pins locally in arm64 Linux (matches
+  CI's ubuntu-24.04-arm), e.g. an `ubuntu:24.04` container on an Apple-silicon Mac with
+  `valgrind` and the pinned toolchain, `cargo run -p solid_scaling --release -- instructions
+  --record`. x86-64's counts differ by up to about 7%.
 - Every shape is a module every compile accepts (`tests/shapes.rs`).
 
 ## Tests

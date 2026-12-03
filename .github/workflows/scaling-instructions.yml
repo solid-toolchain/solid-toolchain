@@ -1,0 +1,73 @@
+name: scaling (instructions)
+
+# The scaling gate by instruction counts (crates/solid_scaling, `solid-scaling instructions`):
+# every case of the catalog under valgrind's callgrind, one process per case, against
+# crates/solid_scaling/pins/instructions.tsv. It sees every loop, ours and oxc's, where the work
+# counter (on every pull request, ci.yml's `scaling` job) sees the walks and the instrumented
+# scans. Not on every pull request (it takes several minutes of valgrind): run it on a perf or
+# facts pull request and before merging a change to the pins, and weekly on main.
+#
+#   gh workflow run scaling-instructions.yml --ref <branch>                 # verify
+#   gh workflow run scaling-instructions.yml --ref <branch> -f mode=record  # the pin lines
+#
+# arm64: the pins are arm64's (record/verify them locally in arm64 Linux, which matches this
+# runner; x86-64's counts differ by up to about 7%).
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "verify: the gate against the pins; record: print (and upload) the pin lines of every super-linear case"
+        type: choice
+        options: [verify, record]
+        default: verify
+  schedule:
+    # Mondays, 04:17 UTC, on the default branch.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scaling-instructions-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  instructions:
+    name: scaling gate (instructions, ${{ inputs.mode || 'verify' }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # The arm64 runner image may come without rustup.
+      - name: Install rustup when missing
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: scaling-instructions-arm64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install valgrind
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      - name: Build
+        run: cargo build -p solid_scaling --release
+      - name: Verify (the gate against pins/instructions.tsv)
+        if: ${{ (inputs.mode || 'verify') == 'verify' }}
+        run: cargo run -p solid_scaling --release -- instructions
+      - name: Record (the pin lines of every super-linear case)
+        if: ${{ inputs.mode == 'record' }}
+        run: cargo run -p solid_scaling --release -- instructions --record | tee instructions-record.tsv
+      - if: ${{ inputs.mode == 'record' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: instructions-record
+          path: instructions-record.tsv
