@@ -70,10 +70,16 @@ impl Check for NoInvalidServerCapture {
         if !matches!(cx.render_config().server_directive.known(), Some(Some(_))) {
             return;
         }
+        // The pass's own dead-code proof is the mode facts' (`CheckCx::modes`), read from the
+        // module's slot where the pass's gate lets it validate anything; above the depth gate
+        // the validator finds them itself, as the pass does.
+        let validates = cx.source().contains(cx.options.server.directive);
+        let modes = (validates && cx.depth().is_ok()).then(|| cx.modes());
         let captures = solid_semantic::server::invalid_captures(
             cx.module,
             &cx.facts.scoping,
             &cx.options.server,
+            modes,
         );
         for capture in captures {
             // TypeScript's to report at the same token where it rejects it (D12): TS2683 for an

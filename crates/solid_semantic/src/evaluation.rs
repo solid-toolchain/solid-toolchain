@@ -369,7 +369,7 @@ fn is_link(expression: &Expression<'_>) -> bool {
 /// `typeof` is the environment test (`typeof window === "undefined"`). Part of the premise that
 /// the realm's built-ins are intact: any other global may be an accessor a module defined on
 /// the global object, and `typeof` runs it.
-const HOST_GLOBALS: [&str; 40] = [
+pub(crate) const HOST_GLOBALS: [&str; 40] = [
     "BigInt",
     "Bun",
     "CSS",

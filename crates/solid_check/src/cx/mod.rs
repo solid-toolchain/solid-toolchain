@@ -10,6 +10,7 @@ mod depth;
 mod evaluation;
 mod host;
 mod imports;
+mod modes;
 mod origins;
 mod prototypes;
 mod render;
@@ -32,6 +33,7 @@ pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 pub(crate) struct Shared {
     render: render::Cells,
     imports: imports::Cells,
+    modes: modes::Cells,
     origins: origins::Cells,
     server: server::Cells,
     styles: styles::Cells,

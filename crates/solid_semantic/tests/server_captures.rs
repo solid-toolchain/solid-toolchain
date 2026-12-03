@@ -16,7 +16,7 @@ fn captures(source: &str, directive: &str) -> Vec<String> {
         directive,
         ..ServerOptions::default()
     };
-    invalid_captures(&module, &scoping, &options)
+    invalid_captures(&module, &scoping, &options, None)
         .into_iter()
         .map(|error| match error {
             CaptureError::Binding {
@@ -147,6 +147,6 @@ fn not_extracted() {
         extracted: false,
         ..ServerOptions::default()
     };
-    assert!(invalid_captures(&module, &scoping, &options).is_empty());
+    assert!(invalid_captures(&module, &scoping, &options, None).is_empty());
     assert_eq!(captures(source, "use server"), ["t@t"]);
 }

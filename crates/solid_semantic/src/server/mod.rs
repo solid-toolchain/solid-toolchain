@@ -125,10 +125,13 @@ pub(crate) fn reads_scopes(module: &Module<'_>, options: &ServerOptions<'_>) -> 
 /// stay intact on the server), when the source does not hold the directive's text (the
 /// pass's own gate), and where no pass runs on the module ([`ServerOptions::extracted`]).
 /// `scoping` is the module's.
+/// `modes`: the module's mode facts ([`crate::modes`]), when the caller has them; else they
+/// are found when a capture first needs them, as the pass finds them.
 pub fn invalid_captures(
     module: &Module<'_>,
     scoping: &Scoping,
     options: &ServerOptions<'_>,
+    modes: Option<&crate::modes::Modes>,
 ) -> Vec<CaptureError> {
     let program = &module.program;
     if !options.extracted
@@ -137,7 +140,7 @@ pub fn invalid_captures(
     {
         return Vec::new();
     }
-    captures::validate_all(program, scoping, options.directive)
+    captures::validate_all(program, scoping, options.directive, modes)
 }
 // no-invalid-server-capture: end
 

@@ -1,0 +1,405 @@
+//! Mode reachability (`solid_semantic::modes`): each probe marks nodes with `m("name")` and
+//! states each one's answer in both builds as two letters (client, server): `R` runs, `N`
+//! never, `D` unknown for runtime data, `E` unknown for the environment, `X` entangled, `T` too
+//! deep. The runtime's own agreement is `solid_equiv`'s `tests/modes.rs`.
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{CallExpression, Expression};
+use oxc_ast_visit::{Visit, walk};
+use solid_kernel::Document;
+use solid_semantic::modes::{Modes, Reach, Run, Why};
+use solid_semantic::{Imports, build_scoping};
+
+fn letter(run: Run) -> char {
+    match run {
+        Run::Runs => 'R',
+        Run::Never => 'N',
+        Run::Unknown(Why::Data(_)) => 'D',
+        Run::Unknown(Why::Environment(_)) => 'E',
+        Run::Unknown(Why::Entangled(_)) => 'X',
+        Run::Unknown(Why::TooDeep) => 'T',
+    }
+}
+
+fn code(reach: Reach) -> String {
+    format!("{}{}", letter(reach.client), letter(reach.server))
+}
+
+/// The answers at each `m("name")` call of `source` (a `.tsx` module), in source order.
+pub fn marks(source: &str) -> Vec<(String, String)> {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("parses");
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let modes = Modes::find(&module.program, &scoping, &imports, None);
+    struct Find<'m> {
+        modes: &'m Modes,
+        found: Vec<(String, String)>,
+    }
+    impl<'a> Visit<'a> for Find<'_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if let Expression::Identifier(callee) = &call.callee
+                && callee.name == "m"
+                && let Some(Expression::StringLiteral(name)) = call
+                    .arguments
+                    .first()
+                    .and_then(|argument| argument.as_expression())
+            {
+                self.found.push((
+                    name.value.display().to_string(),
+                    code(self.modes.of(call.span)),
+                ));
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+    let mut find = Find {
+        modes: &modes,
+        found: Vec::new(),
+    };
+    find.visit_program(&module.program);
+    find.found
+}
+
+#[track_caller]
+fn check(source: &str, expected: &[(&str, &str)]) {
+    let found = marks(source);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(name, code)| (name.as_str(), code.as_str()))
+        .collect();
+    assert_eq!(found, expected, "\n{source}");
+}
+
+const WEB: &str = "import { isServer } from \"@solidjs/web\";\ndeclare function m(name: string): void;\ndeclare const data: any;\n";
+const PLAIN: &str =
+    "export {};\ndeclare function m(name: string): void;\ndeclare const data: any;\n";
+
+#[test]
+fn literal_and_constant_tests() {
+    check(
+        &format!(
+            "{PLAIN}const DEBUG = false;
+            if (false) m(\"a\");
+            if (DEBUG) m(\"b\"); else m(\"c\");
+            0 && m(\"d\");
+            1 || m(\"e\");
+            null ?? m(\"f\");
+            \"x\" ?? m(\"g\");
+            true ? m(\"h\") : m(\"i\");
+            data ? m(\"j\") : m(\"k\");
+            m(\"l\");"
+        ),
+        &[
+            ("a", "NN"),
+            ("b", "NN"),
+            ("c", "RR"),
+            ("d", "NN"),
+            ("e", "NN"),
+            ("f", "RR"),
+            ("g", "NN"),
+            ("h", "RR"),
+            ("i", "NN"),
+            ("j", "DD"),
+            ("k", "DD"),
+            ("l", "RR"),
+        ],
+    );
+}
+
+#[test]
+fn is_server_branches() {
+    check(
+        &format!(
+            "{WEB}if (isServer) m(\"a\"); else m(\"b\");
+            isServer && m(\"c\");
+            isServer || m(\"d\");
+            !isServer ? m(\"e\") : m(\"f\");
+            const server = isServer;
+            if (server) m(\"g\");
+            const client = !server;
+            client && m(\"h\");"
+        ),
+        &[
+            ("a", "NR"),
+            ("b", "RN"),
+            ("c", "NR"),
+            ("d", "RN"),
+            ("e", "RN"),
+            ("f", "NR"),
+            ("g", "NR"),
+            ("h", "RN"),
+        ],
+    );
+}
+
+#[test]
+fn early_returns_per_build() {
+    check(
+        &format!(
+            "{WEB}function f() {{
+                if (isServer) return;
+                m(\"a\");
+                function g() {{ m(\"hoisted\"); }}
+                return g;
+            }}
+            function h() {{
+                if (!isServer) {{ m(\"b\"); return 1; }}
+                m(\"c\");
+                throw new Error();
+                m(\"d\");
+            }}
+            export {{ f, h }};"
+        ),
+        &[
+            ("a", "RN"),
+            ("hoisted", "RR"),
+            ("b", "RN"),
+            ("c", "NR"),
+            ("d", "NN"),
+        ],
+    );
+}
+
+#[test]
+fn data_conditions_stay_data() {
+    check(
+        &format!(
+            "{WEB}function f(x: any) {{
+                if (x) return;
+                m(\"a\");
+                x?.y(m(\"b\"));
+                const {{ z = m(\"c\") }} = x;
+                for (const item of x) m(\"d\");
+                try {{ x(); }} catch {{ m(\"e\"); }}
+                if (isServer) return;
+                m(\"f\");
+            }}
+            export {{ f }};"
+        ),
+        &[
+            ("a", "DD"),
+            ("b", "DD"),
+            ("c", "DD"),
+            ("d", "DD"),
+            ("e", "DD"),
+            ("f", "DN"),
+        ],
+    );
+}
+
+#[test]
+fn environment_without_a_fold() {
+    check(
+        &format!(
+            "{PLAIN}if (typeof window === \"undefined\") m(\"a\"); else m(\"b\");
+            if (import.meta.env.SSR) m(\"c\");
+            if (process.env.NODE_ENV === \"production\") m(\"d\");
+            const browser = typeof document !== \"undefined\";
+            browser && m(\"e\");"
+        ),
+        &[
+            ("a", "NE"),
+            ("b", "RE"),
+            ("c", "EE"),
+            ("d", "EE"),
+            ("e", "RE"),
+        ],
+    );
+}
+
+#[test]
+fn is_server_elsewhere_is_environment() {
+    check(
+        &format!(
+            "import {{ isServer }} from \"solid-js\";
+            import * as web from \"@solidjs/web\";
+            declare function m(name: string): void;
+            if (isServer) m(\"a\");
+            if (web.isServer) m(\"b\");"
+        ),
+        &[("a", "EE"), ("b", "EE")],
+    );
+}
+
+#[test]
+fn entangled_modules() {
+    // The environment reaches a `let`: data conditions may depend on the build.
+    check(
+        &format!(
+            "{WEB}let server = isServer;
+            if (server) m(\"a\");
+            m(\"b\");"
+        ),
+        &[("a", "XX"), ("b", "RR")],
+    );
+    // A write in code only one build runs.
+    check(
+        &format!(
+            "{WEB}let flag = false;
+            if (isServer) flag = true;
+            if (flag) m(\"a\");"
+        ),
+        &[("a", "XX")],
+    );
+    // Folded tests and pure branches leave data conditions alone.
+    check(
+        &format!(
+            "{WEB}function f() {{ if (isServer) return; }}
+            if (data) m(\"a\");
+            export {{ f }};"
+        ),
+        &[("a", "DD")],
+    );
+}
+
+#[test]
+fn loops_labels_and_switches() {
+    check(
+        &format!(
+            "{WEB}function f() {{
+                while (true) {{ if (isServer) break; return; }}
+                m(\"a\");
+                outer: for (;;) {{
+                    for (;;) {{ break outer; }}
+                    m(\"b\");
+                }}
+                m(\"c\");
+                label: {{ if (data) break label; return; }}
+                m(\"d\");
+                do {{ m(\"e\"); continue; }} while (false);
+                m(\"f\");
+                switch (isServer) {{
+                    case true: m(\"g\");
+                    case false: m(\"h\"); break;
+                    default: m(\"i\");
+                }}
+                switch (data) {{ case 1: m(\"j\"); return; default: m(\"k\"); }}
+                m(\"l\");
+            }}
+            export {{ f }};"
+        ),
+        &[
+            ("a", "NR"),
+            ("b", "NN"),
+            ("c", "NR"),
+            ("d", "ND"),
+            ("e", "ND"),
+            ("f", "ND"),
+            ("g", "ND"),
+            ("h", "ND"),
+            ("i", "NN"),
+            ("j", "ND"),
+            ("k", "ND"),
+            ("l", "ND"),
+        ],
+    );
+}
+
+#[test]
+fn try_finally_and_unreferenced_functions() {
+    check(
+        &format!(
+            "{PLAIN}function f() {{
+                try {{ return; }} finally {{ m(\"a\"); }}
+                m(\"b\");
+            }}
+            function unused() {{ m(\"c\"); }}
+            function g() {{ function inner() {{ m(\"d\"); }} }}
+            export function exported() {{ m(\"e\"); }}
+            export {{ f, g }};"
+        ),
+        &[
+            ("a", "RR"),
+            ("b", "NN"),
+            ("c", "NN"),
+            ("d", "NN"),
+            ("e", "RR"),
+        ],
+    );
+}
+
+#[test]
+fn functions_take_the_reach_of_their_creation() {
+    check(
+        &format!(
+            "{WEB}const f = isServer ? () => m(\"a\") : function () {{ m(\"b\"); }};
+            if (isServer) {{ class C {{ static {{ m(\"c\"); }} }} }}
+            export {{ f }};"
+        ),
+        &[("a", "NR"), ("b", "RN"), ("c", "NR")],
+    );
+}
+
+#[test]
+fn opaque_constants_still_fold_literals() {
+    // A classic script: the constants are opaque, the literal tests still fold.
+    let found = marks(
+        "declare function m(name: string): void;\nif (0) m(\"a\");\nconst no = false;\nif (no) m(\"b\");",
+    );
+    assert_eq!(
+        found,
+        [
+            ("a".to_owned(), "NN".to_owned()),
+            ("b".to_owned(), "DD".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn too_deep_is_unknown() {
+    let depth = solid_semantic::modes::MAX_DEPTH + 10;
+    let source = format!(
+        "{PLAIN}m(\"a\");\nconst x = {}1{};",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+    // The parser and the scoping recurse on the parentheses; M's walks do not.
+    let found = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || marks(&source))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(found, [("a".to_owned(), "TT".to_owned())]);
+}
+
+#[test]
+fn answers_are_ranges() {
+    let allocator = Allocator::default();
+    let source = format!("{WEB}if (isServer) {{ m(\"a\"); }}\nm(\"b\");");
+    let document = Document::new(&source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let modes = Modes::find(&module.program, &scoping, &imports, None);
+    assert_eq!(modes.at(0), Reach::RUNS);
+    assert!(modes.ranges() <= 3);
+}
+
+#[test]
+fn branches_that_cut_nothing_end_where_they_start() {
+    check(
+        &format!(
+            "{PLAIN}function f(x: any) {{
+                if (x) {{ m(\"a\"); }} else {{ m(\"b\"); }}
+                m(\"c\");
+                if (x) while (data) {{}}
+                m(\"d\");
+            }}
+            function g(x: any) {{
+                if (x) {{ if (data) return; }}
+                m(\"e\");
+            }}
+            export {{ f, g }};"
+        ),
+        &[
+            ("a", "DD"),
+            ("b", "DD"),
+            ("c", "RR"),
+            ("d", "DD"),
+            ("e", "DD"),
+        ],
+    );
+}

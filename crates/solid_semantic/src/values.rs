@@ -245,6 +245,16 @@ impl Const {
         }
     }
 
+    /// JavaScript's `===` (IsStrictlyEqual): `NaN` is not itself, `0` and `-0` are equal, and an
+    /// array (a new object wherever it is written in place) equals nothing.
+    pub fn strictly_equals(&self, other: &Const) -> bool {
+        match (self, other) {
+            (Const::Number(a), Const::Number(b)) => a == b,
+            (Const::Array(_), _) | (_, Const::Array(_)) => false,
+            (a, b) => a == b,
+        }
+    }
+
     /// The string, when this is one.
     pub fn as_str(&self) -> Option<&str> {
         match self {
