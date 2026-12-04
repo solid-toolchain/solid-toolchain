@@ -386,9 +386,14 @@ no fix; sol-pr20's and sol-pr20-r2's reproducers among the 113 probes;
 builds: 20 probes, each run by `runner/modes.cjs` (DOM, hydratable DOM and SSR, production and
 development: which build's runs throw is the probe's declared outcome) and against its twin with
 the effect filled in the harness's scenarios (the client hydrating the server's HTML included);
-the rule's verdict under a client, a server and an unknown build is the probe's, and a report in
-a build is a throw there (gate-pr23 A's guards and server helper, sol-pr23 P1, `@solidjs/signals`
-in either build, the documented false negatives);
+the rule's verdict under a client, a server and an unknown build is the probe's, and a reported
+call throws whenever that build runs it (gate-pr23 A's guards and server helper, sol-pr23 P1,
+`@solidjs/signals` in either build, the documented false negatives); and the project host's
+premises (`runner/entries.cjs`, opus-pr23-r2): the entry of `solid-js` that Node, Bun and
+esbuild load for 20 platform and condition rows against `Build::of_resolution`, and a `paths`
+alias to a compatibility module with its siblings (`baseUrl`, an extended config, a linked
+directory, a package installed under the name, a `browser` field), which a browser bundle
+follows without throwing and the rule leaves alone;
 `tests/no_restated_default_options.rs`: `solid/no-restated-default-options` and Solid 2.0.4's
 defaults table (`solid_semantic::defaults`): each reported shape against its fix as a pair
 (DOM, SSR, hydration, `lowerShow` on and off: no difference, no error logged), each important

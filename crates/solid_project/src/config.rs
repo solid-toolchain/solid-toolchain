@@ -28,9 +28,9 @@
 //! `render` says what the project builds ([`RenderSettings`], the host render configuration
 //! `solid_semantic::host::RenderConfig`): a rule whose premise is a field it leaves out stays
 //! silent (`solid/no-react-specific-props` needs `generate`). With `serverRender: false` (and a
-//! `generate` that is neither `ssr` nor `universal`), the host adds the build its modules run
-//! in, from its resolver's conditions (`Checks::resolved_with`: `--platform node` is Solid's
-//! server entry): `solid/no-single-arg-create-effect` needs it.
+//! `generate` that is the DOM's or left out), the host adds the build its modules run in, from
+//! its resolver's platform and conditions (`Checks::resolved_with`: `--platform node` is
+//! Solid's server entry): `solid/no-single-arg-create-effect` needs it.
 
 use std::collections::BTreeMap;
 use std::path::Path;

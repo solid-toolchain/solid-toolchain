@@ -30,6 +30,18 @@
 //! test), sol-pr23 P1 (the server-only render), and the `@solidjs/signals` export that throws in
 //! Node too.
 //!
+//! The project host's premises are held to the runtime too (opus-pr23-r2), over the installed
+//! packages, as `solid-check` loads a project (`runner/entries.cjs`):
+//!
+//! - **The build** (`the_project_s_build_is_the_entry_tools_load`, B2): for each platform and
+//!   list of conditions, the entry of `solid-js` that Node, Bun (when installed) and esbuild
+//!   (for the browser, for Node, and with exactly the conditions listed) load, and whether the
+//!   one-function call throws there, against `Build::of_resolution` and the rule's verdict.
+//! - **The identity** (`a_redirected_solid_is_not_reported`, B1): a `tsconfig.json` `paths`
+//!   alias to a compatibility module whose `createEffect` takes one function, and its
+//!   siblings (an extended config, `baseUrl`, a linked directory, a package installed under
+//!   the name, a `browser` field), bundled as a browser build does.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -38,7 +50,7 @@ use solid_diff::{Input, InputKind};
 use solid_equiv::{Backend, CaseInput, Config, Mode, run, runner_dir};
 use solid_kernel::{Severity, SourceType};
 use solid_semantic::AnalysisOptions;
-use solid_semantic::host::{Build, Host, Known, RenderConfig, TypeScope};
+use solid_semantic::host::{Build, Host, Platform, RenderConfig, TypeScope, Unbuilt};
 
 const RULE: &str = "solid/no-single-arg-create-effect";
 
@@ -324,7 +336,7 @@ export const App = () => {
 ];
 
 /// The rule on `source` under a host whose build is `build`, the file unchecked.
-fn reported(source: &str, build: Known<Build>) -> bool {
+fn reported(source: &str, build: Result<Build, Unbuilt>) -> bool {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
     let render = RenderConfig {
@@ -429,9 +441,9 @@ fn the_rule_agrees_with_the_runtime() {
     for (name, source, throws, reports) in PROBES {
         assert_eq!(source.matches(HOLE).count(), 1, "{name}");
         let found = Reports {
-            client: reported(source, Known::Known(Build::Client)),
-            server: reported(source, Known::Known(Build::Server)),
-            unknown: reported(source, Known::Unknown),
+            client: reported(source, Ok(Build::Client)),
+            server: reported(source, Ok(Build::Server)),
+            unknown: reported(source, Err(Unbuilt::Unstated)),
         };
         if found != *reports {
             failures.push(format!("{name}: reports {found:?}, declared {reports:?}"));
@@ -558,5 +570,486 @@ fn the_rule_agrees_with_the_runtime() {
         }
     }
     eprintln!("no-single-arg-create-effect: {checked} runs held");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// ---- the project host's premises (opus-pr23-r2 B1, B2) ----------------------------------
+
+use std::path::{Path, PathBuf};
+
+use solid_project::{Checks, Project};
+use solid_resolve::{NodeResolver, ResolveOptions};
+
+/// The installed package `name` (`pnpm install`'s store).
+fn package(name: &str) -> PathBuf {
+    let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/.pnpm");
+    let prefix = format!("{}@2.0.4", name.replace('/', "+"));
+    let entry = std::fs::read_dir(&store)
+        .expect("pnpm install")
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .unwrap_or_else(|| panic!("{prefix} in {}", store.display()));
+    std::fs::canonicalize(entry.path().join("node_modules").join(name)).unwrap()
+}
+
+/// A repository of its own under the temporary directory, with `files` (a text starting with
+/// `@link ` is a symbolic link to the rest; `@solid <name>` one to the installed package).
+fn repository(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("solid-equiv-effect-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    for (path, text) in files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        if let Some(name) = text.strip_prefix("@solid ") {
+            std::os::unix::fs::symlink(package(name), &at).unwrap();
+        } else if let Some(target) = text.strip_prefix("@link ") {
+            std::os::unix::fs::symlink(target, &at).unwrap();
+        } else {
+            std::fs::write(&at, text).unwrap();
+        }
+    }
+    dir
+}
+
+/// Solid's packages as installed, under `prefix`.
+fn solid(prefix: &str) -> Vec<(String, &'static str)> {
+    ["solid-js", "@solidjs/signals", "@solidjs/web"]
+        .iter()
+        .map(|name| {
+            let link: &'static str = Box::leak(format!("@solid {name}").into_boxed_str());
+            (format!("{prefix}node_modules/{name}"), link)
+        })
+        .collect()
+}
+
+/// The one-function call at the module's top level, under a root: it runs when the module is
+/// loaded, in whichever build loads it. Unchecked by its own pragma.
+const ENTRY: &str = "// @ts-nocheck
+import { createEffect, createRoot, flush } from \"solid-js\";
+createRoot(() => {
+  createEffect(() => 1);
+});
+flush();
+globalThis.__ran = true;
+";
+
+/// How many times the rule reports the file at `path`, checked by the project host (as
+/// `solid-check` loads it) with no server render, resolving for `platform` and `conditions`.
+fn project_reports(
+    root: &Path,
+    path: &Path,
+    platform: Platform,
+    conditions: Option<&[&str]>,
+) -> usize {
+    let options = ResolveOptions {
+        platform,
+        conditions: conditions.map(|list| list.iter().map(|name| (*name).to_owned()).collect()),
+        lazy: true,
+        ..ResolveOptions::default()
+    };
+    let defaults = Checks::default();
+    let checks = Checks {
+        rules: vec![solid_check::RuleSetting::new(
+            solid_check::rule(RULE).unwrap(),
+            Severity::Warning,
+        )],
+        project_rules: Vec::new(),
+        render: RenderConfig {
+            server_render: solid_semantic::host::Known::Known(false),
+            ..defaults.render.clone()
+        },
+        ..defaults
+    }
+    .resolved_with(options.platform, options.conditions.as_deref());
+    let resolver = NodeResolver::new(options).with_workspace(vec![root.to_owned()]);
+    let mut project = Project::with_checks(resolver, checks);
+    let path = path.display().to_string();
+    let text = std::fs::read_to_string(&path).unwrap();
+    project.update_many([(path.as_str(), text.as_str())]);
+    let file = project.graph().file(&path).unwrap();
+    project
+        .diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == RULE)
+        .count()
+}
+
+/// What a project resolves for (a platform, the conditions it lists) and the build that follows.
+type Row = (
+    Platform,
+    Option<&'static [&'static str]>,
+    Result<Build, Unbuilt>,
+);
+
+/// A redirect's name, its files beside the entry, and whether a browser bundle of it throws.
+type Redirect = (&'static str, Vec<(&'static str, &'static str)>, bool);
+
+/// One run of `runner/entries.cjs`.
+#[derive(Debug)]
+struct Ran {
+    key: String,
+    how: String,
+    skipped: bool,
+    threw: bool,
+    solid: Option<String>,
+    error: Option<String>,
+}
+
+fn run_entries(runs: &[serde_json::Value]) -> Vec<Ran> {
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("entries.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(runs).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    results
+        .iter()
+        .map(|result| Ran {
+            key: result["key"].as_str().unwrap().to_owned(),
+            how: result["how"].as_str().unwrap().to_owned(),
+            skipped: result["skipped"].as_bool().unwrap(),
+            threw: result["threw"].as_bool().unwrap_or(false),
+            solid: result["solid"].as_str().map(str::to_owned),
+            error: result["error"].as_str().map(str::to_owned),
+        })
+        .collect()
+}
+
+/// opus-pr23-r2 B2 and its siblings: `Build::of_resolution` for a platform and a list of
+/// conditions is the entry of `solid-js` the tools that resolve so load, and the rule reports
+/// the project's module exactly where every one of them throws.
+///
+/// - `Platform::Node`: Node itself with `--conditions`, Bun when it is installed, and esbuild
+///   for Node. They agree on every row (`node` holds whatever is listed).
+/// - `Platform::Browser`: esbuild for the browser (it adds `browser`) and esbuild with exactly
+///   the listed conditions (what this resolver and Vite's `resolve.conditions` do). Where the
+///   fact is known they agree; where it is `Unbuilt::Conditions` they are shown to disagree,
+///   or the runtime the condition names (Node for `node`, Bun for `bun`) loads another entry
+///   than the browser bundle.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn the_project_s_build_is_the_entry_tools_load() {
+    use Platform::{Browser, Node};
+    let mut files = solid("");
+    files.push(("package.json".to_owned(), "{ \"type\": \"module\" }\n"));
+    files.push(("src/main.js".to_owned(), ENTRY));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), *text))
+        .collect();
+    let root = repository("build", &files);
+    let entry = root.join("src/main.js");
+    let unknown = Err(Unbuilt::Conditions);
+    let rows: &[Row] = &[
+        (Browser, None, Ok(Build::Client)),
+        (Browser, Some(&["development"]), Ok(Build::Client)),
+        (Browser, Some(&["react-native"]), Ok(Build::Client)),
+        (Browser, Some(&["browser", "node"]), Ok(Build::Client)),
+        (Browser, Some(&["node", "browser"]), Ok(Build::Client)),
+        (Browser, Some(&["browser", "deno"]), Ok(Build::Client)),
+        (Browser, Some(&["worker", "browser"]), Ok(Build::Server)),
+        (Browser, Some(&["worker"]), Ok(Build::Server)),
+        (Browser, Some(&["node"]), unknown),
+        (Browser, Some(&["deno"]), unknown),
+        (Browser, Some(&["bun"]), unknown),
+        (Node, None, Ok(Build::Server)),
+        // B2's reproducer.
+        (Node, Some(&["development"]), Ok(Build::Server)),
+        (Node, Some(&["production"]), Ok(Build::Server)),
+        (Node, Some(&["deno"]), Ok(Build::Server)),
+        (Node, Some(&["bun"]), Ok(Build::Server)),
+        (Node, Some(&["worker"]), Ok(Build::Server)),
+        (Node, Some(&["browser", "worker"]), Ok(Build::Server)),
+        (Node, Some(&["browser"]), Ok(Build::Client)),
+        (Node, Some(&["browser", "development"]), Ok(Build::Client)),
+    ];
+    let mut runs = Vec::new();
+    for (index, (platform, conditions, _)) in rows.iter().enumerate() {
+        let listed: Vec<&str> = conditions.map(<[&str]>::to_vec).unwrap_or_default();
+        let hows: &[&str] = match (platform, conditions) {
+            (Node, _) => &["node", "bun", "esbuild-node"],
+            // The defaults: a browser bundle (this resolver's own default set names `browser`).
+            (Browser, None) => &["esbuild-browser"],
+            // The runtimes the condition may name, beside the two bundles.
+            (Browser, Some(_)) => &["esbuild-browser", "esbuild-neutral", "node", "bun"],
+        };
+        for how in hows {
+            runs.push(serde_json::json!({
+                "key": index.to_string(),
+                "entry": entry,
+                "how": how,
+                "conditions": listed,
+            }));
+        }
+    }
+    let ran = run_entries(&runs);
+    let mut failures = Vec::new();
+    let mut executed = 0;
+    for (index, (platform, conditions, expected)) in rows.iter().enumerate() {
+        let row = format!("{platform:?} {conditions:?}");
+        assert_eq!(
+            Build::of_resolution(*platform, *conditions),
+            *expected,
+            "{row}"
+        );
+        let of_row: Vec<&Ran> = ran
+            .iter()
+            .filter(|run| run.key == index.to_string() && !run.skipped)
+            .collect();
+        executed += of_row.len();
+        // An entry of `solid-js`'s own in every run; the client's throws, the server's not.
+        for run in &of_row {
+            let client = match run.solid.as_deref() {
+                Some(file) if file.starts_with("solid.") => true,
+                Some(file) if file.starts_with("server.") => false,
+                other => {
+                    failures.push(format!("{row} [{}]: loaded {other:?}", run.how));
+                    continue;
+                }
+            };
+            if run.threw != client {
+                failures.push(format!(
+                    "{row} [{}]: {:?} threw {} ({:?})",
+                    run.how, run.solid, run.threw, run.error
+                ));
+            }
+        }
+        // The tools that resolve as the row says: the two bundles for a browser platform, every
+        // one for Node.
+        let resolves_so = |run: &&&Ran| *platform == Node || run.how.starts_with("esbuild-");
+        let threw: Vec<bool> = of_row
+            .iter()
+            .filter(resolves_so)
+            .map(|run| run.threw)
+            .collect();
+        match expected {
+            Ok(build) => {
+                let client = *build == Build::Client;
+                if threw.iter().any(|threw| *threw != client) {
+                    failures.push(format!("{row}: {build:?}, but {of_row:#?}"));
+                }
+            }
+            Err(_) => {
+                // Not known: some tool that could be meant loads the other entry.
+                let all: Vec<bool> = of_row.iter().map(|run| run.threw).collect();
+                if all.iter().all(|threw| *threw == all[0]) {
+                    failures.push(format!(
+                        "{row}: unknown, but every tool agrees: {of_row:#?}"
+                    ));
+                }
+            }
+        }
+        // The rule: reported exactly on a proven client build, where every such tool throws.
+        let reports = project_reports(&root, &entry, *platform, *conditions);
+        let should = *expected == Ok(Build::Client);
+        if (reports == 1) != should {
+            failures.push(format!("{row}: {reports} reports, {expected:?}"));
+        }
+        if reports > 0 && threw.iter().any(|threw| !threw) {
+            failures.push(format!(
+                "{row}: reported where a tool does not throw: {of_row:#?}"
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("no-single-arg-create-effect: {executed} entry runs held");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A compatibility module under Solid's name: its `createEffect` takes one function (Solid's
+/// own `createTrackedEffect`), so the one-function call does not throw.
+const COMPAT: &str =
+    "export { createRoot, createTrackedEffect as createEffect, flush } from \"solid-real\";\n";
+
+/// opus-pr23-r2 B1 and its siblings: a project whose own resolution sends `solid-js` to
+/// another module is not reported (`Resolver::solid_redirects`), and a browser bundle of it,
+/// which follows the same redirect, does not throw. The control, with the package as
+/// installed, throws and is reported.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_redirected_solid_is_not_reported() {
+    let cases: Vec<Redirect> = vec![
+        ("control: as installed", vec![], true),
+        (
+            "control: an alias of the project's own sources",
+            vec![(
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true, "baseUrl": ".", "paths": { "@/*": ["./src/*"] } } }"#,
+            )],
+            true,
+        ),
+        (
+            "B1: tsconfig paths",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "baseUrl": ".", "paths": { "solid-js": ["./compat.js"] } } }"#,
+                ),
+                ("compat.js", COMPAT),
+            ],
+            false,
+        ),
+        (
+            "tsconfig paths, no allowJs",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "paths": { "solid-js": ["./compat.js"] } } }"#,
+                ),
+                ("compat.js", COMPAT),
+            ],
+            false,
+        ),
+        (
+            "an extended config's paths",
+            vec![
+                ("tsconfig.json", r#"{ "extends": "./config/base.json" }"#),
+                (
+                    "config/base.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "paths": { "solid-js": ["../compat.js"] } } }"#,
+                ),
+                ("compat.js", COMPAT),
+            ],
+            false,
+        ),
+        (
+            "a wildcard",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "paths": { "solid-*": ["./shims/solid-*.js"] } } }"#,
+                ),
+                ("shims/solid-js.js", COMPAT),
+                (
+                    "shims/solid-real.js",
+                    "export * from \"../node_modules/solid-real/dist/solid.js\";\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "baseUrl",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "baseUrl": "./shims" } }"#,
+                ),
+                ("shims/solid-js.js", COMPAT),
+            ],
+            false,
+        ),
+        (
+            "a linked directory",
+            vec![
+                ("node_modules/solid-js", "@link ../my-solid"),
+                (
+                    "my-solid/package.json",
+                    r#"{ "name": "solid-js", "type": "module", "exports": { ".": "./index.js" } }"#,
+                ),
+                ("my-solid/index.js", COMPAT),
+            ],
+            false,
+        ),
+        (
+            "another package installed under the name",
+            vec![
+                (
+                    "node_modules/solid-js/package.json",
+                    r#"{ "name": "solid-compat", "version": "1.0.0", "type": "module", "exports": { ".": "./index.js" } }"#,
+                ),
+                ("node_modules/solid-js/index.js", COMPAT),
+            ],
+            false,
+        ),
+        (
+            "a browser field",
+            vec![
+                (
+                    "package.json",
+                    r#"{ "type": "module", "browser": { "solid-js": "./compat.js" } }"#,
+                ),
+                ("compat.js", COMPAT),
+            ],
+            false,
+        ),
+    ];
+    let mut roots = Vec::new();
+    let mut runs = Vec::new();
+    for (index, (_, extra, _)) in cases.iter().enumerate() {
+        let mut files: Vec<(String, &str)> = vec![
+            ("node_modules/solid-real".to_owned(), "@solid solid-js"),
+            (
+                "node_modules/@solidjs/signals".to_owned(),
+                "@solid @solidjs/signals",
+            ),
+            (
+                "node_modules/@solidjs/web".to_owned(),
+                "@solid @solidjs/web",
+            ),
+            ("src/main.js".to_owned(), ENTRY),
+        ];
+        if !extra
+            .iter()
+            .any(|(path, _)| path.starts_with("node_modules/solid-js"))
+        {
+            files.push(("node_modules/solid-js".to_owned(), "@solid solid-js"));
+        }
+        if !extra.iter().any(|(path, _)| *path == "package.json") {
+            files.push(("package.json".to_owned(), "{ \"type\": \"module\" }\n"));
+        }
+        files.extend(extra.iter().map(|(path, text)| ((*path).to_owned(), *text)));
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), *text))
+            .collect();
+        let root = repository(&format!("alias{index}"), &files);
+        runs.push(serde_json::json!({
+            "key": index.to_string(),
+            "entry": root.join("src/main.js"),
+            "how": "esbuild-browser",
+            "conditions": [],
+        }));
+        roots.push(root);
+    }
+    let ran = run_entries(&runs);
+    let mut failures = Vec::new();
+    for (((name, _, throws), root), run) in cases.iter().zip(&roots).zip(&ran) {
+        if run.threw != *throws {
+            failures.push(format!(
+                "{name}: threw {}, declared {throws}: {run:?}",
+                run.threw
+            ));
+        }
+        let reports = project_reports(root, &root.join("src/main.js"), Platform::Browser, None);
+        // Reported exactly where the bundle throws: silent on every redirect, and the controls
+        // are still reported (the fact does not silence a project that only aliases its own).
+        if (reports == 1) != *throws {
+            failures.push(format!("{name}: {reports} reports, throws {throws}"));
+        }
+    }
+    for root in &roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    eprintln!(
+        "no-single-arg-create-effect: {} redirect runs held",
+        ran.len()
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

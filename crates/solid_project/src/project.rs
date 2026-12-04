@@ -320,7 +320,13 @@ impl<R: Resolver> Project<R> {
             return self.propagate(change);
         }
         let ask = || self.asked_programs(&path);
-        let parsed = process(&path, text, self.check_args(), &Coverage::ask(&ask));
+        let resolve = || self.graph.resolver().solid_redirects(&path);
+        let parsed = process(
+            &path,
+            text,
+            self.check_args(),
+            &Coverage::ask(&ask, &resolve),
+        );
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
         self.set_parsed(file, Text::Read(text.to_owned()), parsed);
@@ -362,8 +368,14 @@ impl<R: Resolver> Project<R> {
             Some(parsed) if current => (parsed, true),
             _ => {
                 let ask = || self.asked_programs(&path);
+                let resolve = || self.graph.resolver().solid_redirects(&path);
                 (
-                    process(&path, text, self.check_args(), &Coverage::ask(&ask)),
+                    process(
+                        &path,
+                        text,
+                        self.check_args(),
+                        &Coverage::ask(&ask, &resolve),
+                    ),
                     false,
                 )
             }
@@ -445,7 +457,8 @@ impl<R: Resolver> Project<R> {
             }
             // The coverage, asked only when a rule needs it.
             let ask = || asker.programs(path, id);
-            let js = &Coverage::ask(&ask);
+            let resolve = || asker.resolver.solid_redirects(path);
+            let js = &Coverage::ask(&ask, &resolve);
             match given {
                 Given::Text(text) => {
                     Loaded::Parsed(cached_process(cache, path, text, args, js), None)
@@ -528,7 +541,8 @@ impl<R: Resolver> Project<R> {
         let parsed = parallel_map(&files, |&(file, path, ref given)| {
             args?;
             let ask = || asker.programs(path, Some(file));
-            let js = &Coverage::ask(&ask);
+            let resolve = || asker.resolver.solid_redirects(path);
+            let js = &Coverage::ask(&ask, &resolve);
             Some(match given {
                 Given::Text(text) => (cached_process(cache, path, text, args, js).checks, None),
                 Given::Unread(digest) => {
@@ -668,7 +682,13 @@ impl<R: Resolver> Project<R> {
             && let Some(text) = self.text(file).map(str::to_owned)
         {
             let ask = || self.asked_programs(&path);
-            let parsed = process(&path, &text, self.check_args(), &Coverage::ask(&ask));
+            let resolve = || self.graph.resolver().solid_redirects(&path);
+            let parsed = process(
+                &path,
+                &text,
+                self.check_args(),
+                &Coverage::ask(&ask, &resolve),
+            );
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
@@ -1190,18 +1210,22 @@ impl<R: Resolver> Project<R> {
         self.reached = OnceLock::new();
         let reach = self.reach_programs();
         let _ = self.reached.set(reach);
+        let resolver = self.graph.resolver();
         let changed: Vec<(FileId, String, TypeScope)> = self
             .graph
             .files()
             .filter_map(|file| {
                 let path = self.graph.path(file)?;
-                // Only a file whose results read the coverage (a rule asked it) depends on it.
-                let asked = self.state(file)?.checks.as_ref()?.programs?;
-                if !crate::resolve::is_javascript(path) {
-                    return None;
-                }
-                let js = self.programs(path);
-                (js != asked).then(|| (file, path.to_owned(), js))
+                // Only a file whose results read the coverage (a rule asked it) or where the
+                // resolver sends its Solid specifiers (a fact asked it) depends on them.
+                let checks = self.state(file)?.checks.as_ref()?;
+                let rescoped = checks.programs.is_some_and(|asked| {
+                    crate::resolve::is_javascript(path) && self.programs(path) != asked
+                });
+                let redirected = checks
+                    .redirects
+                    .is_some_and(|asked| resolver.solid_redirects(path) != asked);
+                (rescoped || redirected).then(|| (file, path.to_owned(), self.programs(path)))
             })
             .collect();
         if changed.is_empty() {
@@ -1216,7 +1240,9 @@ impl<R: Resolver> Project<R> {
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let processed = parallel_map(&inputs, |(_, path, text, js)| {
-            cached_process(cache, path, text, args, &Coverage::known(*js))
+            let known = || *js;
+            let resolve = || resolver.solid_redirects(path);
+            cached_process(cache, path, text, args, &Coverage::ask(&known, &resolve))
         });
         for ((file, ..), parsed) in inputs.iter().zip(processed) {
             let file = *file;
@@ -2279,11 +2305,19 @@ fn lookup(
 ) -> Option<Parsed> {
     let bytes = cache.store.get(cache::key(&cache.context, path, digest))?;
     let parsed = cache::decode(&bytes, path, digest, args.map(|args| args.generation))?;
-    // Computed under a coverage a rule asked: a hit only under the same one now.
-    match parsed.checks.as_ref().and_then(|checks| checks.programs) {
-        Some(programs) if programs != coverage.get() => None,
-        _ => Some(parsed),
+    // Computed under a coverage a rule asked, or under the resolver's answer for the file's
+    // Solid specifiers a fact asked: a hit only under the same ones now.
+    let checks = parsed.checks.as_ref();
+    if checks
+        .and_then(|checks| checks.programs)
+        .is_some_and(|programs| programs != coverage.get())
+        || checks
+            .and_then(|checks| checks.redirects)
+            .is_some_and(|redirects| redirects != coverage.redirects())
+    {
+        return None;
     }
+    Some(parsed)
 }
 
 /// [`process`], through the cache when there is one: a hit decodes the entry for this text,

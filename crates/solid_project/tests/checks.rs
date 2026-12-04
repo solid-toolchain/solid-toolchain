@@ -1332,25 +1332,26 @@ fn imports_linear_in_reported_specifiers() {
 
 /// `solid/no-single-arg-create-effect` in a project (the command line's, the language
 /// server's): reported only where the project's configuration says which build runs its modules
-/// (`Checks::resolved_with`: no server render, and the resolver's conditions), and only in
+/// (`Checks::resolved_with`: no server render, and what the resolver resolves for), and only in
 /// JavaScript the coverage fact proves unchecked.
 #[test]
 fn single_arg_create_effect_needs_the_project_s_build() {
-    use solid_compile::host::{Known, RenderConfig};
+    use solid_compile::host::{Known, Platform, RenderConfig};
     const RULE: &str = "solid/no-single-arg-create-effect";
-    const BROWSER: [&str; 5] = ["solid", "browser", "import", "module", "default"];
-    const NODE: [&str; 5] = ["solid", "node", "import", "module", "default"];
+    const BROWSER: (Platform, Option<&[&str]>) = (Platform::Browser, None);
+    const NODE: (Platform, Option<&[&str]>) = (Platform::Node, None);
     let helper = "import { createEffect } from 'solid-js';\nexport function compute() { createEffect(() => 1); }\n";
-    let found = |checks: Checks| {
+    let found_at = |checks: Checks, path: &str| {
         let mut p = Project::with_checks(NoChecking, checks);
-        p.update_many([("/src/helper.js", helper)]);
-        let file = p.graph().file("/src/helper.js").unwrap();
+        p.update_many([(path, helper)]);
+        let file = p.graph().file(path).unwrap();
         p.diagnostics(file)
             .iter()
             .filter(|diagnostic| diagnostic.code == RULE)
             .count()
     };
-    let with = |server_render: Known<bool>, conditions: &[&str]| {
+    let found = |checks: Checks| found_at(checks, "/src/helper.js");
+    let with = |server_render: Known<bool>, (platform, conditions): (Platform, Option<&[&str]>)| {
         let defaults = Checks::default();
         Checks {
             render: RenderConfig {
@@ -1359,19 +1360,38 @@ fn single_arg_create_effect_needs_the_project_s_build() {
             },
             ..defaults
         }
-        .resolved_with(conditions)
+        .resolved_with(platform, conditions)
     };
     // No server render, resolved for the browser: the client build runs every module.
-    assert_eq!(found(with(Known::Known(false), &BROWSER)), 1);
+    assert_eq!(found(with(Known::Known(false), BROWSER)), 1);
     // `--platform node`: `solid-js`'s server entry, which runs a one-function effect (gate-pr23
-    // A).
-    assert_eq!(found(with(Known::Known(false), &NODE)), 0);
+    // A), whatever conditions are listed with it (opus-pr23-r2 B2: Node adds its own).
+    assert_eq!(found(with(Known::Known(false), NODE)), 0);
+    let node_development = (Platform::Node, Some(&["development"][..]));
+    assert_eq!(found(with(Known::Known(false), node_development)), 0);
+    // A browser platform with a runtime's condition: the two disagree, unknown.
+    let browser_node = (Platform::Browser, Some(&["node"][..]));
+    assert_eq!(found(with(Known::Known(false), browser_node)), 0);
     // A server render, or none said: the helper may be the server's alone (gate-pr23 A).
-    assert_eq!(found(with(Known::Known(true), &BROWSER)), 0);
-    assert_eq!(found(with(Known::Unknown, &BROWSER)), 0);
+    assert_eq!(found(with(Known::Known(true), BROWSER)), 0);
+    assert_eq!(found(with(Known::Unknown, BROWSER)), 0);
+    // A test runner's file: the runner's environment picks Solid's entry (Vitest's
+    // `environment: "node"` the server's), which no project setting says (opus-pr23-r2
+    // follow-up 4).
+    for path in [
+        "/src/helper.test.js",
+        "/src/__tests__/helper.js",
+        "/test/helper.js",
+    ] {
+        assert_eq!(
+            found_at(with(Known::Known(false), BROWSER), path),
+            0,
+            "{path}"
+        );
+    }
     // JavaScript a checking program imports (gate-pr23 B): TypeScript's TS2554, not reported;
     // JavaScript none reaches: unknown, silent.
-    let mut p = Project::with_checks(AppProgram, with(Known::Known(false), &BROWSER));
+    let mut p = Project::with_checks(AppProgram, with(Known::Known(false), BROWSER));
     p.update_many([
         ("/app/main.ts", "import '../shared/helper.js';\n"),
         ("/shared/helper.js", helper),
@@ -1384,6 +1404,120 @@ fn single_arg_create_effect_needs_the_project_s_build() {
                 .iter()
                 .all(|diagnostic| diagnostic.code != RULE),
             "{path}"
+        );
+    }
+}
+
+/// Where the resolver sends a file's Solid specifiers (`Resolver::solid_redirects`), for the
+/// tests: per directory prefix, changed as a config edit would.
+struct Redirects(std::sync::Mutex<Vec<(&'static str, solid_semantic::calls::Redirected)>>);
+
+impl solid_project::Resolver for Redirects {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+
+    fn solid_redirects(&self, importer: &str) -> solid_semantic::calls::Redirected {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(prefix, _)| importer.starts_with(prefix))
+            .map_or(solid_semantic::calls::Redirected::NONE, |(_, found)| *found)
+    }
+}
+
+/// opus-pr23-r2 B1: a file whose Solid specifiers the project's resolver sends elsewhere (a
+/// `tsconfig.json` `paths` alias to a compatibility module) proves no Solid identity, for
+/// every rule that reads one (`CheckCx::solid_host`); per file (a sibling package's are
+/// Solid's), recomputed when the resolver's configuration changes, and kept apart in the cache.
+#[test]
+fn solid_identity_follows_the_resolver() {
+    use solid_compile::host::{Known, Platform, RenderConfig};
+    use solid_semantic::calls::{Redirected, SolidPackage};
+    const EFFECT: &str = "solid/no-single-arg-create-effect";
+    const OPTIONS: &str = "solid/no-restated-default-options";
+    const UNUSED: &str = "solid/no-unused-signal";
+    let view = "import { createEffect, createMemo, createSignal } from 'solid-js';
+createEffect(() => 1);
+export const memo = createMemo(() => 1, { lazy: false });
+const [unused, setUnused] = createSignal(0);
+setUnused(1);
+";
+    let checks = || {
+        let defaults = Checks::default();
+        Checks {
+            render: RenderConfig {
+                server_render: Known::Known(false),
+                ..defaults.render.clone()
+            },
+            ..defaults
+        }
+        .resolved_with::<&str>(Platform::Browser, None)
+    };
+    let solid_js = Redirected::NONE.with(SolidPackage::SolidJs);
+    let store = Arc::new(solid_project::cache::MemoryStore::new());
+    let mut p = Project::with_checks(
+        Redirects(std::sync::Mutex::new(vec![("/compat/", solid_js)])),
+        checks(),
+    );
+    p.set_store(Some(store.clone()));
+    p.update_many([("/app/view.jsx", view), ("/compat/view.jsx", view)]);
+    let found = |p: &Project<Redirects>, path: &str| {
+        let file = p.graph().file(path).unwrap();
+        let count = |rule: &str| {
+            p.diagnostics(file)
+                .iter()
+                .filter(|diagnostic| diagnostic.code == rule)
+                .count()
+        };
+        (count(EFFECT), count(OPTIONS), count(UNUSED))
+    };
+    assert_eq!(found(&p, "/app/view.jsx"), (1, 1, 1));
+    assert_eq!(found(&p, "/compat/view.jsx"), (0, 0, 0));
+    // The alias removed (a `tsconfig.json` edit): the file is rechecked and reported dirty; the
+    // other, whose answer did not change, is not.
+    p.graph().resolver().0.lock().unwrap().clear();
+    let update = p.invalidate(&["/compat/tsconfig.json"]);
+    let compat = p.graph().file("/compat/view.jsx").unwrap();
+    let app = p.graph().file("/app/view.jsx").unwrap();
+    assert!(update.dirty.contains(compat));
+    assert!(!update.dirty.contains(app));
+    assert_eq!(found(&p, "/compat/view.jsx"), (1, 1, 1));
+    // An alias of `@solidjs/web` alone, added for the other: Solid's packages import each
+    // other, so no identity is proven there either.
+    let web = Redirected::NONE.with(SolidPackage::Web);
+    p.graph().resolver().0.lock().unwrap().push(("/app/", web));
+    let update = p.invalidate(&["/app/tsconfig.json"]);
+    assert!(update.dirty.contains(app));
+    assert!(!update.dirty.contains(compat));
+    assert_eq!(found(&p, "/app/view.jsx"), (0, 0, 0));
+    assert_eq!(found(&p, "/compat/view.jsx"), (1, 1, 1));
+    // A fresh project from the same cache under another answer: an entry records the answer
+    // it was computed under, so one made under another is a miss.
+    for (redirects, expected) in [
+        (vec![("/compat/", solid_js)], [(1, 1, 1), (0, 0, 0)]),
+        (vec![], [(1, 1, 1), (1, 1, 1)]),
+        (vec![("/", Redirected::ALL)], [(0, 0, 0), (0, 0, 0)]),
+    ] {
+        let mut fresh = Project::with_checks(Redirects(std::sync::Mutex::new(redirects)), checks());
+        fresh.set_store(Some(store.clone()));
+        fresh.update_many([("/app/view.jsx", view), ("/compat/view.jsx", view)]);
+        assert_eq!(
+            [
+                found(&fresh, "/app/view.jsx"),
+                found(&fresh, "/compat/view.jsx")
+            ],
+            expected
         );
     }
 }

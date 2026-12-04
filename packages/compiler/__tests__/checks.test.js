@@ -687,6 +687,19 @@ describe("solid/no-single-arg-create-effect", () => {
     expect(codes(compiler.check(source, { filename: "a.jsx", generate: "ssr", rules, checkJs: false }))).toBe(0);
     expect(codes(compiler.transform(source, { filename: "a.jsx", generate: "ssr", checks: rules, checkJs: false }).diagnostics ?? [])).toBe(0);
   });
+  test("a universal or dynamic compile is its renderer's: where it runs is not known", () => {
+    const universal = { generate: "universal", moduleName: "solid-universal" };
+    const dynamic = { generate: "dynamic", moduleName: "solid-universal", renderers: [{ name: "dom", moduleName: "@solidjs/web", elements: ["div"] }] };
+    for (const options of [universal, dynamic]) {
+      expect(codes(compiler.check(source, { filename: "a.jsx", ...options, rules, checkJs: false }))).toBe(0);
+      expect(codes(compiler.transform(source, { filename: "a.jsx", ...options, checks: rules, checkJs: false }).diagnostics ?? [])).toBe(0);
+    }
+    // `@solidjs/signals` has one implementation, which throws in every build.
+    const signals = source.replace('"solid-js"', '"@solidjs/signals"');
+    for (const options of [universal, dynamic, { generate: "ssr" }, {}]) {
+      expect(codes(compiler.check(signals, { filename: "a.jsx", ...options, rules, checkJs: false }))).toBe(1);
+    }
+  });
 });
 
 describe("solid/self-closing-comp", () => {

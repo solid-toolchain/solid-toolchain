@@ -320,22 +320,23 @@ impl SolidPrimitive {
             .map_or("", |(name, _)| name)
     }
 
-    /// The primitive `module` exports as `name`: `solid-js` exports every one;
+    /// The primitive `module` exports as `name`, with the package `module` names
+    /// ([`SolidPackage::named`], the one list of Solid's specifiers): `solid-js` exports every one;
     /// `@solidjs/signals` every reactive one (not `createComponent`); `@solidjs/web` re-exports
     /// `untrack` and `createComponent` from `solid-js`. 1.x paths export none. (Checked against
     /// the 2.0.4 tarballs under every export condition.)
-    pub fn exported(module: &str, name: &str) -> Option<Self> {
+    pub fn exported(module: &str, name: &str) -> Option<(Self, SolidPackage)> {
+        let package = SolidPackage::named(module)?;
         let primitive = PRIMITIVES
             .iter()
             .find(|(export, _)| *export == name)
             .map(|(_, primitive)| *primitive)?;
-        let exported = match module {
-            "solid-js" => true,
-            "@solidjs/signals" => primitive != Self::CreateComponent,
-            "@solidjs/web" => matches!(primitive, Self::Untrack | Self::CreateComponent),
-            _ => false,
+        let exported = match package {
+            SolidPackage::SolidJs => true,
+            SolidPackage::Signals => primitive != Self::CreateComponent,
+            SolidPackage::Web => matches!(primitive, Self::Untrack | Self::CreateComponent),
         };
-        exported.then_some(primitive)
+        exported.then_some((primitive, package))
     }
 
     /// The role of a function literal given as argument `index`, when Solid 2.0.4's runtime is
@@ -392,14 +393,29 @@ pub enum SolidPackage {
 }
 
 impl SolidPackage {
+    /// Every package, in [`Redirected`]'s bit order.
+    pub const ALL: [SolidPackage; 3] = [
+        SolidPackage::SolidJs,
+        SolidPackage::Signals,
+        SolidPackage::Web,
+    ];
+
+    /// The specifier that names the package (and its directory under `node_modules`): the one
+    /// place Solid's specifiers are written ([`SolidPackage::named`], [`Redirected`] and
+    /// [`SolidPrimitive::exported`] read it).
+    pub const fn specifier(self) -> &'static str {
+        match self {
+            SolidPackage::SolidJs => "solid-js",
+            SolidPackage::Signals => "@solidjs/signals",
+            SolidPackage::Web => "@solidjs/web",
+        }
+    }
+
     /// The package named by `specifier`, written exactly (no subpath).
     pub fn named(specifier: &str) -> Option<SolidPackage> {
-        match specifier {
-            "solid-js" => Some(SolidPackage::SolidJs),
-            "@solidjs/signals" => Some(SolidPackage::Signals),
-            "@solidjs/web" => Some(SolidPackage::Web),
-            _ => None,
-        }
+        SolidPackage::ALL
+            .into_iter()
+            .find(|package| package.specifier() == specifier)
     }
 }
 
@@ -491,6 +507,11 @@ pub enum Unproven {
     Regex(crate::host::Unbounded),
     /// An alias the host cannot describe ([`crate::host::Alias::Opaque`]: a custom resolver).
     OpaqueAlias,
+    /// The host's own resolver does not send a Solid specifier, written in this module, to
+    /// that package's installed copy ([`crate::host::Host::redirects`]): a `tsconfig.json`
+    /// `paths` pattern or `baseUrl`, a workspace package or a linked directory of that name,
+    /// a package installed under another's name, a `browser` field.
+    Resolver,
 }
 
 /// A set of Solid's package specifiers ([`Host::redirected`]).
@@ -498,11 +519,38 @@ pub enum Unproven {
 pub struct Redirected(u8);
 
 impl Redirected {
-    /// The specifiers Solid 2's identity rests on, by bit.
-    pub const SPECIFIERS: [&'static str; 3] = ["solid-js", "@solidjs/signals", "@solidjs/web"];
+    /// The specifiers Solid 2's identity rests on, by bit ([`SolidPackage::ALL`]).
+    pub const SPECIFIERS: [&'static str; 3] = [
+        SolidPackage::ALL[0].specifier(),
+        SolidPackage::ALL[1].specifier(),
+        SolidPackage::ALL[2].specifier(),
+    ];
+
+    /// No specifier.
+    pub const NONE: Redirected = Redirected(0);
 
     /// Every specifier.
     pub const ALL: Redirected = Redirected(0b111);
+
+    /// This set with `package`'s specifier.
+    #[must_use]
+    pub fn with(self, package: SolidPackage) -> Redirected {
+        let bit = SolidPackage::ALL
+            .iter()
+            .position(|known| *known == package)
+            .unwrap_or_default();
+        Redirected(self.0 | (1 << bit))
+    }
+
+    /// The set as bits ([`Redirected::from_bits`] reads them back): a host's cache keeps it.
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The set [`Redirected::bits`] wrote; `None` for bits no specifier has.
+    pub fn from_bits(bits: u8) -> Option<Redirected> {
+        (bits & !Redirected::ALL.0 == 0).then_some(Redirected(bits))
+    }
 
     pub fn contains(self, specifier: &str) -> bool {
         Self::SPECIFIERS
@@ -629,6 +677,32 @@ impl Host {
     /// match any specifier: every Solid identity is unknown (see [`Host::aliased`]).
     pub fn regex_aliased(self) -> Host {
         self.unproven(Unproven::Regex(crate::host::Unbounded::Unanchored))
+    }
+
+    /// This host with what its own resolver says of the module's Solid specifiers
+    /// ([`crate::host::Host::redirects`]): one it sends elsewhere than the package's installed
+    /// copy leaves no Solid identity proven ([`Unproven::Resolver`]; all or none, as
+    /// [`Host::aliased`]: Solid's packages import each other).
+    #[must_use]
+    pub fn resolved(self, redirected: Redirected) -> Host {
+        if redirected.is_empty() {
+            self
+        } else {
+            self.unproven(Unproven::Resolver)
+        }
+    }
+
+    /// Whether a bundler alias the host forwarded may redirect a Solid specifier
+    /// ([`Host::of_bundler`]'s reasons), whatever the host's own resolver says
+    /// ([`Unproven::Resolver`], applied after them by [`Host::resolved`], so the first reason
+    /// kept is an alias's when there is one). For a consumer whose own fact already reads the
+    /// resolver's redirects, per specifier and per name (the runtime link fact of
+    /// `solid/imports`): only what the resolver cannot see is left to ask.
+    pub fn aliased_away(self) -> bool {
+        matches!(
+            self.unproven,
+            Some(Unproven::Alias | Unproven::Regex(_) | Unproven::OpaqueAlias)
+        )
     }
 
     /// This host with every Solid identity unknown, for the first reason given.
@@ -2543,8 +2617,7 @@ impl Walk<'_> {
                 match self.classify(&member.object, UseKind::MethodCall, None) {
                     Some(object) => match self.imports.get(object) {
                         Some(import) if import.is_namespace() => Callee::Namespace(
-                            SolidPrimitive::exported(&import.source, &member.property.name)
-                                .zip(SolidPackage::named(&import.source)),
+                            SolidPrimitive::exported(&import.source, &member.property.name),
                             self.host.resolves(&import.source),
                         ),
                         _ => Callee::Other,
@@ -3567,11 +3640,10 @@ impl Walk<'_> {
         // Each with whether its import is proven Solid 2.0.4's.
         let solid = |symbol: SymbolId| -> Option<(SolidPrimitive, SolidPackage, bool)> {
             let import = imports.get(symbol)?;
-            let package = SolidPackage::named(&import.source)?;
             (!import.is_namespace())
                 .then(|| SolidPrimitive::exported(&import.source, &import.imported))
                 .flatten()
-                .map(|primitive| (primitive, package, proven(&import.source)))
+                .map(|(primitive, package)| (primitive, package, proven(&import.source)))
         };
         // Proven only when the callee is the import binding itself (an ES import is never
         // reassigned); through an alias, a candidate.

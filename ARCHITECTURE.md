@@ -601,7 +601,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   package (`PrimitiveCall::package`) throws in the build that runs the module (`solid-js` in the
   client build only, its server entry running the call; `@solidjs/signals` in either), the build
   being the host's (`RenderConfig::build`: a compile's own `generate`, a project's with no
-  server render from its resolver's conditions; unknown is silent), the call proven to run there
+  server render from its resolver's platform and conditions; unknown is silent, a test runner's
+  file among them), the identity the host's too (`CheckCx::solid_host`: no bundler alias and no
+  redirect of the project's own resolver, `Resolver::solid_redirects`), the call proven to run there
   by the mode facts (`CheckCx::reach`, asked for a candidate only). Only where the coverage fact
   proves the file unchecked (`report_unless_checked`: TypeScript rejects the call, TS2554). No
   fix. On the shared walk (`Check::call`).

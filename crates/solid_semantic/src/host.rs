@@ -253,7 +253,7 @@ impl Alias {
 
 /// What the project builds (see the module documentation). Every field [`Known::Unknown`] by
 /// default ([`RenderConfig::UNKNOWN`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RenderConfig {
     /// The output mode the project's client code compiles to (in a compile: the compile's own).
     pub generate: Known<OutputMode>,
@@ -277,11 +277,18 @@ pub struct RenderConfig {
     /// default): with it off, every value is written once and nothing is run again.
     pub effect_wrapper: Known<bool>,
     /// The build that runs this module ([`Build`]), which picks the entry of Solid's packages
-    /// it runs. A compile knows its own (`generate`: the DOM's is the client build's, `ssr` the
-    /// server build's; `solid_compile`); a project host knows it only for a project that has no
-    /// server render, where its resolution's conditions pick the entry
-    /// ([`RenderConfig::resolved_with`]). Read through [`RenderConfig::module_build`].
-    pub build: Known<Build>,
+    /// it runs, or why the host does not know it ([`Unbuilt`]). A compile knows its own
+    /// (`generate`: the DOM's is the client build's, `ssr` the server build's;
+    /// `solid_compile`); a project host knows it only for a project that has no server render,
+    /// where what it resolves for picks the entry ([`RenderConfig::resolved_with`]). Read
+    /// through [`RenderConfig::module_build`].
+    pub build: Result<Build, Unbuilt>,
+}
+
+impl Default for RenderConfig {
+    fn default() -> Self {
+        RenderConfig::UNKNOWN
+    }
 }
 
 /// Which of Solid 2.0.4's builds runs a module: which entry of `solid-js` its imports load
@@ -296,22 +303,96 @@ pub enum Build {
     Server,
 }
 
+/// What a project resolves for ([`Build::of_resolution`]): it decides a resolver's default
+/// `exports` conditions, and which conditions hold whatever the project lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Platform {
+    /// A bundle for the browser. By default `solid`, `browser`, `import`, `module`, `default`
+    /// (and the `browser` field).
+    #[default]
+    Browser,
+    /// Node (or a runtime that resolves as it does: Bun). By default `solid`, `node`, `import`,
+    /// `module`, `default`; `node` holds whatever conditions are listed, as Node adds its own
+    /// to `--conditions`.
+    Node,
+}
+
+impl Platform {
+    pub fn parse(name: &str) -> Option<Platform> {
+        match name {
+            "browser" => Some(Platform::Browser),
+            "node" | "ssr" | "server" => Some(Platform::Node),
+            _ => None,
+        }
+    }
+}
+
+/// Conditions that name a server runtime and are no key of `solid-js`'s `exports` (the
+/// WinterCG runtime keys, less the four Solid lists and `react-native`): a runtime that sets
+/// one resolves with conditions of its own beside it (Bun adds `node`, Cloudflare's `workerd`
+/// comes with `worker` and `browser`), which a resolver given the one name does not know.
+const RUNTIME_CONDITIONS: [&str; 13] = [
+    "alinode",
+    "azion",
+    "bun",
+    "edge-light",
+    "edge-routine",
+    "electron",
+    "fastly",
+    "kiesel",
+    "lagon",
+    "moddable",
+    "netlify",
+    "wasmer",
+    "workerd",
+];
+
 impl Build {
-    /// The build `solid-js` 2.0.4 resolves to under `conditions` (a resolver's set; the order
-    /// of the set does not matter): its `exports` lists `worker`, `browser`, `deno`, `node`,
-    /// then `development`, `observe` and `default`, and the first key in the set wins. So the
-    /// server entry when `worker` is in the set, or `deno` or `node` without `browser`; the
-    /// browser entry otherwise (`default` is `dist/solid.js`).
-    pub fn of_conditions<S: AsRef<str>>(conditions: &[S]) -> Build {
+    /// The build `solid-js` 2.0.4 resolves to for a project that resolves for `platform` with
+    /// the `conditions` it lists (`None`: the platform's defaults), or why that is not known.
+    /// The package's `exports` lists `worker`, `browser`, `deno`, `node`, then `development`,
+    /// `observe` and `default` (the browser entry, `dist/solid.js`), and the first key that
+    /// holds wins, whatever the order they are listed in. Executed against the package under
+    /// Node 26 and Bun 1.4 (`solid_equiv`'s `no_single_arg_create_effect`):
+    ///
+    /// - `worker` listed: the server entry, under either platform.
+    /// - `browser` listed (and no `worker`): the browser entry, under Node too
+    ///   (`node --conditions=browser` loads `dist/solid.js`).
+    /// - [`Platform::Node`] otherwise: the server entry. Node resolves with `node` whatever
+    ///   `--conditions` adds, so `--conditions=development` alone is `dist/server.dev.js`.
+    /// - [`Platform::Browser`] with its defaults, or with conditions that name no runtime
+    ///   (`development`, `production`, `react-native`): the browser entry (`default`).
+    /// - [`Platform::Browser`] with `node`, `deno` or another runtime's condition and no
+    ///   `browser`: not known ([`Unbuilt::Conditions`]). The two say different things: a
+    ///   browser bundler adds `browser` to what it is given (esbuild), which wins; the runtime
+    ///   named resolves the server entry.
+    pub fn of_resolution<S: AsRef<str>>(
+        platform: Platform,
+        conditions: Option<&[S]>,
+    ) -> Result<Build, Unbuilt> {
         let has = |name: &str| {
-            conditions
-                .iter()
-                .any(|condition| condition.as_ref() == name)
+            conditions.is_some_and(|conditions| {
+                conditions
+                    .iter()
+                    .any(|condition| condition.as_ref() == name)
+            })
         };
-        if has("worker") || (!has("browser") && (has("deno") || has("node"))) {
-            Build::Server
-        } else {
-            Build::Client
+        if has("worker") {
+            return Ok(Build::Server);
+        }
+        if has("browser") {
+            return Ok(Build::Client);
+        }
+        match platform {
+            Platform::Node => Ok(Build::Server),
+            Platform::Browser
+                if has("node")
+                    || has("deno")
+                    || RUNTIME_CONDITIONS.iter().any(|name| has(name)) =>
+            {
+                Err(Unbuilt::Conditions)
+            }
+            Platform::Browser => Ok(Build::Client),
         }
     }
 }
@@ -319,16 +400,50 @@ impl Build {
 /// Why the build that runs a module is not known ([`RenderConfig::module_build`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
-    /// A universal renderer's output: where it runs, and which of Solid's entries it loads,
-    /// is the renderer's.
+    /// A universal renderer's output (`generate: "universal"`, or `"dynamic"`, whose tags
+    /// outside its DOM list are the universal renderer's): where it runs, and which of Solid's
+    /// entries it loads, is the renderer's.
     Universal,
+    /// A project whose output mode is the server's (`generate: "ssr"`): it has a server
+    /// build, and the project host does not know which modules each build loads.
+    ServerOutput,
     /// The project has a server render: a module may be loaded by the server build alone (a
     /// helper only the server entry imports), and the project host does not know which
     /// modules each build loads.
     ServerRender,
     /// The host does not say whether a server render exists (a command line or editor with
-    /// no `render.serverRender`).
+    /// no `render.serverRender`), or what it resolves for.
     Unstated,
+    /// The project's platform and the conditions it lists pick different entries of
+    /// `solid-js` ([`Build::of_resolution`]: a browser platform with `node`, `deno` or another
+    /// runtime's condition).
+    Conditions,
+    /// The module is a test runner's ([`test_module`]): the runner's environment picks the
+    /// entry (Vitest's `environment: "node"` resolves Solid's server entries, `jsdom` the
+    /// browser's), and the project host reads no runner's configuration.
+    TestRunner,
+}
+
+/// Whether the file at `path` is one a test runner loads by its default patterns, whatever
+/// the project's build: Vitest's and Jest's `*.test.*` and `*.spec.*`, Jest's `__tests__`
+/// directories, Node's runner's `*-test.*`, `*_test.*`, `test-*.*`, `test.*` and `test`
+/// directories, Bun's `*_test.*` and `*_spec.*`, Deno's `*_test.*`. By its name alone: a
+/// runner's own `include` is not read.
+pub fn test_module(path: &str) -> bool {
+    let (directories, file) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    if directories
+        .split(['/', '\\'])
+        .any(|segment| matches!(segment, "__tests__" | "test"))
+    {
+        return true;
+    }
+    // The name less its extension (`.jsx`, `.mjs`, ...).
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    stem == "test"
+        || stem.starts_with("test-")
+        || [".test", ".spec", "_test", "_spec", "-test"]
+            .iter()
+            .any(|suffix| stem.ends_with(suffix))
 }
 
 impl RenderConfig {
@@ -342,7 +457,7 @@ impl RenderConfig {
         aliases: Known::Unknown,
         dev: Known::Unknown,
         effect_wrapper: Known::Unknown,
-        build: Known::Unknown,
+        build: Err(Unbuilt::Unstated),
     };
 
     /// `self`'s known fields, then `under`'s where `self` does not know.
@@ -356,39 +471,56 @@ impl RenderConfig {
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
-            build: self.build.or(under.build),
+            // A known build first; else the first reason that says more than "unstated".
+            build: match (self.build, under.build) {
+                (Err(Unbuilt::Unstated), under) => under,
+                (build, _) => build,
+            },
         }
     }
 
     /// This project's configuration with the build its modules run in known where it follows
-    /// from the project and its resolution (a project host's: `solid-check`, the language
-    /// server): with no server render (`server_render` known `false`) and an output mode that
-    /// is not the server's nor a universal renderer's, every module runs in the one build the
-    /// resolver's `conditions` pick ([`Build::of_conditions`]: `--platform node` is the
-    /// server's). A build already known is kept.
-    pub fn resolved_with<S: AsRef<str>>(mut self, conditions: &[S]) -> RenderConfig {
-        let client_output = !matches!(
-            self.generate,
-            Known::Known(OutputMode::Ssr | OutputMode::Universal)
-        );
-        if !self.build.is_known() && self.server_render == Known::Known(false) && client_output {
-            self.build = Known::Known(Build::of_conditions(conditions));
+    /// from the project and what it resolves for (a project host's: `solid-check`, the
+    /// language server): with no server render (`server_render` known `false`) and an output
+    /// mode that is the DOM's, every module runs in the one build the resolver's `platform`
+    /// and listed `conditions` (`None`: the platform's defaults) pick
+    /// ([`Build::of_resolution`]: `--platform node` is the server's, with or without
+    /// `--conditions`). Otherwise the reason it is not known ([`Unbuilt`]). A build already
+    /// known is kept.
+    pub fn resolved_with<S: AsRef<str>>(
+        mut self,
+        platform: Platform,
+        conditions: Option<&[S]>,
+    ) -> RenderConfig {
+        if self.build.is_ok() {
+            return self;
         }
+        self.build = match self.unbuilt() {
+            Unbuilt::Unstated if self.server_render == Known::Known(false) => {
+                Build::of_resolution(platform, conditions)
+            }
+            reason => Err(reason),
+        };
         self
     }
 
     /// The build that runs this module ([`RenderConfig::build`]), or why it is not known.
     pub fn module_build(&self) -> Result<Build, Unbuilt> {
-        if let Known::Known(build) = self.build {
-            return Ok(build);
+        match self.build {
+            Err(Unbuilt::Unstated) => Err(self.unbuilt()),
+            build => build,
         }
-        if self.generate == Known::Known(OutputMode::Universal) {
-            return Err(Unbuilt::Universal);
+    }
+
+    /// Why the other fields leave the build unknown, for a host that did not say
+    /// ([`Unbuilt::Unstated`] when they do not either).
+    fn unbuilt(&self) -> Unbuilt {
+        match (&self.generate, &self.server_render) {
+            (Known::Known(OutputMode::Universal | OutputMode::Dynamic(_)), _) => Unbuilt::Universal,
+            (Known::Known(OutputMode::Ssr), _) => Unbuilt::ServerOutput,
+            (_, Known::Known(true)) => Unbuilt::ServerRender,
+            _ => Unbuilt::Unstated,
         }
-        if self.server_render == Known::Known(true) {
-            return Err(Unbuilt::ServerRender);
-        }
-        Err(Unbuilt::Unstated)
     }
 
     /// Whether `tag`, a native element, is laid out by the DOM renderer (or written as HTML by
@@ -410,6 +542,13 @@ pub struct Host<'h> {
     /// gives it, so a run no rule asks it of costs nothing.
     pub ask_programs: Option<AskPrograms<'h>>,
     pub render: &'h RenderConfig,
+    /// What the host's own resolver says of the Solid specifiers written in this module,
+    /// asked only when a fact needs it ([`Host::redirects`]). `None` for a host with no
+    /// resolver of its own (a compile: its bundler's aliases say, [`RenderConfig::aliases`]).
+    pub ask_redirects: Option<AskRedirects<'h>>,
+    /// The module is a test runner's, not the project's build's ([`test_module`]): a project
+    /// host says so from the file's path; a compile knows its own build.
+    pub test_module: bool,
 }
 
 impl Host<'_> {
@@ -420,6 +559,47 @@ impl Host<'_> {
         self.ask_programs.map_or(self.programs, |ask| (ask.0)())
     }
 }
+
+impl Host<'_> {
+    /// The Solid specifiers that, written in this module, the host's own resolver does not
+    /// send to that package's installed copy ([`crate::calls::Redirected`]): a
+    /// `tsconfig.json`/`jsconfig.json` `paths` pattern or `baseUrl`, a workspace package or a
+    /// linked directory of that name, a package installed under another's name, a `browser`
+    /// field. None for a host with no resolver, and for a specifier that resolves to nothing
+    /// (not installed: the host's premise stands, Solid 2). Asked now.
+    pub fn redirects(&self) -> crate::calls::Redirected {
+        self.ask_redirects
+            .map_or(crate::calls::Redirected::NONE, |ask| (ask.0)())
+    }
+
+    /// The build that runs this module ([`RenderConfig::module_build`]), unknown for a test
+    /// runner's module ([`Host::test_module`], [`Unbuilt::TestRunner`]).
+    pub fn module_build(&self) -> Result<Build, Unbuilt> {
+        if self.test_module {
+            return Err(Unbuilt::TestRunner);
+        }
+        self.render.module_build()
+    }
+}
+
+/// A host's resolver's answer for the module's Solid specifiers ([`Host::ask_redirects`],
+/// memoized by the host).
+#[derive(Clone, Copy)]
+pub struct AskRedirects<'h>(pub &'h dyn Fn() -> crate::calls::Redirected);
+
+impl std::fmt::Debug for AskRedirects<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AskRedirects")
+    }
+}
+
+impl PartialEq for AskRedirects<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for AskRedirects<'_> {}
 
 /// A host's coverage answer, asked on a rule's first use ([`Host::ask_programs`], memoized by
 /// the host).
@@ -449,6 +629,8 @@ impl Default for Host<'_> {
             programs: TypeScope::Unknown,
             ask_programs: None,
             render: &UNKNOWN_RENDER,
+            ask_redirects: None,
+            test_module: false,
         }
     }
 }

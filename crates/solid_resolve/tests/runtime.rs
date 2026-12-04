@@ -460,6 +460,56 @@ fn every_installed_copy() {
     );
 }
 
+/// A config another references (Vite's `tsconfig.app.json`, named by a `tsconfig.json` of
+/// `references` alone) is read where it is written, beside the config that names it: its
+/// `paths` may redirect the specifier, and a config whose `paths` do not match leaves the link
+/// proven (opus-pr23-r2 B1: the reference was once read against the working directory, never
+/// found, and every specifier under any config with `references` counted as mapped).
+#[test]
+fn a_referenced_config_s_paths() {
+    let entry = package("pkg", r#""./index.js""#);
+    let files = |paths: &'static str| {
+        vec![
+            ("node_modules/pkg/package.json".to_owned(), entry.clone()),
+            (
+                "node_modules/pkg/index.js".to_owned(),
+                "export const y = 1;\n".to_owned(),
+            ),
+            (
+                "tsconfig.json".to_owned(),
+                r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tools" }] }"#.to_owned(),
+            ),
+            (
+                "tsconfig.app.json".to_owned(),
+                format!(r#"{{ "compilerOptions": {{ "noEmit": true, "paths": {paths} }}, "include": ["src/**/*.ts"] }}"#),
+            ),
+            (
+                "tools/tsconfig.json".to_owned(),
+                r#"{ "compilerOptions": { "noEmit": true }, "include": ["*.ts"] }"#.to_owned(),
+            ),
+        ]
+    };
+    for (paths, expected) in [
+        (r#"{ "@/*": ["./src/*"] }"#, RuntimeExport::Missing),
+        (
+            r#"{ "pkg": ["./shim.js"] }"#,
+            RuntimeExport::Unknown(RuntimeUnknown::PathMapping),
+        ),
+        (
+            r#"{ "*": ["./shims/*"] }"#,
+            RuntimeExport::Unknown(RuntimeUnknown::PathMapping),
+        ),
+    ] {
+        let files = files(paths);
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let (fixture, resolver) = fixture(&files);
+        assert_eq!(link(&fixture, &resolver, "x"), expected, "{paths}");
+    }
+}
+
 /// What was read is dropped with the resolver's caches: a config edit, an install.
 #[test]
 fn invalidated_with_the_resolver() {

@@ -8,9 +8,6 @@ use solid_compile::{
 use solid_project::{Checks, Project, RelativeResolver};
 use solid_semantic::host::{Known, OutputMode, RenderConfig};
 
-/// The resolver's conditions under `--platform browser` (`solid_resolve`'s default).
-const BROWSER: [&str; 5] = ["solid", "browser", "import", "module", "default"];
-
 /// One measured operation on a module's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Workload {
@@ -77,7 +74,7 @@ impl Workload {
                     },
                     ..Checks::default()
                 }
-                .resolved_with(&BROWSER);
+                .resolved_with::<&str>(solid_semantic::host::Platform::Browser, None);
                 let mut project = Project::with_checks(RelativeResolver::default(), checks);
                 // A module graph (`shapes::FILE`): the modules after the first are the files
                 // its imports lead through, so the cross-module rules' queries walk them. Loaded

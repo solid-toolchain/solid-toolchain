@@ -73,9 +73,14 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   error (exit 2). (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves
   relative imports only.) `render` says what the project builds; a rule whose premise is a field
   left out is silent. With `"serverRender": false` the build every module runs in is the one the
-  resolver's conditions pick for `solid-js` (`--platform browser`: the client build; `node`:
-  its server entry), which `solid/no-single-arg-create-effect` needs: without it, a module may
-  be one only a server render loads, and the rule reports nothing. `--rule <id>=<level>` (repeatable) wins over the file. A compile
+  resolver's platform and listed conditions pick for `solid-js` (`--platform browser`: the
+  client build; `node`: its server entry, with or without `--conditions`, as Node adds `node`
+  to them; a browser platform with a runtime's condition: unknown), which
+  `solid/no-single-arg-create-effect` needs: without it, a module may be one only a server
+  render loads, and the rule reports nothing. A test runner's file (`*.test.*`, `__tests__/`)
+  is the runner's, never reported there. A Solid specifier the resolver sends elsewhere than
+  the installed package (a `tsconfig.json` `paths` alias, a workspace package of that name)
+  proves no Solid identity in the files it applies to. `--rule <id>=<level>` (repeatable) wins over the file. A compile
   error (a module that does not parse, or that the compiler refuses) is always an error.
 - Exit code: 0 with no error (and, with `--deny-warnings`, no warning), 1 otherwise, 2 on a
   usage, configuration or I/O error.

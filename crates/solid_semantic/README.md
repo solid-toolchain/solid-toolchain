@@ -280,9 +280,10 @@ A rule's lines here sit between `<!-- <rule-id>:begin -->` and `<!-- <rule-id>:e
   crate cannot name. What a mode changes about meaning is an explicit field, never read from
   the mode; the DOM and SSR compiles of one module share a key. `host` (`src/host.rs`:
   the TypeScript coverage and the render configuration, with the build that runs the module:
-  `RenderConfig::build`, `Build::of_conditions` from `solid-js` 2.0.4's `exports`,
-  `RenderConfig::resolved_with` for a project with no server render, `module_build` with its
-  `Unbuilt` reason) is read by no fact or plan, only by the checks, and is not part of the
+  `RenderConfig::build`, `Build::of_resolution` from `solid-js` 2.0.4's `exports`, a platform
+  and the conditions listed, `RenderConfig::resolved_with` for a project with no server render,
+  `module_build` with its `Unbuilt` reason; `Host::redirects`, what the host's own resolver says
+  of the module's Solid specifiers, and `Host::test_module`) is read by no fact or plan, only by the checks, and is not part of the
   analysis's key (`AnalysisOptions::facts_key`).
 - Static values follow one rule in every mode (`src/bindings.rs`): scoping picks the
   declaration, and it is seen wherever a read of it can succeed (imports and function

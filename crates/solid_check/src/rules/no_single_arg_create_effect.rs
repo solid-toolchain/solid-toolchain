@@ -12,15 +12,18 @@
 //!
 //! - **Identity** (`CheckCx::calls`, built with `CheckCx::solid_host`): a proven primitive call
 //!   (`Calls::primitive`: the callee is the import binding itself or a namespace import's
-//!   member, from `solid-js` or `@solidjs/signals`, and no bundler alias the host forwarded may
-//!   redirect it), with one argument and no spread (`PrimitiveCall::arity`). Its package
+//!   member, from `solid-js` or `@solidjs/signals`, and neither a bundler alias the host
+//!   forwarded nor the host's own resolver redirects it: a `tsconfig.json` `paths` pattern, a
+//!   workspace package of that name), with one argument and no spread
+//!   (`PrimitiveCall::arity`). Its package
 //!   (`PrimitiveCall::package`) says which implementation runs in which build.
 //! - **Which build runs the module** (`CheckCx::module_build`, the host's): the compile's own
 //!   (`dom`: the client build, `ssr`: the server build), or a project's that has no server
-//!   render (`render.serverRender: false`), where the resolver's conditions pick `solid-js`'s
-//!   entry (`--platform node` is the server's). Otherwise unknown: a module may be loaded by the
-//!   server build alone (gate-pr23 A, a helper only the server entry imports), and nothing says
-//!   it is not.
+//!   render (`render.serverRender: false`), where the resolver's platform and conditions pick
+//!   `solid-js`'s entry (`--platform node` is the server's, whatever conditions are listed).
+//!   Otherwise unknown, with the reason (`Unbuilt`): a module may be loaded by the server build
+//!   alone (gate-pr23 A, a helper only the server entry imports), and nothing says it is not;
+//!   a universal or dynamic output is its renderer's; a test runner's file is the runner's.
 //! - **Whether the call runs in that build** (`CheckCx::reach`, the mode facts M): reported only
 //!   where M proves `Runs` there. `isServer` imported by name from `@solidjs/web` is bound per
 //!   build, so a call under `if (isServer)` or after `if (!isServer) return` is `Never` in the
@@ -63,7 +66,7 @@ impl Check for NoSingleArgCreateEffect {
     }
 
     fn description(&self) -> &'static str {
-        "Solid 1.x's one-function `createEffect(fn)`/`createRenderEffect(fn)`, where Solid 2's build that runs it throws (only where TypeScript does not check the file)"
+        "Solid 1.x's one-function `createEffect(fn)`/`createRenderEffect(fn)`, where Solid 2's build that runs it throws (only where TypeScript does not check the file; in a project, only with `render.serverRender: false`)"
     }
 
     fn needs(&self) -> Needs {

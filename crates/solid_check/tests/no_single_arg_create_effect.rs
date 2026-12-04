@@ -7,7 +7,10 @@ use oxc_allocator::Allocator;
 use solid_check::types::{Answer, Ask, TypeScope};
 use solid_kernel::{Severity, SourceType};
 use solid_semantic::AnalysisOptions;
-use solid_semantic::host::{Alias, Build, Host, Known, OutputMode, RenderConfig, Unbuilt};
+use solid_semantic::calls::{Redirected, SolidPackage};
+use solid_semantic::host::{
+    Alias, AskRedirects, Build, Host, Known, OutputMode, Platform, RenderConfig, Unbuilt,
+};
 
 const RULE: &str = "solid/no-single-arg-create-effect";
 
@@ -22,6 +25,10 @@ struct Run {
     /// The host's coverage for JavaScript with no pragma.
     programs: TypeScope,
     render: RenderConfig,
+    /// What the host's resolver says of the module's Solid specifiers.
+    redirects: Redirected,
+    /// The host says the module is a test runner's.
+    test_module: bool,
 }
 
 impl Default for Run {
@@ -31,6 +38,8 @@ impl Default for Run {
             source_type: SourceType::jsx(),
             programs: TypeScope::Unchecked,
             render: client(),
+            redirects: Redirected::NONE,
+            test_module: false,
         }
     }
 }
@@ -42,7 +51,7 @@ fn client() -> RenderConfig {
 
 fn build(build: Build) -> RenderConfig {
     RenderConfig {
-        build: Known::Known(build),
+        build: Ok(build),
         ..RenderConfig::UNKNOWN
     }
 }
@@ -67,10 +76,13 @@ impl Run {
         let allocator = Allocator::default();
         let module = solid_syntax::parse_source(&allocator, source, self.source_type)
             .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        let redirects = || self.redirects;
         let options = AnalysisOptions {
             host: Host {
                 programs: self.programs,
                 render: &self.render,
+                ask_redirects: Some(AskRedirects(&redirects)),
+                test_module: self.test_module,
                 ..Host::default()
             },
             ..AnalysisOptions::default()
@@ -488,68 +500,263 @@ fn not_through_a_redirected_solid() {
 }
 
 /// The build a project's modules run in (`RenderConfig::resolved_with`): known only with no
-/// server render, from the resolver's conditions (gate-pr23 A: `--platform node` runs
-/// `solid-js`'s server entry); a compile's own wins.
+/// server render and a DOM output, from what the resolver resolves for (gate-pr23 A:
+/// `--platform node` runs `solid-js`'s server entry; opus-pr23-r2 B2: with `--conditions`
+/// too); each other case with its own reason; a compile's own wins.
 #[test]
 fn the_project_build() {
-    let browser = ["solid", "browser", "import", "module", "default"];
-    let node = ["solid", "node", "import", "module", "default"];
+    const DEFAULTS: Option<&[&str]> = None;
     let no_server = RenderConfig {
         server_render: Known::Known(false),
         ..RenderConfig::UNKNOWN
     };
+    let resolved = |render: &RenderConfig, platform, conditions: Option<&[&str]>| {
+        render
+            .clone()
+            .resolved_with(platform, conditions)
+            .module_build()
+    };
     assert_eq!(
-        no_server.clone().resolved_with(&browser).module_build(),
+        resolved(&no_server, Platform::Browser, DEFAULTS),
         Ok(Build::Client)
     );
     assert_eq!(
-        no_server.clone().resolved_with(&node).module_build(),
+        resolved(&no_server, Platform::Node, DEFAULTS),
+        Ok(Build::Server)
+    );
+    // opus-pr23-r2 B2: Node resolves with `node` whatever conditions are listed.
+    assert_eq!(
+        resolved(&no_server, Platform::Node, Some(&["development"])),
         Ok(Build::Server)
     );
     assert_eq!(
-        RenderConfig::UNKNOWN.resolved_with(&browser).module_build(),
+        resolved(&no_server, Platform::Browser, Some(&["node"])),
+        Err(Unbuilt::Conditions)
+    );
+    assert_eq!(
+        resolved(&RenderConfig::UNKNOWN, Platform::Browser, DEFAULTS),
         Err(Unbuilt::Unstated)
     );
+    assert_eq!(RenderConfig::UNKNOWN.module_build(), Err(Unbuilt::Unstated));
     let server = RenderConfig {
         server_render: Known::Known(true),
         ..RenderConfig::UNKNOWN
     };
     assert_eq!(
-        server.resolved_with(&browser).module_build(),
+        resolved(&server, Platform::Browser, DEFAULTS),
         Err(Unbuilt::ServerRender)
     );
-    for generate in [OutputMode::Ssr, OutputMode::Universal] {
-        let render = RenderConfig {
-            generate: Known::Known(generate.clone()),
-            ..no_server.clone()
-        };
-        assert!(
-            render.resolved_with(&browser).module_build().is_err(),
-            "{generate:?}"
-        );
+    // The output mode's reason, whatever the server render (opus-pr23-r2 follow-ups 2 and 6):
+    // never "the host does not say".
+    for (generate, reason) in [
+        (OutputMode::Ssr, Unbuilt::ServerOutput),
+        (OutputMode::Universal, Unbuilt::Universal),
+        (
+            OutputMode::Dynamic(vec!["div".to_owned()]),
+            Unbuilt::Universal,
+        ),
+    ] {
+        for server_render in [Known::Known(false), Known::Known(true), Known::Unknown] {
+            let render = RenderConfig {
+                generate: Known::Known(generate.clone()),
+                server_render: server_render.clone(),
+                ..RenderConfig::UNKNOWN
+            };
+            for platform in [Platform::Browser, Platform::Node] {
+                assert_eq!(
+                    resolved(&render, platform, DEFAULTS),
+                    Err(reason),
+                    "{generate:?} {server_render:?}"
+                );
+            }
+            // Before a host resolves it, too.
+            assert_eq!(render.module_build(), Err(reason), "{generate:?}");
+        }
     }
-    let source = format!("{EFFECT}createEffect(run);\n");
+    // A DOM output, stated: as none stated.
+    let dom = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..no_server.clone()
+    };
     assert_eq!(
-        Run::render(no_server.clone().resolved_with(&browser)).reported(&source),
+        resolved(&dom, Platform::Browser, DEFAULTS),
+        Ok(Build::Client)
+    );
+    // A build the host knows already (a compile's own) is kept, and wins over a layer under it.
+    assert_eq!(
+        resolved(&build(Build::Server), Platform::Browser, DEFAULTS),
+        Ok(Build::Server)
+    );
+    assert_eq!(
+        build(Build::Client).over(server.clone()).module_build(),
+        Ok(Build::Client)
+    );
+    let universal = RenderConfig {
+        build: Err(Unbuilt::Universal),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(
+        universal.over(build(Build::Client)).module_build(),
+        Err(Unbuilt::Universal)
+    );
+    assert_eq!(
+        RenderConfig::UNKNOWN
+            .over(build(Build::Server))
+            .module_build(),
+        Ok(Build::Server)
+    );
+
+    let source = format!("{EFFECT}createEffect(run);\n");
+    let project = |platform, conditions: Option<&[&str]>| {
+        Run::render(no_server.clone().resolved_with(platform, conditions))
+    };
+    assert_eq!(
+        project(Platform::Browser, DEFAULTS).reported(&source),
         ["createEffect(run)"]
     );
-    silent(&Run::render(no_server.resolved_with(&node)), &source);
+    silent(&project(Platform::Node, DEFAULTS), &source);
+    // B2's reproducer: `platform: "node"`, `conditions: ["development"]`.
+    silent(&project(Platform::Node, Some(&["development"])), &source);
+    silent(&project(Platform::Browser, Some(&["node"])), &source);
+    silent(&project(Platform::Browser, Some(&["bun"])), &source);
+    assert_eq!(
+        project(Platform::Node, Some(&["browser"])).reported(&source),
+        ["createEffect(run)"]
+    );
+    // `@solidjs/signals` throws in every build: reported whatever the platform says.
+    let signals = format!("{SIGNALS}createEffect(run);\n");
+    for run in [
+        project(Platform::Node, Some(&["development"])),
+        project(Platform::Browser, Some(&["node"])),
+    ] {
+        assert_eq!(run.reported(&signals), ["createEffect(run)"]);
+    }
 }
 
-/// `solid-js` 2.0.4's `exports` order (`worker`, `browser`, `deno`, `node`, ..., `default`).
+/// `solid-js` 2.0.4's entry for a platform and the conditions a project lists
+/// (`Build::of_resolution`): its `exports` order (`worker`, `browser`, `deno`, `node`, ...,
+/// `default`), with `node` always holding under Node. Every row is executed against the
+/// package in `solid_equiv` (`solid_js_entries_as_node_bun_and_esbuild_resolve_them`).
 #[test]
-fn solid_js_entry_by_conditions() {
-    for (conditions, expected) in [
-        (&["browser", "import"][..], Build::Client),
-        (&["default"][..], Build::Client),
-        (&["import", "module"][..], Build::Client),
-        (&["node", "import"][..], Build::Server),
-        (&["deno"][..], Build::Server),
-        (&["worker", "browser"][..], Build::Server),
-        (&["browser", "node"][..], Build::Client),
-        (&["browser", "deno"][..], Build::Client),
+fn solid_js_entry_by_resolution() {
+    use Platform::{Browser, Node};
+    let unknown = Err(Unbuilt::Conditions);
+    for (platform, conditions, expected) in [
+        (Browser, None, Ok(Build::Client)),
+        (Node, None, Ok(Build::Server)),
+        (Browser, Some(&["browser", "import"][..]), Ok(Build::Client)),
+        (Browser, Some(&["default"][..]), Ok(Build::Client)),
+        (Browser, Some(&["import", "module"][..]), Ok(Build::Client)),
+        (Browser, Some(&["development"][..]), Ok(Build::Client)),
+        (Browser, Some(&["react-native"][..]), Ok(Build::Client)),
+        (Browser, Some(&[][..]), Ok(Build::Client)),
+        (Browser, Some(&["worker", "browser"][..]), Ok(Build::Server)),
+        (Browser, Some(&["worker"][..]), Ok(Build::Server)),
+        (Browser, Some(&["browser", "node"][..]), Ok(Build::Client)),
+        (Browser, Some(&["node", "browser"][..]), Ok(Build::Client)),
+        (Browser, Some(&["browser", "deno"][..]), Ok(Build::Client)),
+        // A browser bundler adds `browser`, the runtime named does not: not known.
+        (Browser, Some(&["node", "import"][..]), unknown),
+        (Browser, Some(&["deno"][..]), unknown),
+        (Browser, Some(&["bun"][..]), unknown),
+        (Browser, Some(&["workerd"][..]), unknown),
+        (Browser, Some(&["edge-light", "development"][..]), unknown),
+        // Node: `node` holds whatever is listed (opus-pr23-r2 B2).
+        (Node, Some(&["development"][..]), Ok(Build::Server)),
+        (Node, Some(&["production"][..]), Ok(Build::Server)),
+        (Node, Some(&[][..]), Ok(Build::Server)),
+        (
+            Node,
+            Some(&["import", "module", "default"][..]),
+            Ok(Build::Server),
+        ),
+        (Node, Some(&["deno"][..]), Ok(Build::Server)),
+        (Node, Some(&["bun"][..]), Ok(Build::Server)),
+        (Node, Some(&["worker"][..]), Ok(Build::Server)),
+        (Node, Some(&["browser", "worker"][..]), Ok(Build::Server)),
+        (Node, Some(&["browser"][..]), Ok(Build::Client)),
+        (
+            Node,
+            Some(&["browser", "development"][..]),
+            Ok(Build::Client),
+        ),
     ] {
-        assert_eq!(Build::of_conditions(conditions), expected, "{conditions:?}");
+        assert_eq!(
+            Build::of_resolution(platform, conditions),
+            expected,
+            "{platform:?} {conditions:?}"
+        );
+    }
+}
+
+/// opus-pr23-r2 B1: a Solid specifier the host's own resolver sends elsewhere than the
+/// package's installed copy (`Host::redirects`: a `tsconfig.json` `paths` pattern, a
+/// workspace package of that name) proves no identity, whichever specifier it is: Solid's
+/// packages import each other. `solid_project`'s and `solid_resolve`'s tests hold what the
+/// resolver answers.
+#[test]
+fn not_through_a_resolver_redirect() {
+    let sources = [
+        format!("{EFFECT}createEffect(run);\n"),
+        format!("{SIGNALS}createEffect(run);\n"),
+        "import * as S from \"solid-js\";\nS.createEffect(run);\n".to_owned(),
+    ];
+    for source in &sources {
+        assert_eq!(Run::default().reported(source).len(), 1, "{source}");
+        for package in SolidPackage::ALL {
+            let run = Run {
+                redirects: Redirected::NONE.with(package),
+                ..Run::default()
+            };
+            silent(&run, source);
+        }
+        let run = Run {
+            redirects: Redirected::ALL,
+            ..Run::default()
+        };
+        silent(&run, source);
+    }
+}
+
+/// A test runner's module (`Host::test_module`, a project host's by the file's path): the
+/// runner's environment picks `solid-js`'s entry (Vitest's `environment: "node"` the
+/// server's), so its build is unknown whatever the project's (opus-pr23-r2 follow-up 4).
+/// `@solidjs/signals` throws in every build.
+#[test]
+fn a_test_runner_s_module() {
+    let run = Run {
+        test_module: true,
+        ..Run::default()
+    };
+    silent(&run, &format!("{EFFECT}createEffect(run);\n"));
+    assert_eq!(
+        run.reported(&format!("{SIGNALS}createEffect(run);\n")),
+        ["createEffect(run)"]
+    );
+    // Under a guard only one build runs: unknown which, so silent.
+    silent(
+        &run,
+        &format!("{SIGNALS}{IS_SERVER}if (!isServer) createEffect(run);\n"),
+    );
+    for (path, expected) in [
+        ("/app/src/counter.test.jsx", true),
+        ("/app/src/counter.spec.tsx", true),
+        ("/app/src/__tests__/counter.jsx", true),
+        ("/app/test/counter.js", true),
+        ("/app/src/counter_test.ts", true),
+        ("/app/src/counter-test.mjs", true),
+        ("/app/src/test-counter.js", true),
+        ("/app/src/test.js", true),
+        ("C:\\app\\src\\counter.test.jsx", true),
+        ("counter.test.jsx", true),
+        ("/app/src/counter.jsx", false),
+        ("/app/src/latest.jsx", false),
+        ("/app/src/contest.jsx", false),
+        ("/app/src/tests.jsx", false),
+        ("/app/src/attest/counter.jsx", false),
+        ("/app/src/test.utils/counter.jsx", false),
+    ] {
+        assert_eq!(solid_semantic::host::test_module(path), expected, "{path}");
     }
 }
 
