@@ -28,6 +28,18 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
         items(n, "", |i| format!("{{p{i}}}")),
         items(n, " ", |i| format!("p{i}=\"{i}\""))
     )),
+    // n local components, each rendered in a keyed `<For>` with its item and a literal of it
+    // passed plain (#145), each reading them once: whether a value is plain is a lookup in the
+    // JSX facts, and the props-written guard is asked once per component.
+    construct!("prop-constancy-plain", Siblings, Module, |n| format!(
+        "import {{ For }} from \"solid-js\";\n{}\nexport const App = (p) => <div>{}</div>;",
+        items(n, "\n", |i| format!(
+            "function C{i}(props) {{ const t = props.t; const w = props.w; return <b>{{t}}{{w}}</b>; }}"
+        )),
+        items(n, "", |i| format!(
+            "<For each={{p.rows}}>{{(row) => <C{i} t={{row}} w={{[row, \"{i}\"]}} />}}</For>"
+        ))
+    )),
     // n `merge`s chained over the props object, n `const`s reading the last one: each answer
     // follows at most `PROPS_STEPS` objects (`Captures::props_constant`), not the whole chain.
     construct!("prop-constancy-merge-chain", Siblings, Module, |n| format!(

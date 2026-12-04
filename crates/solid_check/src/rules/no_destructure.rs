@@ -17,8 +17,9 @@
 //!   read at all (`({})`, unused locals): there the local holds what `props.key` would, whatever
 //!   the parent passes later. Nor when every key the pattern takes is a prop constant at every
 //!   render site (the per-prop constancy fact, `CheckCx::prop_constancy`: the component is
-//!   rendered only by this module's tags, each passing a constant or nothing at the key, with
-//!   no spread; a plain local, or a default the evaluation fact proves constant; a rest only
+//!   rendered only by this module's tags, each passing a constant, a value the compiler writes
+//!   as a plain data property (#145) or nothing at the key, with no spread, and its props never
+//!   written (`CheckCx::props_unwritten`); a plain local, or a default the evaluation fact proves constant; a rest only
 //!   when every prop is): each local holds what `props.key` reads at every read, which never
 //!   changes. Setup code counts: what it computes from the local is stale (a
 //!   runtime oracle rendered both forms and updated the props). Fixed when it can be written faithfully: every property a
@@ -206,7 +207,21 @@ impl<'a> Scan<'_, '_, 'a> {
         let Some(id) = cx.calls().function(component.node_id()) else {
             return false;
         };
+        // Every answer below needs this module to render it alone: the cheap test first.
+        if !cx.renders_alone(id) {
+            return false;
+        }
         let captures = object.map(|_| cx.captures(component));
+        // A value passed plain stays only while the component writes no prop
+        // (`CheckCx::props_unwritten`): asked of the props objects the captures hold, or of a
+        // destructured parameter's `arguments` alone (no props object to write through).
+        let unwritten = match &captures {
+            Some(captures) => cx.props_unwritten(component, id, captures),
+            None => cx.props_unwritten(component, id, &cx.captures(component)),
+        };
+        if !unwritten {
+            return false;
+        }
         let parameter = match (object, &captures) {
             (None, _) => true,
             (Some(object), Some(captures)) => captures.props().iter().any(|props| {
@@ -405,7 +420,7 @@ impl<'a> Scan<'_, '_, 'a> {
         component: ComponentFn<'_, 'a>,
         member: &Member<'_, 'a>,
     ) -> Option<Suggestion> {
-        if member.declaration.declarations.len() != 1 {
+        if member.declaration.declarations.len() != 1 || self.reads_arguments(component) {
             return None;
         }
         let mut accesses: FxHashMap<SymbolId, (String, bool)> = FxHashMap::default();
@@ -461,6 +476,17 @@ impl<'a> Scan<'_, '_, 'a> {
         Some(Suggestion::new("Read each member where it is used", edits))
     }
 
+    /// Whether `component` is a `function` whose code reads its `arguments`: `arguments[0]` is
+    /// the props object, which that code may write or hand on, so a read moved to the use may
+    /// see another value than the destructuring did. No fix then. Asked of a reported pattern
+    /// only.
+    fn reads_arguments(&self, component: ComponentFn<'_, 'a>) -> bool {
+        matches!(component, ComponentFn::Function(_))
+            && component.scope().is_none_or(|scope| {
+                solid_semantic::origins::reads_arguments(&self.cx.facts.scoping, scope)
+            })
+    }
+
     /// The parameter rewritten to `props` and every use of its locals to a property access.
     fn fix(
         &self,
@@ -468,7 +494,10 @@ impl<'a> Scan<'_, '_, 'a> {
         pattern: &ObjectPattern<'a>,
         component: ComponentFn<'_, 'a>,
     ) -> Option<Suggestion> {
-        if parameter.initializer.is_some() || pattern.rest.is_some() {
+        if parameter.initializer.is_some()
+            || pattern.rest.is_some()
+            || self.reads_arguments(component)
+        {
             return None;
         }
         let scoping = &self.cx.facts.scoping;

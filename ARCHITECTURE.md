@@ -749,8 +749,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   props`: the props premise, a component's
   props may change; not a key `omit` removes or a later argument of `merge` defines; not when
   every read is a prop the per-prop constancy fact, `CheckCx::prop_constancy`, proves constant
-  at every render site: a component only this module's tags render, each passing a constant or
-  nothing, `merge`'s default a literal), a
+  at every render site: a component only this module's tags render, each passing a constant, a
+  value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>`
+  parameter, a forwarded identifier) or nothing, the props never written, `merge`'s default a
+  literal), a
   signal's call whose setter is used, a store's member chain at a path the module writes
   (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
   its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value

@@ -1,6 +1,6 @@
-//! Per-prop constancy (`solid_semantic::prop_constancy`, facts-gaps F12/L7) against Solid 2.0.4:
-//! a rule that drops its props-premise report where every render site passes a constant, and
-//! keeps it where one site does not.
+//! Per-prop constancy (`solid_semantic::prop_constancy`, facts-gaps F12/L7, #145) against Solid
+//! 2.0.4: a rule that drops its props-premise report where every render site passes a constant
+//! or a value the compiler writes plain, and keeps it where one site does not.
 //!
 //! Each probe is a module whose component reads its props once (side A: a `const` of a prop, a
 //! destructured parameter, an early return on a prop), against the same module reading them
@@ -11,10 +11,13 @@
 //!
 //! - **Dropped** (the rule silent): the component is rendered only by this module's tags, each
 //!   passing a literal, a module constant, text children or nothing at the key; `merge`'s
-//!   default is a literal. The sides do not differ anywhere: the prop never changes.
+//!   default is a literal. Or (#145) each passing a value the compiler writes as a plain data
+//!   property: a keyed `<For>`'s item, a `<Show keyed>` parameter, a forwarded `ctx={ctx}`, a
+//!   `let` the timer reassigns. The sides do not differ anywhere: the prop never changes.
 //! - **Kept** (reported): one tag passes the signal at the key, a tag spreads an object whose
-//!   getter reads it, a site's value under `merge` reads it, children are an expression of it.
-//!   The sides differ: side A keeps `"OLD"` (or the branch taken first).
+//!   getter reads it, a site's value under `merge` reads it, children are an expression of it,
+//!   the component writes its own prop (directly or through `arguments`). The sides differ:
+//!   side A keeps `"OLD"` (or the branch taken first).
 //!
 //! `solid/no-module-scope-reactive-primitive` does not ask the fact: a constant prop written
 //! into module-scope state still leaks between requests (`no_module_scope_reactive_primitive.rs`,
@@ -81,6 +84,76 @@ export const App = () => <p><Label text="hello" /><Label {...o} /></p>;
         live: r#"function Label(props) { return <b>{props.text}</b>; }
 const o = { get text() { return t(); } };
 export const App = () => <p><Label text="hello" /><Label {...o} /></p>;
+"#,
+        reported: true,
+    },
+    // #145: values the compiler passes plain.
+    Probe {
+        name: "plain-keyed-for-item",
+        rule: "solid/reactivity",
+        once: r#"import { For } from "solid-js";
+function Label(props) { const text = props.text; return <li>{text}</li>; }
+export const App = () => <ul><For each={[t(), "x"]}>{(item) => <Label text={item} />}</For></ul>;
+"#,
+        live: r#"import { For } from "solid-js";
+function Label(props) { return <li>{props.text}</li>; }
+export const App = () => <ul><For each={[t(), "x"]}>{(item) => <Label text={item} />}</For></ul>;
+"#,
+        reported: false,
+    },
+    Probe {
+        name: "plain-keyed-show",
+        rule: "solid/reactivity",
+        once: r#"import { Show } from "solid-js";
+function Editor(props) { const id = props.id; return <b>{id}</b>; }
+export const App = () => <p><Show when={t()} keyed>{(id) => <Editor id={id} />}</Show></p>;
+"#,
+        live: r#"import { Show } from "solid-js";
+function Editor(props) { return <b>{props.id}</b>; }
+export const App = () => <p><Show when={t()} keyed>{(id) => <Editor id={id} />}</Show></p>;
+"#,
+        reported: false,
+    },
+    Probe {
+        name: "plain-forwarded-ctx",
+        rule: "solid/reactivity",
+        once: r#"import { For, Show } from "solid-js";
+function Tree(props) { const ctx = props.ctx; return <i>{ctx.name(props.node)}<For each={props.node.kids}>{(kid) => <Tree ctx={ctx} node={kid} />}</For></i>; }
+const root = () => ({ n: t(), kids: [{ n: "a", kids: [] }, { n: "b", kids: [] }] });
+export const App = () => <p><Show when={root()} keyed>{(r) => <Tree ctx={{ name: (n) => n.n + "/" + t() }} node={r} />}</Show></p>;
+"#,
+        live: r#"import { For, Show } from "solid-js";
+function Tree(props) { return <i>{props.ctx.name(props.node)}<For each={props.node.kids}>{(kid) => <Tree ctx={props.ctx} node={kid} />}</For></i>; }
+const root = () => ({ n: t(), kids: [{ n: "a", kids: [] }, { n: "b", kids: [] }] });
+export const App = () => <p><Show when={root()} keyed>{(r) => <Tree ctx={{ name: (n) => n.n + "/" + t() }} node={r} />}</Show></p>;
+"#,
+        reported: false,
+    },
+    Probe {
+        name: "plain-let-reassigned",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+setTimeout(() => { v = "second"; });
+function Label(props) { const text = props.text; return <b>{text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+setTimeout(() => { v = "second"; });
+function Label(props) { return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        reported: false,
+    },
+    Probe {
+        name: "plain-prop-written",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+function Label(props) { const text = props.text; props.text = "second"; return <b>{text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+function Label(props) { props.text = "second"; return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
 "#,
         reported: true,
     },

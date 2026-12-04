@@ -28,16 +28,43 @@
 //!   no method, no computed key, no spread inside): each of its keys counts as an attribute.
 //!   A namespaced attribute (`on:click`, `prop:x`, `attr:x`) makes every prop unknown too
 //!   ([`Unproven::Namespaced`]): its key is the compiler's choice.
-//! - **At every tag, the prop's value is constant**: a string attribute, an attribute without a
-//!   value (`true`), or an expression the evaluation fact answers
-//!   [`Settled::Constant`](crate::evaluation::Settled::Constant) (a literal, a binding the
-//!   constants fold, a module or imported constant, closed data no code writes: the caller's
-//!   `constant`); or **absent at every tag** (absent is the constant `undefined`). A `ref`
-//!   attribute is never constant (the compiler passes a function that assigns), nor is an
-//!   element or a fragment given as a value (each read builds new nodes).
-//! - **`children`** is a prop too: an element's children are constant only when every child
-//!   is JSX text (the compiler passes the string); any other child (an expression, an element,
-//!   a function) is not. A `children` attribute is an attribute like any other.
+//! - **At every tag, the prop's value never changes for that instance**: the compiler passes it
+//!   as a plain data property (`{ key: value }`, never `get key() { … }`), or its value is
+//!   constant; or the key is **absent at every tag** (absent is the constant `undefined`).
+//!   - **Plain** is the compiler's own decision ([`JsxFacts`], the classification the render
+//!     plan reads for a component's prop: `Dynamic::is_dynamic(true, _)`): an expression with
+//!     no call, member access, `in` test, tagged template or JSX outside a nested function (an
+//!     identifier such as a keyed `<For>` item, a `<Show keyed>` parameter or a forwarded
+//!     `ctx={ctx}`; an object or array literal of such; a function) is written `key: value`,
+//!     evaluated once when the tag runs, in every mode (DOM, SSR, universal, dynamic,
+//!     hydratable, dev). The props object then holds that value for the component's life,
+//!     however the binding it was read from changes later. The static marker
+//!     (`/*@static*/`) is not honored here: whether a build reads it is an option
+//!     (`staticMarker`) the check may not share, so a marked dynamic expression stays a getter.
+//!   - **Constant**: a string attribute, an attribute without a value (`true`), or an
+//!     expression the evaluation fact answers
+//!     [`Settled::Constant`](crate::evaluation::Settled::Constant) (a literal, a binding the
+//!     constants fold, a module or imported constant, closed data no code writes: the caller's
+//!     `constant`), passed as a getter or not.
+//!
+//!   A `ref` attribute never counts (the compiler passes a function that assigns), nor does an
+//!   element or a fragment given as a value (a getter: each read builds new nodes).
+//! - **`children`** is a prop too: an element's children count when every child is JSX text
+//!   (the compiler passes the string), or when the one child is an expression container whose
+//!   expression the compiler passes plain (`children: value`, as for an attribute). Any other
+//!   children do not: an element child, or several children (a getter of an array built at
+//!   each read). A `children` attribute is an attribute like any other.
+//! - **A spread of an object literal** whose every property is a plain data property at a
+//!   static key: its properties count as attributes. When the compiler passes the whole literal
+//!   plain (no call, member access, … in it: `Dynamic::is_dynamic(false, false)`, the render
+//!   plan's test for a spread), the props object reads its properties from that one object,
+//!   so each one counts; otherwise the literal is behind a function evaluated at each read
+//!   (`mergeProps(() => ({ … }))`), and only a constant value counts.
+//!
+//! Neither "plain" nor "constant" says anything of the members of the value: a plain object
+//! passed down keeps its identity while its fields change (a store row, a context object). The
+//! readers ask only whether `props.key` itself reads the same value (`crate::snapshots`: a
+//! member of a prop's value is never a source).
 //!
 //! A key passed at some tags and absent at others is constant when every value passed is: each
 //! render of the component reads one fixed value at the key (the props object's keys are fixed
@@ -53,8 +80,9 @@
 //! Built once per module, on first use, by a consumer about to report on the props premise (a
 //! rule never asks before its own cheaper checks passed). When no function qualifies, nothing is
 //! walked. Otherwise one walk of the module, attributes of the qualifying components' tags only:
-//! one map entry per (component, key) (keys inline up to 24 bytes). Answers are
-//! hash lookups.
+//! one map entry per (component, key) (keys inline up to 24 bytes). Whether a value is plain is
+//! a lookup in the JSX facts (computed once per module, by node), asked before the evaluation
+//! fact. Answers are hash lookups.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -66,6 +94,7 @@ use oxc_semantic::Scoping;
 use oxc_syntax::symbol::SymbolId;
 
 use crate::calls::{Calls, Escape, FnId, Rendered, Role, SiteKind, UseKind};
+use crate::jsx::JsxFacts;
 
 /// Whether a prop never changes (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +122,8 @@ pub enum Unproven {
     Spread(Span),
     /// A tag has a namespaced attribute.
     Namespaced(Span),
-    /// A tag passes a value at the key that is not proven constant: the first one found.
+    /// A tag passes a value at the key as a getter, and the value is not proven constant: the
+    /// first one found.
     Changing(Span),
 }
 
@@ -122,13 +152,15 @@ pub struct PropConstancy {
 }
 
 impl PropConstancy {
-    /// The components' props, over the call graph and one walk of `program`; `constant` is the
-    /// evaluation fact's [`Settled::Constant`](crate::evaluation::Settled::Constant) for an
-    /// attribute's expression.
+    /// The components' props, over the call graph and one walk of `program`; `jsx` is the
+    /// module's JSX facts (whether the compiler passes a value plain), `constant` the evaluation
+    /// fact's [`Settled::Constant`](crate::evaluation::Settled::Constant) for an attribute's
+    /// expression.
     pub fn find(
         program: &Program<'_>,
         scoping: &Scoping,
         calls: &Calls,
+        jsx: &JsxFacts,
         constant: &dyn Fn(&Expression<'_>) -> bool,
     ) -> Self {
         let mut components: FxHashMap<FnId, Component> = FxHashMap::default();
@@ -157,6 +189,7 @@ impl PropConstancy {
         }
         let mut walk = Tags {
             scoping,
+            jsx,
             constant,
             tags: &tags,
             components: &mut components,
@@ -263,6 +296,7 @@ impl PropConstancy {
 /// The walk over the qualifying components' tags.
 struct Tags<'w> {
     scoping: &'w Scoping,
+    jsx: &'w JsxFacts,
     constant: &'w dyn Fn(&Expression<'_>) -> bool,
     tags: &'w FxHashMap<u32, FnId>,
     components: &'w mut FxHashMap<FnId, Component>,
@@ -295,7 +329,9 @@ impl Tags<'_> {
                             None | Some(JSXAttributeValue::StringLiteral(_)) => true,
                             Some(JSXAttributeValue::ExpressionContainer(container)) => {
                                 match container.expression.as_expression() {
-                                    Some(expression) => constant(expression),
+                                    Some(expression) => {
+                                        self.plain(expression, true) || constant(expression)
+                                    }
                                     None => false,
                                 }
                             }
@@ -313,10 +349,17 @@ impl Tags<'_> {
             }
         }
         if !element.children.is_empty() {
-            let text = element.children.iter().all(|child| {
-                solid_kernel::work::tick();
-                matches!(child, JSXChild::Text(_))
-            });
+            let text = match element.children.as_slice() {
+                // One expression the compiler passes as it is: `children: value`.
+                [JSXChild::ExpressionContainer(container)] => container
+                    .expression
+                    .as_expression()
+                    .is_some_and(|expression| self.plain(expression, true)),
+                children => children.iter().all(|child| {
+                    solid_kernel::work::tick();
+                    matches!(child, JSXChild::Text(_))
+                }),
+            };
             let span = element
                 .children
                 .first()
@@ -361,6 +404,17 @@ impl Tags<'_> {
         }
     }
 
+    /// Whether the compiler passes `expression` as it is, evaluated once when the tag runs: a
+    /// plain data property for an attribute or the one child (`tags`, the render plan's
+    /// `isDynamic(value, { checkMember: true, checkTags: true })`), a source object of its own
+    /// for a spread (not `tags`). Never through the static marker (see the module
+    /// documentation). An expression the JSX facts do not answer is not plain.
+    fn plain(&self, expression: &Expression<'_>, tags: bool) -> bool {
+        self.jsx
+            .get(expression.node_id())
+            .is_some_and(|dynamic| !dynamic.is_dynamic(tags, false))
+    }
+
     /// A spread of an object literal of plain data properties at static keys: each its own
     /// attribute. `false` for anything else.
     fn literal_spread<'b>(
@@ -371,6 +425,9 @@ impl Tags<'_> {
         let Expression::ObjectExpression(object) = argument.without_parentheses() else {
             return false;
         };
+        // The literal passed as it is, one source object: every value read from it is the one
+        // evaluated when the tag ran.
+        let plain = self.plain(argument, false);
         let start = found.len();
         for property in &object.properties {
             solid_kernel::work::tick();
@@ -388,7 +445,7 @@ impl Tags<'_> {
                 found.truncate(start);
                 return false;
             };
-            let fixed = key != "ref" && (self.constant)(&property.value);
+            let fixed = key != "ref" && (plain || (self.constant)(&property.value));
             found.push((key, (!fixed).then_some(property.span)));
         }
         true
