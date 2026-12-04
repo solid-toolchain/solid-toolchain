@@ -689,7 +689,10 @@ fn fixes_checked_on_request_are_the_fixes_checked_on_load() {
             .sum::<usize>();
     }
     let loads = lazy.fix_loads();
-    assert!(offered >= 70, "{offered} fixes offered");
+    // A floor that keeps this test exercising fixes: #117 (fixes #61) withholds the fixes that
+    // would change behaviour (a destructured call in a handler, `<For>` in a component's
+    // children), 66 here.
+    assert!(offered >= 60, "{offered} fixes offered");
     assert!(
         loads as usize <= candidates,
         "{loads} loads for {candidates} fixes"

@@ -68,6 +68,10 @@ what guarantees a check is read-only.
   answer, never before: `no-write-in-pure-computation` asks last, of a write it would report
   (a write the client build never runs), and `no-invalid-server-capture` hands the slot to the
   pass's check, which asks at its first capture (the pass's dead-code proof).
+- `CheckCx::in_component_props(span)` (`cx/component_props.rs`): whether a span lies in JSX a
+  user component is handed (its children or an attribute's value, at any depth; the runtime's
+  in-place control flow, `<Show>`, `<Switch>`, `<Match>`, `<For>`, `<Repeat>`, does not count).
+  One walk on first use, outermost ranges, binary search. For `solid/prefer-for`'s fix (#61).
 - `CheckCx::show_lowering()` (`cx/show.rs`): the module's `<Show>` lowering as if `lowerShow`
   were on (its production default; `ShowFacts::as_if_lowered`, one walk per module on first
   use, or the analysis's own facts when the host lowers), so a rule asks

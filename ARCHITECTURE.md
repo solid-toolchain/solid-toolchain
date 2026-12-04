@@ -518,7 +518,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
   `import.meta.env.NAME`), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
-  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
+  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule) and every
+  branch they make a child is never a function (a function child is a render callback; #61), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
@@ -576,7 +577,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
-  (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
+  (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
+  `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in
+  a function of the component's own (a handler: with the prop absent, the error names the
+  callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
 - `solid/no-innerhtml` (security): on a native element a web renderer lays out, `innerHTML`
   (or `prop:innerHTML`) whose value is not proven to be text the program writes (the text
@@ -700,7 +704,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
-  read of the index becomes `i()`: `<For>` passes an accessor).
+  read of the index becomes `i()`: `<For>` passes an accessor). No fix inside JSX a user
+  component is handed (its children or an attribute's value, at any depth): the component may
+  read the rows without inserting them, and in hydration `.map` and `<For>` create them at
+  different times, which shifts the later elements' hydration keys (#61).
 - `solid/prefer-structured-class`: a native element's `class` built as a string (eslint-plugin-
   solid's trigger: a template or `+` holding a conditional, logical or call part, or
   `.join(…)`), decided from the facts only: the writers (FACTS2 W, `Render::writers`, DOM mode:

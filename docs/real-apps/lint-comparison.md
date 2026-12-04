@@ -257,7 +257,8 @@ ARCHITECTURE.md D6):
   (`const { inbox, address } = props.inbox`, `const [first] = props.items`) when one of its
   locals is read in a JSX position the compiler tracks, a read through it included
   (`address()`). Handler-only, effect-only and setup-only uses are not reported. The fix reads
-  each member at its uses (`props.inbox.address()`) and removes the declaration. "Props" now
+  each member at its uses (`props.inbox.address`, a call kept unbound:
+  `(0, props.inbox.address)()`) and removes the declaration. "Props" now
   also covers Solid's `merge`/`mergeProps`/`omit`/`splitProps` of them. The parameter fix
   covers a local named `props` (`({ props })` becomes `(props)` and `props.props`), `({})` and
   `['a']` keys. This is sample #11 above (smail `mailbox.tsx:268`), now reported with a fix.

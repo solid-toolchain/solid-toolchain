@@ -111,6 +111,32 @@ fn for_not_the_built_in_no_fix() {
     }
 }
 
+/// F3 (crates/solid_fuzz README, #61): inside JSX a user component is handed (children or an
+/// attribute's value, at any depth), the component may read the rows without inserting them;
+/// during hydration `.map` creates them then, `<For>` when its accessor is read, so the
+/// module's later elements claim other hydration keys. Reported, no fix. The runtime's
+/// control flow built-ins render their children in place.
+#[test]
+fn inside_a_user_component_no_fix() {
+    for source in [
+        "function A(props) { return <Card>{rows.map((row) => <li>{row}</li>)}</Card>; }",
+        "function A(props) { return <Card>x<ul>{rows.map((row) => <li>{row}</li>)}</ul></Card>; }",
+        "function A(props) { return <Card footer={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        "function A(props) { return <ui.Card>{rows.map((row) => <li>{row}</li>)}</ui.Card>; }",
+        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><Card>{rows.map((row) => <li>{row}</li>)}</Card></Show>; }",
+    ] {
+        let diagnostics = arrays(source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    for source in [
+        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><ul>{rows.map((row) => <li>{row}</li>)}</ul></Show>; }",
+        "function A(props) { return <><Card /><ul>{rows.map((row) => <li>{row}</li>)}</ul></>; }",
+    ] {
+        assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
+    }
+}
+
 #[test]
 fn not_reported() {
     for source in [

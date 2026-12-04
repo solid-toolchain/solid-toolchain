@@ -16,6 +16,12 @@
 //! becomes `i()`, since `<For>` passes the index as an accessor (a shorthand `{ i }` becomes
 //! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
 //! pattern, has a default or is written, or a `function` that reads `arguments`.
+//! Not inside JSX a user component is handed (its children or an attribute's value, at any
+//! depth: [`CheckCx::in_component_props`]): the component may read its children without
+//! inserting them, and during hydration `.map` creates its rows when the children are read,
+//! `<For>` when its accessor is, so the module's later elements claim other hydration keys (a
+//! later list's row then sets a `prop:` binding the original's hydration skips; Solid 2.0.4,
+//! the official compiler alike: crates/solid_fuzz README, F3).
 //!
 //! Only over a receiver proven an array: `<For>` over anything else (a custom collection's own
 //! `.map`, an observable, a typed array) renders nothing, so the fix would break the page and
@@ -107,13 +113,18 @@ impl Check for PreferFor {
             return;
         };
         let indexed = body.is_some();
-        let fix = built_in_in_scope(
-            &cx.facts.scoping,
-            cx.imports(),
-            cx.options.built_ins,
-            scope,
-            "For",
-        )
+        // Inside JSX a user component is handed, the rows may be created outside the document
+        // during hydration: `.map` creates them when the children are read, `<For>` when its
+        // accessor is, so the module's later elements claim other hydration keys.
+        let in_place = !cx.in_component_props(call);
+        let fix = (in_place
+            && built_in_in_scope(
+                &cx.facts.scoping,
+                cx.imports(),
+                cx.options.built_ins,
+                scope,
+                "For",
+            ))
         .then(|| {
             let callback = body.unwrap_or_else(|| cx.text(callback).to_owned());
             Suggestion::new(

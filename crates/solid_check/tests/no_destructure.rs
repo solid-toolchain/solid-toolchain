@@ -37,12 +37,13 @@ fn shorthand_and_nested_functions() {
 
 #[test]
 fn component_tag() {
+    // `<props.Icon>` would be called as a method of `props` by the server build (F1, #61): a
+    // local used as a tag has no fix.
     let source =
         "function Frame({ Icon, label }) { return <div><Icon size={2}>{label}</Icon></div>; }";
-    assert_eq!(
-        fixed(RULE, source),
-        "function Frame(props) { return <div><props.Icon size={2}>{props.label}</props.Icon></div>; }"
-    );
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
 }
 
 /// A pattern whose locals are read only where Solid binds the value once by design, or never,
@@ -171,10 +172,57 @@ fn a_props_value_destructured_and_read_in_jsx() {
         "Destructuring `props.inbox` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `address` keeps the member read then, and never sees a new `props.inbox` from the parent nor a member replaced on it. Read the member where it is used (`props.inbox.address`)"
     );
     assert!(!diagnostics[0].message.contains("never sees a new value"));
+    // `pending()` is called in a function of its own (`busy`): with the member absent, its
+    // error would name `(0 , props.inbox.pending)` instead of `pending`. No fix (F1, #61).
+    assert!(diagnostics[0].suggestions.is_empty());
+    // Called in the JSX itself, each call stays unbound: `this` stays `undefined`.
+    let source = "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const { inbox, address } = props.inbox;\n  return <Show when={address()}>{inbox().status}</Show>;\n}";
     assert_eq!(
         fixed(RULE, source),
-        "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const busy = () => props.inbox.pending() !== null;\n  return <Show when={props.inbox.address()}>{props.inbox.inbox().status}{busy()}</Show>;\n}"
+        "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  return <Show when={(0, props.inbox.address)()}>{(0, props.inbox.inbox)().status}</Show>;\n}"
     );
+}
+
+/// F1 (crates/solid_fuzz README, #61): a called local stays an unbound call, so the callee's
+/// `this` stays `undefined`, and the compiler's plain zero-argument child (`{show()}`, which
+/// inserts the callee itself) stays one. A call in a function of the component's own (a
+/// handler) is not fixed: with the prop absent it throws a message naming the callee as written.
+#[test]
+fn a_called_local_stays_unbound() {
+    for (source, after) in [
+        (
+            "export function Spinner({ show }) { return <i>{show()}</i>; }",
+            "export function Spinner(props) { return <i>{(0, props.show)()}</i>; }",
+        ),
+        (
+            "function A({ format, value }) { return <i title={(format)(value)}>{format?.(value)}</i>; }",
+            "function A(props) { return <i title={((0, props.format))(props.value)}>{(0, props.format)?.(props.value)}</i>; }",
+        ),
+        (
+            "function A({ tag }) { return <i>{tag`x`}</i>; }",
+            "function A(props) { return <i>{(0, props.tag)`x`}</i>; }",
+        ),
+        (
+            "function Mailbox(props) {\n  const { address } = props.inbox;\n  return <i>{address()}</i>;\n}",
+            "function Mailbox(props) {\n  return <i>{(0, props.inbox.address)()}</i>;\n}",
+        ),
+    ] {
+        assert_eq!(fixed(RULE, source), after, "{source}");
+    }
+    for source in [
+        "function A({ onPick }) { return <button onClick={() => onPick()} />; }",
+        "function A({ items, format }) { return <ul>{items.map((item) => <li>{format(item)}</li>)}</ul>; }",
+        "function Auth(props) {\n  const { afterSubmit } = props.form;\n  return <form onSubmit={function () { afterSubmit(); }}>{afterSubmit}</form>;\n}",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert!(!diagnostics.is_empty(), "{source}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.suggestions.is_empty()),
+            "{source}"
+        );
+    }
 }
 
 #[test]

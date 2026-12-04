@@ -30,7 +30,10 @@
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
-  (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
+  (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
+  `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in
+  a function of the component's own (a handler: with the prop absent, the error names the
+  callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
 
 ## lint-design-status
