@@ -217,7 +217,10 @@ bound of 43,941.
   scaling-instructions.yml -f mode=record`, or the container, as below.
 - Pins near a threshold (an instruction ratio within a few hundredths of 2.2, or of its pin's
   5% slack; a dip at 2n that moves between machines, as `siblings/booleans@custom-element`'s
-  did in #45) are recorded on the CI runner itself, not the local container, which does not
+  did in #45; glibc malloc's state, a few thousand instructions that move with the heap the
+  n-sized work leaves, in a case whose growth per doubling is small beside its constant, as
+  `check siblings/mapped-filter-chain@const`'s: its allocator work, about a third of W(n), does
+  not grow with n, and without it the ratio is 1.97) are recorded on the CI runner itself, not the local container, which does not
   reproduce the runner's dips: `gh workflow run scaling-report.yml --ref <branch> -f
   engine=instructions -f record=true [-f filter=<text>]` (or `-f engine=work`), then copy the
   lines from the `scaling-record-<engine>` artifact. Never lower such a pin below the runner's

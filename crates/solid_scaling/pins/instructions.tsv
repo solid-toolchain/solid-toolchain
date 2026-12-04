@@ -1,6 +1,7 @@
 # Known super-linear cases of main, by instructions (solid-scaling instructions --record, arm64 Linux, Valgrind
 # 3.28.0 built by scripts/valgrind.sh: scaling-instructions.yml's ubuntu-24.04-arm): workload, shape, ratio, why. A pin may not grow past
 # its ratio (5% slack), and must go when its case is linear (at most 2.05).
+check	siblings/mapped-filter-chain@const	2.330	glibc malloc's state, not growth: about 68k of W(n)'s 207k is allocator work that does not grow with n (_int_malloc, malloc_consolidate) but moves by a few thousand with the heap the n-sized parse leaves, beside 29k of growth per doubling; without the allocator 1.97, at SOLID_SCALING_SCALE=4 / 16 1.94 / 1.99 (counters: linear); the runner's highest value so far (#13; #21 2.209, main 2.118), it drifts with unrelated rules
 dom	nesting/show-callbacks@element	3.098	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
 dom-hydratable	nesting/show-callbacks@element	3.099	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
 dom-lower-show	nesting/show-callbacks@element	3.081	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
