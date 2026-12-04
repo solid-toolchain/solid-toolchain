@@ -1,0 +1,281 @@
+//! `solid/valid-use-server`: eslint-plugin-solid 0.20.1's suite (MIT), narrowed to what the
+//! server-function pass's facts decide, then the cases sol-pr13 found and their neighbours.
+
+mod support;
+use oxc_allocator::Allocator;
+use solid_kernel::{Diagnostic, Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, RenderConfig};
+use solid_semantic::server::ServerOptions;
+use support::*;
+
+const RULE: &str = "solid/valid-use-server";
+
+/// The rule under `render`, with `directive` the analysis options' and `compiles` the host's.
+fn check_host(
+    source: &str,
+    render: &RenderConfig,
+    directive: &str,
+    compiles: bool,
+) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let options = AnalysisOptions {
+        server: ServerOptions {
+            directive,
+            ..ServerOptions::default()
+        },
+        host: Host {
+            render,
+            compiles,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("a rule");
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    )
+}
+
+/// eslint-plugin-solid's valid cases, and its invalid ones this rule leaves alone (a near miss,
+/// a template, a directive in a nested block, a client wrapper: intent or identity is not a
+/// fact): none is reported.
+#[test]
+fn plugin_valid_and_uncovered() {
+    for source in [
+        "export const getUser = async (id) => {\n  \"use server\";\n  return db.get(id);\n};",
+        "export async function getUser(id) {\n  \"use server\";\n  return db.get(id);\n}",
+        "async function getUser(id) {\n  \"use strict\";\n  \"use server\";\n  return db.get(id);\n}",
+        "const api = {\n  getUser: async function (id) {\n    \"use server\";\n    return db.get(id);\n  },\n};",
+        "const mode = \"use server\";\nfunction describe() {\n  return \"use server\";\n}",
+        "\"use server\";\nexport async function getUser(id) {\n  return db.get(id);\n}\nexport const listUsers = async () => db.all();",
+        "import { query } from \"@solidjs/router\";\nexport const getUser = query(async (id) => {\n  \"use server\";\n  return db.get(id);\n}, \"user\");",
+        "\"use server\";\nimport { query } from \"@solidjs/router\";\nexport async function setup() {\n  return query(async (id) => db.get(id), \"user\");\n}",
+        // The pass rejects a re-export (`solid/server-function`): its error, not this rule's.
+        "\"use server\";\nexport { helper } from \"./helpers\";",
+        "\"use server\";\nexport { helper } from \"./helpers\";\nexport const n = 1;",
+        "export async function outer() {\n  \"use server\";\n  const helpers = {\n    inner() {\n      \"use server\";\n      return 1;\n    },\n  };\n  return helpers.inner();\n}",
+        // Uncovered (the plugin reports them).
+        "async function getUser(id) {\n  if (id) {\n    \"use server\";\n    return db.get(id);\n  }\n}",
+        "async function getUser(id) {\n  `use server`;\n  return db.get(id);\n}",
+        "async function getUser(id) {\n  \"use-server\";\n  return db.get(id);\n}",
+        "\"use server\";\nimport { query } from \"@solidjs/router\";\nexport const getUser = query(async (id) => db.get(id), \"user\");",
+        // sol-pr13 P1: Solid Core's `action` returns its function on the server.
+        "\"use server\";\nimport { action } from \"solid-js\";\nexport const answer = action(async function* () { yield 42; });",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn after_another_statement() {
+    let source = "async function getUser(id) {\n  const table = \"users\";\n  \"use server\";\n  return db.get(table, id);\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["\"use server\";"]);
+    assert!(diagnostics[0].suggestions.is_empty());
+    let source = "async function getUser(id) {\n  log();\n  'use server'\n  return db.get(id);\n}";
+    assert_eq!(spans(source, &check(RULE, source)), ["'use server'"]);
+}
+
+/// sol-pr13 P1 (ASI): reported, with no edit (deleting the line would join its neighbours).
+#[test]
+fn asi_neighbours_reported_without_edit() {
+    let source = "function seed() { return (_callback?: () => void) => 2; }\nexport async function calc() {\n  const n = seed()\n  \"use server\";\n  (() => {})\n  return typeof n;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["\"use server\";"]);
+    assert!(diagnostics[0].suggestions.is_empty());
+}
+
+/// A module-level string after an import or a statement: reported, never moved (sol-pr13 P1:
+/// the module's own statements run on the client).
+#[test]
+fn module_directive_after_statements() {
+    for source in [
+        "import { db } from \"./db\";\n\"use server\";\nexport async function getUser(id) {\n  return db.get(id);\n}",
+        "globalThis.console.log(\"client setup\");\n\"use server\";\nexport async function answer() { return 42; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(spans(source, &diagnostics), ["\"use server\";"], "{source}");
+        assert!(diagnostics[0].suggestions.is_empty());
+    }
+}
+
+/// What is not the directive's text as a statement past a prologue: silent.
+#[test]
+fn not_misplaced() {
+    for source in [
+        // sol-pr13 P1: parenthesized, kept inert on purpose.
+        "export function renderDocs() {\n  (\"use server\"); // inert\n  return \"docs\";\n}",
+        // Without its semicolon the string is called: no statement of its own.
+        "export async function calc() {\n  const n = seed()\n  \"use server\"\n  (() => {})\n  return typeof n;\n}",
+        // An expression-bodied arrow returns the string.
+        "export const f = () => \"use server\";\nexport const g = async (a = () => {}) => \"use server\";",
+        // Escaped, another text, an operand.
+        "function f() {\n  g();\n  \"use\\x20server\";\n}",
+        "function f() {\n  g();\n  \"use server \";\n  \"use client\";\n  \"use server\" + x;\n}",
+        // In server-only code it changes nothing.
+        "export async function f() {\n  \"use server\";\n  g();\n  \"use server\";\n}",
+        "\"use server\";\nimport { db } from \"./db\";\n\"use server\";\nexport async function f() {}",
+        // Not a statement list's: a class static block, a block.
+        "class A { static { g(); \"use server\"; } }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// The pass's own method error, under its message.
+#[test]
+fn methods_are_the_pass_error() {
+    for (source, at) in [
+        (
+            "const api = {\n  async getUser(id) {\n    \"use server\";\n    return db.get(id);\n  },\n};",
+            "async getUser(id) {\n    \"use server\";\n    return db.get(id);\n  }",
+        ),
+        (
+            "class Api {\n  async getUser(id) {\n    \"use server\";\n    return db.get(id);\n  }\n}",
+            "async getUser(id) {\n    \"use server\";\n    return db.get(id);\n  }",
+        ),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(spans(source, &diagnostics), [at], "{source}");
+        assert_eq!(
+            diagnostics[0].message,
+            "A \"use server\" directive has no effect on a method: `getUser` is not extracted, so its body would still run wherever it is called, including in the browser. Assign a function to a property instead."
+        );
+    }
+}
+
+/// sol-pr13 P2: one owner. A compile leaves the method error to the server-function pass; the
+/// other reports stay (no compile reports them).
+#[test]
+fn a_compile_leaves_the_method_error_to_the_pass() {
+    let render = dom_render();
+    let method =
+        "const api = {\n  async getUser(id) {\n    \"use server\";\n    return 1;\n  },\n};";
+    assert_eq!(check_host(method, &render, "use server", false).len(), 1);
+    assert!(check_host(method, &render, "use server", true).is_empty());
+    let export = "\"use server\";\nexport const LIMIT = 10;";
+    assert_eq!(check_host(export, &render, "use server", true).len(), 1);
+    let misplaced = "function f() {\n  g();\n  \"use server\";\n}";
+    assert_eq!(check_host(misplaced, &render, "use server", true).len(), 1);
+}
+
+#[test]
+fn non_function_exports() {
+    let source = "\"use server\";\nexport const LIMIT = 10;\nexport async function getUsers() {\n  return db.all();\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["10"]);
+    assert!(diagnostics[0].suggestions.is_empty());
+    let source = "\"use server\";\nexport default { version: 1 };";
+    assert_eq!(spans(source, &check(RULE, source)), ["{ version: 1 }"]);
+    // Traced through a local, as the pass traces it; one report per binding.
+    let source = "\"use server\";\nconst names = [\"a\"];\nconst size = 1 + 1;\nexport { names, size as SIZE, size as S2 };\nexport const note = `x` as const;\nexport const neg = -1, flag = !0, n = null, re = /a/;";
+    assert_eq!(
+        spans(source, &check(RULE, source)),
+        ["[\"a\"]", "1 + 1", "`x`", "-1", "!0", "null", "/a/"]
+    );
+}
+
+/// What may be a function: silent.
+#[test]
+fn exports_that_may_be_functions() {
+    for source in [
+        "\"use server\";\nexport const a = make();\nexport const b = new Map();\nexport const c = x ? f : g;\nexport const d = f || g;\nexport const e = class {};\nexport const g2 = tag`x`;",
+        "\"use server\";\nimport { f } from \"./f\";\nexport { f };",
+        "\"use server\";\nexport type T = number;\nexport interface I {}",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// The host's directive: another text, and none where the host runs no pass or does not say.
+#[test]
+fn host_directive() {
+    let custom = RenderConfig {
+        server_directive: Known::Known(Some("use remote".to_owned())),
+        ..dom_render()
+    };
+    let source =
+        "\"use remote\";\nexport const n = 1;\nfunction f() {\n  g();\n  \"use remote\";\n}";
+    assert_eq!(check_host(source, &custom, "use remote", false).len(), 1);
+    let source = "function f() {\n  g();\n  \"use remote\";\n  \"use server\";\n}";
+    assert_eq!(
+        spans(source, &check_host(source, &custom, "use remote", false)),
+        ["\"use remote\";"]
+    );
+    // A one-byte directive (sol-pr13 P2's `mentions`).
+    let one = RenderConfig {
+        server_directive: Known::Known(Some("s".to_owned())),
+        ..dom_render()
+    };
+    let source = "function f() {\n  g();\n  \"s\";\n}";
+    assert_eq!(check_host(source, &one, "s", false).len(), 1);
+    let source =
+        "\"use server\";\nexport const n = 1;\nfunction f() {\n  g();\n  \"use server\";\n}";
+    for directive in [Known::Known(None), Known::Unknown] {
+        let render = RenderConfig {
+            server_directive: directive,
+            ..dom_render()
+        };
+        assert!(check_host(source, &render, "use server", false).is_empty());
+    }
+}
+
+/// Linear in the exports of a directive file and in misplaced statements (the pass's export
+/// trace kept a list per export; sol-pr13 P2).
+#[test]
+fn linear() {
+    support::scaling::assert_linear(
+        "valid-use-server exports",
+        500,
+        |n| {
+            let mut source = String::from("\"use server\";\n");
+            for i in 0..n {
+                source.push_str(&format!(
+                    "export const v{i} = {i};\nexport {{ v{i} as w{i} }};\n"
+                ));
+            }
+            source
+        },
+        |source| {
+            assert_eq!(
+                check(RULE, source).len(),
+                source.matches("export const").count()
+            )
+        },
+    );
+    // n exports along one alias chain: each export's trace is answered once per name, not
+    // re-walked from its start (PR #13 r2 B1).
+    support::scaling::assert_linear("valid-use-server alias chain", 500, alias_chain, |source| {
+        assert!(check(RULE, source).is_empty())
+    });
+    support::scaling::assert_linear(
+        "valid-use-server misplaced",
+        500,
+        |n| {
+            let mut source = String::from("export async function f() {\n  g();\n");
+            for _ in 0..n {
+                source.push_str("  \"use server\";\n");
+            }
+            source + "}\n"
+        },
+        |source| check(RULE, source).len(),
+    );
+}
+
+/// A directive file whose n exports are one alias chain to a function.
+fn alias_chain(n: usize) -> String {
+    let mut source = String::from("\"use server\";\nexport async function a0() { return 0; }\n");
+    for i in 1..=n {
+        source.push_str(&format!("const a{i} = a{};\n", i - 1));
+    }
+    let names: Vec<String> = (1..=n).map(|i| format!("a{i}")).collect();
+    source + &format!("export {{ {} }};\n", names.join(", "))
+}

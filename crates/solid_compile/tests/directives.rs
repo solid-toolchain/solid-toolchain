@@ -1,5 +1,8 @@
 //! `transform_directives` behaviour the differential harness cannot see: what goes to stderr.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use solid_compile::{DirectivesOptions, Severity, transform_directives};
 
 fn options(client: bool, dev: bool) -> DirectivesOptions<'static> {
@@ -66,5 +69,29 @@ fn a_filename_is_required() {
     assert_eq!(
         error.message,
         "transformDirectives requires a `filename` option (function IDs hash the file path)"
+    );
+}
+
+/// n exports along one alias chain in a directive file: the export trace answers each name
+/// once, so the server build is linear in n (PR #13 r2 B1: each export re-walked its chain).
+#[test]
+fn an_alias_chain_of_exports_is_linear() {
+    scaling::assert_linear(
+        "transform_directives alias chain",
+        500,
+        |n| {
+            let mut source =
+                String::from("\"use server\";\nexport async function a0() { return 0; }\n");
+            for i in 1..=n {
+                source.push_str(&format!("const a{i} = a{};\n", i - 1));
+            }
+            let names: Vec<String> = (1..=n).map(|i| format!("a{i}")).collect();
+            source + &format!("export {{ {} }};\n", names.join(", "))
+        },
+        |source| {
+            let output = transform_directives(source, &options(false, false)).unwrap();
+            assert!(output.diagnostics.is_empty());
+            output.code.len()
+        },
     );
 }

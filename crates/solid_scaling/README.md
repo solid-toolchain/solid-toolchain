@@ -341,7 +341,7 @@ its own.
   level, a function, a component, an effect, an attribute, a `class`, a child, a `Show`
   callback, a memo, a handler, an element, a `For`, a fragment, a native element's, a
   component's, a spread element's, an SVG element's, an input's or a custom element's
-  attributes, a module TypeScript does not check, a module graph: the checked module and the
+  attributes, a module TypeScript does not check, a module-level `"use server"` file, a module graph: the checked module and the
   files its imports lead through, each after a `shapes::FILE` line, which the check workload
   loads as one project so the cross-module export queries walk them), named
   `pattern/construct@context` (unique): 809 shapes. Sizes: 64 items (siblings,

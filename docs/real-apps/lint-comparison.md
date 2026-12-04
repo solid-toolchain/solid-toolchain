@@ -494,6 +494,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`removed-api`](../rules/removed-api.md): 1.x imports that do not link and the compile's removed-attribute verdict, renamed
 - [`self-closing-comp`](../rules/self-closing-comp.md)
 - [`style-prop`](../rules/style-prop.md): rebuilt on the writers, keys and printed-text facts; fixes held to Solid 2.0.4
+- [`valid-use-server`](../rules/valid-use-server.md): the server-function pass's own facts, narrowed, report only
 <!-- rule-list:rule-pages end -->
 
 ## Caveats

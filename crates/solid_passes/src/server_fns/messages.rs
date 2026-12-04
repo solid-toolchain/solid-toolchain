@@ -94,10 +94,9 @@ fn capture(error: &CaptureError, source: &str, filename: &str, directive: &str) 
             at(source, filename, span.start),
         ),
         CaptureError::Method { name, span } => format!(
-            "{}: a \"{directive}\" directive has no effect on a method: \
-             {name} is not extracted, so its body would still run wherever it is called, \
-             including in the browser. Assign a function to a property instead.",
+            "{}: {}",
             at(source, filename, span.start),
+            solid_semantic::server::method_message(name, directive),
         ),
     }
 }

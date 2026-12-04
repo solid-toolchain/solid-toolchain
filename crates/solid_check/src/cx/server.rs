@@ -1,14 +1,26 @@
 //! The module's server-only code (`solid_semantic::server::ServerOnly`):
-//! [`CheckCx::server_code`].
+//! [`CheckCx::server_code`]; the server-function pass's own verdicts on it, for the hosts that
+//! run no such pass: [`CheckCx::server_captures`] (its capture check),
+//! [`CheckCx::server_module`] (a module-level directive file's exports and error) and
+//! [`CheckCx::misplaced_directives`] (the directive's text where no directive can be).
 
 use std::cell::OnceCell;
 
+use oxc_span::Span;
 use solid_semantic::Scoping;
+use solid_semantic::modes::Modes;
+use solid_semantic::server::{CaptureError, ServerFacts};
 use solid_syntax::Module;
 
-use crate::{CheckCx, ServerOnly, Shared};
+use crate::{CheckCx, ServerOnly, Shared, TooDeep};
 
-pub(crate) type Cells = OnceCell<ServerOnly>;
+#[derive(Default)]
+pub(crate) struct Cells {
+    only: OnceCell<ServerOnly>,
+    captures: OnceCell<Vec<CaptureError>>,
+    module: OnceCell<Option<ServerFacts>>,
+    misplaced: OnceCell<Result<Vec<Span>, TooDeep>>,
+}
 
 impl Shared {
     /// The server-only code of `module` (with its `scoping`) under the server `directive`
@@ -21,11 +33,12 @@ impl Shared {
         directive: &str,
     ) -> &ServerOnly {
         self.server
+            .only
             .get_or_init(|| ServerOnly::find(module, scoping, directive))
     }
 }
 
-impl CheckCx<'_, '_> {
+impl<'c> CheckCx<'c, '_> {
     /// The module's server-only code (`solid_semantic::server::ServerOnly`).
     pub fn server_code(&self) -> &ServerOnly {
         self.shared.server_code(
@@ -34,4 +47,75 @@ impl CheckCx<'_, '_> {
             self.options.server.directive,
         )
     }
+
+    /// Every closure capture and method directive the server-function pass's capture check
+    /// rejects (`solid_semantic::server::invalid_captures`, the validator walking on past the
+    /// first error), in source walk order; computed on first use. Empty without the
+    /// directive's text in the source (the pass's own gate), for a module-level directive
+    /// file, and where the analysis options run no pass. The pass's own dead-code proof is the
+    /// mode facts' ([`CheckCx::modes`]), read from their slot when a capture first needs them;
+    /// above the depth gate the validator finds them itself, as the pass does.
+    pub fn server_captures(&self) -> &'c [CaptureError] {
+        let shared: &'c Shared = self.shared;
+        shared.server.captures.get_or_init(|| captures(self))
+    }
+
+    /// The pass's facts on a module-level directive file (`solid_semantic::server::facts`:
+    /// its registered exports, its first error); `None` for any other module. Computed on
+    /// first use.
+    pub fn server_module(&self) -> Option<&'c ServerFacts> {
+        let shared: &'c Shared = self.shared;
+        shared
+            .server
+            .module
+            .get_or_init(|| {
+                let directive = self.options.server.directive;
+                solid_semantic::server::module_level(&self.module.program, directive).then(|| {
+                    solid_semantic::server::facts(
+                        self.module,
+                        &self.facts.scoping,
+                        &self.options.server,
+                    )
+                })
+            })
+            .as_ref()
+    }
+
+    /// The directive's exact text as a statement no directive prologue holds
+    /// (`solid_semantic::server::misplaced_directives`), in source order; computed on first
+    /// use, empty without the text in the source. Unknown ([`TooDeep`]) above the depth gate.
+    pub fn misplaced_directives(&self) -> Result<&'c [Span], TooDeep> {
+        let shared: &'c Shared = self.shared;
+        shared
+            .server
+            .misplaced
+            .get_or_init(|| {
+                let directive = self.options.server.directive;
+                if !self.source().contains(directive) {
+                    return Ok(Vec::new());
+                }
+                self.depth()?;
+                Ok(solid_semantic::server::misplaced_directives(
+                    self.module,
+                    directive,
+                ))
+            })
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(|error| *error)
+    }
+}
+
+/// The pass's capture check on the module, with the module's mode facts slot.
+fn captures<'s>(cx: &'s CheckCx<'_, '_>) -> Vec<CaptureError> {
+    // The pass's gate: without the directive's text it validates nothing, and asks nothing.
+    let validates = cx.source().contains(cx.options.server.directive);
+    let modes: Option<Box<dyn Fn() -> &'s Modes + 's>> =
+        (validates && cx.depth().is_ok()).then(|| Box::new(|| cx.modes()) as _);
+    solid_semantic::server::invalid_captures(
+        cx.module,
+        &cx.facts.scoping,
+        &cx.options.server,
+        modes,
+    )
 }

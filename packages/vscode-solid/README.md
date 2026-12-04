@@ -37,6 +37,7 @@ What you get:
   - `solid/removed-api`
   - `solid/self-closing-comp`
   - `solid/style-prop`
+  - `solid/valid-use-server`
   <!-- rule-list:compiler-rule-ids end -->
 - their fixes as quick fixes, "Fix all `<rule>` problems in this file", and
   `source.fixAll.solid` for `"editor.codeActionsOnSave": { "source.fixAll.solid": "explicit" }`;

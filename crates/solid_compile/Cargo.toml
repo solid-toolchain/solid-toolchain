@@ -30,3 +30,5 @@ solid_syntax.workspace = true
 solid_tsrx = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
+solid_kernel = { workspace = true, features = ["count-work"] }

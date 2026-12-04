@@ -75,6 +75,9 @@ pub enum Slot {
     /// project (so the cross-module rules' export queries walk the graph); a compile sees one
     /// module.
     Graph,
+    /// Top-level items of a module-level `"use server"` file (the directive before the
+    /// prelude): every export is a server function, so the pass traces each one's value.
+    ServerModule,
 }
 
 /// What starts each further file of a [`Slot::Graph`] shape: this, the file's path, a line
@@ -156,7 +159,7 @@ fn module(body: &str) -> String {
     format!("{PRELUDE}{body}\n")
 }
 
-static CONTEXTS: [Context; 25] = [
+static CONTEXTS: [Context; 26] = [
     Context {
         name: "graph",
         slot: Slot::Graph,
@@ -166,6 +169,11 @@ static CONTEXTS: [Context; 25] = [
         name: "module",
         slot: Slot::Module,
         wrap: |text| module(text),
+    },
+    Context {
+        name: "server-module",
+        slot: Slot::ServerModule,
+        wrap: |text| format!("\"use server\";\n{}", module(text)),
     },
     Context {
         name: "nocheck",

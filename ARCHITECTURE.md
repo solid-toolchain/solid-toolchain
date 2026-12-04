@@ -776,6 +776,17 @@ every one tested reported and not reported, every fix applied and re-checked):
   fact (`print::style_declarations`: what every mode sets for the text, plain declarations
   only, and only where the object prints the string's own text). Fixes declared to the fix check (`Renames::Styles`) and held
   to Solid 2.0.4 there. On the shared walk (`Check::jsx_whole_element`).
+- `solid/valid-use-server`: a server directive the server-function pass ignores or rejects,
+  from the pass's own facts, report only. A module-level directive file's export whose traced
+  value is never a function (a literal, template, array or object literal, unary, binary or
+  update expression: `ExportedBinding::not_a_function`), which Solid 2.0.4's
+  `registerServerReference` throws on at load; nothing where the pass rejects the file. A
+  directive on a method, getter or setter: the pass's own error and message, in a check-only
+  host only (`Host::compiles`: a compile leaves it to the pass, one owner). The directive's
+  exact text as a string statement past a module's or function body's prologue
+  (`server::misplaced_directives`), not in server-only code. Only where the host's pass runs
+  (`serverDirective`). No fix (moving a directive moves code between client and server), no
+  near misses or templates (intent is not a fact), no client wrappers.
 <!-- rule-list:architecture-rules end -->
 
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX
