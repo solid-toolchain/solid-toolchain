@@ -843,6 +843,75 @@ const IN_PLACE: &[Extra] = &[
     ),
 ];
 
+/// `let`s no reference writes, read as `const`s, and aliases of the props object (`const q =
+/// props`), whose members are the same props: stale, and fixed as #4's captures. A `let` an
+/// effect keeps current is written: silent, and the read at the use runs the same.
+const ALIASES_LETS: &[Extra] = &[
+    in_place(
+        "a let never written, in JSX",
+        r#"let id = props.p;
+  return <i>{ID}</i>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a let never written, a signal in a handler",
+        r#"let id = s();
+  return <button onClick={() => log("read " + ID)}>x</button>;"#,
+        "s()",
+        Rule::Fixed("this event handler runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a let never written, a store in a timer",
+        r#"let id = st.v;
+  setTimeout(() => log("read " + ID), 5);
+  return <i />;"#,
+        "st.v",
+        Rule::Fixed("this timer callback runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "an alias of props, in JSX",
+        r#"const q = props;
+  const id = q.p;
+  return <i title={ID}>{ID}</i>;"#,
+        "q.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a let alias of merge's result, in a handler",
+        r#"const m = merge({ x: 1 }, props);
+  let q = m;
+  const id = q.p;
+  return <button onClick={() => log("read " + ID)}>x</button>;"#,
+        "q.p",
+        Rule::Fixed("this event handler runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a memo over an alias's prop, in JSX",
+        r#"const q = props;
+  const m = createMemo(() => "m:" + q.p);
+  const id = m();
+  return <i>{ID}</i>;"#,
+        "m()",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a let an effect keeps current, in a handler",
+        r#"let id = props.p;
+  createEffect(() => props.p, (v) => { id = v; });
+  return <button onClick={() => log("read " + ID)}>x</button>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+];
+
 const fn in_place(
     name: &'static str,
     body: &'static str,
@@ -1052,6 +1121,7 @@ fn cases() -> Vec<Case> {
     for (extra, tsrx) in EXTRAS
         .iter()
         .chain(IN_PLACE)
+        .chain(ALIASES_LETS)
         .map(|extra| (extra, false))
         .chain(tsrx)
     {

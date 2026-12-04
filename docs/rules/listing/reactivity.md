@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/reactivity` | a top-level `const` of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`); also the top-level `const`s of a function the body calls in place at its top level (an IIFE, a `.tsrx` setup code block) and `const x = (() => expression)()`, used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
+| `solid/reactivity` | a top-level `const` (or a `let` nothing writes) of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props, Solid's `merge`/`omit` of them or an alias of either, `const p = props`: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`); also the top-level `const`s of a function the body calls in place at its top level (an IIFE, a `.tsrx` setup code block) and `const x = (() => expression)()`, used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
 
 ## check-readme-decisions
 
@@ -22,9 +22,10 @@
 
 ## architecture
 
-- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a value read
-  once (`solid_semantic::snapshots::Captures`), at a path the module shows can change: a prop
-  (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise, a component's
+- `solid/reactivity` (a narrow subset): a top-level `const` (or a `let` no reference writes)
+  of a component holding a value read once (`solid_semantic::snapshots::Captures`), at a path the module shows can change: a prop
+  (`props.a`, on the props, Solid's `merge`/`omit` of them or an alias of either, `const p =
+  props`: the props premise, a component's
   props may change; not a key `omit` removes or a later argument of `merge` defines), a
   signal's call whose setter is used, a store's member chain at a path the module writes
   (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
@@ -43,7 +44,7 @@
   it reads is the same binding at the use, and the use is in no function that may run where a
   read is not a plain read (`Timing::strict`: an effect's callback, a helper the setup or an
   effect also calls). Not reported: `initial*`/`default*`/`static[A-Z]*` names,
-  `props.children`, `let`, a computation with a call, an object or a function, a member of a
+  `props.children`, a `let` written anywhere, a `var`, a computation with a call, an object or a function, a member of a
   value (`props.user.name`, `user().name`, `const { name } = user()`: the object may stay the
   same while the source is replaced, `Unproven::Field`), an array pattern, a store path nothing
   writes, a memo that returns the same value, uses that read through the value (`node.kind`),

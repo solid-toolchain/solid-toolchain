@@ -5,11 +5,12 @@
 //! Every decision comes from the facts layer (`solid_semantic::snapshots`):
 //!
 //! - **What is read once** ([`CheckCx::captures`]): a `const` at the top level of a component's
-//!   body that holds a [`Snapshot`]: a value read once from a source, at a path the module
+//!   body (or a `let` no reference writes, which holds its initializer's value as a `const`
+//!   would) that holds a [`Snapshot`]: a value read once from a source, at a path the module
 //!   shows can change: a signal's call whose setter is used, a store's member chain at a path
 //!   the module writes, a memo's call whose function re-runs on a read its result is computed
-//!   from, or a prop (the props premise: a component's props, and what `merge`/`omit` derive
-//!   from them, may change); with the type layer (ARCHITECTURE.md D12), a call the fact names a
+//!   from, or a prop (the props premise: a component's props, what `merge`/`omit` derive from
+//!   them, and their aliases, `const p = props`, may change); with the type layer (ARCHITECTURE.md D12), a call the fact names a
 //!   candidate is a source when every candidate's callee is proven one of Solid's accessor
 //!   types (`Ask::Accessor`; without a type layer it is silent). Operators, templates,
 //!   constants and globals may surround the reads; a read on a branch that may not run is not
@@ -71,7 +72,8 @@
 //! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
 //! and it reports the pattern once rather than each use.
 //!
-//! Not reported: `let` (reassigned later), a destructured property with a default, a nested
+//! Not reported: a `let` written anywhere (even later, or by the same read: what it holds at
+//! a use depends on which writes ran), a `var`, a destructured property with a default, a nested
 //! pattern or a rest (what the local holds is not one read), and every use whose timing the
 //! facts do not decide: a callback passed to a component or another function (the callee decides
 //! when it runs), `queueMicrotask` (it runs in the same task, before Solid's scheduled flush
