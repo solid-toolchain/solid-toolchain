@@ -105,9 +105,26 @@
 //! member ([`Snapshot::member`]), read as the member read would. Destructuring the props object
 //! or a prop's value is `solid/no-destructure`'s.
 //!
+//! **Derived functions** ([`Snapshot::through`]): a `const` at the top level of the
+//! component's body, declared before the statement that calls it, whose initializer (through
+//! TypeScript's wrappers) is an arrow with no parameter, not `async`, whose body is an
+//! expression (`const full = () => props.first + props.last`). Each call evaluates that
+//! expression again, and nothing else. So a top-level `const` whose initializer is a call of one
+//! with no argument (`const label = full()`) holds what `const label = <the body>` would hold,
+//! read once when the call ran: it is a snapshot exactly when that `const` would be one, with
+//! the body's source, derivation, inlining, candidates and pending memo. Its read is the call,
+//! its only root the callee (a binding never written): writing `full()` where the local is used
+//! evaluates the body again, which is the body's read alone when the body is
+//! [`Inline::Exact`]. A body is decided once per component, however many `const`s call it, and
+//! is not followed into another derived function's call (no leaf the walk decides): nothing
+//! recurses. Not followed: a function declaration or expression, a block body, a parameter, a
+//! function declared at the module's top level or elsewhere, a call with an argument, a call
+//! inside a larger initializer (`full() + "!"`), a destructuring (`const { a } = full()`).
+//!
 //! [`Snapshot::intended`]: a snapshot spelled as one on purpose (eslint-plugin-solid's
 //! convention): the local, or the prop's key, named `initial*`, `default*` or `static[A-Z]*`,
-//! or `props.children` (resolved once on purpose, as `children()` does).
+//! or `props.children` (resolved once on purpose, as `children()` does); for a derived
+//! function's call, the function's name too.
 //!
 //! # Re-runs
 //!
@@ -175,6 +192,7 @@
 //! - [`Timing`] is the module's, not a component's: [`Timing::after`] answers for any function,
 //!   and the caller checks the anchor is inside its component ([`Settled::within`]).
 //! - [`Sources`] gained `written`, `stores` and `solid` (each kept by the host).
+//! - [`Snapshot::through`] is new (derived functions, above).
 //!
 //! # Cost
 //!
@@ -189,12 +207,16 @@
 //! module each (the second only when a store's setter is bound). [`Settled`] is one pass over
 //! the module's sources' uses (to a fixed point through memos, each use visited once);
 //! [`Timing`] one pass over the module's functions, their sites and the props objects' uses,
-//! whatever the nesting of its components. Linear in the module.
+//! whatever the nesting of its components. A derived function's body is decided once
+//! ([`Snapshot::through`]); each call's snapshot holds one root (the callee) and shares the
+//! body's [`Snapshot::candidates`], so k calls of a body of n leaves cost n + k, not n × k.
+//! Linear in the module.
 
 pub mod placements;
 pub mod stores;
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use oxc_ast::ast::*;
 use oxc_semantic::Scoping;
@@ -341,8 +363,9 @@ pub enum Unproven {
     Iterated,
 }
 
-/// A `const` holding a value read once ([`Captures::snapshot`]).
-#[derive(Clone, Debug)]
+/// A `const` holding a value read once ([`Captures::snapshot`]). A copy is charged its roots
+/// to the work counter ([`Clone`]).
+#[derive(Debug)]
 pub struct Snapshot {
     /// The read as written: the initializer, without TypeScript's wrappers.
     pub read: Span,
@@ -357,13 +380,40 @@ pub struct Snapshot {
     /// The identifiers the read refers to (their spans) and their bindings (none: a global):
     /// each must mean the same where the read is inlined.
     pub roots: Vec<(Span, Option<SymbolId>)>,
-    /// The calls the type layer must prove accessors for the binding to be a snapshot.
-    pub candidates: Vec<Candidate>,
+    /// The calls the type layer must prove accessors for the binding to be a snapshot. Shared:
+    /// every call of one derived function holds its body's list ([`Snapshot::through`]), which
+    /// a rule asks about once for all of them.
+    pub candidates: Arc<[Candidate]>,
     /// Spelled as a snapshot on purpose (see the module documentation).
     pub intended: bool,
     /// The computed source (a memo, a derived signal) the read waits on: a snapshot only if
     /// [`Timing::changes`] says it changes.
     pub pending: Option<SymbolId>,
+    /// The read is a call of this derived function (see the module documentation): `read` is
+    /// the call (`full()`), `roots` its callee, and the other fields are its body's.
+    pub through: Option<SymbolId>,
+}
+
+/// Copying a snapshot copies its roots, as many as its read's leaves: one `memmove`, which
+/// the scaling gate's counters and allocations do not see, so its bytes are charged here (as a
+/// scan inside the standard library is charged per byte). A copy per derived function's call
+/// was calls × body (opus-pr6 B1); the `stale-derived-call-roots` shape fails on it.
+impl Clone for Snapshot {
+    fn clone(&self) -> Self {
+        solid_kernel::work::add(std::mem::size_of_val(&self.roots[..]));
+        Self {
+            read: self.read,
+            member: self.member.clone(),
+            source: self.source,
+            derived: self.derived,
+            inline: self.inline,
+            roots: self.roots.clone(),
+            candidates: Arc::clone(&self.candidates),
+            intended: self.intended,
+            pending: self.pending,
+            through: self.through,
+        }
+    }
 }
 
 /// A computation that runs again later ([`Timing::reruns`]).
@@ -887,6 +937,18 @@ struct Walk<'s> {
     why: Cell<Option<Unproven>>,
 }
 
+/// The body of a derived function (see the module documentation): an arrow with no parameter,
+/// not `async`, whose body is an expression.
+fn derived_body<'b, 'a>(init: &'b Expression<'a>) -> Option<&'b Expression<'a>> {
+    let Expression::ArrowFunctionExpression(arrow) = init else {
+        return None;
+    };
+    if arrow.r#async || !arrow.params.items.is_empty() || arrow.params.rest.is_some() {
+        return None;
+    }
+    arrow.get_expression()
+}
+
 /// `expression` without parentheses and TypeScript's wrappers (none of them runs code).
 pub(crate) fn strip<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
     loop {
@@ -1133,7 +1195,12 @@ impl Walk<'_> {
     }
 
     /// The component's snapshots.
-    fn component<'a>(&mut self, statements: &[Statement<'a>]) {
+    fn component<'b, 'a>(&mut self, statements: &'b [Statement<'a>]) {
+        // The derived functions declared so far, by symbol: their bodies, and what a call of
+        // each holds (decided on its first call, once).
+        let mut bodies: FxHashMap<SymbolId, &'b Expression<'a>> = FxHashMap::default();
+        let mut decided: FxHashMap<SymbolId, (Option<Snapshot>, Option<Unproven>)> =
+            FxHashMap::default();
         for statement in statements {
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
@@ -1142,11 +1209,87 @@ impl Walk<'_> {
                 continue;
             }
             for declarator in &declaration.declarations {
-                if let Some(init) = &declarator.init {
-                    self.declarator(&declarator.id, strip(init));
+                let Some(init) = &declarator.init else {
+                    continue;
+                };
+                let init = strip(init);
+                if let BindingPattern::BindingIdentifier(local) = &declarator.id
+                    && let Some(symbol) = local.symbol_id.get()
+                {
+                    if let Some(body) = derived_body(init) {
+                        bodies.insert(symbol, body);
+                        continue;
+                    }
+                    if self.through(local, symbol, init, &bodies, &mut decided) {
+                        continue;
+                    }
                 }
+                self.declarator(&declarator.id, init);
             }
         }
+    }
+
+    /// `const local = full()`, a call of a derived function declared above: a snapshot when
+    /// `const local = <its body>` would be one (see the module documentation). Whether `init`
+    /// is such a call.
+    fn through<'a>(
+        &mut self,
+        local: &BindingIdentifier<'a>,
+        symbol: SymbolId,
+        init: &Expression<'a>,
+        bodies: &FxHashMap<SymbolId, &Expression<'a>>,
+        decided: &mut FxHashMap<SymbolId, (Option<Snapshot>, Option<Unproven>)>,
+    ) -> bool {
+        let Expression::CallExpression(call) = init else {
+            return false;
+        };
+        if !call.arguments.is_empty() || call.optional {
+            return false;
+        }
+        let Expression::Identifier(callee) = strip(&call.callee) else {
+            return false;
+        };
+        let Some(function) = self.symbol(callee) else {
+            return false;
+        };
+        let Some(&body) = bodies.get(&function) else {
+            return false;
+        };
+        if !self.stable(function) {
+            return false;
+        }
+        let (snapshot, why) = decided.entry(function).or_insert_with(|| {
+            self.why.set(None);
+            let snapshot = self.whole(body);
+            (snapshot, self.why.take())
+        });
+        let Some(snapshot) = snapshot else {
+            if let Some(why) = why {
+                self.unproven.insert(symbol, *why);
+            }
+            return true;
+        };
+        let intended =
+            snapshot.intended || intended_name(&local.name) || intended_name(&callee.name);
+        // Field by field: the body's own `roots` (as many as its leaves) are not the call's,
+        // and copying them for every call would cost calls × body (opus-pr6 B1). The
+        // candidates are shared, not copied.
+        self.found.push((
+            symbol,
+            Snapshot {
+                read: init.span(),
+                member: None,
+                source: snapshot.source,
+                derived: snapshot.derived,
+                inline: snapshot.inline,
+                roots: vec![(callee.span, Some(function))],
+                candidates: Arc::clone(&snapshot.candidates),
+                intended,
+                pending: snapshot.pending,
+                through: Some(function),
+            },
+        ));
+        true
     }
 
     fn declarator<'a>(&mut self, pattern: &BindingPattern<'a>, init: &Expression<'a>) {
@@ -1291,9 +1434,10 @@ impl Walk<'_> {
                         derived: false,
                         inline: Inline::Exact,
                         roots: vec![(root.span, Some(symbol))],
-                        candidates: Vec::new(),
+                        candidates: Arc::default(),
                         intended: intended_name(key) || intended_name(&local.name),
                         pending: None,
+                        through: None,
                     },
                 )),
                 stores::Changes::Unknown(why) => {
@@ -1659,9 +1803,10 @@ impl Walk<'_> {
             derived,
             inline,
             roots,
-            candidates,
+            candidates: candidates.into(),
             intended,
             pending: memo.map(|(computed, _)| computed),
+            through: None,
         })
     }
 }

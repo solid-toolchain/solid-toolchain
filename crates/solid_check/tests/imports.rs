@@ -100,6 +100,7 @@ impl Run {
             }
             diagnostics.extend(
                 case.resolve(|question| answer(question.ask, &text(question.span)))
+                    .iter()
                     .cloned(),
             );
         }

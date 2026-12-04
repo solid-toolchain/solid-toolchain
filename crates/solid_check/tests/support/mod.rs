@@ -163,14 +163,16 @@ pub fn check_typed(
     );
     let mut diagnostics = checked.diagnostics;
     for case in &checked.pending {
-        if let Some(diagnostic) = case.resolve(|question| {
-            answer(
-                question.ask,
-                &source[question.span.start as usize..question.span.end as usize],
-            )
-        }) {
-            diagnostics.push(diagnostic.clone());
-        }
+        diagnostics.extend(
+            case.resolve(|question| {
+                answer(
+                    question.ask,
+                    &source[question.span.start as usize..question.span.end as usize],
+                )
+            })
+            .iter()
+            .cloned(),
+        );
     }
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
     (diagnostics, checked.pending)

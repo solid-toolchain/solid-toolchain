@@ -495,9 +495,9 @@ impl UseCandidates {
                     None => found.push(diagnostic),
                     Some(gate) => asked.push(Pending {
                         questions: vec![gate],
-                        yes: Some(diagnostic),
-                        no: None,
-                        unknown: None,
+                        yes: vec![diagnostic],
+                        no: Vec::new(),
+                        unknown: Vec::new(),
                     }),
                 }
             } else if accessor == Accessor::Unknown && !scoping.symbol_flags(symbol).is_import() {
@@ -505,9 +505,9 @@ impl UseCandidates {
                     questions: std::iter::once(Question::new(Ask::Accessor, local.span))
                         .chain(gate)
                         .collect(),
-                    yes: Some(self.local_diagnostic(local, "an accessor")),
-                    no: None,
-                    unknown: None,
+                    yes: vec![self.local_diagnostic(local, "an accessor")],
+                    no: Vec::new(),
+                    unknown: Vec::new(),
                 });
             }
         }
@@ -649,9 +649,9 @@ pub fn check_uses<R: Resolver>(
                 diagnostic.severity = setting.severity;
                 pending.push(Pending {
                     questions: question,
-                    yes: Some(with_fix(diagnostic)),
-                    no: None,
-                    unknown: None,
+                    yes: vec![with_fix(diagnostic)],
+                    no: Vec::new(),
+                    unknown: Vec::new(),
                 });
                 continue;
             }
@@ -687,9 +687,9 @@ pub fn check_uses<R: Resolver>(
         // Reported whatever the answer; the fix only when the type proves an accessor.
         pending.push(Pending {
             questions: question,
-            yes: Some(with_fix(diagnostic.clone())),
-            no: Some(diagnostic.clone()),
-            unknown: Some(diagnostic),
+            yes: vec![with_fix(diagnostic.clone())],
+            no: vec![diagnostic.clone()],
+            unknown: vec![diagnostic],
         });
     }
     (diagnostics, pending)

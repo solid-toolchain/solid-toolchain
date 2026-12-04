@@ -112,6 +112,37 @@ fn reactivity_a_member_accessor_and_a_derived_read() {
 }
 
 #[test]
+fn reactivity_asks_a_shared_list_of_candidates_once() {
+    // One snapshot used three times, and two calls of one derived function: one case per list
+    // of candidates, its questions asked once for every use that hangs on them (opus-pr6 F1).
+    let source = r#"import { get, use } from "./hooks";
+function C() {
+  const value = get();
+  const full = () => `${use()}!`;
+  const a = full();
+  const b = full();
+  return <p title={value}>{value}{a}{a}{b}<i>{value}</i></p>;
+}"#;
+    let (found, pending) = check_typed(REACTIVITY, source, |ask, _| {
+        assert_eq!(ask, Ask::Accessor);
+        Answer::Yes
+    });
+    assert_eq!(
+        spans(source, &found),
+        ["value", "value", "a", "a", "b", "value"]
+    );
+    assert_eq!(pending.len(), 2);
+    let asked: Vec<(usize, usize)> = pending
+        .iter()
+        .map(|case| (case.questions.len(), case.yes.len()))
+        .collect();
+    assert_eq!(asked, [(1, 3), (1, 3)]);
+    // Disproven: none of them.
+    let (found, _) = check_typed(REACTIVITY, source, |_, _| Answer::No);
+    assert!(found.is_empty());
+}
+
+#[test]
 fn reactivity_known_signals_ask_nothing() {
     let source = r#"import { createSignal } from "solid-js";
 function C() {
@@ -265,7 +296,12 @@ function F() { const value = hooks.useValue(); return <p>{value}</p>; }"#;
 fn settling_known_answers_keeps_every_outcome() {
     use solid_check::types::{Pending, Question};
     use solid_kernel::{Diagnostic, Span};
-    let diagnostic = |code| Some(Diagnostic::error(code, Span::new(0, 1), code));
+    let diagnostic = |code| vec![Diagnostic::error(code, Span::new(0, 1), code)];
+    // Several diagnostics hanging on the same questions (`CheckCx::ask_shared`).
+    let shared = vec![
+        Diagnostic::error("yes", Span::new(0, 1), "yes"),
+        Diagnostic::error("yes", Span::new(2, 3), "yes, again"),
+    ];
     let shapes: [&[Ask]; 4] = [
         &[Ask::Accessor],
         &[Ask::Accessor, Ask::Accessor],
@@ -280,9 +316,10 @@ fn settling_known_answers_keeps_every_outcome() {
             .map(|(index, ask)| Question::new(*ask, Span::new(index as u32, index as u32 + 1)))
             .collect();
         for (yes, no, unknown) in [
-            (diagnostic("yes"), None, None),
+            (diagnostic("yes"), Vec::new(), Vec::new()),
             (diagnostic("yes"), diagnostic("no"), diagnostic("unknown")),
-            (None, diagnostic("no"), diagnostic("unknown")),
+            (Vec::new(), diagnostic("no"), diagnostic("unknown")),
+            (shared.clone(), Vec::new(), Vec::new()),
         ] {
             let case = Pending {
                 questions: questions.clone(),
@@ -308,7 +345,7 @@ fn settling_known_answers_keeps_every_outcome() {
                     };
                     let all =
                         |question: &Question| known[index(question)].unwrap_or(other(question));
-                    let expected = case.resolve(all).cloned();
+                    let expected = case.resolve(all).to_vec();
                     let got = match &settled {
                         solid_check::types::Settled::Decided(found) => found.clone(),
                         solid_check::types::Settled::Open(left) => {
@@ -318,7 +355,7 @@ fn settling_known_answers_keeps_every_outcome() {
                                     .iter()
                                     .all(|question| known[index(question)].is_none())
                             );
-                            left.resolve(other).cloned()
+                            left.resolve(other).to_vec()
                         }
                     };
                     assert_eq!(got, expected, "{shape:?} known {known:?}");
