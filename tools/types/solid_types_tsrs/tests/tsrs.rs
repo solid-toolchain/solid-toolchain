@@ -594,3 +594,144 @@ fn module_level_arguments_typescript_rejects_is_not_reported_again() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An enclosing function's untyped `this` captured by a server function: TypeScript's TS2683
+/// under `noImplicitThis` (the `strict` family), so the rule reports it only where the merged
+/// options leave `noImplicitThis` off.
+const CAPTURE: &str = "export function g() {
+  return async () => { \"use server\"; return this; };
+}
+";
+
+/// A project whose `tsconfig.json` (`child`'s options) extends `base.json` (`base`'s), holding
+/// [`CAPTURE`], loaded into a store.
+fn extended(name: &str, base: &str, child: &str) -> (PathBuf, Project<RelativeResolver>) {
+    let root = scratch(name);
+    let options =
+        r#""module": "esnext", "moduleResolution": "bundler", "target": "esnext", "noEmit": true"#;
+    write(
+        &root,
+        "base.json",
+        &format!(r#"{{ "compilerOptions": {{ {base}{options} }} }}"#),
+    );
+    write(
+        &root,
+        "tsconfig.json",
+        &format!(
+            r#"{{ "extends": "./base.json", "compilerOptions": {{ {child} }}, "include": ["src"] }}"#
+        ),
+    );
+    write(&root, "src/a.ts", CAPTURE);
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    project.update_many_owned([(
+        root.join("src/a.ts").to_string_lossy().into_owned(),
+        CAPTURE.to_owned(),
+    )]);
+    (root, project)
+}
+
+/// The options a program reads are TypeScript's merge of the `extends` chain (issue #56): a
+/// child's explicit option overrides its base's, and an explicit flag of the `strict` family
+/// overrides `strict`, from either file. Each case is TypeScript 7.0.2's verdict (`tsc -p .`:
+/// TS2683 at the `this` or none; the merged options `tsc --showConfig` prints in the comment).
+#[test]
+fn extended_options_merge_as_typescript_merges_them() {
+    let rule = "solid/no-invalid-server-capture: this";
+    for (name, base, child, reported) in [
+        // { strict: false }
+        ("ext-a", r#""strict": true, "#, r#""strict": false"#, true),
+        // { strict: true }
+        ("ext-b", r#""strict": false, "#, r#""strict": true"#, false),
+        // { strict: false, strictNullChecks: true }
+        (
+            "ext-c",
+            r#""strictNullChecks": true, "#,
+            r#""strict": false"#,
+            true,
+        ),
+        // { strict: true, noImplicitThis: false }
+        (
+            "ext-d",
+            r#""strict": true, "noImplicitThis": false, "#,
+            "",
+            true,
+        ),
+        // { strict: false, noImplicitThis: true }
+        (
+            "ext-e",
+            r#""noImplicitThis": true, "#,
+            r#""strict": false"#,
+            false,
+        ),
+        // { strict: false, noImplicitThis: true }
+        (
+            "ext-f",
+            r#""strict": true, "#,
+            r#""strict": false, "noImplicitThis": true"#,
+            false,
+        ),
+    ] {
+        let (root, mut project) = extended(name, base, child);
+        let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+        pass(&mut project, &mut oracle);
+        let expected: &[&str] = if reported { &[rule] } else { &[] };
+        assert_eq!(shown(&project, &root, "src/a.ts"), expected, "{name}");
+        // TypeScript's TS2683: yes. Accepted: without a workspace (no universe) no program set
+        // is known whole, so unknown rather than no (rev-pr42 B1), which the rule reports alike.
+        let expected = if reported { (0, 0, 1) } else { (1, 0, 0) };
+        assert_eq!(
+            (oracle.stats.yes, oracle.stats.no, oracle.stats.unknown),
+            expected,
+            "{name}: {:?}",
+            oracle.stats
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// A live session follows an edit to the extended base (issue #56): told the file changed
+/// (`Project::types_changed`, as the language server and `--watch` do for a config), and the
+/// environment's hash moved, the next pass answers from the merged options as they now are.
+#[test]
+fn an_edit_to_an_extended_base_is_read_again() {
+    let rule = "solid/no-invalid-server-capture: this";
+    let (root, mut project) = extended("ext-live", r#""strict": true, "#, "");
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    project.set_type_env(1);
+    pass(&mut project, &mut oracle);
+    assert!(shown(&project, &root, "src/a.ts").is_empty());
+    let base = root.join("base.json");
+    let text = std::fs::read_to_string(&base).unwrap();
+    std::fs::write(
+        &base,
+        text.replace(r#""strict": true"#, r#""strict": false"#),
+    )
+    .unwrap();
+    project.types_changed(&base.to_string_lossy());
+    project.set_type_env(2);
+    pass(&mut project, &mut oracle);
+    assert_eq!(shown(&project, &root, "src/a.ts"), [rule]);
+    // An editor's open document (an overlay, as the language server sends it): the same.
+    std::fs::write(&base, text.as_bytes()).unwrap();
+    project.types_changed(&base.to_string_lossy());
+    project.set_type_env(3);
+    let a = root.join("src/a.ts").to_string_lossy().into_owned();
+    let mut batch = project.type_plan();
+    batch.overlays.push((a.clone(), CAPTURE.into()));
+    let reply = oracle.answer(&batch);
+    project.apply_types(&batch, reply);
+    assert!(shown(&project, &root, "src/a.ts").is_empty());
+    std::fs::write(
+        &base,
+        text.replace(r#""strict": true"#, r#""strict": false"#),
+    )
+    .unwrap();
+    project.types_changed(&base.to_string_lossy());
+    project.set_type_env(4);
+    let mut batch = project.type_plan();
+    batch.overlays.push((a, CAPTURE.into()));
+    let reply = oracle.answer(&batch);
+    project.apply_types(&batch, reply);
+    assert_eq!(shown(&project, &root, "src/a.ts"), [rule]);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -28,8 +28,12 @@ pub(crate) struct Types {
     enabled: bool,
     /// The oracle, while it has not failed; it lives on its own thread during a batch.
     oracle: Option<TsrsOracle>,
-    /// The configuration files the answers depend on ([`solid_types::environment`]).
+    /// The configuration files the walk found that the answers depend on
+    /// ([`solid_types::environment`]).
     environment: Vec<PathBuf>,
+    /// The files their `extends` chains reach (`solid_resolve::extended_configs`: a
+    /// `./base.json` whose `strict` the program merges), found when the environment is hashed.
+    extended: Vec<PathBuf>,
     /// Set when the environment must be hashed again.
     environment_dirty: bool,
     /// Whether it was hashed once (answers may depend on it).
@@ -53,6 +57,7 @@ impl Types {
             enabled,
             oracle,
             environment,
+            extended: Vec::new(),
             environment_dirty: true,
             hashed: false,
             noticed: false,
@@ -69,6 +74,12 @@ impl Types {
             self.environment.push(path.to_owned());
         }
         self.environment_dirty = true;
+    }
+
+    /// Whether the environment holds `path` as a file a config's `extends` chain reaches (an
+    /// edit to it: [`Types::environment_changed`]).
+    pub fn extends_to(&self, path: &Path) -> bool {
+        self.extended.iter().any(|known| known == path)
     }
 
     /// A source file was added or removed: the environment holds the set of files.
@@ -107,7 +118,16 @@ impl Types {
                     .files()
                     .filter_map(|file| loaded.project.graph().path(file))
                     .collect();
-                let environment = solid_types::environment(&identity, &self.environment, &files);
+                self.extended = solid_resolve::extended_configs(&self.environment);
+                self.extended
+                    .retain(|path| !self.environment.iter().any(|known| known == path));
+                let hashed: Vec<PathBuf> = self
+                    .environment
+                    .iter()
+                    .chain(&self.extended)
+                    .cloned()
+                    .collect();
+                let environment = solid_types::environment(&identity, &hashed, &files);
                 // What the reset changes is reported too: the answer that follows may restore
                 // nothing (fable-pr50 E1).
                 changed.extend(loaded.project.set_type_env(environment));

@@ -586,14 +586,17 @@ impl Server {
                 reload = true;
                 continue;
             }
-            if !in_node_modules(&path)
+            if (!in_node_modules(&path)
                 && path
                     .rsplit('/')
                     .next()
-                    .is_some_and(solid_types::is_environment_file)
+                    .is_some_and(solid_types::is_environment_file))
+                || self.types.extends_to(&path)
             {
-                // The type layer's environment: hashed again on the next pass.
+                // The type layer's environment: hashed again on the next pass, with the program
+                // reading the file anew (a config whose options it merged).
                 self.types.forget_environment();
+                self.project.types_changed(&path);
             }
             let resolution = resolution_config(&path) && !in_node_modules(&path);
             // A file the coverage was read from, or one that can change it (a config of any

@@ -63,6 +63,10 @@ pub struct Types {
     /// The environment's hash, computed for the first pass (and again after a file it hashes
     /// changed).
     environment: Option<u128>,
+    /// The files the configs' `extends` chains reach that the last hash read (normalized
+    /// paths; `solid_resolve::extended_configs`: a `./base.json` whose `strict` a program
+    /// merges): an edit to one forgets the hash, as one to a file named as a config does.
+    extended: Vec<String>,
     pub identity: String,
     /// Whether the unavailable notice was shown.
     pub noticed: bool,
@@ -86,7 +90,7 @@ pub struct Types {
     /// The open documents' snapshot was requested ([`Job::Open`]).
     pub opened: bool,
     /// The environment's hash, being computed ([`Types::start_environment`]).
-    environment_job: Option<Receiver<u128>>,
+    environment_job: Option<Receiver<(u128, Vec<String>)>>,
     /// Time spent loading the open documents' closures ahead of the background load.
     pub closures_loaded: Duration,
     /// Whether the project was given an environment's hash ([`Types::environment_ready`]).
@@ -120,6 +124,7 @@ impl Types {
             due: None,
             timer: never(),
             environment: None,
+            extended: Vec::new(),
             identity,
             noticed: false,
             stats: Stats::default(),
@@ -218,9 +223,10 @@ impl Types {
                 self.start_environment(roots);
             }
             match self.environment_job.as_ref().map(Receiver::try_recv) {
-                Some(Ok(environment)) => {
+                Some(Ok((environment, extended))) => {
                     self.environment_job = None;
                     self.environment = Some(environment);
+                    self.extended = extended;
                     self.environment
                 }
                 Some(Err(crossbeam_channel::TryRecvError::Empty)) => None,
@@ -240,13 +246,20 @@ impl Types {
         if let Some(environment) = self.environment {
             return environment;
         }
-        let environment = self
+        let (environment, extended) = self
             .environment_job
             .take()
             .and_then(|job| job.recv().ok())
             .unwrap_or_else(|| environment(&self.identity, roots));
         self.environment = Some(environment);
+        self.extended = extended;
         environment
+    }
+
+    /// Whether `path` (normalized) is a file a config's `extends` chain reaches that the hash
+    /// read ([`Types::forget_environment`] on its edit).
+    pub fn extends_to(&self, path: &str) -> bool {
+        self.extended.iter().any(|known| known == path)
     }
 
     /// A file the environment hashes changed: computed again for the next pass, which runs
@@ -258,11 +271,20 @@ impl Types {
     }
 }
 
-/// The environment's hash of the project at `roots` (D12).
-fn environment(identity: &str, roots: &[String]) -> u128 {
-    let (files, sources) = environment_files(roots);
+/// The environment's hash of the project at `roots` (D12), and the files the configs'
+/// `extends` chains reach beyond those named as configs (hashed too: normalized paths).
+fn environment(identity: &str, roots: &[String]) -> (u128, Vec<String>) {
+    let (mut files, sources) = environment_files(roots);
+    let mut extended = solid_resolve::extended_configs(&files);
+    extended.retain(|path| !files.contains(path));
+    files.extend(extended.iter().cloned());
     let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-    solid_types::environment(identity, &files, &sources)
+    let hash = solid_types::environment(identity, &files, &sources);
+    let extended = extended
+        .iter()
+        .map(|path| solid_project::normalize_path(&path.to_string_lossy()))
+        .collect();
+    (hash, extended)
 }
 
 fn work(mut oracle: Option<TsrsOracle>, jobs: &Receiver<Job>, replies: &Sender<Reply>) {

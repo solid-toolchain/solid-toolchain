@@ -2216,3 +2216,59 @@ fn under(path: &Path, roots: &[PathBuf]) -> bool {
         .iter()
         .any(|root| js_config::path_starts_with(path, root))
 }
+
+/// The files the `extends` chains of `configs` reach (of the paths given, those named as
+/// configs, [`is_config_name`]: the `tsconfig*.json`/`jsconfig*.json` a host walked), beyond
+/// `configs` themselves: the configs TypeScript merges into a program's
+/// options, whatever their name (`"extends": "./base.json"`). The type layer's answers depend on
+/// their content (`strict: false` over a strict base is TypeScript's merge, so an edit to the
+/// base changes them), so a host hashes them into the environment (`solid_types::environment`)
+/// and hears their edits. Read as [`discover`] follows them: a path specifier both as written
+/// and with `.json` added; a package's specifier by every JSON file of the package, for a
+/// package whose real directory is outside `node_modules` (a workspace package: the lockfile
+/// stands for an installed one). Walked iteratively, up to [`MAX_FOLLOWED`] files; sorted.
+pub fn extended_configs(configs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen: FxHashSet<PathBuf> = configs.iter().cloned().collect();
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut next: Vec<PathBuf> = configs
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_config_name)
+        })
+        .cloned()
+        .collect();
+    while let Some(config) = next.pop() {
+        let directory = config.parent().unwrap_or(Path::new("/")).to_owned();
+        let mut reached: Vec<PathBuf> = Vec::new();
+        for specifier in scan(&config).extends {
+            if is_path_specifier(&specifier) {
+                let bare = lexical(&directory.join(&*slashes(&specifier)));
+                reached.push(extended_path(&directory, &specifier));
+                reached.push(bare);
+                continue;
+            }
+            for package in package_directories(&directory, &specifier) {
+                if crate::in_node_modules(&solid_project::normalize_path(
+                    &package.to_string_lossy(),
+                )) {
+                    continue;
+                }
+                let mut listed = Vec::new();
+                package_configs(&package, &mut reached, &mut listed);
+            }
+        }
+        for path in reached {
+            if found.len() >= MAX_FOLLOWED {
+                break;
+            }
+            if path.is_file() && seen.insert(path.clone()) {
+                found.push(path.clone());
+                next.push(path);
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}

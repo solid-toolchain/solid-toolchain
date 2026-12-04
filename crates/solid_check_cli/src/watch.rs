@@ -158,13 +158,15 @@ pub fn run(
                     }
                 }
                 for path in &event.paths {
-                    if path
+                    // By name, or a config an `extends` chain reaches (`./base.json`).
+                    if (path
                         .file_name()
                         .and_then(|name| name.to_str())
                         .is_some_and(solid_types::is_environment_file)
                         && !path
                             .components()
-                            .any(|part| part.as_os_str() == "node_modules")
+                            .any(|part| part.as_os_str() == "node_modules"))
+                        || types.extends_to(path)
                     {
                         environment.insert(path.clone());
                     }
@@ -216,6 +218,8 @@ pub fn run(
             .collect();
         for path in &environment {
             types.environment_changed(path);
+            // The program reads it again (a config whose options it merged).
+            loaded.project.types_changed(&path.to_string_lossy());
         }
         if paths.is_empty()
             && beside.is_empty()
