@@ -1,10 +1,11 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 185 of 802 shapes, under the 7 workloads: 1295 cases. Every construct (165) and every pattern@context pair (90)
-# appears at least once. Instruction pins: 17 of 17 pinned (workload, construct) families and 17 of 73 pinned
+# 192 of 834 shapes, under the 7 workloads: 1344 cases. Every construct (173) and every pattern@context pair (90)
+# appears at least once. Instruction pins: 19 of 19 pinned (workload, construct) families and 19 of 75 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
 nesting/fors@component-children
 siblings/booleans@custom-element
+nesting/stale-nested-closures@top
 siblings/array-elements@const
 siblings/object-keys@attribute
 siblings/call-arguments@class
@@ -58,12 +59,12 @@ references/memo-chain@top
 siblings/memo-readers@function
 siblings/signals@component-body
 siblings/effects@effect
-nesting/blocks@top
-nesting/ifs@function
-nesting/functions@component-body
-nesting/loops@effect
+nesting/blocks@function
+nesting/ifs@component-body
+nesting/functions@effect
 references/one-setter@function
 size/long-comment@top
+references/stale-shared-reads@component-body
 siblings/exports@module
 references/server-helper-chain@nocheck
 references/one-const-object@module
@@ -136,7 +137,6 @@ siblings/style-repeated-keys@native
 siblings/style-inert-keys@native
 siblings/style-computed-keys@native
 siblings/style-spreads@native
-references/memo-chain@component-body
 references/memo-chain@effect
 siblings/functions@top
 siblings/ifs@top
@@ -146,11 +146,18 @@ siblings/lets@top
 siblings/restated-options@top
 siblings/commented-options@top
 siblings/jsx-consts@top
+nesting/loops@top
 nesting/tries@top
 nesting/iifes@top
 size/long-string@function
 size/long-string@component-body
 size/long-string@effect
+siblings/stale-captures@top
+siblings/stale-closures@top
+siblings/stale-helper-chain@top
+siblings/stale-derived-chain@top
+siblings/stale-memo-chain@top
+siblings/stale-nested-components@top
 siblings/constant-guards@top
 siblings/mode-early-returns@top
 siblings/mode-branches@top
