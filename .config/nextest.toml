@@ -1,0 +1,8 @@
+# cargo-nextest (CI's test jobs: `NEXTEST_PROFILE=ci`). Locally `cargo test` and `cargo nextest
+# run` are interchangeable.
+[profile.ci]
+# Every failure, not the first.
+fail-fast = false
+# A test slower than 60 s is reported (never killed); the equivalence harness's are minutes.
+slow-timeout = "60s"
+failure-output = "immediate-final"

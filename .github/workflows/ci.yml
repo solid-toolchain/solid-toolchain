@@ -16,6 +16,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Line tables only (no variable or type info) in the debug and test builds: panics and
+  # backtraces keep their file:line, the builds link about twice as fast and the target
+  # directory (and its cache) shrinks to under half.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # cargo-nextest (the test jobs): every test in a process of its own, the test binaries run
+  # side by side (.config/nextest.toml).
+  NEXTEST_PROFILE: ci
 
 jobs:
   # Whether anything but documentation changed. A docs-only change (every file under docs/ or a
@@ -83,13 +91,19 @@ jobs:
             args: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
     steps:
       - uses: actions/checkout@v7
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-      # The default shards build the same dependencies: one cache, saved by `rest`.
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
+      # The default shards build the same dependencies: one cache, saved by `rest`. The two
+      # builds without default features share one too, saved by the larger (+ tsrx).
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          shared-key: test-${{ matrix.variant }}
-          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.variant != 'default' || matrix.shard == 'rest') }}
+          shared-key: test-${{ matrix.variant == 'default' && 'default' || 'no-default-features' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') }}
       - if: matrix.variant == 'default'
         uses: actions/setup-node@v7
         with:
@@ -104,8 +118,14 @@ jobs:
       - if: matrix.variant == 'default'
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # The doctests stay on `cargo test` (nextest does not run them).
       - if: matrix.variant != 'default'
-        run: cargo test ${{ matrix.args }}
+        run: |
+          cargo nextest run --locked ${{ matrix.args }}
+          cargo test --locked --doc ${{ matrix.args }}
       - if: matrix.tests
         name: cargo test --workspace (${{ matrix.tests }})
         env:
@@ -113,7 +133,7 @@ jobs:
         run: |
           args=()
           for name in $TESTS; do args+=(--test "$name"); done
-          cargo test --workspace "${args[@]}"
+          cargo nextest run --locked --workspace "${args[@]}"
       - if: matrix.skip_tests
         name: cargo test --workspace (the other targets)
         env:
@@ -128,9 +148,9 @@ jobs:
           args=()
           while IFS= read -r name; do args+=(--test "$name"); done \
             < <(grep -vxF -f <(tr ' ' '\n' <<<"$EXCLUDE") <<<"$tests")
-          cargo test --workspace --lib --bins "${args[@]}"
-          cargo test --workspace --doc
-          cargo build --workspace --examples
+          cargo nextest run --locked --workspace --lib --bins "${args[@]}"
+          cargo test --locked --workspace --doc
+          cargo build --locked --workspace --examples
 
   # The types workspace (tools/types, ARCHITECTURE.md D12): tsrs linked in process, with its own
   # Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's and
@@ -148,8 +168,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: types
@@ -158,9 +183,9 @@ jobs:
       # The Solid 2.0.4 types the `tsc` ledger test (solid_types_tsrs tests/ledger.rs) reads.
       - run: pnpm install --frozen-lockfile
       - run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
-      - run: cargo clippy --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
       - name: cargo test (the real tsrs; the binaries' suites with types)
-        run: cargo test --manifest-path tools/types/Cargo.toml --workspace
+        run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace
 
   # tsrs pins exact versions (`unicode-id-start = "=1.1.2"`); only the types workspace may
   # resolve them. The main workspace's lock (the compiler, napi, the Vite plugin's binding, the
@@ -194,15 +219,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo fmt --all --check
       # The test files the types workspace also compiles, without the type layer.
-      - run: cargo clippy -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy --locked -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
 
   # The output contract: every in-repo input (conformance/solid, probes, pass fixtures) under
   # every task must hash to crates/solid_diff/snapshot.tsv, and a fixed fuzz run must violate no
@@ -214,15 +244,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
+      # The release build's dependencies: one cache with solid-equiv, saved there.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: release
+          save-if: false
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          cache: pnpm
+      # The fix check runs the fixed modules under Solid 2.0.4 (packages/compiler's devDependencies).
+      - run: pnpm install --frozen-lockfile
       # solid_diff's control tests and the fuzz seeds read the real-world corpus (third-party
       # sources at pinned commits, never committed).
       - uses: actions/cache@v6
@@ -231,18 +271,26 @@ jobs:
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
       - name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: solid-diff tests
-        run: cargo test -p solid_diff --release
+        run: cargo nextest run --locked -p solid_diff --release
       - name: solid-diff against the committed snapshot
-        run: cargo run -p solid_diff --release
+        run: cargo run --locked -p solid_diff --release
       # The host's analysis cache (off by default) is invisible to output: on, the snapshot
       # holds, and every outcome compiled twice in a row (the second from the cache) is the same.
       - name: solid-diff with the analysis cache on
-        run: SOLID_COMPILER_CACHE=1 cargo run -p solid_diff --release
+        run: SOLID_COMPILER_CACHE=1 cargo run --locked -p solid_diff --release
       - name: solid-diff --repeat (analysis cache hits against misses)
-        run: cargo run -p solid_diff --release -- --repeat
+        run: cargo run --locked -p solid_diff --release -- --repeat
       - name: Fuzz gate
-        run: cargo test -p solid_fuzz --release --test short
+        run: cargo nextest run --locked -p solid_fuzz --release --test short
+      # Every lint fix keeps the output its rule declares (crates/solid_fuzz/README.md, "The fix
+      # check"): the rules' tests, the in-repo inputs and 10,000 fuzzed modules, the fixes that
+      # change code run here under Solid 2.0.4. About a minute on 4 workers, plus the build.
+      - name: The fix check
+        run: cargo nextest run --locked -p solid_fuzz --release --test fixes --run-ignored all
 
   # The scaling gate (crates/solid_scaling, FACTS2 Z; its README), on every pull request that
   # touches code: every shape of the catalog (siblings, nesting, references, size; each
@@ -393,8 +441,9 @@ jobs:
   # The same compiler on both sides must be equal; this compiler against the official
   # @solidjs/compiler 2.0.3 must differ exactly as crates/solid_equiv/official-expected.tsv
   # lists. Budget: each run takes about 25 s on 4 workers (one input that never finishes holds a
-  # worker for the 20 s case limit), the harness tests a few seconds, the fix check about 20 s;
-  # the job about 5 minutes with the release build.
+  # worker for the 20 s case limit), the harness tests a few seconds; the job about 5 minutes
+  # with the release build. (The fix check, which runs fixed modules the same way, is in
+  # `harness`: that job builds solid_fuzz's release tests already.)
   equiv:
     name: solid-equiv (runtime equivalence)
     needs: changes
@@ -408,11 +457,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: release
+          shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # jsdom, esbuild and the Solid runtime: packages/compiler's devDependencies.
       - run: pnpm install --frozen-lockfile
@@ -422,18 +476,16 @@ jobs:
           cd "$RUNNER_TEMP/official"
           npm init -y > /dev/null
           npm install --no-audit --no-fund @solidjs/compiler@2.0.3
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Harness tests (pairs, A/A on the DOM probes, an option on and off)
-        run: cargo test -p solid_equiv --release -- --include-ignored
-      # Every lint fix keeps the output its rule declares (crates/solid_fuzz/README.md, "The fix
-      # check"): the rules' tests, the in-repo inputs and 10,000 fuzzed modules, the fixes that
-      # change code run here under Solid 2.0.4. About 20 s on 4 workers, plus the test's build.
-      - name: The fix check
-        run: cargo test -p solid_fuzz --release --test fixes -- --include-ignored
+        run: cargo nextest run --locked -p solid_equiv --release --run-ignored all
       - name: A/A on the conformance set and the probes
-        run: cargo run -p solid_equiv --release -- --threads 4
+        run: cargo run --locked -p solid_equiv --release -- --threads 4
       - name: This compiler against the official one
         run: >-
-          cargo run -p solid_equiv --release -- --threads 4
+          cargo run --locked -p solid_equiv --release -- --threads 4
           --official "$RUNNER_TEMP/official"
           --expected crates/solid_equiv/official-expected.tsv
 
@@ -451,12 +503,17 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: release
+          save-if: false
       - run: pnpm install --frozen-lockfile
       - uses: actions/cache@v6
         with:
@@ -471,10 +528,10 @@ jobs:
           npm init -y > /dev/null
           npm install --no-audit --no-fund @solidjs/compiler@2.0.3
       - name: A/A on the corpus
-        run: cargo run -p solid_equiv --release -- --set corpus --threads 4 --report equiv-corpus-aa.md
+        run: cargo run --locked -p solid_equiv --release -- --set corpus --threads 4 --report equiv-corpus-aa.md
       - name: This compiler against the official one, on the corpus
         run: >-
-          cargo run -p solid_equiv --release -- --set corpus --threads 4
+          cargo run --locked -p solid_equiv --release -- --set corpus --threads 4
           --official "$RUNNER_TEMP/official" --report equiv-corpus-official.md
           --tsv equiv-corpus-official.tsv
       - if: always()
@@ -499,8 +556,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       # node, vite-plugin and vite-plugin-examples build the same binding (`build:debug`): one
       # cache, saved here.
       - uses: Swatinem/rust-cache@v2.9.3
@@ -512,7 +574,7 @@ jobs:
         run: pnpm --filter ./packages/compiler run build:debug
       # tsrx-mapper-virtual-text.test.js compares the binding with the tsrs mapper's output.
       - name: Build the .tsrx mapper
-        run: cargo build -p solid_tsrx_mapper
+        run: cargo build --locked -p solid_tsrx_mapper
       - name: vitest
         working-directory: packages/compiler
         run: pnpm exec vitest run
@@ -545,15 +607,20 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: tsrx-mapper-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - name: Build the mapper and the shim
-        run: cargo build -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
+        run: cargo build --locked -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
       - name: tsrs and tsgo e2e
         working-directory: packages/tsrx-mapper
         # Windows: only the installed layout (the repository has no bin/solid-tsrx-mapper.exe).
@@ -590,8 +657,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: napi-debug
@@ -619,8 +691,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: napi-debug
@@ -660,8 +737,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: napi-release
