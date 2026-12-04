@@ -10,7 +10,6 @@ use solid_syntax::Module;
 pub mod bindings;
 pub mod calls;
 pub mod components;
-pub mod context_constancy;
 pub mod current;
 pub mod dce;
 pub mod defaults;

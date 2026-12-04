@@ -514,20 +514,32 @@ the tree (a cache hit's facts included); with `passes`, on the first analysis th
 every one tested reported and not reported, every fix applied and re-checked):
 
 <!-- rule-list:architecture-rules begin: generated from docs/rules/listing/ by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
-- `solid/components-return-once`: an early `return` in a component; a final `return` of a
-  ternary or logical expression (not when only conditions that never change decide it,
-  the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
-  `import.meta.env.NAME`; a member of the props at a key the per-prop constancy fact,
-  `CheckCx::prop_constancy`, proves constant at every render site; a context's value at a key
-  the context constancy fact, `CheckCx::context_read`, proves constant at every provider and in
-  the default), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+- `solid/components-return-once`: an early `return` in a component, or a final `return` of
+  a ternary or logical expression, decided by a condition that changes (an enclosing `if`'s
+  test, a `switch`'s discriminant against a `case`, a loop's test or iterated value, not a
+  `do … while`'s nor an array literal's; a ternary's first test, a logical's left): it reads,
+  whenever it is evaluated, a source that changes (the evaluation fact's `Reruns::Yes`, an
+  `untrack`ed read too), or, under the props premise, a member of the props at a key not
+  constant at every render site (`CheckCx::props_member_constant`), a snapshot of such a read
+  (`Captures::snapshot`), or a local the props parameter's pattern binds. Unknown conditions
+  (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
+  they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
+  `x || FORCE`, `[s()]`, `typeof x`), a branch the constants never take, a return a
+  finalizer overrides, a function only ever called with primitives
+  (`FunctionUse::primitive_calls_only`) or used only as the rows of a `const` list of constants
+  (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns (the
+  first such statement at the top of the body). Fixed with `<Show>` (`<Show
+  when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
   `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every
   branch they make a child is never a function (a function child is a render callback; #61) and
-  no branch reads what the condition narrows (`x`, `x.y`, a member's object: TypeScript types
-  a child outside the condition, so `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
+  no branch, nor a later `<Match>` test, reads what the condition narrows (`x`, `x.y`, a
+  member's object, a `this is` method's object, what a `const` alias of the condition reads,
+  another local of the same destructuring, the props object unless its written type is proven
+  not a union: TypeScript types a child outside the condition, so
+  `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
@@ -717,8 +729,12 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
-  `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
-  `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
+  `Ask::ArrayMap`; unknown: silent), but not a plain list (evaluating
+  it subscribes to nothing, and its mutation re-runs nothing; a literal of constants, or a
+  `const` holding one: `Origins::constant_array`; a fresh array the built-ins make from values
+  that read nothing, `Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`:
+  `Origins::built_array`, the evaluation fact; Solid 2.0.4 runs each row of such a `.map`
+  once, as `<For>` does); fixed to `<For each>` when `For` is the
   built-in there (imported by the same fix when unbound, so TypeScript resolves it:
   `CheckCx::built_ins_for_fix`), for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor). No fix inside JSX a user

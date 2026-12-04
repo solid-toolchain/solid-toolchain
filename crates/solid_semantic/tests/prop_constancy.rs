@@ -554,6 +554,55 @@ export const App = (p) => <ul>{ROWS.map(Row)}{slot}</ul>;
 }
 
 #[test]
+fn for_rows_over_a_constant_array_are_sites() {
+    // #161 review S4: `<For each={ROWS}>{Row}</For>` hands `Row` the rows `ROWS.map(Row)`
+    // would (Solid's `<For>`, proven; the binding the one child the transform keeps).
+    let source = r#"
+import { For } from "solid-js";
+const ROWS = [{ label: "a", n: 1 }, { label: "b" }];
+function Row(item) { /*C*/ return <li>{item.label}</li>; }
+export const App = () => <ul><For each={ROWS}>{Row}</For>{ROWS.map(Row)}<For each={ROWS}>
+  {Row}
+</For></ul>;
+"#;
+    for key in ["label", "n"] {
+        assert_eq!(prop(source, key), Constancy::Constant, "{key}");
+    }
+    let base = r#"
+{import}
+const ROWS = [{ label: "a" }];
+let rows = [{ label: "b" }];
+function Row(item) { /*C*/ return <li>{item.label}</li>; }
+export const App = (p) => <ul>{list}</ul>;
+"#;
+    let solid = "import { For } from \"solid-js\";";
+    for (import, list) in [
+        // Not Solid's `For`.
+        ("", "<For each={ROWS}>{Row}</For>"),
+        (
+            "import { For } from \"./ui\";",
+            "<For each={ROWS}>{Row}</For>",
+        ),
+        // A spread, another child, another list, a call's result, the function elsewhere.
+        (solid, "<For {...p} each={ROWS}>{Row}</For>"),
+        (solid, "<For each={ROWS}>{Row}{p.x}</For>"),
+        (solid, "<For each={rows}>{Row}</For>"),
+        (solid, "<For each={p.rows}>{Row}</For>"),
+        (solid, "<For each={ROWS.slice()}>{Row}</For>"),
+        (solid, "<For each={ROWS}>{(item) => Row(item)}</For>"),
+        (solid, "<For each={ROWS}>{Row}</For><div>{Row}</div>"),
+        (solid, "<For each={ROWS}>{Row}</For>{p.f(ROWS)}"),
+    ] {
+        let source = base.replace("{import}", import).replace("{list}", list);
+        assert_eq!(
+            unknown(prop(&source, "label")),
+            Some(Unproven::Sites),
+            "{import} {list}"
+        );
+    }
+}
+
+#[test]
 fn member_tags_are_sites() {
     // audit 3 FP-4 (`<icons.Close size={16} />`): the function an object literal of a `const`
     // holds at a static key, every use of the object one of its member tags (or a read that

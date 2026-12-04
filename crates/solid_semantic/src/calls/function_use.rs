@@ -25,8 +25,9 @@
 //!   be a direct call (`f(…)`, `o.k(…)` of a followed object) whose every argument is a
 //!   primitive literal or an object literal of primitive literals ([`primitive_arguments`]):
 //!   its parameter then holds values nothing can change, so destructuring the parameter reads
-//!   what a later member read would. That proves nothing else (the function may read signals),
-//!   so only `solid/no-destructure`'s report on the parameter reads it.
+//!   what a later member read would. That proves nothing else (the function may read signals):
+//!   `solid/no-destructure`'s report on the parameter and `solid/components-return-once`'s
+//!   props premise (its props hold no getters) read it.
 //! - Anything else escapes: an export, a write, an alias, an argument, a member read that
 //!   passes the function on, any other call. A cross-module export escapes: importers are not
 //!   chased.
@@ -55,7 +56,8 @@ pub struct FunctionUse {
 impl FunctionUse {
     /// Every use is a direct call with primitive arguments, and there is one: its parameter
     /// holds what was written at the call, which nothing changes. What `solid/no-destructure`
-    /// reads before it reports the parameter; no other answer follows from it.
+    /// reads before it reports the parameter, and `solid/components-return-once` before it
+    /// takes the parameter for props (the props premise); no other answer follows from it.
     pub fn primitive_calls_only(self) -> bool {
         self.called && !self.rendered && !self.escapes
     }

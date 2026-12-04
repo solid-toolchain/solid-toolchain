@@ -138,7 +138,8 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   `.git`, as in an extracted archive, where any directory beside or above may hold a config
   that checks the files; a repository inside another one; a root reached through a symbolic
   link), the rules that rest on it (those declaring `Needs::COVERAGE`: they report only where
-  TypeScript does not check the file, or accepts the code) report less, and one
+  TypeScript does not check the file, or accepts the code; `components-return-once` offers
+  fewer `<Show>` fixes in JavaScript) report less, and one
   `solid-check: note:` on stderr says why, names those of them that are enabled, and says what
   lifts it (`git init` at the project's root; checking from the outer repository's root; the
   real path).

@@ -30,7 +30,9 @@
 //!     object literals of constants as above (holes allowed, no spread), every use of that
 //!     array such a call for this one function. Each row is then one of those literals, which
 //!     nothing else can reach or write. The realm's `Array.prototype.map` is assumed intact,
-//!     as [`Calls`] assumes the realm's built-ins;
+//!     as [`Calls`] assumes the realm's built-ins. The same rows given to Solid's `<For>`
+//!     (proven, [`Calls::component`]): `<For each={ROWS}>{Row}</For>`, `each` the `const`'s
+//!     identifier, the binding the one child the transform keeps, no spread (#161);
 //!   - **a member tag** (`<icons.Close size={16} />`, FP-4): the function is a function literal
 //!     at a static key of a `const` object literal, [`Calls::function_use`] proves it rendered
 //!     only (every use of the object followed, so nothing replaces `o.k`, never called, never
@@ -175,6 +177,9 @@ struct Component {
     calls: FxHashSet<NodeId>,
     /// The row calls matched (`ROWS.map(Row)`), by node: each a use of the binding.
     rows: FxHashSet<NodeId>,
+    /// The `<For>` children matched (`<For each={ROWS}>{Row}</For>`), by the start of the
+    /// binding's identifier there: each a use of the binding.
+    for_rows: FxHashSet<u32>,
     /// The first spread or namespaced attribute: every key unknown.
     unknown: Option<Unproven>,
     /// Each key passed at some tag: `None` while every value is constant, else the first value
@@ -443,7 +448,8 @@ impl PropConstancy {
             // closing tags, its matched direct calls or row calls (the call graph records a
             // closing tag's name as a use that escapes, `Escape::Other`, and an argument as
             // `Escape::Passed`, keeping the first escape only).
-            let runs = component.seen > 0 || !component.rows.is_empty();
+            let runs =
+                component.seen > 0 || !component.rows.is_empty() || !component.for_rows.is_empty();
             let accounted = runs
                 && component.symbol.is_some_and(|symbol| {
                     calls.uses(symbol).iter().all(|(used, found)| {
@@ -453,7 +459,10 @@ impl PropConstancy {
                                 UseKind::Tag { component: true } => {
                                     tags.get(&found.span.start) == Some(&id)
                                 }
-                                UseKind::Other => component.closing.contains(&found.span.start),
+                                UseKind::Other => {
+                                    component.closing.contains(&found.span.start)
+                                        || component.for_rows.contains(&found.span.start)
+                                }
                                 UseKind::Call { call } => component.calls.contains(&call),
                                 UseKind::Argument { call, index: 0 } => {
                                     component.rows.contains(&call)
@@ -494,8 +503,11 @@ impl PropConstancy {
             return None;
         }
         match info.escape {
-            None | Some(Escape::Other) if !sites.is_empty() => return Some(RunBy::Own),
-            Some(Escape::Passed) => return Some(RunBy::Own),
+            None if !sites.is_empty() => return Some(RunBy::Own),
+            // A closing tag's name, or a `<For>` child (`<For each={ROWS}>{Row}</For>`, no
+            // site): the walk accounts for every use of the binding, and something must run
+            // it (a matched tag, call or row).
+            Some(Escape::Other | Escape::Passed) => return Some(RunBy::Own),
             _ => {}
         }
         let used = info
@@ -823,6 +835,69 @@ impl Tags<'_> {
         component.rows.insert(call.node_id());
     }
 
+    /// `<For each={ROWS}>{Row}</For>` (Solid's `For`, proven), with `ROWS` a `const`'s
+    /// identifier, `Row` a qualifying function's binding and the one child the transform keeps,
+    /// no spread: rows over `ROWS`, as `ROWS.map(Row)`, checked once the walk is done.
+    fn for_row(&mut self, element: &JSXElement<'_>) {
+        if self.calls.component(element.node_id()) != Some(crate::calls::SolidComponent::For) {
+            return;
+        }
+        let mut each = None;
+        for attribute in &element.opening_element.attributes {
+            solid_kernel::work::tick();
+            match attribute {
+                JSXAttributeItem::Attribute(attribute)
+                    if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                        if name.name == "each") =>
+                {
+                    each = match &attribute.value {
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            container.expression.as_expression().map(unwrapped)
+                        }
+                        _ => None,
+                    };
+                }
+                JSXAttributeItem::Attribute(_) => {}
+                JSXAttributeItem::SpreadAttribute(_) => return,
+            }
+        }
+        let Some(Expression::Identifier(array)) = each else {
+            return;
+        };
+        let mut kept = element.children.iter().filter(|child| {
+            solid_kernel::work::tick();
+            crate::jsx::component_child_kept(child)
+        });
+        let (Some(JSXChild::ExpressionContainer(child)), None) = (kept.next(), kept.next()) else {
+            return;
+        };
+        let Some(Expression::Identifier(callback)) =
+            child.expression.as_expression().map(unwrapped)
+        else {
+            return;
+        };
+        let Some((id, symbol)) = self.bound(callback) else {
+            return;
+        };
+        let Some(array_symbol) = self
+            .symbol(array)
+            .filter(|&symbol| self.scoping.symbol_flags(symbol).is_const_variable())
+        else {
+            return;
+        };
+        self.rows.push(Row {
+            function: id,
+            array: array_symbol,
+            at: array.span.start,
+        });
+        let component = self
+            .components
+            .get_mut(&id)
+            .expect("a qualifying component");
+        component.see(Some(symbol));
+        component.for_rows.insert(callback.span.start);
+    }
+
     /// Records a qualifying function that takes more than one parameter.
     fn parameters(&mut self, node: NodeId, parameters: &FormalParameters<'_>) {
         if (parameters.items.len() > 1 || parameters.rest.is_some())
@@ -996,6 +1071,7 @@ impl<'a> Visit<'a> for Tags<'_> {
             self.element(id, element);
         } else {
             self.member_tag(element);
+            self.for_row(element);
         }
         walk::walk_jsx_element(self, element);
     }

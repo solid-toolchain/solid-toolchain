@@ -11,13 +11,13 @@ const PREFER_FOR: &str = "solid/prefer-for";
 
 /// A component returning `props.on ? <i /> : <b />` after `imports`.
 fn ternary(imports: &str) -> String {
-    format!("{imports}function A(props) {{ return props.on ? <i /> : <b />; }}")
+    format!("{imports}export function A(props) {{ return props.on ? <i /> : <b />; }}")
 }
 
 /// `<Show>` written as `tag` for [`ternary`].
 fn show(tag: &str) -> String {
     format!(
-        "function A(props) {{ return <{tag} when={{props.on}} fallback={{<b />}}><i /></{tag}>; }}"
+        "export function A(props) {{ return <{tag} when={{props.on}} fallback={{<b />}}><i /></{tag}>; }}"
     )
 }
 
@@ -62,12 +62,12 @@ fn imported_under_another_name_writes_that_name() {
     );
     let imports = "import { For as Each } from 'solid-js';\n";
     let source = format!(
-        "{imports}function A(props) {{ return <ul>{{Array.from(props.rows).map((n) => <li>{{n}}</li>)}}</ul>; }}"
+        "{imports}export function A(props) {{ return <ul>{{Array.from(props.rows).map((n) => <li>{{n}}</li>)}}</ul>; }}"
     );
     assert_eq!(
         first_fix(PREFER_FOR, &source),
         format!(
-            "{imports}function A(props) {{ return <ul><Each each={{Array.from(props.rows)}}>{{(n) => <li>{{n}}</li>}}</Each></ul>; }}"
+            "{imports}export function A(props) {{ return <ul><Each each={{Array.from(props.rows)}}>{{(n) => <li>{{n}}</li>}}</Each></ul>; }}"
         )
     );
     // An alias spelled as an element (`<show>`) is no component: `Show` is imported as well.
@@ -80,10 +80,10 @@ fn imported_under_another_name_writes_that_name() {
         )
     );
     // An alias a local shadows at the tag is not visible there.
-    let source = "import { Show as When } from 'solid-js';\nfunction A(props) { const When = props.w; return props.on ? <i /> : <b />; }";
+    let source = "import { Show as When } from 'solid-js';\nexport function A(props) { const When = props.w; return props.on ? <i /> : <b />; }";
     assert_eq!(
         first_fix(RETURN_ONCE, source),
-        "import { Show as When, Show } from 'solid-js';\nfunction A(props) { const When = props.w; return <Show when={props.on} fallback={<b />}><i /></Show>; }"
+        "import { Show as When, Show } from 'solid-js';\nexport function A(props) { const When = props.w; return <Show when={props.on} fallback={<b />}><i /></Show>; }"
     );
 }
 
@@ -92,7 +92,7 @@ fn a_name_taken_withholds_the_fix() {
     for source in [
         // Bound to something else at the tag.
         ternary("import { Show } from './ui';\n"),
-        "function A(props) { const Show = props.show; return props.on ? <i /> : <b />; }"
+        "export function A(props) { const Show = props.show; return props.on ? <i /> : <b />; }"
             .to_owned(),
         // A type of that name at the top level: the import would redeclare it.
         ternary("import type { Show } from 'solid-js';\n"),
@@ -234,18 +234,18 @@ fn no_fix_where_no_place_is_safe() {
 
 #[test]
 fn switch_and_match_share_one_import() {
-    let source = "function S(props) { return props.a ? <A /> : props.b ? <B /> : <C />; }";
+    let source = "export function S(props) { return props.a ? <A /> : props.b ? <B /> : <C />; }";
     assert_eq!(
         first_fix(RETURN_ONCE, source),
-        "import { Switch, Match } from \"solid-js\";\nfunction S(props) { return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>; }"
+        "import { Switch, Match } from \"solid-js\";\nexport function S(props) { return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>; }"
     );
     // One of the two imported already, the other under another name.
-    let source = "import { Switch, Match as Case } from 'solid-js';\nfunction S(props) { return props.a ? <A /> : props.b ? <B /> : <C />; }";
+    let source = "import { Switch, Match as Case } from 'solid-js';\nexport function S(props) { return props.a ? <A /> : props.b ? <B /> : <C />; }";
     assert_eq!(
         first_fix(RETURN_ONCE, source),
-        "import { Switch, Match as Case } from 'solid-js';\nfunction S(props) { return <Switch fallback={<C />}>\n<Case when={props.a}><A /></Case>\n<Case when={props.b}><B /></Case>\n</Switch>; }"
+        "import { Switch, Match as Case } from 'solid-js';\nexport function S(props) { return <Switch fallback={<C />}>\n<Case when={props.a}><A /></Case>\n<Case when={props.b}><B /></Case>\n</Switch>; }"
     );
-    let source = "import { Switch } from 'solid-js';\nfunction S(props) { return props.a ? <A /> : props.b ? <B /> : <C />; }";
+    let source = "import { Switch } from 'solid-js';\nexport function S(props) { return props.a ? <A /> : props.b ? <B /> : <C />; }";
     assert!(
         first_fix(RETURN_ONCE, source).starts_with("import { Switch, Match } from 'solid-js';\n")
     );
@@ -253,7 +253,7 @@ fn switch_and_match_share_one_import() {
 
 #[test]
 fn two_fixes_add_the_same_edit() {
-    let source = "import { a } from './a';\nfunction A(props) { return <div><ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul><ol>{Array.from(props.b).map((x) => <li>{x}</li>)}</ol></div>; }";
+    let source = "import { a } from './a';\nexport function A(props) { return <div><ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul><ol>{Array.from(props.b).map((x) => <li>{x}</li>)}</ol></div>; }";
     let diagnostics = check(PREFER_FOR, source);
     assert_eq!(diagnostics.len(), 2);
     let import = |diagnostic: &Diagnostic| diagnostic.suggestions[0].edits[0].clone();

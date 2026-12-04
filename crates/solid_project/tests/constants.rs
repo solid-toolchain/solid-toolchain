@@ -76,14 +76,23 @@ fn reported<R: solid_project::Resolver>(project: &Project<R>, path: &str) -> Vec
         .collect()
 }
 
+/// The probe: `components-return-once` reports the guard only where a prop decides it (a
+/// condition proven able to change), and `props.on` is read only when `!FEATURE` is known
+/// true. So the report says the importer reads `FEATURE` as the constant `false`
+/// ([`PROVEN`]); where the summaries prove nothing, the condition is unknown and silent
+/// ([`UNPROVEN`]).
 const APP: &str = "import { FEATURE } from './flags.js';
-export function App() {
-  if (!FEATURE) return null;
+export function App(props) {
+  if (!FEATURE && props.on) return null;
   return <div />;
 }
 ";
 
 const RETURN: &str = "solid/components-return-once: return null;";
+/// `FEATURE` read as the constant `false`.
+const PROVEN: [&str; 1] = [RETURN];
+/// `FEATURE` not known.
+const UNPROVEN: [&str; 0] = [];
 
 #[test]
 fn an_imported_false_flag_is_constant() {
@@ -91,20 +100,20 @@ fn an_imported_false_flag_is_constant() {
         ("/src/flags.js", "export const FEATURE = false;\n"),
         ("/src/app.jsx", APP),
     ]);
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&p, "/src/app.jsx"), PROVEN);
     // A local `const` of the same value: the same answer.
     let local = project(&[(
         "/src/app.jsx",
-        "const FEATURE = false;\nexport function App() {\n  if (!FEATURE) return null;\n  return <div />;\n}\n",
+        "const FEATURE = false;\nexport function App(props) {\n  if (!FEATURE && props.on) return null;\n  return <div />;\n}\n",
     )]);
-    assert_eq!(reported(&local, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&local, "/src/app.jsx"), PROVEN);
 }
 
 #[test]
 fn what_the_summaries_do_not_prove_stays_opaque() {
     let opaque = |files: &[(&str, &str)]| {
         let p = project(files);
-        assert_eq!(reported(&p, "/src/app.jsx"), [RETURN], "{files:?}");
+        assert_eq!(reported(&p, "/src/app.jsx"), UNPROVEN, "{files:?}");
     };
     // A live binding, an ambient one, a value no fold knows.
     opaque(&[
@@ -162,7 +171,7 @@ fn what_the_summaries_do_not_prove_stays_opaque() {
         ("/src/flags.js", "export const FEATURE = false;\n"),
         (
             "/src/app.jsx",
-            "import * as flags from './flags.js';\nexport function App() {\n  if (!flags.FEATURE) return null;\n  return <div />;\n}\n",
+            "import * as flags from './flags.js';\nexport function App(props) {\n  if (!flags.FEATURE && props.on) return null;\n  return <div />;\n}\n",
         ),
     ]);
 }
@@ -183,11 +192,7 @@ fn re_exports_and_renames_reach_the_declaration() {
             ("/src/index.js", barrel),
             ("/src/app.jsx", &APP.replace("'./flags.js'", "'./index.js'")),
         ]);
-        assert_eq!(
-            reported(&p, "/src/app.jsx"),
-            Vec::<String>::new(),
-            "{barrel}"
-        );
+        assert_eq!(reported(&p, "/src/app.jsx"), PROVEN, "{barrel}");
     }
     // A default export, renamed on import.
     let p = project(&[
@@ -197,7 +202,7 @@ fn re_exports_and_renames_reach_the_declaration() {
         ),
         ("/src/app.jsx", &APP.replace("{ FEATURE }", "FEATURE")),
     ]);
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&p, "/src/app.jsx"), PROVEN);
 }
 
 /// #141 B2 (a bug since #115): a type-only re-export provides no value. It holds the name in
@@ -218,18 +223,19 @@ fn a_type_only_re_export_is_no_constant() {
             ),
             ("/src/app.jsx", &APP.replace("'./flags.js'", "'./index.ts'")),
         ]);
-        assert_eq!(reported(&p, "/src/app.jsx"), [RETURN], "{reexport}");
+        assert_eq!(reported(&p, "/src/app.jsx"), UNPROVEN, "{reexport}");
         // Alone, too: the import fails to link (no value named so), never `false`.
         let p = project(&[
             ("/src/a.js", "export const FEATURE = false;\n"),
             ("/src/index.ts", reexport),
             ("/src/app.jsx", &APP.replace("'./flags.js'", "'./index.ts'")),
         ]);
-        assert_eq!(reported(&p, "/src/app.jsx"), [RETURN], "{reexport} alone");
+        assert_eq!(reported(&p, "/src/app.jsx"), UNPROVEN, "{reexport} alone");
     }
 }
 
-/// #107's treatment of a read of the build's environment, through an import.
+/// #107's treatment of a read of the build's environment, through an import: one value per
+/// build, never a change, so nothing is reported (no condition proven able to change).
 #[test]
 fn an_imported_environment_read_is_constant_per_build() {
     let p = project(&[
@@ -301,12 +307,12 @@ fn an_edit_of_the_exporter_reaches_the_importer() {
         ),
         ("/src/link.jsx", LINK),
     ]);
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&p, "/src/app.jsx"), PROVEN);
     assert_eq!(reported(&p, "/src/link.jsx"), Vec::<String>::new());
     p.update("/src/flags.js", "export let FEATURE = false;\n");
-    assert_eq!(reported(&p, "/src/app.jsx"), [RETURN]);
+    assert_eq!(reported(&p, "/src/app.jsx"), UNPROVEN);
     p.update("/src/flags.js", "export const FEATURE = false;\n");
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&p, "/src/app.jsx"), PROVEN);
     // A value edit alone.
     p.update(
         "/src/links.js",
@@ -320,12 +326,12 @@ fn an_edit_of_the_exporter_reaches_the_importer() {
     assert_eq!(reported(&p, "/src/link.jsx"), Vec::<String>::new());
     // The exporter removed, then back.
     p.remove("/src/flags.js");
-    assert_eq!(reported(&p, "/src/app.jsx"), [RETURN]);
+    assert_eq!(reported(&p, "/src/app.jsx"), UNPROVEN);
     p.update("/src/flags.js", "export const FEATURE = false;\n");
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&p, "/src/app.jsx"), PROVEN);
     // The importer's own edit reads the summaries the store holds.
     p.update("/src/app.jsx", &APP.replace("<div />", "<span />"));
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
+    assert_eq!(reported(&p, "/src/app.jsx"), PROVEN);
 }
 
 /// A warm load from the cache keeps what the cold load found, and a cached result recorded
@@ -339,20 +345,11 @@ fn cached_results_hold_only_under_their_answers() {
         project.update_many([("/src/flags.js", flags), ("/src/app.jsx", APP)]);
         reported(&project, "/src/app.jsx")
     };
-    assert_eq!(
-        load("export const FEATURE = false;\n"),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        load("export const FEATURE = false;\n"),
-        Vec::<String>::new()
-    );
+    assert_eq!(load("export const FEATURE = false;\n"), PROVEN);
+    assert_eq!(load("export const FEATURE = false;\n"), PROVEN);
     // The importer's entry is the same text: its answer moved.
-    assert_eq!(load("export let FEATURE = false;\n"), [RETURN]);
-    assert_eq!(
-        load("export const FEATURE = false;\n"),
-        Vec::<String>::new()
-    );
+    assert_eq!(load("export let FEATURE = false;\n"), UNPROVEN);
+    assert_eq!(load("export const FEATURE = false;\n"), PROVEN);
 }
 
 /// n modules exporting a constant each, and n importers of one barrel: each answer costs a
@@ -611,7 +608,7 @@ fn an_alias_reads_a_constant_every_host_agrees_on() {
     check(
         &[("#f", &["/src/flags.js"])],
         &[("/src/flags.js", off), ("/src/app.jsx", &app("#f"))],
-        &[],
+        &PROVEN,
     );
     check(
         &[("#f", &["/src/flags.js", "/src/node.js"])],
@@ -620,12 +617,12 @@ fn an_alias_reads_a_constant_every_host_agrees_on() {
             ("/src/node.js", off),
             ("/src/app.jsx", &app("#f")),
         ],
-        &[],
+        &PROVEN,
     );
     check(
         &[("@/flags", &["/src/flags.js"])],
         &[("/src/flags.ts", off), ("/src/app.jsx", &app("@/flags"))],
-        &[],
+        &PROVEN,
     );
     // Two targets of different values; one target that names two files; one the project does
     // not hold; no alias proven (a bare package).
@@ -636,7 +633,7 @@ fn an_alias_reads_a_constant_every_host_agrees_on() {
             ("/src/node.js", on),
             ("/src/app.jsx", &app("#f")),
         ],
-        &[RETURN],
+        &UNPROVEN,
     );
     check(
         &[("#f", &["/src/flags"])],
@@ -645,17 +642,17 @@ fn an_alias_reads_a_constant_every_host_agrees_on() {
             ("/src/flags.ts", off),
             ("/src/app.jsx", &app("#f")),
         ],
-        &[RETURN],
+        &UNPROVEN,
     );
     check(
         &[("#f", &["/src/flags.js", "/src/gone.js"])],
         &[("/src/flags.js", off), ("/src/app.jsx", &app("#f"))],
-        &[RETURN],
+        &UNPROVEN,
     );
     check(
         &[],
         &[("/src/flags.js", off), ("/src/app.jsx", &app("flags"))],
-        &[RETURN],
+        &UNPROVEN,
     );
     // Re-export hops: through one target; not through two, even of the same value.
     check(
@@ -665,7 +662,7 @@ fn an_alias_reads_a_constant_every_host_agrees_on() {
             ("/src/mid.js", "export { FEATURE } from '#f';\n"),
             ("/src/app.jsx", &app("./mid.js")),
         ],
-        &[],
+        &PROVEN,
     );
     check(
         &[("#f", &["/src/flags.js", "/src/node.js"])],
@@ -675,6 +672,6 @@ fn an_alias_reads_a_constant_every_host_agrees_on() {
             ("/src/mid.js", "export * from '#f';\n"),
             ("/src/app.jsx", &app("./mid.js")),
         ],
-        &[RETURN],
+        &UNPROVEN,
     );
 }

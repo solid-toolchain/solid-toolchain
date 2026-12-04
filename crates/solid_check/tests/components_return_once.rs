@@ -5,7 +5,7 @@ const RULE: &str = "solid/components-return-once";
 
 #[test]
 fn early_return() {
-    let source = "function Profile(props) {\n  if (!props.user) return <p>Loading</p>;\n  return <h1>{props.user.name}</h1>;\n}";
+    let source = "export function Profile(props) {\n  if (!props.user) return <p>Loading</p>;\n  return <h1>{props.user.name}</h1>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["return <p>Loading</p>;"]);
     // A guard right before the final return: see `a_guard_before_the_final_return`. Its final
@@ -15,7 +15,7 @@ fn early_return() {
 
 #[test]
 fn ternary_to_show_or_fragment() {
-    let source = "function Profile(props) {\n  return props.ready ? <h1>{props.name}</h1> : <p>Loading</p>;\n}";
+    let source = "export function Profile(props) {\n  return props.ready ? <h1>{props.name}</h1> : <p>Loading</p>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(
         spans(source, &diagnostics),
@@ -24,29 +24,29 @@ fn ternary_to_show_or_fragment() {
     assert_eq!(diagnostics[0].suggestions.len(), 2);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nfunction Profile(props) {\n  return <Show when={props.ready} fallback={<p>Loading</p>}><h1>{props.name}</h1></Show>;\n}"
+        "import { Show } from \"solid-js\";\nexport function Profile(props) {\n  return <Show when={props.ready} fallback={<p>Loading</p>}><h1>{props.name}</h1></Show>;\n}"
     );
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
-        "function Profile(props) {\n  return <>{props.ready ? <h1>{props.name}</h1> : <p>Loading</p>}</>;\n}"
+        "export function Profile(props) {\n  return <>{props.ready ? <h1>{props.name}</h1> : <p>Loading</p>}</>;\n}"
     );
 }
 
 #[test]
 fn ternary_with_nothing() {
-    let source = "const A = (props) => { return props.hidden ? null : <i>{props.label}</i>; };";
+    let source = "export function A(props) { return props.hidden ? null : <i>{props.label}</i>; }";
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nconst A = (props) => { return <Show when={!(props.hidden)}><i>{props.label}</i></Show>; };"
+        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!(props.hidden)}><i>{props.label}</i></Show>; }"
     );
     // An empty fragment is nothing too; a branch that is never a function becomes an
     // expression child.
-    let source = "const A = (props) => { return props.on ? `${props.label}` : <></>; };";
+    let source = "export function A(props) { return props.on ? `${props.label}` : <></>; }";
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nconst A = (props) => { return <Show when={props.on}>{`${props.label}`}</Show>; };"
+        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.on}>{`${props.label}`}</Show>; }"
     );
 }
 
@@ -58,24 +58,24 @@ fn ternary_with_nothing() {
 fn a_branch_that_may_be_a_function_is_no_show_child() {
     for (source, fragment) in [
         (
-            "const A = (props) => { return props.on ? props.label : <></>; };",
-            "const A = (props) => { return <>{props.on ? props.label : <></>}</>; };",
+            "export const A = (props) => { return props.on ? props.label : <></>; };",
+            "export const A = (props) => { return <>{props.on ? props.label : <></>}</>; };",
         ),
         (
-            "function A(props) { if ((x = props.v)) return x; return <b />; }",
-            "function A(props) { return <>{(x = props.v) ? x : <b />}</>; }",
+            "export function A(props) { if ((x = props.v)) return x; return <b />; }",
+            "export function A(props) { return <>{(x = props.v) ? x : <b />}</>; }",
         ),
         (
-            "function A(props) { if (props.on) return props.render; return <i />; }",
-            "function A(props) { return <>{props.on ? props.render : <i />}</>; }",
+            "export function A(props) { if (props.on) return props.render; return <i />; }",
+            "export function A(props) { return <>{props.on ? props.render : <i />}</>; }",
         ),
         (
-            "function A(props) { const b = <b />; return props.on && props.label; }",
-            "function A(props) { const b = <b />; return <>{props.on && props.label}</>; }",
+            "export function A(props) { const b = <b />; return props.on && props.label; }",
+            "export function A(props) { const b = <b />; return <>{props.on && props.label}</>; }",
         ),
         (
-            "function S(props) {\n  return props.a ? <A /> : props.b ? props.label : <C />;\n}",
-            "function S(props) {\n  return <>{props.a ? <A /> : props.b ? props.label : <C />}</>;\n}",
+            "export function S(props) {\n  return props.a ? <A /> : props.b ? props.label : <C />;\n}",
+            "export function S(props) {\n  return <>{props.a ? <A /> : props.b ? props.label : <C />}</>;\n}",
         ),
     ] {
         let diagnostics = check(RULE, source);
@@ -96,42 +96,42 @@ fn a_branch_that_may_be_a_function_is_no_show_child() {
 
 #[test]
 fn nested_ternary_to_switch() {
-    let source = "function S(props) {\n  return props.a ? <A /> : props.b ? <B /> : <C />;\n}";
+    let source =
+        "export function S(props) {\n  return props.a ? <A /> : props.b ? <B /> : <C />;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Switch, Match } from \"solid-js\";\nfunction S(props) {\n  return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>;\n}"
+        "import { Switch, Match } from \"solid-js\";\nexport function S(props) {\n  return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>;\n}"
     );
 }
 
 #[test]
 fn logical() {
-    let source = "function A(props) { return props.open && <dialog>{props.children}</dialog>; }";
+    let source =
+        "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }";
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
+        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
     );
-    let source = "function A(props) { return props.content || <Empty />; }";
+    let source = "export function A(props) { return props.content || <Empty />; }";
     let diagnostics = check(RULE, source);
     assert_eq!(diagnostics[0].suggestions.len(), 1);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "function A(props) { return <>{props.content || <Empty />}</>; }"
+        "export function A(props) { return <>{props.content || <Empty />}</>; }"
     );
 }
 
 #[test]
 fn show_only_where_it_is_the_built_in() {
     // A local `Show` that is not Solid's: only the fragment.
-    let source =
-        "import { Show } from './ui';\nfunction A(props) { return props.a ? <i /> : <b />; }";
+    let source = "import { Show } from './ui';\nexport function A(props) { return props.a ? <i /> : <b />; }";
     let diagnostics = check(RULE, source);
     assert_eq!(diagnostics[0].suggestions.len(), 1);
     assert!(diagnostics[0].suggestions[0].message.contains("fragment"));
     // Solid's own import is fine.
-    let source =
-        "import { Show } from 'solid-js';\nfunction A(props) { return props.a ? <i /> : <b />; }";
+    let source = "import { Show } from 'solid-js';\nexport function A(props) { return props.a ? <i /> : <b />; }";
     assert_eq!(check(RULE, source)[0].suggestions.len(), 2);
 }
 
@@ -139,19 +139,19 @@ fn show_only_where_it_is_the_built_in() {
 fn not_reported() {
     for source in [
         // One final return of JSX; declarations after it.
-        "function A(props) { const x = 1; return <i>{x}</i>; function helper() { return 1; } }",
+        "export function A(props) { const x = 1; return <i>{x}</i>; function helper() { return 1; } }",
         // Returns in nested functions.
-        "function A(props) { const f = () => { if (a) return 1; return 2; }; return <i onClick={f} />; }",
+        "export function A(props) { const f = () => { if (a) return 1; return 2; }; return <i onClick={f} />; }",
         // Render props and callbacks may return early.
-        "function A(props) { return <For each={props.items}>{(item) => { if (!item) return null; return <i />; }}</For>; }",
+        "export function A(props) { return <For each={props.items}>{(item) => { if (!item) return null; return <i />; }}</For>; }",
         "const memo = createMemo(() => (a() ? <i /> : <b />));",
-        "function A(props) { const view = createMemo(() => { if (!props.a) return <i />; return <b />; }); return <>{view()}</>; }",
+        "export function A(props) { const view = createMemo(() => { if (!props.a) return <i />; return <b />; }); return <>{view()}</>; }",
         // Lowercase helpers are not components.
         "function renderItem(item) { if (!item) return null; return <i />; }",
         // An expression-bodied arrow.
-        "const A = (props) => (props.a ? <i /> : <b />);",
+        "export const A = (props) => (props.a ? <i /> : <b />);",
         // Not a component: no JSX of its own.
-        "function Util(a) { if (a) return 1; return 2; }",
+        "export function Util(a) { if (a) return 1; return 2; }",
     ] {
         assert_none(RULE, source);
     }
@@ -172,36 +172,36 @@ fn methods_are_not_components() {
 fn iife_is_not_a_component() {
     assert_none(
         RULE,
-        "function A(props) { return <div>{(() => { if (props.error) return <i />; return <b />; })()}</div>; }",
+        "export function A(props) { return <div>{(() => { if (props.error) return <i />; return <b />; })()}</div>; }",
     );
 }
 
 #[test]
 fn a_guard_before_the_final_return() {
-    let source = "function Profile(props) {\n  const name = () => props.user.name;\n  if (!props.user) {\n    return <Spinner />;\n  }\n  return <p>{name()}</p>;\n}";
+    let source = "export function Profile(props) {\n  const name = () => props.user.name;\n  if (!props.user) {\n    return <Spinner />;\n  }\n  return <p>{name()}</p>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nfunction Profile(props) {\n  const name = () => props.user.name;\n  return <Show when={!props.user} fallback={<p>{name()}</p>}><Spinner /></Show>;\n}"
+        "import { Show } from \"solid-js\";\nexport function Profile(props) {\n  const name = () => props.user.name;\n  return <Show when={!props.user} fallback={<p>{name()}</p>}><Spinner /></Show>;\n}"
     );
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
-        "function Profile(props) {\n  const name = () => props.user.name;\n  return <>{!props.user ? <Spinner /> : <p>{name()}</p>}</>;\n}"
+        "export function Profile(props) {\n  const name = () => props.user.name;\n  return <>{!props.user ? <Spinner /> : <p>{name()}</p>}</>;\n}"
     );
     // Nothing on one side: `<Show>` without a fallback, or on the negated condition.
     for (source, show) in [
         (
-            "function A(props) { if (props.hidden) return null; return <i />; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={!(props.hidden)}><i /></Show>; }",
+            "export function A(props) { if (props.hidden) return null; return <i />; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!(props.hidden)}><i /></Show>; }",
         ),
         (
-            "function A(props) { if (props.open) return <i />; return; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><i /></Show>; }",
+            "export function A(props) { if (props.open) return <i />; return; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><i /></Show>; }",
         ),
         (
-            "function A(props) { if ((x = props.v)) return <i />; return <b />; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={(x = props.v)} fallback={<b />}><i /></Show>; }",
+            "export function A(props) { if ((x = props.v)) return <i />; return <b />; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={(x = props.v)} fallback={<b />}><i /></Show>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);
@@ -217,69 +217,69 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
     for (source, fragment) in [
         // An identifier (the issue's `RootComp`), in a guard.
         (
-            "function A(props) { const RootComp = props.root; if (RootComp) return <RootComp />; return null; }",
-            "function A(props) { const RootComp = props.root; return <>{RootComp ? <RootComp /> : null}</>; }",
+            "export function A(props) { const RootComp = props.root; if (RootComp) return <RootComp />; return null; }",
+            "export function A(props) { const RootComp = props.root; return <>{RootComp ? <RootComp /> : null}</>; }",
         ),
         // A member chain, read as a tag and as a value.
         (
-            "function A(props) { return props.icon ? <props.icon size={2} /> : <span />; }",
-            "function A(props) { return <>{props.icon ? <props.icon size={2} /> : <span />}</>; }",
+            "export function A(props) { return props.icon ? <props.icon size={2} /> : <span />; }",
+            "export function A(props) { return <>{props.icon ? <props.icon size={2} /> : <span />}</>; }",
         ),
         (
-            "function A(props) { return props.a.b ? <i>{props.a.b.c}</i> : null; }",
-            "function A(props) { return <>{props.a.b ? <i>{props.a.b.c}</i> : null}</>; }",
+            "export function A(props) { return props.a.b ? <i>{props.a.b.c}</i> : null; }",
+            "export function A(props) { return <>{props.a.b ? <i>{props.a.b.c}</i> : null}</>; }",
         ),
         // `!== undefined`, in a guard.
         (
-            "function A(props) { if (props.user !== undefined) return <h1>{props.user.name}</h1>; return <p />; }",
-            "function A(props) { return <>{props.user !== undefined ? <h1>{props.user.name}</h1> : <p />}</>; }",
+            "export function A(props) { if (props.user !== undefined) return <h1>{props.user.name}</h1>; return <p />; }",
+            "export function A(props) { return <>{props.user !== undefined ? <h1>{props.user.name}</h1> : <p />}</>; }",
         ),
         // `typeof … === \"function\"`, the fallback narrowed too.
         (
-            "function A(props) { return typeof props.render === \"function\" ? <div>{props.render()}</div> : <i>{props.render.length}</i>; }",
-            "function A(props) { return <>{typeof props.render === \"function\" ? <div>{props.render()}</div> : <i>{props.render.length}</i>}</>; }",
+            "export function A(props) { return typeof props.render === \"function\" ? <div>{props.render()}</div> : <i>{props.render.length}</i>; }",
+            "export function A(props) { return <>{typeof props.render === \"function\" ? <div>{props.render()}</div> : <i>{props.render.length}</i>}</>; }",
         ),
         // `&&`.
         (
-            "function A(props) { return props.item && <b>{props.item.title}</b>; }",
-            "function A(props) { return <>{props.item && <b>{props.item.title}</b>}</>; }",
+            "export function A(props) { return props.item && <b>{props.item.title}</b>; }",
+            "export function A(props) { return <>{props.item && <b>{props.item.title}</b>}</>; }",
         ),
         // `instanceof`, a type guard's argument, `in`.
         (
-            "function A(props) { const e = props.error; return e instanceof Error ? <i>{e.message}</i> : <b />; }",
-            "function A(props) { const e = props.error; return <>{e instanceof Error ? <i>{e.message}</i> : <b />}</>; }",
+            "export function A(props) { const e = props.error; return e instanceof Error ? <i>{e.message}</i> : <b />; }",
+            "export function A(props) { const e = props.error; return <>{e instanceof Error ? <i>{e.message}</i> : <b />}</>; }",
         ),
         (
-            "function A(props) { return isUser(props.who) ? <i>{props.who.name}</i> : <b />; }",
-            "function A(props) { return <>{isUser(props.who) ? <i>{props.who.name}</i> : <b />}</>; }",
+            "export function A(props) { return isUser(props.who) ? <i>{props.who.name}</i> : <b />; }",
+            "export function A(props) { return <>{isUser(props.who) ? <i>{props.who.name}</i> : <b />}</>; }",
         ),
         (
-            "function A(props) { const r = props.r; return \"error\" in r ? <i>{r.error}</i> : <b />; }",
-            "function A(props) { const r = props.r; return <>{\"error\" in r ? <i>{r.error}</i> : <b />}</>; }",
+            "export function A(props) { const r = props.r; return \"error\" in r ? <i>{r.error}</i> : <b />; }",
+            "export function A(props) { const r = props.r; return <>{\"error\" in r ? <i>{r.error}</i> : <b />}</>; }",
         ),
         // A discriminant narrows its object: by truthiness (not on the props), by a comparison
         // with a literal (on the props too).
         (
-            "function A(props) { const r = props.result; return r.ok ? <b>{r.value}</b> : <i>{r.error}</i>; }",
-            "function A(props) { const r = props.result; return <>{r.ok ? <b>{r.value}</b> : <i>{r.error}</i>}</>; }",
+            "export function A(props) { const r = props.result; return r.ok ? <b>{r.value}</b> : <i>{r.error}</i>; }",
+            "export function A(props) { const r = props.result; return <>{r.ok ? <b>{r.value}</b> : <i>{r.error}</i>}</>; }",
         ),
         (
-            "function A(props) { return props.kind === \"a\" ? <b>{props.a}</b> : <i>{props.b}</i>; }",
-            "function A(props) { return <>{props.kind === \"a\" ? <b>{props.a}</b> : <i>{props.b}</i>}</>; }",
+            "export function A(props) { return props.kind === \"a\" ? <b>{props.a}</b> : <i>{props.b}</i>; }",
+            "export function A(props) { return <>{props.kind === \"a\" ? <b>{props.a}</b> : <i>{props.b}</i>}</>; }",
         ),
         // A branch reading what holds the narrowed member, or reading it in a callback.
         (
-            "function A(props) { return props.user ? <Card {...props} /> : null; }",
-            "function A(props) { return <>{props.user ? <Card {...props} /> : null}</>; }",
+            "export function A(props) { return props.user ? <Card {...props} /> : null; }",
+            "export function A(props) { return <>{props.user ? <Card {...props} /> : null}</>; }",
         ),
         (
-            "function A(props) { return props.user ? <i onClick={() => save(props.user.id)} /> : null; }",
-            "function A(props) { return <>{props.user ? <i onClick={() => save(props.user.id)} /> : null}</>; }",
+            "export function A(props) { return props.user ? <i onClick={() => save(props.user.id)} /> : null; }",
+            "export function A(props) { return <>{props.user ? <i onClick={() => save(props.user.id)} /> : null}</>; }",
         ),
         // A chain: no `<Switch>`.
         (
-            "function A(props) { return props.a ? <i>{props.a.x}</i> : props.b ? <b>{props.b.y}</b> : null; }",
-            "function A(props) { return <>{props.a ? <i>{props.a.x}</i> : props.b ? <b>{props.b.y}</b> : null}</>; }",
+            "export function A(props) { return props.a ? <i>{props.a.x}</i> : props.b ? <b>{props.b.y}</b> : null; }",
+            "export function A(props) { return <>{props.a ? <i>{props.a.x}</i> : props.b ? <b>{props.b.y}</b> : null}</>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);
@@ -300,20 +300,20 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
     // undefined` narrows `x`, not `undefined`; `s.a.on` may narrow `s.a`, not `s`).
     for (source, show) in [
         (
-            "function A(props) { return props.open && <dialog>{props.children}</dialog>; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }",
+            "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }",
         ),
         (
-            "function A(props) { return !props.post() ? <p /> : <h2>{props.post().title}</h2>; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={!props.post()} fallback={<h2>{props.post().title}</h2>}><p /></Show>; }",
+            "export function A(props) { return !props.post() ? <p /> : <h2>{props.post().title}</h2>; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!props.post()} fallback={<h2>{props.post().title}</h2>}><p /></Show>; }",
         ),
         (
-            "function A(props) { const v = props.v; return v !== undefined ? <i>{props.w}</i> : <b>{undefined}</b>; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { const v = props.v; return <Show when={v !== undefined} fallback={<b>{undefined}</b>}><i>{props.w}</i></Show>; }",
+            "export function A(props) { const v = props.v; return v !== undefined ? <i>{props.w}</i> : <b>{undefined}</b>; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { const v = props.v; return <Show when={v !== undefined} fallback={<b>{undefined}</b>}><i>{props.w}</i></Show>; }",
         ),
         (
-            "function A(props) { const s = props.s; return s.a.on ? <i>{s.b}</i> : null; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { const s = props.s; return <Show when={s.a.on}><i>{s.b}</i></Show>; }",
+            "export function A(props) { const s = props.s; return s.a.on ? <i>{s.b}</i> : null; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { const s = props.s; return <Show when={s.a.on}><i>{s.b}</i></Show>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);
@@ -325,12 +325,12 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
 fn an_early_return_without_a_fix() {
     for source in [
         // Something runs between the guard and the final return.
-        "function A(props) { if (props.a) return <i />; track(); return <b />; }",
+        "export function A(props) { if (props.a) return <i />; track(); return <b />; }",
         // An `else`, more than the return in it, two early returns, a nested return.
-        "function A(props) { if (props.a) return <i />; else log(); return <b />; }",
-        "function A(props) { if (props.a) { log(); return <i />; } return <b />; }",
-        "function A(props) { if (props.a) return <i />; if (props.b) return <u />; return <b />; }",
-        "function A(props) { for (const x of props.xs) { if (x) return <i />; } return <b />; }",
+        "export function A(props) { if (props.a) return <i />; else log(); return <b />; }",
+        "export function A(props) { if (props.a) { log(); return <i />; } return <b />; }",
+        "export function A(props) { if (props.a) return <i />; if (props.b) return <u />; return <b />; }",
+        "export function A(props) { for (const x of props.xs) { if (x) return <i />; } return <b />; }",
     ] {
         let diagnostics = check(RULE, source);
         assert!(!diagnostics.is_empty(), "{source}");
@@ -348,45 +348,128 @@ fn an_early_return_without_a_fix() {
 #[test]
 fn conditions_that_never_change_not_reported() {
     for source in [
-        "function A() { if (typeof window === 'undefined') return null; return <i />; }",
-        "import { isServer } from '@solidjs/web';\nfunction A() { if (isServer) { return <b />; } return <i />; }",
-        "const SSR = typeof document === 'undefined';\nfunction A() { if (SSR) return null; return <i />; }",
-        "function A() { const flag = true; if (!flag) return null; return <i />; }",
-        "const DEBUG = false;\nfunction A() { if (DEBUG) { if (DEBUG === undefined) return <b />; } return <i />; }",
-        "function A() { const flag = true; return flag ? <b /> : <i />; }",
-        "function A() { return typeof window !== 'undefined' && <i />; }",
+        "export function A() { if (typeof window === 'undefined') return null; return <i />; }",
+        "import { isServer } from '@solidjs/web';\nexport function A() { if (isServer) { return <b />; } return <i />; }",
+        "export const SSR = typeof document === 'undefined';\nexport function A() { if (SSR) return null; return <i />; }",
+        "export function A() { const flag = true; if (!flag) return null; return <i />; }",
+        "export const DEBUG = false;\nexport function A() { if (DEBUG) { if (DEBUG === undefined) return <b />; } return <i />; }",
+        "export function A() { const flag = true; return flag ? <b /> : <i />; }",
+        "export function A() { return typeof window !== 'undefined' && <i />; }",
     ] {
         assert_none(RULE, source);
     }
 }
 
+/// Reported only where a condition deciding the return is proven able to change: a props
+/// member (the props premise), a snapshot of a source that changes, a local the props pattern
+/// binds, a signal whose setter is used; through operators, calls and members evaluated
+/// whenever the condition is.
 #[test]
 fn conditions_that_may_change_stay_reported() {
+    let signal = "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(1);\nexport const bump = () => set(2);\n";
     for source in [
-        // A snapshot of a reactive read, a parameter, a call, a member, an import from elsewhere.
-        "function A(props) { const on = props.on; if (!on) return null; return <i />; }",
-        "function A({ on }) { if (!on) return null; return <i />; }",
-        "function A() { if (untrack(() => on())) return null; return <i />; }",
-        "import { enabled } from './flags';\nfunction A() { if (!enabled) return null; return <i />; }",
-        "function A() { let flag = true; if (!flag) return null; return <i />; }",
-        // A global's value (undeclared here: it may be anything).
-        "function A() { if (condition) return null; return <i />; }",
-        // A static test inside a dynamic one, or a loop, `switch` or `try` deciding.
-        "const DEBUG = true;\nfunction A(props) { if (props.a) { if (DEBUG) return <b />; } return <i />; }",
-        "const DEBUG = true;\nfunction A() { for (const x of [1]) { if (DEBUG) return <b>{x}</b>; } return <i />; }",
-        "const MODE = 1;\nfunction A() { switch (MODE) { case 1: return <b />; } return <i />; }",
-        "function A(props) { const flag = true; return flag && props.a ? <b /> : <i />; }",
+        // A snapshot of a prop, a local the props pattern binds.
+        "export function A(props) { const on = props.on; if (!on) return null; return <i />; }",
+        "export function A({ on }) { if (!on) return null; return <i />; }",
+        "export function A({ on = false }) { if (!on) return null; return <i />; }",
+        // A top-level pattern of the props object (sierpinski's `let { x, y, s } = props`).
+        "export function A(props) { const { on } = props; if (!on) return null; return <i />; }",
+        "export function A(props: { s: number }) { let { s } = props; if (s <= 1) return null; return <i />; }",
+        "import { merge } from 'solid-js';\nexport function A(props) { const p = merge({ on: true }, props); const { on } = p; if (!on) return null; return <i />; }",
+        // A `const` holding an operator over reactive reads (audit 3, FN-CRO1).
+        "export function A(props) { const ok = props.user === 1; if (ok) return null; return <b>x</b>; }",
+        "export function A(props) { const ok = !props.user; if (ok) return null; return <b>x</b>; }",
+        "export function A(props) { const big = props.n > 1; return big ? <i /> : <b />; }",
+        &format!(
+            "{signal}export function A() {{ const ok = s() === 1; if (ok) return null; return <b>x</b>; }}"
+        ),
+        &format!("{signal}export function A() {{ if (s() > 1) return null; return <b>x</b>; }}"),
+        // A call reading a prop, a member of a prop, a prop called.
+        "export function A(props) { if (!isValid(props.value)) return null; return <i />; }",
+        "export function A(props) { if (props.items.length === 0) return null; return <i />; }",
+        "export function A(props) { if (props.when()) return null; return <i />; }",
+        "export function A(props) { if (props.user?.name) return null; return <i />; }",
+        // A static test inside a dynamic one; a loop or a `switch` over a prop.
+        "export const DEBUG = true;\nexport function A(props) { if (props.a) { if (DEBUG) return <b />; } return <i />; }",
+        "export function A(props) { for (const x of props.xs) { if (x) return <b />; } return <i />; }",
+        "export function A(props) { switch (props.kind) { case 1: return <b />; } return <i />; }",
+        "export function A(props) { while (props.more) { return <b />; } return <i />; }",
+        // The constants select the side that reads the prop.
+        "export function A(props) { const flag = true; return flag && props.a ? <b /> : <i />; }",
+        "export function A(props) { if (false || props.a) return null; return <i />; }",
+        // Through an assignment's value, a sequence, a template.
+        "export function A(props) { let x; if ((x = props.v)) return <i />; return <b />; }",
+        "export function A(props) { if (`${props.v}`) return <i />; return <b />; }",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
+}
+
+/// Audit 3, item 8 (L3): a condition nothing shows can change is unknown, and the rule is
+/// silent there (it may hold a value that never changes: `matchMedia`, `localStorage`, a
+/// module `let`, an imported context or flag, a global, `Math.random()`).
+#[test]
+fn conditions_not_proven_to_change_not_reported() {
+    for source in [
+        "export function A() { const dark = window.matchMedia('(prefers-color-scheme: dark)').matches; if (dark) return null; return <i />; }",
+        "export function A() { if (localStorage.getItem('k')) return null; return <i />; }",
+        "let count = 0;\nexport function A() { count++; if (count > 1) return null; return <i />; }",
+        "import { useContext } from 'solid-js';\nimport { RouterCtx } from './router';\nexport function A() { if (useContext(RouterCtx).isServer) return null; return <i />; }",
+        "import { enabled } from './flags';\nexport function A() { if (!enabled) return null; return <i />; }",
+        "import { CFG } from '#c';\nexport function A() { if (CFG.debug) return null; return <i />; }",
+        "export function A() { if (condition) return null; return <i />; }",
+        "export function A() { return Math.random() > 0.5 ? <i /> : <b />; }",
+        "export function A() { if (untrack(() => on())) return null; return <i />; }",
+        "export function A() { let flag = true; if (!flag) return null; return <i />; }",
+        // A signal nothing writes never notifies.
+        "import { createSignal } from 'solid-js';\nconst [s] = createSignal(1);\nexport function A() { if (s() > 1) return null; return <i />; }",
+        // Constants deciding, a loop over constants, a `switch` on a constant, a `try`.
+        "export const DEBUG = true;\nexport function A() { for (const x of [1]) { if (DEBUG) return <b>{x}</b>; } return <i />; }",
+        "export const MODE = 1;\nexport function A() { switch (MODE) { case 1: return <b />; } return <i />; }",
+        "export function A() { try { return <b>{run()}</b>; } catch { return <i />; } }",
+        // A prop read only where an unknown operand lets it run.
+        "export function A(props) { if (window.x && props.a) return null; return <i />; }",
+        "export function A(props) { return window.x ? (props.a ? <b /> : <i />) : <u />; }",
+        "export function A(props) { if (window.x?.[props.k]) return null; return <i />; }",
+        // A branch the constants never take: its return never runs.
+        "export const DEBUG = false;\nexport function A(props) { if (props.a) { if (DEBUG) return <b />; } return <i />; }",
+        // A truthiness the constants settle, whatever the prop.
+        "export function A(props) { if (props.a ? 1 : 2) return null; return <i />; }",
+        // A local of a pattern written later, a key `omit` hides, a pattern of something else.
+        "export function A(props) { let { s } = props; s = 2; if (s <= 1) return null; return <i />; }",
+        "import { omit } from 'solid-js';\nexport function A(props) { const rest = omit(props, 'on'); const { on } = rest; if (!on) return null; return <i />; }",
+        "export function A(props) { const { on } = window.cfg; if (!on) return null; return <i />; }",
+        // A function only ever called with primitives: its props hold what the call wrote.
+        "function Card(props) { if (!props.x) return null; return <b>{props.x}</b>; }\nexport const c = Card({ x: 1 });",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// Audit 3, item 8: the final return is the first one at the top of the body; what follows it
+/// never runs, a return there included.
+#[test]
+fn a_final_return_followed_by_dead_code() {
+    for source in [
+        "export function A(props) { return <i>{props.a}</i>; console.log('never'); }",
+        "export function A(props) { return <i>{props.a}</i>; if (props.b) return <b />; }",
+        "export function A(props) { return <i>{props.a}</i>; function helper() { if (props.b) return 1; return 2; } }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // The final return keeps its own report, an early one before it too.
+    let source = "export function A(props) { if (props.b) return <b />; return props.a ? <i /> : <u />; foo(); }";
+    assert_eq!(check(RULE, source).len(), 2, "{source}");
 }
 
 /// PR #68 review, findings 1 and 2: guards Solid 2.0.4 shows are reactive (the original stays
 /// on its first branch after the signal changes, the fragment form switches). A function
 /// passed on from a literal can be given a getter; a spread copies a conversion method; a
 /// constant object may hold one; `typeof` of a global nobody's host defines runs its accessor.
+/// No fact proves these change (the getters are user code): unknown, so not reported (audit 3,
+/// item 8). They stay out of what the rule takes for constant either way.
 #[test]
-fn guards_that_run_user_code_stay_reported() {
+fn guards_that_run_user_code_are_unknown() {
     let prelude =
         "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(true);\n";
     for body in [
@@ -400,7 +483,7 @@ fn guards_that_run_user_code_stay_reported() {
         "Object.defineProperty(globalThis, 'PR68Global', { get: s, configurable: true });\nexport function App() { if (typeof PR68Global === 'boolean') return <div>A</div>; return <div>B</div>; }",
     ] {
         let source = format!("{prelude}{body}");
-        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        assert_none(RULE, &source);
     }
     // The closed forms beside them stay silent.
     for body in [
@@ -421,31 +504,35 @@ fn the_build_environment_never_changes() {
     for source in [
         // codeimage `UmamiScript.tsx`.
         "export function Umami() {\n  const id = import.meta.env.VITE_ID;\n  if (!id) return null;\n  return <script data-id={id} />;\n}",
-        "function A() { if (!import.meta.env.VITE_ID) return null; return <i />; }",
-        "function A() { if (import.meta.env.SSR) return null; return <i />; }",
-        "function A() { if (import.meta.env.DEV && !import.meta.env.PROD) return <b />; return <i />; }",
-        "function A() { if (import.meta.env.MODE === 'test') return <b />; return <i />; }",
-        "function A() { if (import.meta.env.VITE_X == null) return <b />; return <i />; }",
-        "function A() { return import.meta.env.DEV ? <b /> : <i />; }",
-        "function A() { return (import.meta.env.MODE as string) !== 'x' && <i />; }",
-        "const mode = import.meta.env.MODE;\nconst DEBUG = true;\nfunction A() { if (DEBUG || mode === 'dev') return <b />; return <i />; }",
+        "export function A() { if (!import.meta.env.VITE_ID) return null; return <i />; }",
+        "export function A() { if (import.meta.env.SSR) return null; return <i />; }",
+        "export function A() { if (import.meta.env.DEV && !import.meta.env.PROD) return <b />; return <i />; }",
+        "export function A() { if (import.meta.env.MODE === 'test') return <b />; return <i />; }",
+        "export function A() { if (import.meta.env.VITE_X == null) return <b />; return <i />; }",
+        "export function A() { return import.meta.env.DEV ? <b /> : <i />; }",
+        "export function A() { return (import.meta.env.MODE as string) !== 'x' && <i />; }",
+        "const mode = import.meta.env.MODE;\nconst DEBUG = true;\nexport function A() { if (DEBUG || mode === 'dev') return <b />; return <i />; }",
     ] {
         assert_none(RULE, source);
     }
-    // Not the build's environment, or a reactive part beside it.
+    // Not the build's environment: unknown, so silent too (audit 3, item 8).
     for source in [
-        "function A() { if (import.meta.url) return null; return <i />; }",
-        "function A() { if (import.meta.hot) return null; return <i />; }",
-        "function A() { if (import.meta.env) return null; return <i />; }",
-        "function A() { if (import.meta.env.VITE_X.length) return null; return <i />; }",
-        "function A() { if (import.meta.env?.VITE_X) return null; return <i />; }",
-        "function A() { if (import.meta.env['VITE_X']) return null; return <i />; }",
-        "function A() { let id = import.meta.env.VITE_ID; if (!id) return null; return <i />; }",
-        "function A(props) { if (import.meta.env.DEV && props.debug) return <b />; return <i />; }",
-        "function A() { if (import.meta.env.VITE_N > 1) return <b />; return <i />; }",
+        "export function A() { if (import.meta.url) return null; return <i />; }",
+        "export function A() { if (import.meta.hot) return null; return <i />; }",
+        "export function A() { if (import.meta.env) return null; return <i />; }",
+        "export function A() { if (import.meta.env.VITE_X.length) return null; return <i />; }",
+        "export function A() { if (import.meta.env?.VITE_X) return null; return <i />; }",
+        "export function A() { if (import.meta.env['VITE_X']) return null; return <i />; }",
+        "export function A() { let id = import.meta.env.VITE_ID; if (!id) return null; return <i />; }",
+        "export function A() { if (import.meta.env.VITE_N > 1) return <b />; return <i />; }",
+        // The prop is read only in the builds where the environment's value lets it run.
+        "export function A(props) { if (import.meta.env.DEV && props.debug) return <b />; return <i />; }",
     ] {
-        assert_eq!(check(RULE, source).len(), 1, "{source}");
+        assert_none(RULE, source);
     }
+    // A reactive part beside it, read whatever the build.
+    let source = "export function A(props) { if (props.debug && import.meta.env.DEV) return <b />; return <i />; }";
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
 }
 
 /// #104: a function that is an object literal's property under a lowercase key is named like a
@@ -454,7 +541,7 @@ fn the_build_environment_never_changes() {
 #[test]
 fn lowercase_object_properties_are_not_components() {
     for source in [
-        "const RELEASES = [{ id: 'a', where: null }, { id: 'b', where: 'x' }];\nexport const rows = RELEASES.map((h) => ({\n  control: () => {\n    if (h.where === null) return;\n    return <button>{h.id}</button>;\n  },\n}));\nexport function Row(props) { return <div>{props.row.control()}</div>; }",
+        "export const RELEASES = [{ id: 'a', where: null }, { id: 'b', where: 'x' }];\nexport const rows = RELEASES.map((h) => ({\n  control: () => {\n    if (h.where === null) return;\n    return <button>{h.id}</button>;\n  },\n}));\nexport function Row(props) { return <div>{props.row.control()}</div>; }",
         // The same with a store row: the call in the JSX child re-runs on its writes, so the
         // original switches branches as `<Show>` would (Solid 2.0.4).
         "import { createStore } from 'solid-js';\nconst [releases] = createStore([{ id: 'a', where: null }]);\nexport const rows = [0].map((i) => ({ control: () => { const h = releases[i]; if (h.where === null) return; return <button>{h.id}</button>; } }));",
@@ -466,14 +553,14 @@ fn lowercase_object_properties_are_not_components() {
     // computed key: still components.
     for source in [
         // (A value not proven constant: `title='x'` at its only tag is a constant, audit 3 FP-4.)
-        "const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = (p) => <ui.Card title={p.title} />;",
-        "const ui = { card: function Card(props) { if (!props.title) return null; return <b />; } };",
-        "const ui = { [name]: (props) => { if (!props.title) return null; return <b />; } };",
+        "export const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = (p) => <ui.Card title={p.title} />;",
+        "export const ui = { card: function Card(props) { if (!props.title) return null; return <b />; } };",
+        "export const ui = { [name]: (props) => { if (!props.title) return null; return <b />; } };",
         // Passed to a call, or a key naming a component: code that renders it may get it
         // (TanStack Router's `createFileRoute(…)({ errorComponent })`).
         "export const Route = createFileRoute('/a')({ errorComponent: (props) => { if (props.error.message === 'x') return <Login />; return <b />; } });",
-        "const options = { pendingComponent: (props) => { if (!props.title) return null; return <b />; } };",
-        "const options = { component: (props) => { if (!props.title) return null; return <b />; } };",
+        "export const options = { pendingComponent: (props) => { if (!props.title) return null; return <b />; } };",
+        "export const options = { component: (props) => { if (!props.title) return null; return <b />; } };",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
@@ -491,8 +578,228 @@ fn rendered_lowercase_keys_and_untracked_runs() {
         // B1e: a `<For>` row.
         "import { For } from 'solid-js';\nconst Row = (item) => { if (!item.ok) return <li>OLD</li>; return <li>{item.label}</li>; };\nexport const App = (props) => <ul><For each={props.items}>{Row}</For></ul>;",
         // B2a: called once in setup code with a primitive argument.
-        "import { createSignal } from 'solid-js';\nconst [user, setUser] = createSignal('OLD');\nfunction Card({ title }) { if (user() === 'OLD') return <h1>OLD</h1>; return <h1>{title}</h1>; }\nexport function App() { const c = Card({ title: 'NEW' }); return <div>{c}</div>; }",
+        "import { createSignal } from 'solid-js';\nconst [user, setUser] = createSignal('OLD');\nexport const reset = () => setUser('NEW');\nexport function Card({ title }) { if (user() === 'OLD') return <h1>OLD</h1>; return <h1>{title}</h1>; }\nexport function App() { const c = Card({ title: 'NEW' }); return <div>{c}</div>; }",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
+}
+
+/// Audit 3, item 8 (FP-CRO1 to FP-CRO3): three narrowings #126 missed, where the `<Show>` or
+/// `<Switch>` fix failed `tsc --strict` (TS18048, TS18047, TS2339). The fragment alone.
+#[test]
+fn narrowings_the_show_fix_would_lose() {
+    for source in [
+        // A later `<Match when>` reads what an earlier test narrowed.
+        "type U = { admin: boolean };\nexport function T2(props: { user?: U }) { return !props.user ? <i>login</i> : props.user.admin ? <b>admin</b> : <u>user</u>; }",
+        // A destructured discriminated union: the test reads `kind`, the branch `payload`.
+        "type A = { kind: 'a'; payload: { x: string } } | { kind: 'b'; payload: null };\nexport function T4(props: { action: A; off?: boolean }) {\n  const { kind, payload } = props.action;\n  if (props.off || kind !== 'a') return null;\n  return <b>{payload.x}</b>;\n}",
+        "type A = { kind: 'a'; payload: { x: string } } | { kind: 'b'; payload: null };\nexport function T5({ kind, payload }: A) { return kind === 'a' ? <b>{payload.x}</b> : null; }",
+        // Props told apart by a prop's truthiness: a union type.
+        "type R = { ok: true; value: string } | { ok: false; error: string };\nexport function T1(props: R) { return props.ok ? <b>{props.value}</b> : <i>{props.error}</i>; }",
+        // A type that may be a union: imported, generic, or an arrow's contextual type.
+        "import type { R } from './r';\nexport function T1(props: R) { return props.ok ? <b>{props.value}</b> : <i />; }",
+        "import type { ParentProps } from 'solid-js';\nexport function T1(props: ParentProps<{ ok: boolean; value: string }>) { return props.ok ? <b>{props.value}</b> : <i />; }",
+        "import type { Component } from 'solid-js';\nexport const T1: Component<{ ok: boolean; value: string }> = (props) => { return props.ok ? <b>{props.value}</b> : <i />; };",
+        "type R = { ok: true; value: string } | { ok: false };\ntype P = R;\nexport function T1(props: P) { return props.ok ? <b>{props.value}</b> : <i />; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let fixes: Vec<_> = diagnostics[0]
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.message.as_str())
+            .collect();
+        assert!(
+            fixes.iter().all(|fix| fix.contains("fragment")),
+            "{source}: {fixes:?}"
+        );
+    }
+    // A props type proven not a union keeps `<Show>`: a type literal, an interface, a type
+    // alias of one (exported too), an intersection of these; a `function` with no type in a
+    // TypeScript file (no contextual type).
+    for source in [
+        "export function T(props: { ok: boolean; value: string }) { return props.ok ? <b>{props.value}</b> : <i />; }",
+        "interface P { ok: boolean; value: string }\nexport function T(props: P) { return props.ok ? <b>{props.value}</b> : <i />; }",
+        "type P = { ok: boolean; value: string };\nexport function T(props: P) { return props.ok ? <b>{props.value}</b> : <i />; }",
+        "export type P = { ok: boolean } & Q;\ninterface Q { value: string }\nexport const T = (props: P) => { return props.ok ? <b>{props.value}</b> : <i />; };",
+        "export function T(props) { return props.ok ? <b>{props.value}</b> : <i />; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 2, "{source}");
+        assert!(
+            diagnostics[0].suggestions[0].message.contains("<Show>"),
+            "{source}"
+        );
+    }
+    // A chain whose later tests read nothing an earlier one narrowed keeps `<Switch>`.
+    let source = "export function S(props: { a: boolean; b: boolean }) { return props.a ? <i /> : props.b ? <b /> : <u />; }";
+    let diagnostics = check(RULE, source);
+    assert!(
+        diagnostics[0].suggestions[0].message.contains("<Switch>"),
+        "{source}"
+    );
+}
+
+/// #161 review B1: a truthiness settled whatever the unknown part holds: a constant on either
+/// side of `&&`/`||`, a literal that is always truthy, `typeof`. Solid 2.0.4 (`solid_equiv`)
+/// shows no difference: the branch can never change.
+#[test]
+fn a_truthiness_settled_whatever_the_rest_holds_not_reported() {
+    let signal = "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(1);\nexport const bump = () => set(2);\n";
+    for body in [
+        "const SHOW_DEBUG = false;\nexport function Panel(props) { if (props.debug && SHOW_DEBUG) return <pre>debug</pre>; return <div>panel</div>; }",
+        "const FORCE_SPINNER = true;\nexport function Loader(props) { if (props.loading || FORCE_SPINNER) return <i>spinner</i>; return <div>content</div>; }",
+        "const FORCE_SPINNER = true;\nexport function Final(props) { return props.loading || FORCE_SPINNER ? <i>spinner</i> : <div>content</div>; }",
+        "export function A() { if ([s()]) return <i />; return <b />; }",
+        "export function A() { if ({ v: s() }) return <i />; return <b />; }",
+        "export function A() { if (`${s()}x`) return <i />; return <b />; }",
+        "export function A() { if (typeof s()) return <i />; return <b />; }",
+        "export function A() { return [s()] && <i />; }",
+        "export function A(props) { if (!(props.a || [])) return <i />; return <b />; }",
+        "export function A(props) { if (props.a ? true : 'yes') return <i />; return <b />; }",
+    ] {
+        let source = format!("{signal}{body}");
+        assert_none(RULE, &source);
+    }
+    // Not settled: the changing side decides.
+    for body in [
+        "const ON = true;\nexport function A(props) { if (props.debug && ON) return <i />; return <b />; }",
+        "const OFF = false;\nexport function A(props) { if (props.debug || OFF) return <i />; return <b />; }",
+        "export function A() { if (`${s()}`) return <i />; return <b />; }",
+    ] {
+        let source = format!("{signal}{body}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #161 review S3: returns never decided by what the condition reads: a finalizer that
+/// returns overrides the block's return; a `do … while` body's first pass runs whatever the
+/// test; `default` alone runs whatever the discriminant; a loop over a literal runs as many
+/// times; a return after an `if`/`else` that always returns is dead.
+#[test]
+fn returns_the_condition_does_not_decide_not_reported() {
+    let signal = "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(1);\nexport const bump = () => set(2);\n";
+    for body in [
+        "export function A(props) { try { if (props.on) return <i />; } finally { return <b>fin</b>; } }",
+        "export function A(props) { do { return <i>yes</i>; } while (props.on); }",
+        "export function A() { switch (s()) { default: return <i />; } }",
+        "export function A() { for (const _ of [s()]) return <i />; return <b />; }",
+        "export function A() { if (true) { return <i />; } else { return <b />; } return s() ? <u /> : <p />; }",
+    ] {
+        let source = format!("{signal}{body}");
+        assert_none(RULE, &source);
+    }
+    // The returns before a dead final return keep their reports; a dead one has none.
+    let source = format!(
+        "{signal}export function A() {{ if (s()) return <a />; else return <b />; return s() ? <u /> : <p />; }}"
+    );
+    let diagnostics = check(RULE, &source);
+    assert_eq!(
+        spans(&source, &diagnostics),
+        ["return <a />;", "return <b />;"]
+    );
+    // A finalizer that does not return, a `do … while` test deciding a later pass's return.
+    for body in [
+        "export function A(props) { try { if (props.on) return <i />; } finally { log(); } return <b />; }",
+        "export function A(props) { let n = 0; do { if (props.on) return <i />; n++; } while (n < 2); return <b />; }",
+        "export function A() { switch (s()) { case 1: return <i />; default: return <b />; } }",
+    ] {
+        let source = format!("{signal}{body}");
+        assert!(!check(RULE, &source).is_empty(), "{source}");
+    }
+}
+
+/// #161 review S4: a function used only as the rows of a `const` list of constants is handed
+/// those items, no props' getters: its early return is never stale (Solid 2.0.4,
+/// `solid_equiv`: no difference). Per-prop constancy's row sites (#159), `<For>` too.
+#[test]
+fn rows_of_a_constant_list_not_reported() {
+    for source in [
+        "const ROWS = [{ hidden: true, n: 1 }, { hidden: false, n: 2 }];\nfunction Row(props) { if (props.hidden) return null; return <li>{props.n}</li>; }\nexport const App = () => <ul>{ROWS.map(Row)}</ul>;",
+        "import { For } from 'solid-js';\nconst ROWS = [{ hidden: true, n: 1 }];\nfunction Row(item) { if (item.hidden) return null; return <li>{item.n}</li>; }\nexport const App = () => <ul><For each={ROWS}>{Row}</For></ul>;",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A list that may change or hold a proxy, a row also rendered or exported: reported.
+    for source in [
+        "import { createSignal } from 'solid-js';\nconst [items, set] = createSignal([{ hidden: true }]);\nexport const reset = () => set([]);\nfunction Row(props) { if (props.hidden) return null; return <li />; }\nexport const App = () => <ul>{items().map(Row)}</ul>;",
+        "import { createStore } from 'solid-js';\nconst [store, set] = createStore({ a: { hidden: true } });\nexport const write = () => set('a', 'hidden', false);\nconst first = store.a;\nfunction Row(props) { if (props.hidden) return null; return <li />; }\nexport const App = () => <ul>{[first].map(Row)}</ul>;",
+        "const ROWS = [{ hidden: true }];\nexport function Row(props) { if (props.hidden) return null; return <li />; }\nexport const App = () => <ul>{ROWS.map(Row)}</ul>;",
+        "const ROWS = [{ hidden: true }];\nfunction Row(props) { if (props.hidden) return null; return <li />; }\nexport const App = (props) => <ul>{ROWS.map(Row)}<Row hidden={props.h} /></ul>;",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+/// #161 review S7: `untrack(fn)` runs `fn` whenever the test runs, read once there: as stale
+/// as the read itself (base reported these; Solid 2.0.4 shows them stale).
+#[test]
+fn untracked_reads_of_changing_sources_stay_reported() {
+    for source in [
+        "import { createSignal, untrack } from 'solid-js';\nconst [s, set] = createSignal(false);\nexport const flip = () => set(true);\nexport function A() { if (untrack(s)) return <i />; return <b />; }",
+        "import { untrack } from 'solid-js';\nexport function A(props) { if (untrack(() => props.x)) return <i />; return <b />; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+/// #161 review B2, B3, S1: three more narrowings a `<Show>` fix would lose (tsc 6.0.3 with Solid
+/// 2.0.4's types: TS18048, TS2339): through a `const` alias of the condition (TS 4.4's
+/// aliased conditions, a readonly prop); through a default parameter of a union type; through
+/// a `this is` method guard. The fragment alone.
+#[test]
+fn more_narrowings_the_show_fix_would_lose() {
+    for source in [
+        "export function Profile(props: Readonly<{ user?: { name: string } }>) {\n  const none = !props.user;\n  return none ? <b>none</b> : <i>{props.user.name}</i>;\n}",
+        "export function Profile(props: Readonly<{ user?: { name: string } }>) {\n  const none = !props.user;\n  if (none) return <b>none</b>;\n  return <i>{props.user.name}</i>;\n}",
+        "export function V(props: { readonly value: string | number }) {\n  const str = typeof props.value === 'string';\n  return str ? <b>{props.value.toUpperCase()}</b> : <i>{props.value.toFixed(1)}</i>;\n}",
+        "interface P { readonly user?: { admin: boolean } }\nexport function U(props: P) {\n  const ok = !!props.user;\n  return ok && <i>{props.user.admin ? 'a' : 'b'}</i>;\n}",
+        // An alias of an alias, beside a prop that decides.
+        "export function Profile(props: Readonly<{ on?: boolean; user?: { name: string } }>) {\n  const has = !!props.user;\n  const none = !has;\n  return props.on || none ? <b>none</b> : <i>{props.user.name}</i>;\n}",
+        "type Result = { ok: true; value: string } | { ok: false; error: string };\nconst DEFAULT: Result = { ok: false, error: 'none' };\nexport function Outcome(props = DEFAULT) {\n  return props.ok ? <b>{props.value}</b> : <i>{props.error}</i>;\n}",
+        "class Circle { r = 1; isCircle(): this is Circle { return true; } }\nclass Square { s = 1; isCircle(): this is Circle { return false; } }\nexport function Shape(props: { shape: Circle | Square }) {\n  return props.shape.isCircle() ? <i>{props.shape.r}</i> : <b>x</b>;\n}",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let fixes: Vec<&str> = diagnostics[0]
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.message.as_str())
+            .collect();
+        assert!(
+            fixes.iter().all(|fix| fix.contains("fragment")),
+            "{source}: {fixes:?}"
+        );
+    }
+    // An alias whose condition the branches do not read keeps `<Show>`.
+    let source = "export function A(props: { on: boolean }) { const on = props.on; if (!on) return null; return <i />; }";
+    let diagnostics = check(RULE, source);
+    assert!(
+        diagnostics[0].suggestions[0].message.contains("<Show>"),
+        "{source}"
+    );
+}
+
+/// #161 review S6: what the narrowing compares costs what the tests and branches read, not
+/// their product (the work meter counts each step: one test reading `n` members of the props,
+/// one branch reading `n` others).
+#[test]
+fn the_narrowing_check_is_linear() {
+    let source = |n: usize| {
+        let reads = |prefix: &str| {
+            (0..n)
+                .map(|i| format!("props.{prefix}{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "export function A(props) {{ return f({}) ? <i>{{g({})}}</i> : null; }}",
+            reads("a"),
+            reads("b")
+        )
+    };
+    support::scaling::assert_linear("narrowed_in, n tested and n read", 256, source, |source| {
+        check(RULE, source).len()
+    });
 }
