@@ -512,6 +512,13 @@ fn innermost<T>(facts: &[T], offset: u32, range: impl Fn(&T) -> Range) -> Option
 /// parse, the facts and the render plans, with no pass, no emit and no print. A module that
 /// does not parse, or that the transform refuses, is the compile error `transform` reports.
 pub fn analyze(source: &str, options: &AnalyzeOptions<'_, '_>) -> Result<Analysis, Diagnostic> {
+    solid_kernel::stack::for_source(source, move || analyze_on_stack(source, options))
+}
+
+fn analyze_on_stack(
+    source: &str,
+    options: &AnalyzeOptions<'_, '_>,
+) -> Result<Analysis, Diagnostic> {
     let transform = options.transform;
     let allocator = Allocator::default();
     let path = transform.filename.unwrap_or("");
@@ -528,6 +535,17 @@ pub fn analyze(source: &str, options: &AnalyzeOptions<'_, '_>) -> Result<Analysi
 /// `.tsrx` file lowered) in `allocator`: the same facts and plans as [`analyze`] of its source
 /// under `options.transform` (whose `tsrx` and `filename` are not read; `path` names the file).
 pub fn analyze_module<'a>(
+    allocator: &'a Allocator,
+    module: solid_syntax::Module<'a>,
+    path: &str,
+    options: &AnalyzeOptions<'_, '_>,
+) -> Result<Analysis, Diagnostic> {
+    solid_kernel::stack::for_source(module.source(), move || {
+        analyze_module_on_stack(allocator, module, path, options)
+    })
+}
+
+fn analyze_module_on_stack<'a>(
     allocator: &'a Allocator,
     module: solid_syntax::Module<'a>,
     path: &str,

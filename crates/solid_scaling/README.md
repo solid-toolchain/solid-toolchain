@@ -36,6 +36,8 @@ What the gate promises on every pull request that touches code, and what it does
 - a catalog nesting shape (one per construct, its context rotated by the head commit's hash,
   and `nesting/elements@element`; `tests/crash_parity.rs`) crashes with every rule on at a depth
   the same host survives with no rule, on 2 MB and 8 MB threads, in the plain release build;
+  or when an entry point a user runs (`solid-check --no-types`, the binding's `compile` and
+  `check`) aborts on such a shape at 2k, 4k, 8k or 16k levels, in a child process (#54);
 - the Valgrind cover (generated, never committed: about 185 shapes, 1295 cases) finds a new super-linear case, or a
   pinned case past its pin, by instruction counts;
 - the corpus gate's total (64 real files compiled and checked under the 7 workloads; "The
@@ -451,7 +453,9 @@ compiles, and the check workload runs, at every measured size), `tests/crash_par
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and
 8 MB threads, through the project store and the compile, where `check()` and `transform({
 checks })` must report the same; a child with the rules on that never reached the probe fails;
-a shape that fails at 16 levels fails; one shape per construct per pull request, rotated by
+a shape that fails at 16 levels fails; `no_entry_point_aborts`: the CLI and the binding, each
+in a child process on 2 MB and 8 MB threads, finish at 2k, 4k, 8k and 16k levels; one shape per
+construct per pull request, rotated by
 `SOLID_CRASH_PARITY_SEED`, every nesting shape with `SOLID_CRASH_PARITY=full`, weekly on the
 plain release build; `the_rotation_covers_every_shape_at_the_same_cost`). In a plain build
 (`cargo test -p solid_scaling --release`) the gate and the mutants are ignored. The instruction

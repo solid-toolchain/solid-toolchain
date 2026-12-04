@@ -89,6 +89,10 @@ struct Run<'p> {
 }
 
 fn run(source: &str, path: &str, run: Run<'_>) -> Result<Output, Diagnostic> {
+    solid_kernel::stack::for_source(source, move || run_on_stack(source, path, run))
+}
+
+fn run_on_stack(source: &str, path: &str, run: Run<'_>) -> Result<Output, Diagnostic> {
     let allocator = Allocator::default();
     let mut session = Session::parse(&allocator, source, path, run.source_type, run.analysis)?;
     let passed = session.run_passes(run.passes)?;
@@ -473,6 +477,18 @@ pub fn transform_observed(
     checks: &[RuleSetting],
     observer: Option<&mut dyn AsWritten>,
 ) -> Result<Output, Diagnostic> {
+    solid_kernel::stack::for_source(source, move || {
+        transform_observed_on_stack(source, options, cache, checks, observer)
+    })
+}
+
+fn transform_observed_on_stack(
+    source: &str,
+    options: &TransformOptions<'_>,
+    cache: Option<&dyn AnalysisCache>,
+    checks: &[RuleSetting],
+    observer: Option<&mut dyn AsWritten>,
+) -> Result<Output, Diagnostic> {
     let configuration = |message: &str| {
         Err(Diagnostic::error(
             "solid/configuration",
@@ -514,6 +530,17 @@ pub const UNKNOWN_GENERATE: &str =
 /// [`UNKNOWN_GENERATE`] (`solid/configuration`). A TSRX module (`tsrx`) is not parsed: the error
 /// is the mode's.
 pub fn transform_unknown_generate(
+    source: &str,
+    filename: Option<&str>,
+    tsrx: bool,
+    require_import_source: Option<&str>,
+) -> Result<Output, Diagnostic> {
+    solid_kernel::stack::for_source(source, move || {
+        transform_unknown_generate_on_stack(source, filename, tsrx, require_import_source)
+    })
+}
+
+fn transform_unknown_generate_on_stack(
     source: &str,
     filename: Option<&str>,
     tsrx: bool,
@@ -881,6 +908,16 @@ fn jsx_needs(lazy: Option<&Lazy>) -> solid_semantic::Needs {
 /// The JSX transform of a parsed module, whatever built its tree: nothing downstream reads a
 /// span to find a node, so a generated node may carry an empty one.
 pub fn transform_module<'a>(
+    allocator: &'a Allocator,
+    module: Module<'a>,
+    options: &TransformOptions<'_>,
+) -> Result<Output, Diagnostic> {
+    solid_kernel::stack::for_source(module.source(), move || {
+        transform_module_on_stack(allocator, module, options)
+    })
+}
+
+fn transform_module_on_stack<'a>(
     allocator: &'a Allocator,
     module: Module<'a>,
     options: &TransformOptions<'_>,

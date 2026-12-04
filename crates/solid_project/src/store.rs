@@ -436,6 +436,15 @@ pub(crate) fn process(
     checks: Option<CheckArgs<'_>>,
     coverage: &Coverage<'_>,
 ) -> Parsed {
+    solid_kernel::stack::for_source(text, move || process_on_stack(path, text, checks, coverage))
+}
+
+fn process_on_stack(
+    path: &str,
+    text: &str,
+    checks: Option<CheckArgs<'_>>,
+    coverage: &Coverage<'_>,
+) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
         script: false,
         imports: Err(error.clone()),
@@ -1034,6 +1043,10 @@ fn summary_of<'a>(
 /// project's checks (with the refresh facts a summary reads): what [`crate::Project::analysis`]
 /// computes on first request.
 pub(crate) fn full_analysis(checks: &Checks, path: &str, text: &str) -> Option<Arc<Analysis>> {
+    solid_kernel::stack::for_source(text, move || full_analysis_on_stack(checks, path, text))
+}
+
+fn full_analysis_on_stack(checks: &Checks, path: &str, text: &str) -> Option<Arc<Analysis>> {
     let transform = checks.transform(path);
     let allocator = Allocator::default();
     let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
@@ -1048,11 +1061,10 @@ pub(crate) fn full_analysis(checks: &Checks, path: &str, text: &str) -> Option<A
 }
 
 /// The stack of [`parallel_map`]'s workers: the main thread's on Linux and macOS (8 MiB). A
-/// file is parsed, analyzed and checked by recursive walks of its tree, so the deepest module a
-/// run survives is set by the thread that checks it: with Rust's default 2 MiB a module a
-/// quarter as deep as one the main thread survives aborted the run once it shared it with
-/// another file (a member chain 18.6k deep, against 74k checked alone). Reserved address space,
-/// committed only as used.
+/// file is parsed, analyzed and checked by recursive walks of its tree; [`process`] and
+/// [`full_analysis`] run on a stack sized for the file's length (`solid_kernel::stack`, #54),
+/// grown past this one only for a file that may need it, so a run survives any nesting on
+/// any thread. Reserved address space, committed only as used.
 pub(crate) const WORKER_STACK: usize = 8 << 20;
 
 /// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the

@@ -87,8 +87,9 @@ and a summary through `set_imports` / `Project::set_module`.
   `generated_spans` and `is_generated_span` (a `.tsrx` file's origin, as spans: what a hover
   or a hint must not point at).
   `update_many` processes files on every core (`SOLID_PROJECT_THREADS` sets the count), each
-  worker on an 8 MiB stack (`WORKER_STACK`: the main thread's, so a module checked beside others
-  survives the depth it survives checked alone);
+  worker on an 8 MiB stack (`WORKER_STACK`: the main thread's); each file is processed on a
+  stack sized for its length wherever it runs (`solid_kernel::stack`), so no nesting aborts the
+  run (#54);
   `update_many_owned` takes the texts instead of copying them; `update_many_contents` takes
   `Contents` (`Text`, or `Unread(Digest)`: a file a host can tell is unchanged since it last
   read it, whose results come from the store by digest), with `set_reader` (a `Reader`, how

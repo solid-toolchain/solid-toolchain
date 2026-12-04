@@ -18,6 +18,10 @@ oxc_span.workspace = true
 oxc_syntax.workspace = true
 rustc-hash.workspace = true
 
+# `stack`: grows the stack in place (no thread). Not on wasm, whose stack is the linker's.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+stacker.workspace = true
+
 [features]
 # The work counter (`work`): off in every shipped build; `solid_scaling` turns it on.
 count-work = []
