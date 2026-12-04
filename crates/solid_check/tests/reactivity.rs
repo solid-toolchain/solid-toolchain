@@ -699,3 +699,122 @@ fn stale_captures_not_in_server_code() {
     let source = "\"use server\";\nexport function A(props) { const id = props.id; return <button onClick={() => select(id)} />; }";
     assert_none(RULE, source);
 }
+
+/// The expected-function kind's sources: a `.jsx` file TypeScript does not check.
+fn unchecked(source: &str) -> Vec<solid_kernel::Diagnostic> {
+    check_in(
+        RULE,
+        &format!("// @ts-nocheck\n{source}"),
+        false,
+        solid_kernel::SourceType::jsx(),
+    )
+}
+
+#[test]
+fn expected_function_reported_where_solid_calls_a_value() {
+    let source = "import { createSignal, createMemo, createDeferred, createEffect, createRenderEffect, untrack, createRoot, latest, mapArray, createProjection } from 'solid-js';\nexport function useThings() {\n  const [count, setCount] = createSignal(0);\n  const a = createMemo(count() * 2);\n  const b = createDeferred(`#${count()}`);\n  createEffect(count() > 1, (v) => console.log(v));\n  createRenderEffect(!count(), (v) => console.log(v));\n  const c = untrack(-count());\n  createRoot({ count: count() });\n  const d = latest(count() + 1);\n  const e = mapArray([count()], (x) => x);\n  const f = createProjection({ a: 1 }, {});\n  return [a, b, c, d, e, f, setCount];\n}";
+    let diagnostics = unchecked(source);
+    let full = format!("// @ts-nocheck\n{source}");
+    assert_eq!(
+        spans(&full, &diagnostics),
+        [
+            "count() * 2",
+            "`#${count()}`",
+            "count() > 1",
+            "!count()",
+            "-count()",
+            "{ count: count() }",
+            "count() + 1",
+            "[count()]",
+            "{ a: 1 }",
+        ]
+    );
+    assert_eq!(
+        diagnostics[0].message,
+        "Solid's `createMemo` takes a function as its first argument, and this is not one: it is a value, evaluated once, here, which `createMemo` cannot call. Pass a function that returns it (`() => …`)"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.suggestions.is_empty())
+    );
+    // Namespace imports and renamed imports are the same primitive.
+    let source = "import * as S from 'solid-js';\nimport { createMemo as memo } from '@solidjs/signals';\nexport const a = S.createMemo(1 + 1);\nexport const b = memo('x');";
+    let full = format!("// @ts-nocheck\n{source}");
+    assert_eq!(spans(&full, &unchecked(source)), ["1 + 1", "'x'"]);
+}
+
+#[test]
+fn expected_function_silent() {
+    for source in [
+        // A value of unknown kind may be a function.
+        "import { createSignal, createMemo } from 'solid-js';\nexport function f(props, g) {\n  const [count] = createSignal(0);\n  return [createMemo(count()), createMemo(props.x), createMemo(g), createMemo(g ? 1 : 2), createMemo(g && 1)];\n}",
+        // A function, as Solid takes it.
+        "import { createMemo, untrack } from 'solid-js';\nexport const a = createMemo(() => 1);\nexport const b = untrack(function () { return 1; });",
+        // Positions with a value form, inert ones, or not first.
+        "import { createSignal, createStore, onCleanup, onSettled, isPending, createTrackedEffect, action, runWithOwner, createEffect } from 'solid-js';\nexport function f(owner) {\n  createSignal(1); createStore({}); onCleanup(1); onSettled(1); isPending(1); createTrackedEffect(1); action(1); runWithOwner(owner, 1); createEffect(() => 1, 1);\n}",
+        // One argument: `solid/no-single-arg-create-effect`'s.
+        "import { createEffect } from 'solid-js';\ncreateEffect(1 + 1);",
+        // Not Solid's: a local function, a shadowed import, a 1.x path, a spread.
+        "function createMemo(v) { return v; }\nexport const a = createMemo(1);",
+        "import { createMemo } from 'solid-js';\nexport function f(createMemo) { return createMemo(1); }",
+        "import { createMemo } from 'solid-js/dist/solid';\nexport const a = createMemo(1);",
+        "import { createMemo } from 'solid-js';\nexport const a = createMemo(...[1]);",
+        // `createProjection` skips a falsy derive function: a store holding the seed (opus-pr5 B1).
+        "import { createProjection } from 'solid-js';\nexport const a = [createProjection(null, { t: 'dark' }), createProjection(void 0, {}), createProjection(0, {}), createProjection(false, {}), createProjection('', {})];",
+        "import { createProjection } from '@solidjs/signals';\nexport const a = createProjection(null, { theme: 'dark' });",
+    ] {
+        let diagnostics = unchecked(source);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+    }
+}
+
+#[test]
+fn expected_function_leaves_checked_files_to_typescript() {
+    let source = "import { createMemo } from 'solid-js';\nexport const a = createMemo(1 + 1);";
+    // A TypeScript dialect, `// @ts-check`, and JavaScript no host places.
+    assert!(check(RULE, source).is_empty());
+    assert!(
+        check_in(
+            RULE,
+            &format!("// @ts-check\n{source}"),
+            false,
+            solid_kernel::SourceType::jsx()
+        )
+        .is_empty()
+    );
+    assert!(check_in(RULE, source, false, solid_kernel::SourceType::jsx()).is_empty());
+    // `// @ts-nocheck` in TypeScript turns it off too.
+    assert_eq!(check(RULE, &format!("// @ts-nocheck\n{source}")).len(), 1);
+}
+
+/// A bundler alias that may redirect a Solid specifier proves no identity: silent.
+#[test]
+fn expected_function_not_through_a_redirected_solid() {
+    use solid_semantic::host::{Alias, Known, RenderConfig};
+    let source = "// @ts-nocheck\nimport { createMemo } from 'solid-js';\nexport const a = createMemo(1 + 1);";
+    for alias in [
+        Alias::Text {
+            find: "solid-js".to_owned(),
+            replacement: "./compat.js".to_owned(),
+        },
+        Alias::Regex {
+            source: "^solid".to_owned(),
+            flags: String::new(),
+        },
+        Alias::Opaque,
+    ] {
+        let render = RenderConfig {
+            aliases: Known::Known(vec![alias]),
+            ..dom_render()
+        };
+        let diagnostics = check_under(
+            RULE,
+            source,
+            false,
+            solid_kernel::SourceType::jsx(),
+            &render,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+}

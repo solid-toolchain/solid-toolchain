@@ -65,17 +65,44 @@
 //! cleanup, a computation or an effect created under an owner the module does not show to
 //! outlive it (a `createRoot` callback, and every helper it calls).
 //! eslint-plugin-solid reports most of those as untracked reads.
+//!
+//! # Expected function
+//!
+//! A second message kind: a value passed where Solid takes a function. Reported when the call
+//! is one of Solid 2.0.4's primitives, proven by the call graph ([`CheckCx::calls`],
+//! `PrimitiveCall::proven`: the import binding itself, its specifier attested Solid's), whose
+//! first argument Solid 2.0.4 calls as a function in every build (client and server,
+//! development and production): `createMemo`, `createDeferred`, `mapArray` (when the result is
+//! read), `createEffect`/`createRenderEffect` (the compute function, with the effect function
+//! given: one argument is `solid/no-single-arg-create-effect`'s), `untrack`, `createRoot`,
+//! `latest`, `createProjection`; and when that argument is provably not a function
+//! (`PrimitiveCall::value_first`: a literal, a template, an object or array literal, a unary or
+//! binary operation, whatever its operands). Such a value is evaluated once, where the call is
+//! made, and the primitive fails on it (it throws, or the effect never runs). `createProjection`
+//! skips a falsy derive function (its store then holds the seed), so it is reported only for a
+//! value proven truthy (an object, array or regexp literal, `true`, a non-zero number, a
+//! non-empty string).
+//!
+//! Only where TypeScript does not check the file ([`CheckCx::report_unless_checked`]): with
+//! Solid's types every one of these is TypeScript's own error. No fix: the program with a
+//! function there behaves differently (that is the point), so no rewrite is provably the same.
+//! Not reported: a value of unknown kind (`count()`, a prop, a member, a call: it may be a
+//! function), `createTrackedEffect` and `action` (Solid 2.0.4 accepts a value there in some
+//! builds without failing at once), the positions with a value form (`createSignal`,
+//! `createStore`, ...), the other arguments, and a component's props (`<For>`'s children).
 
+use oxc_ast::ast::{CallExpression, Expression};
 use oxc_semantic::SymbolId;
+use oxc_span::GetSpan;
 use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::calls::Scheduled;
+use solid_semantic::calls::{Scheduled, SolidPrimitive};
 use solid_semantic::snapshots::{Inline, Read, Snapshot, Source};
 
 use super::member_access;
 use crate::model::{Import, is_solid_module};
-use crate::types::{Ask, Question};
+use crate::types::{Ask, Question, TypeScope};
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
 
 pub struct Reactivity;
@@ -99,8 +126,13 @@ impl Check for Reactivity {
     fn visits(&self) -> Visits {
         Visits {
             components: true,
+            calls: true,
             ..Visits::default()
         }
+    }
+
+    fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
+        expected_function(cx, call);
     }
 
     fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
@@ -126,6 +158,71 @@ impl Check for Reactivity {
                 cx.ask(questions, Some(diagnostic), None, None);
             }
         }
+    }
+}
+
+/// The expected-function kind (see the module documentation): a primitive's first argument
+/// that Solid calls, given a value provably not a function.
+fn expected_function(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
+    // Cheap first: a first argument written in place; a file TypeScript checks by its own
+    // pragma or dialect.
+    let Some(argument) = call
+        .arguments
+        .first()
+        .and_then(|argument| argument.as_expression())
+    else {
+        return;
+    };
+    if cx.file_type_scope() == Some(TypeScope::Checked) {
+        return;
+    }
+    let Some(primitive) = cx.calls().primitive(call.node_id()) else {
+        return;
+    };
+    if !primitive.proven || !primitive.value_first || primitive.arity.is_none() {
+        return;
+    }
+    let name = match primitive.primitive {
+        SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect
+            if primitive.arity < Some(2) =>
+        {
+            return;
+        }
+        primitive @ (SolidPrimitive::CreateMemo
+        | SolidPrimitive::CreateDeferred
+        | SolidPrimitive::MapArray
+        | SolidPrimitive::CreateEffect
+        | SolidPrimitive::CreateRenderEffect
+        | SolidPrimitive::Untrack
+        | SolidPrimitive::CreateRoot
+        | SolidPrimitive::Latest
+        | SolidPrimitive::CreateProjection) => primitive.name(),
+        _ => return,
+    };
+    // `createProjection` skips a falsy derive function (`if (el._fn)`): the projection is then
+    // a store holding its seed, which works. Only a value proven truthy is a non-function it
+    // calls (opus-pr5 B1).
+    if primitive.primitive == SolidPrimitive::CreateProjection && !provably_truthy(argument) {
+        return;
+    }
+    let message = format!(
+        "Solid's `{name}` takes a function as its first argument, and this is not one: it is a value, evaluated once, here, which `{name}` cannot call. Pass a function that returns it (`() => …`)"
+    );
+    let diagnostic = cx.diagnostic(argument.span(), message, Vec::new());
+    cx.report_unless_checked(diagnostic);
+}
+
+/// Whether a value written in place is truthy whatever runs: an object, array or regexp
+/// literal, `true`, a non-zero number, a non-empty string. Anything else answers no.
+fn provably_truthy(expression: &Expression<'_>) -> bool {
+    match expression.without_parentheses() {
+        Expression::ObjectExpression(_)
+        | Expression::ArrayExpression(_)
+        | Expression::RegExpLiteral(_) => true,
+        Expression::BooleanLiteral(literal) => literal.value,
+        Expression::NumericLiteral(literal) => literal.value != 0.0 && !literal.value.is_nan(),
+        Expression::StringLiteral(literal) => !literal.value.is_empty(),
+        _ => false,
     }
 }
 
