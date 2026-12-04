@@ -189,11 +189,29 @@ struct Worker {
     out_of_memory: Arc<AtomicBool>,
 }
 
+/// Which published build of Solid's runtime the runs execute against ([`run_in`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Build {
+    /// The production entries (`run`'s).
+    #[default]
+    Production,
+    /// The `development` entries: the strict-read warnings and the pending-read and
+    /// owned-write errors only that build has, logged as the run's console output.
+    Development,
+}
+
 impl Worker {
-    fn spawn() -> Worker {
+    fn spawn(build: Build) -> Worker {
         let mut child = Command::new("node")
             .arg("--max-old-space-size=1024")
             .arg(runner_dir().join("worker.cjs"))
+            .env(
+                "SOLID_EQUIV_BUILD",
+                match build {
+                    Build::Production => "production",
+                    Build::Development => "development",
+                },
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -289,6 +307,12 @@ impl Drop for Worker {
 
 /// Runs every case on a pool of `config.threads` Node workers; results in input order.
 pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
+    run_in(cases, config, Build::Production)
+}
+
+/// [`run`] against `build` of Solid's runtime (the compilers' own `dev` option is the
+/// backends').
+pub fn run_in(cases: &[CaseInput], config: &Config, build: Build) -> Vec<CaseResult> {
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<CaseResult>>> = Mutex::new(vec![None; cases.len()]);
@@ -299,7 +323,7 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
     std::thread::scope(|scope| {
         for _ in 0..config.threads.max(1).min(cases.len().max(1)) {
             scope.spawn(|| {
-                let mut worker = Worker::spawn();
+                let mut worker = Worker::spawn(build);
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(index) else { break };
@@ -325,7 +349,7 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                         Ok(reply) => parse_result(&case.key, kind, &reply),
                         Err(why) => {
                             // The worker died or hung: report the case, start a new worker.
-                            worker = Worker::spawn();
+                            worker = Worker::spawn(build);
                             CaseResult {
                                 key: case.key.clone(),
                                 kind,

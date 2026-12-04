@@ -71,7 +71,7 @@ fn reactivity_a_custom_accessor_read_once() {
         &CUSTOM[question.span.start as usize..question.span.end as usize],
         "count"
     );
-    // Proven an accessor: reported, with the fix reading it in the JSX.
+    // Proven an accessor: reported. No fix: a type proves nothing of what a call runs.
     let (found, _) = check_typed(REACTIVITY, CUSTOM, |_, token| {
         if token == "count" {
             Answer::Yes
@@ -85,8 +85,7 @@ fn reactivity_a_custom_accessor_read_once() {
         "{}",
         found[0].message
     );
-    let fixed = found[0].suggestions[0].apply(CUSTOM);
-    assert!(fixed.contains("<p>{count()}</p>"), "{fixed}");
+    assert!(found[0].suggestions.is_empty());
     // Not an accessor (`() => T` written out, a plain function): silent.
     let (none, _) = check_typed(REACTIVITY, CUSTOM, |_, _| Answer::No);
     assert!(none.is_empty());
@@ -108,8 +107,8 @@ fn reactivity_a_member_accessor_and_a_derived_read() {
     // `label` is computed from `n` (a local, not a read): not a capture of its own.
     assert_eq!(spans(source, &found), ["n", "twice"]);
     assert_eq!(pending.len(), 2);
-    let fixed = found[1].suggestions[0].apply(source);
-    assert!(fixed.contains("{(props.count() * 2)}"), "{fixed}");
+    // Neither is inlined: an accessor by its type only, a computed value.
+    assert!(found.iter().all(|found| found.suggestions.is_empty()));
 }
 
 #[test]

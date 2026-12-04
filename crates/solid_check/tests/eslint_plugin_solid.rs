@@ -257,8 +257,6 @@ fn computed_once_from_a_signal() {
         "{}",
         found[0].message
     );
-    assert_eq!(
-        found[0].suggestions[0].apply(source),
-        source.replace("{doubled}</div>", "{(count() * 2)}</div>")
-    );
+    // A computed value is never inlined: its operators' conversions would run again.
+    assert!(found[0].suggestions.is_empty());
 }

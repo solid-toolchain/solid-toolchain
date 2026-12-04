@@ -15,6 +15,11 @@ const path = require("path");
 const vm = require("vm");
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
+// The published build the runs execute against: production, or (`SOLID_EQUIV_BUILD=development`,
+// `solid_equiv::Build::Development`) the packages' `development` entries, whose strict-read
+// warnings and pending-read errors a run logs as console output.
+const DEVELOPMENT = process.env.SOLID_EQUIV_BUILD === "development";
+
 const SPECIFIERS = {
   "solid-js": "solid",
   "solid-js/internal": "internal",
@@ -57,7 +62,10 @@ function entry(specifier, server) {
   let target = exports[subpath ? `./${subpath}` : "."];
   if (typeof target === "object") {
     const branch = (server ? target.node : target.browser) ?? target;
-    target = typeof branch === "object" ? branch.default : branch;
+    target =
+      typeof branch === "object"
+        ? (DEVELOPMENT && (branch.development?.default ?? branch.development)) || branch.default
+        : branch;
   }
   if (typeof target !== "string") throw new Error(`no production entry for ${specifier}`);
   return path.join(dir, target);
@@ -87,7 +95,12 @@ async function bundle(env) {
     minifySyntax: true,
     write: false,
     logLevel: "silent",
-    define: { __DEV__: "false", __OBSERVE__: "false", __TEST__: "false", "process.env.NODE_ENV": '"production"' },
+    define: {
+      __DEV__: String(DEVELOPMENT),
+      __OBSERVE__: "false",
+      __TEST__: "false",
+      "process.env.NODE_ENV": JSON.stringify(DEVELOPMENT ? "development" : "production")
+    },
     plugins: [
       {
         name: "published-solid-runtime",

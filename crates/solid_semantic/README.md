@@ -209,22 +209,31 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   plain static member chain walk the rules share. `solid_check` exposes it as
   `CheckCx::reruns`.
   And `snapshots` (FACTS2 E + S applied to a component's body: the base of the
-  `solid/reactivity` stack): `Captures::find` (one component's props objects, the props
-  premise, and its top-level `const`s holding a value read once, `Snapshot`: the read, the
-  member a destructured local holds, the first source, `Source::{Signal, Memo, Store, Props,
-  Accessor}`, the names it refers to, the candidates the type layer decides, whether it is
-  spelled as a snapshot on purpose, the computed source it waits on); `Settled::find` (the
-  module's premise-free answers: which functions' own code is a tracked position, a compute
-  function, a derived signal's or store's function, a function child; which re-run on a source
-  the call graph proves changes, to a fixed point through memos); `Timing::find` (one
-  component's re-runs under the props premise and `After { role, anchor }`: whether a function
-  of the component can run after an enclosing function's code returned, a handler, a timer, an
-  observer, a cleanup not under `createRoot`/`runWithOwner`, an effect half or a computation
-  that re-runs, inherited along nesting, `untrack` callbacks and synchronous calls). Reads its
-  inputs through `snapshots::Sources`, so the call graph, the origins, the constants and the
-  evaluation fact are built only when an answer needs them; nothing in a module that may be
-  opaque (`may_be_opaque`). `solid_check` exposes them as `CheckCx::captures`,
-  `CheckCx::settled` and `CheckCx::timing`.
+  `solid/reactivity` stack): `Captures::find` (one component's props objects with their hidden
+  keys, the props premise, and its top-level `const`s holding a value read once, `Snapshot`:
+  the read, the key a destructured local holds, the first source, `Source::{Signal, Memo,
+  Store, Props, Accessor}`, whether the read can be written at a use, `Inline::{Exact,
+  Unproven}`, the names it refers to, the candidates the type layer decides, whether it is
+  spelled as a snapshot on purpose, the computed source it waits on; and for a `const` that
+  reads a source without proof that the value at that path changes, the reason,
+  `Unproven::{Field, Hidden, Store, Iterated}`); `placements::Placements::find` (one walk of
+  the module: where each reference is read, `Read::{Whole, Shorthand, Through, Tag}`, in a
+  tracked JSX position or not, inside an expression marked static or not; the module's
+  component-shaped functions with their props objects; what each function literal given first
+  to a call returns); `stores::Stores::find` (which paths of each store the module writes: a
+  write at a path replaces the value there, a write under it leaves the object its identity);
+  `Settled::find` (the module's premise-free answers: which functions' own code is a tracked
+  position; which re-run on a source the call graph proves changes, to a fixed point through
+  memos whose result is computed from the read); `Timing::find` (the module's re-runs under
+  the props premise and `After { role, anchor }`: whether a function can run after an
+  enclosing function's code returned, inherited along nesting, `untrack` callbacks and
+  synchronous calls; `strict`, whether it may run where a read is not a plain read, a
+  component's setup, an effect's callback; `detached`, whether its owner may be disposed at
+  once, a `createRoot` callback and every helper it calls). Reads its inputs through
+  `snapshots::Sources`, so the call graph, the origins, the constants and the evaluation fact
+  are built only when an answer needs them; nothing in a module that may be opaque
+  (`may_be_opaque`). `solid_check` exposes them as `CheckCx::captures`,
+  `CheckCx::placements`, `CheckCx::stores`, `CheckCx::settled` and `CheckCx::timing`.
   And `written` (`written::written`, FACTS C and D together): whether every string an
   expression can produce is one the program writes, from `Values::each_leaf` (the result
   leaves with their expressions) and `Calls::data`: `Written::Constant` when every leaf is
@@ -336,7 +345,8 @@ initial values, the dev tools, getter reads, contained and escaping setter uses,
 expressions (arrays, joins, `filter(Boolean)`, `String`, `trim` among them), result leaves, opaque modules, shadowing, reads before the declaration, sources, the import hook;
 wide concatenations, long alias chains, deep nesting, many bindings; the scaling kit's catalog),
 `tests/calls.rs` (with the scaling kit's catalog, `solid_check/tests/support/scaling.rs`),
-`tests/snapshots.rs` (sources, what is no snapshot, candidates, re-runs, `After`, opaque
+`tests/snapshots.rs` (sources, what is no snapshot and why, store write paths, placements,
+detached and strict functions, candidates, re-runs, `After`, opaque
 modules, linear on many captures, closures, components, deep nesting and long derived and memo
 chains; runtime agreement under Solid 2.0.4 is `solid_equiv/tests/stale_captures.rs`),
 `tests/evaluation.rs` (the evaluation fact's core and reasons, closed data with the #33 review

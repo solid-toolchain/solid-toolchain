@@ -1111,6 +1111,28 @@ static CONSTRUCTS: &[Construct] = &[
         )),
         n
     )),
+    // Many captures computed from one shared binding, read by one handler (review of PR #4,
+    // blocker 7): whether the binding is written is asked once, not once per read.
+    construct!("stale-shared-reads", References, Statements, |n| format!(
+        "const table = {{ offset: 0 }};\nfunction Shared(p) {{\n{}\nreturn <button onClick={{() => helper([{}])}} />;\n}}",
+        items(n, "\n", |i| format!("const v{i} = p.n + table.offset;")),
+        items(n, ", ", |i| format!("v{i}"))
+    )),
+    // Components nested in components, each with a capture its handler reads: one use index
+    // and one timing for the module, not one walk per enclosing component. n / 4 levels, so
+    // every size stays under the facts' depth gate (a `Nesting` shape is past it); no name of
+    // an outer scope is read, so the scopes' own resolution of free names (pinned for the
+    // nested callbacks) is not what the shape measures.
+    construct!("stale-nested-components", Siblings, Statements, |n| {
+        let depth = n / 4;
+        format!(
+            "{}{}",
+            items(depth, "\n", |i| format!(
+                "function C{i}(p) {{ const v = p.n;"
+            )),
+            "\nreturn <button onClick={() => v} />; }".repeat(depth)
+        )
+    }),
     // Closed data and the evaluation fact (FACTS2 D, E): many const objects, each read in a
     // guard `solid/components-return-once` asks the fact about.
     construct!("constant-guards", Siblings, Statements, |n| items(

@@ -2,39 +2,54 @@
 //! value read once in a component's body, then shown in JSX where the compiler would have
 //! tracked the read itself, or read by code that runs later (a stale capture).
 //!
-//! Every decision comes from the facts layer (`solid_semantic::snapshots`, [`CheckCx::snapshots`]):
+//! Every decision comes from the facts layer (`solid_semantic::snapshots`):
 //!
-//! - **What is read once**: a `const` at the top level of a component's body that holds a
-//!   [`Snapshot`]: a value read once from a source that can change, proven by the evaluation
-//!   fact (`Reruns::Yes`: a signal's or a memo's call, a store's member, each shown to change by
-//!   `Calls::changes`), by a memo whose own function re-runs (`Snapshots::reruns`), or by the
-//!   props premise (a component's props, and what `merge`/`omit`/`splitProps` derive from them,
-//!   may change: whoever renders it may pass a getter); with the type layer (ARCHITECTURE.md
-//!   D12), a call the fact names a candidate is a source when every candidate's callee is
-//!   proven one of Solid's accessor types (`Ask::Accessor`; without a type layer it is silent).
-//!   Operators, templates, constants and globals may surround the reads; a read on a branch that
-//!   may not run is not decided. Snapshots spelled as such on purpose are not reported
-//!   (`initial*`, `default*`, `static[A-Z]*`, `props.children`), nor is a signal nothing writes.
-//! - **Where it is stale**: a use as a whole value or a shorthand property (not read through:
-//!   `node.kind`, `ctx.format()` may read a store or a props object, whose members stay
-//!   reactive however reached), not marked `/*@static*/`,
+//! - **What is read once** ([`CheckCx::captures`]): a `const` at the top level of a component's
+//!   body that holds a [`Snapshot`]: a value read once from a source, at a path the module
+//!   shows can change: a signal's call whose setter is used, a store's member chain at a path
+//!   the module writes, a memo's call whose function re-runs on a read its result is computed
+//!   from, or a prop (the props premise: a component's props, and what `merge`/`omit` derive
+//!   from them, may change); with the type layer (ARCHITECTURE.md D12), a call the fact names a
+//!   candidate is a source when every candidate's callee is proven one of Solid's accessor
+//!   types (`Ask::Accessor`; without a type layer it is silent). Operators, templates,
+//!   constants and globals may surround the reads; a read on a branch that may not run is not
+//!   decided. Not a member of a value (`props.user.name`, `user().name`: the object read may
+//!   stay the same while the source changes, and its members are read live), an omitted or
+//!   shadowed key, a store path nothing writes, an array pattern (`Captures::unproven`).
+//!   Snapshots spelled as such on purpose are not reported (`initial*`, `default*`,
+//!   `static[A-Z]*`, `props.children`).
+//! - **Where it is stale** ([`CheckCx::placements`], [`CheckCx::settled`],
+//!   [`CheckCx::timing`]): a use as a whole value or a shorthand property (not read through:
+//!   `node.kind`, `ctx.format()`; not a JSX tag), not inside a JSX expression marked
+//!   `/*@static*/` (at any depth: the author said the compiler must not track it),
 //!   - in a tracked position of the component's JSX (an attribute that is not an event handler
 //!     or a `ref`, a child; not inside a function written there): the compiler inserts the
 //!     identifier once and never again;
-//!   - in the own code of a function Solid runs as a computation (`Snapshots::tracking`: a
+//!   - in the own code of a function Solid runs as a computation (`Settled::tracking`: a
 //!     memo's or an effect's compute function, a derived signal's or store's function, a native
-//!     element's function child): it re-runs only on what it tracks, and reading the source
-//!     there would have tracked it;
-//!   - in a function that runs after the component's body returned (`Snapshots::after`, its
+//!     element's function child) whose owner outlives the code that created it (not
+//!     `Timing::detached`): it re-runs only on what it tracks, and reading the source there
+//!     would have tracked it;
+//!   - in a function that runs after the component's body returned (`Timing::after`, its
 //!     anchor the component or a function inside it): a native element's event handler (and a
 //!     helper it calls), a timer's or an observer's callback, `onCleanup`, an effect whose
 //!     compute re-runs, code inside a computation that re-runs, and what those hold. It reads the
 //!     value the body read, not the current one.
 //!
-//! Each use is reported with the fix that reads the source there (`{name}` becomes
-//! `{props.name}`, `select(id)` becomes `select(props.id)`, `{ id }` becomes `{ id: props.id }`,
-//! a computed value is inlined in parentheses) when every name the read refers to means the
-//! same binding at the use.
+//! **The fix** reads the source at the use (`{name}` becomes `{props.name}`, `select(id)`
+//! becomes `select(props.id)`, `{ id }` becomes `{ id: props.id }`), and is offered only when it
+//! is provably the same program but for that read:
+//!
+//! - the snapshot is one proven source's read (`Inline::Exact`): a computed value
+//!   (`count() * 2`, `` `#${props.id}` ``) is reported without a fix, since inlining it would
+//!   run its other leaves and its operators' conversions again (a getter, `valueOf`), and so is
+//!   a candidate proven by its type only;
+//! - every name the read refers to means the same binding at the use;
+//! - the use is not in a function that may run where a read is not a plain read
+//!   (`Timing::strict`: an effect's callback, where Solid 2.0.4's development build warns on any
+//!   read of a source and throws `PENDING_ASYNC_UNTRACKED_READ` on a pending one; a helper the
+//!   component's setup or an effect also calls). There the message says to read the source
+//!   where it is tracked and pass the value on.
 //!
 //! Destructuring the props object or a prop's value (`const { a } = props.inbox`) is
 //! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
@@ -46,7 +61,9 @@
 //! when it runs), `queueMicrotask` (it runs in the same task, before Solid's scheduled flush
 //! commits a later write, unless that task calls `flush()` itself),
 //! `promise.then`, a stored or returned function, code that runs once (an IIFE, `untrack` or
-//! `onSettled` in the body, a native `ref`, an effect whose compute does not re-run).
+//! `onSettled` in the body, a native `ref`, an effect whose compute does not re-run), a
+//! cleanup, a computation or an effect created under an owner the module does not show to
+//! outlive it (a `createRoot` callback, and every helper it calls).
 //! eslint-plugin-solid reports most of those as untracked reads.
 
 use oxc_semantic::SymbolId;
@@ -54,10 +71,9 @@ use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::Scheduled;
-use solid_semantic::snapshots::{Member, Snapshot, Source};
+use solid_semantic::snapshots::{Inline, Read, Snapshot, Source};
 
 use super::member_access;
-use super::tracked::{TrackedUses, Use};
 use crate::model::{Import, is_solid_module};
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
@@ -128,8 +144,9 @@ enum Stale {
     Jsx,
     /// The own code of a computation or a function child: a tracked position.
     Tracked(Scheduled),
-    /// Code that runs after the component's body returned, in this role.
-    Later(Scheduled),
+    /// Code that runs after the component's body returned, in this role; `strict` when it may
+    /// also run where a read of a source is not a plain read.
+    Later { role: Scheduled, strict: bool },
 }
 
 /// The uses of the component's snapshots where they are stale.
@@ -138,61 +155,71 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Found {
     if !captures.iter().any(|(_, snapshot)| !snapshot.intended) {
         return Vec::new();
     }
-    // Every use, in one walk; whether each is stale is decided after it.
+    let scoping = &cx.facts.scoping;
+    let placements = cx.placements();
+    // Every use, from the module's use index: a constant amount per reference.
     let mut uses: Vec<(SymbolId, Span, bool, ScopeId, bool)> = Vec::new();
-    let mut walk = TrackedUses::new(
-        cx,
-        |symbol| {
-            captures
-                .snapshot(symbol)
-                .is_some_and(|snapshot| !snapshot.intended)
-        },
-        |symbol, at, scope, top| match at {
-            Use::Whole(span) => uses.push((symbol, span, false, scope, top)),
-            Use::Shorthand(span) => uses.push((symbol, span, true, scope, top)),
-            // Read through: the value may be a store or a props object, whose members stay
-            // reactive however reached.
-            Use::Through(_) => {}
-        },
-    )
-    .everywhere();
-    component.visit(&mut walk);
+    for (symbol, snapshot) in captures.iter() {
+        if snapshot.intended {
+            continue;
+        }
+        for &reference in scoping.get_resolved_reference_ids(symbol) {
+            solid_kernel::work::tick();
+            let Some(placement) = placements.of(reference) else {
+                continue;
+            };
+            // Marked static: the author's decision, in JSX and in every function written there.
+            if placement.marked {
+                continue;
+            }
+            let shorthand = match placement.read {
+                Read::Whole => false,
+                Read::Shorthand => true,
+                // Read through: the value may be a store or a props object, whose members stay
+                // reactive however reached. A tag: two references, and a component created
+                // once.
+                Read::Through | Read::Tag => continue,
+            };
+            let scope = scoping.get_reference(reference).scope_id();
+            uses.push((symbol, placement.span, shorthand, scope, placement.tracked));
+        }
+    }
     if uses.is_empty() {
         return Vec::new();
     }
+    uses.sort_unstable_by_key(|&(_, span, ..)| span.start);
     // When code inside the component runs, and which computed sources change: needed for a use
     // inside a function, or a snapshot of a computed source.
     let needs_timing = uses.iter().any(|&(.., top)| !top)
         || captures
             .iter()
             .any(|(_, snapshot)| snapshot.pending.is_some());
-    let timing = if needs_timing {
-        cx.timing(component)
-    } else {
-        None
-    };
-    let settled = timing.as_ref().map(|_| cx.settled());
-    let calls = timing.as_ref().map(|_| cx.calls());
+    let timing = if needs_timing { cx.timing() } else { None };
+    let settled = timing.map(|_| cx.settled());
+    let calls = timing.map(|_| cx.calls());
     let holds = |snapshot: &Snapshot| match snapshot.pending {
         None => true,
-        Some(computed) => match (&timing, settled) {
+        Some(computed) => match (timing, settled) {
             (Some(timing), Some(settled)) => timing.changes(settled, computed),
             _ => false,
         },
     };
     let stale = |at: Span| -> Option<Stale> {
-        let (timing, settled, calls) = (timing.as_ref()?, settled?, calls?);
+        let (timing, settled, calls) = (timing?, settled?, calls?);
+        let own = calls.function(component.node_id())?;
         let id = calls.enclosing(at.start);
-        if !timing.contains(id) || calls.function(component.node_id()) == Some(id) {
+        if id == own || !settled.within(own, id) {
             return None;
         }
         if let Some(role) = settled.tracking(id) {
-            return Some(Stale::Tracked(role));
+            // A computation whose owner may be disposed at once never runs again.
+            return (!timing.detached(id)).then_some(Stale::Tracked(role));
         }
         let after = timing.after(id)?;
-        timing
-            .contains(after.anchor)
-            .then_some(Stale::Later(after.role))
+        settled.within(own, after.anchor).then_some(Stale::Later {
+            role: after.role,
+            strict: timing.strict(id),
+        })
     };
     let mut found = Vec::new();
     for (symbol, span, shorthand, scope, top) in uses {
@@ -208,15 +235,14 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Found {
     found
 }
 
-/// The read a snapshot holds, as written (`props.name`, `count()`, `pair()[0]`).
+/// The read a snapshot holds, as written (`props.name`, `count()`, `state.user.name`).
 fn read(cx: &CheckCx<'_, '_>, snapshot: &Snapshot) -> String {
     let text = cx.module.program.source_text
         [snapshot.read.start as usize..snapshot.read.end as usize]
         .to_owned();
     match &snapshot.member {
         None => text,
-        Some(Member::Key(key)) => format!("{text}{}", member_access(key)),
-        Some(Member::Index(index)) => format!("{text}[{index}]"),
+        Some(key) => format!("{text}{}", member_access(key)),
     }
 }
 
@@ -262,21 +288,7 @@ fn report(
     let scoping = &cx.facts.scoping;
     let name = scoping.symbol_name(symbol);
     let source_text = cx.module.program.source_text;
-    let same_root = snapshot.roots.iter().all(|(root, binding)| {
-        let root = &source_text[root.start as usize..root.end as usize];
-        scoping.find_binding(scope, Ident::from(root)) == *binding
-    });
     let read = read(cx, snapshot);
-    let inlined = if snapshot.derived {
-        format!("({read})")
-    } else {
-        read.clone()
-    };
-    let replacement = if shorthand {
-        format!("{name}: {inlined}")
-    } else {
-        inlined
-    };
     let what = match snapshot.source {
         Source::Props => "the prop's value",
         Source::Store => "the store's value",
@@ -289,22 +301,30 @@ fn report(
     } else {
         what.to_owned()
     };
-    let message = match kind {
-        Stale::Jsx => format!(
-            "`{name}` holds `{read}`, {holds} when the component ran: this JSX shows it once and never updates. Read `{read}` here, where the compiler tracks it (or name it `initial{}` if a snapshot is meant)",
-            capitalized(name)
-        ),
+    let strict = matches!(kind, Stale::Later { strict: true, .. });
+    // What to do about it: read the source at the use, where that is the same program but for
+    // the read; elsewhere, where the read belongs.
+    let advice = if strict {
+        format!(
+            "Read `{read}` where it is tracked (JSX, a memo, an effect's compute function) and pass the value here"
+        )
+    } else if snapshot.derived {
+        "Compute it here from the current value, or in a memo".to_owned()
+    } else if matches!(kind, Stale::Jsx) {
+        format!("Read `{read}` here, where the compiler tracks it")
+    } else {
+        format!("Read `{read}` here")
+    };
+    let why = match kind {
+        Stale::Jsx => "this JSX shows it once and never updates".to_owned(),
         Stale::Tracked(role) => {
             let what = match role {
                 Scheduled::Inserted => "this function child",
                 _ => "this computation",
             };
-            format!(
-                "`{name}` holds `{read}`, {holds} when the component ran: {what} re-runs only on what it tracks, and this value is not tracked. Read `{read}` here (or name it `initial{}` if a snapshot is meant)",
-                capitalized(name)
-            )
+            format!("{what} re-runs only on what it tracks, and this value is not tracked")
         }
-        Stale::Later(role) => {
+        Stale::Later { role, .. } => {
             let runs = match role {
                 Scheduled::Handler => "this event handler runs later",
                 Scheduled::Timer => "this timer callback runs later",
@@ -314,13 +334,26 @@ fn report(
                 Scheduled::Effect | Scheduled::RenderEffect => "this effect runs again later",
                 _ => "this computation runs again later",
             };
-            format!(
-                "`{name}` holds `{read}`, {holds} when the component ran: {runs} and reads that value, not the current one. Read `{read}` here (or name it `initial{}` if a snapshot is meant)",
-                capitalized(name)
-            )
+            format!("{runs} and reads that value, not the current one")
         }
     };
-    let suggestion = same_root.then(|| {
+    let message = format!(
+        "`{name}` holds `{read}`, {holds} when the component ran: {why}. {advice} (or name it `initial{}` if a snapshot is meant)",
+        capitalized(name)
+    );
+    // The fix: the same program but for one read of the source (the module documentation).
+    let same_root = || {
+        snapshot.roots.iter().all(|(root, binding)| {
+            let root = &source_text[root.start as usize..root.end as usize];
+            scoping.find_binding(scope, Ident::from(root)) == *binding
+        })
+    };
+    let suggestion = (snapshot.inline == Inline::Exact && !strict && same_root()).then(|| {
+        let replacement = if shorthand {
+            format!("{name}: {read}")
+        } else {
+            read.clone()
+        };
         Suggestion::new(
             format!("Read `{read}` here"),
             vec![Edit::new(span, replacement)],

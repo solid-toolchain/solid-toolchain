@@ -17,9 +17,10 @@ use solid_semantic::calls::{Calls, FnId, Host, Scheduled};
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::evaluation::{Evaluation, Inputs, Reruns};
 use solid_semantic::snapshots::{
-    After, Captures, Member, Premises, Settled, Snapshot, Source, Sources, Timing, may_be_opaque,
+    After, Captures, Imported, Inline, Placements, Premises, Settled, Snapshot, Source, Sources,
+    Stores, Timing, Unproven, Unsafe, Unwritten, may_be_opaque, written,
 };
-use solid_semantic::{Imports, Origins, Values, build_scoping};
+use solid_semantic::{AnalysisOptions, Imports, Needs, Origins, Values, analyze, build_scoping};
 
 #[path = "../../solid_check/tests/support/scaling.rs"]
 mod scaling;
@@ -32,6 +33,8 @@ struct Eager {
     values: Values,
     origins: Origins,
     evaluation: Evaluation,
+    stores: Stores,
+    written: std::cell::RefCell<rustc_hash::FxHashMap<SymbolId, bool>>,
 }
 
 impl Sources for Eager {
@@ -57,14 +60,30 @@ impl Sources for Eager {
         };
         self.evaluation.of(&inputs, expression)
     }
+    fn written(&self, symbol: SymbolId) -> bool {
+        *self
+            .written
+            .borrow_mut()
+            .entry(symbol)
+            .or_insert_with(|| written(&self.scoping, symbol))
+    }
+    fn stores(&self) -> &Stores {
+        &self.stores
+    }
+    fn solid(&self) -> Imported {
+        Imported::of(&self.imports)
+    }
 }
 
 struct Facts {
     source: String,
     eager: Eager,
     settled: Settled,
-    /// Each component's function, captures and timing.
-    components: Vec<(FnId, Captures, Option<Timing>)>,
+    placements: Placements,
+    /// The module's timing.
+    timing: Option<Timing>,
+    /// Each component's function and captures.
+    components: Vec<(FnId, Captures)>,
 }
 
 fn facts(source: &str) -> Facts {
@@ -82,6 +101,7 @@ fn facts_with(source: &str, premises: Premises) -> Facts {
     let values = Values::find(&module.program, &scoping, &imports, None);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let opaque = may_be_opaque(&module.program, &scoping);
+    let stores = Stores::find(&module.program, &scoping, &calls);
     let eager = Eager {
         scoping,
         imports,
@@ -89,16 +109,18 @@ fn facts_with(source: &str, premises: Premises) -> Facts {
         values,
         origins,
         evaluation: Evaluation::new(),
+        stores,
+        written: Default::default(),
     };
+    let analyzed = analyze(&module, Needs::JSX, &AnalysisOptions::default());
+    let placements = Placements::find(&module.program, analyzed.jsx(), &eager);
     let shapes = ComponentShapes::find(&module.program);
-    let settled = Settled::find(&eager.calls);
+    let settled = Settled::find(&eager.calls, &eager.stores, &placements);
     struct Found<'e> {
         shapes: &'e ComponentShapes,
         eager: &'e Eager,
-        settled: &'e Settled,
         opaque: bool,
-        premises: Premises,
-        found: Vec<(FnId, Captures, Option<Timing>)>,
+        found: Vec<(FnId, Captures)>,
     }
     impl<'a> Visit<'a> for Found<'_> {
         fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -107,12 +129,8 @@ fn facts_with(source: &str, premises: Premises) -> Facts {
             {
                 let captures =
                     Captures::find(&function.params, &body.statements, self.eager, self.opaque);
-                let calls = &self.eager.calls;
-                let id = calls.function(function.node_id()).unwrap();
-                let timing = (!calls.opaque()).then(|| {
-                    Timing::find(calls, self.settled, id, captures.props(), self.premises)
-                });
-                self.found.push((id, captures, timing));
+                let id = self.eager.calls.function(function.node_id()).unwrap();
+                self.found.push((id, captures));
             }
             walk::walk_function(self, function, flags);
         }
@@ -120,17 +138,19 @@ fn facts_with(source: &str, premises: Premises) -> Facts {
     let mut found = Found {
         shapes: &shapes,
         eager: &eager,
-        settled: &settled,
         opaque,
-        premises,
         found: Vec::new(),
     };
     found.visit_program(&module.program);
     let components = found.found;
+    let timing = (!eager.calls.opaque())
+        .then(|| Timing::find(&eager.calls, &eager.stores, &placements, &settled, premises));
     Facts {
         source,
         eager,
         settled,
+        placements,
+        timing,
         components,
     }
 }
@@ -148,7 +168,7 @@ impl Facts {
         let symbol = self.symbol(name);
         self.components
             .iter()
-            .find_map(|(_, captures, _)| captures.snapshot(symbol))
+            .find_map(|(_, captures)| captures.snapshot(symbol))
     }
 
     /// The source a snapshot named `name` was read from, if it is one (intended ones too; one
@@ -156,11 +176,10 @@ impl Facts {
     fn source(&self, name: &str) -> Option<Source> {
         let snapshot = self.snapshot(name)?;
         if let Some(computed) = snapshot.pending {
-            let changes = self.components.iter().any(|(_, _, timing)| {
-                timing
-                    .as_ref()
-                    .is_some_and(|timing| timing.changes(&self.settled, computed))
-            });
+            let changes = self
+                .timing
+                .as_ref()
+                .is_some_and(|timing| timing.changes(&self.settled, computed));
             if !changes {
                 return None;
             }
@@ -176,9 +195,25 @@ impl Facts {
         self.eager.calls.enclosing(offset as u32)
     }
 
-    /// The first component's timing.
     fn timing(&self) -> &Timing {
-        self.components[0].2.as_ref().expect("a timing")
+        self.timing.as_ref().expect("a timing")
+    }
+
+    /// Why `name` is no snapshot.
+    fn unproven(&self, name: &str) -> Option<Unproven> {
+        let symbol = self.symbol(name);
+        self.components
+            .iter()
+            .find_map(|(_, captures)| captures.unproven(symbol))
+    }
+
+    /// The role `After` names for the function holding `marker`, when its anchor is inside the
+    /// first component.
+    fn later(&self, marker: &str) -> Option<Scheduled> {
+        let After { role, anchor } = self.after_any(marker)?;
+        self.settled
+            .within(self.components.last()?.0, anchor)
+            .then_some(role)
     }
 
     fn reruns(&self, marker: &str) -> Option<solid_semantic::snapshots::Rerun> {
@@ -200,11 +235,10 @@ impl Facts {
 #[test]
 fn sources() {
     let f = facts(
-        "import { createSignal, createMemo, createStore, merge, splitProps } from 'solid-js';\nexport function A(raw) {\n  'body';\n  const props = merge({ a: 1 }, raw);\n  const [local, rest] = splitProps(raw, ['b']);\n  const [count, setCount] = createSignal(0);\n  const [state, setState] = createStore({ user: { name: '' } });\n  const double = createMemo(() => count() * 2);\n  const overProp = createMemo(() => raw.n);\n  const [still] = createSignal(1);\n  setCount(1); setState('user', 'name', 'b');\n  const p = raw.a;\n  const m = props.a;\n  const l = local.b;\n  const c = count();\n  const d = double();\n  const o = overProp();\n  const s = state.user.name;\n  const { name } = state.user;\n  const [first] = [count()];\n  const never = still();\n  const sum = count() + raw.a;\n  const late = SIZE ? raw.a : 0;\n  const both = raw.a ? raw.b : 0;\n  return <i />;\n}\nconst SIZE = 1;",
+        "import { createSignal, createMemo, createStore, merge } from 'solid-js';\nexport function A(raw) {\n  'body';\n  const props = merge({ a: 1 }, raw);\n  const [count, setCount] = createSignal(0);\n  const [state, setState] = createStore({ user: { name: '' } });\n  const double = createMemo(() => count() * 2);\n  const overProp = createMemo(() => raw.n);\n  const [still] = createSignal(1);\n  setCount(1); setState((draft) => { draft.user.name = 'b'; });\n  const p = raw.a;\n  const m = props.a;\n  const c = count();\n  const d = double();\n  const o = overProp();\n  const s = state.user.name;\n  const { name } = state.user;\n  const [first] = [count()];\n  const never = still();\n  const sum = count() + raw.a;\n  const late = SIZE ? raw.a : 0;\n  const both = raw.a ? raw.b : 0;\n  const mixed = `${raw.a}-${raw.data.type}`;\n  const alone = `${raw.data.type}`;\n  const opaque = `${raw.data.type}${compute(raw.a)}`;\n  return <i />;\n}\nconst SIZE = 1;",
     );
     assert_eq!(f.source("p"), Some(Source::Props));
     assert_eq!(f.source("m"), Some(Source::Props));
-    assert_eq!(f.source("l"), Some(Source::Props));
     assert_eq!(f.source("c"), Some(Source::Signal));
     assert_eq!(f.source("d"), Some(Source::Memo));
     // A memo over a prop changes when its function re-runs (the props premise).
@@ -212,14 +246,28 @@ fn sources() {
     assert_eq!(f.source("s"), Some(Source::Store));
     assert_eq!(f.source("name"), Some(Source::Store));
     let name = f.snapshot("name").unwrap();
-    assert_eq!(name.member, Some(Member::Key("name".to_owned())));
+    assert_eq!(name.member.as_deref(), Some("name"));
+    // One proven source's read: the read can be written at a use.
+    for exact in ["p", "m", "c", "d", "o", "s", "name"] {
+        assert_eq!(f.snapshot(exact).unwrap().inline, Inline::Exact, "{exact}");
+    }
     // An array literal is no read; a signal nothing writes never changes.
     assert_eq!(f.source("first"), None);
     assert_eq!(f.source("never"), None);
-    // The first source in evaluation order; derived from more than one read.
+    // The first source in evaluation order; derived from more than one read: never inlined.
     let sum = f.snapshot("sum").unwrap();
     assert_eq!(sum.source, Source::Signal);
     assert!(sum.derived);
+    assert_eq!(sum.inline, Inline::Unproven(Unsafe::Computed));
+    // A member of a value beside a prop: no evidence, and the value is stale by the prop.
+    let mixed = f.snapshot("mixed").unwrap();
+    assert_eq!(mixed.source, Source::Props);
+    assert_eq!(mixed.inline, Inline::Unproven(Unsafe::Computed));
+    assert_eq!(f.source("alone"), None);
+    assert_eq!(f.unproven("alone"), Some(Unproven::Field));
+    // A leaf the fact does not read at all still decides nothing.
+    assert_eq!(f.source("opaque"), None);
+    assert_eq!(f.unproven("opaque"), None);
     // A read only on a branch that may not run is no evidence; the test's is.
     assert_eq!(f.source("late"), None);
     assert_eq!(f.source("both"), Some(Source::Props));
@@ -232,9 +280,209 @@ fn sources() {
     assert_eq!(
         names,
         [
-            "p", "m", "l", "c", "d", "o", "s", "name", "never", "sum", "both"
+            "p", "m", "c", "d", "o", "s", "name", "never", "sum", "both", "mixed"
         ]
     );
+}
+
+/// A change to a source is not a change to every value read from it (review of PR #4,
+/// blocker 5): each of these reads a source, and none is a snapshot.
+#[test]
+fn a_changed_source_is_not_a_changed_value() {
+    let f = facts(
+        "import { createSignal, createMemo, createStore, createProjection, merge, omit } from 'solid-js';\nexport function A(props) {\n  const [user, setUser] = createSignal({ name: '' });\n  const [items, setItems] = createSignal([]);\n  const [state, setState] = createStore({ n: 1, fixed: 1, user: { name: '' }, list: [] });\n  const [made] = createStore((d) => { d.n = user().name; }, { n: '' });\n  const projected = createProjection((d) => { d.n = user().name; }, { n: '' });\n  setUser({ name: 'b' }); setItems([1]);\n  setState((d) => { d.n = 2; d.user.name = 'b'; d.list.push(1); });\n  const rest = omit(props, 'n');\n  const shadowed = merge(props, { n: 1 });\n  const defaulted = merge({ n: 1 }, props);\n  const unknown = merge(props, other);\n  const constant = createMemo(() => { user(); return 'FIXED'; });\n  const discarded = createMemo(() => (user(), 'FIXED'));\n  const voided = createMemo(() => void user());\n  const computed = createMemo(() => user().name);\n  const later = createMemo(async () => { await 0; return user(); });\n  const deep = props.user.name;\n  const field = user().name;\n  const { name } = user();\n  const [first] = items();\n  const hidden = rest.n;\n  const kept = rest.m;\n  const shadow = shadowed.n;\n  const open = shadowed.m;\n  const fallback = defaulted.n;\n  const lost = unknown.n;\n  const untouched = state.fixed;\n  const written = state.n;\n  const identity = state.user;\n  const inner = state.user.name;\n  const list = state.list;\n  const length = state.list.length;\n  const { fixed, n } = state;\n  const derived = made.n;\n  const projection = projected.n;\n  const same = constant();\n  const comma = discarded();\n  const nothing = voided();\n  const fresh = computed();\n  const awaited = later();\n  return <i />;\n}",
+    );
+    // A member of a value: the prop or the signal may be replaced while the member stays.
+    for name in ["deep", "field", "name"] {
+        assert_eq!(f.source(name), None, "{name}");
+        assert_eq!(f.unproven(name), Some(Unproven::Field), "{name}");
+    }
+    // An array pattern reads through the iterator.
+    assert_eq!(f.source("first"), None);
+    assert_eq!(f.unproven("first"), Some(Unproven::Iterated));
+    // `omit`'s key, a key a later argument of `merge` defines.
+    for name in ["hidden", "shadow"] {
+        assert_eq!(f.source(name), None, "{name}");
+        assert_eq!(f.unproven(name), Some(Unproven::Hidden), "{name}");
+    }
+    for name in ["kept", "open", "fallback"] {
+        assert_eq!(f.source(name), Some(Source::Props), "{name}");
+    }
+    // `merge` with an argument the fact does not read derives nothing.
+    assert_eq!(f.source("lost"), None);
+    // A store's path: written at it or above it, not below it and not beside it.
+    for name in ["untouched", "identity", "list", "fixed"] {
+        assert_eq!(f.source(name), None, "{name}");
+        assert_eq!(
+            f.unproven(name),
+            Some(Unproven::Store(Unwritten::Path)),
+            "{name}"
+        );
+    }
+    for name in ["written", "inner", "length", "n"] {
+        assert_eq!(f.source(name), Some(Source::Store), "{name}");
+    }
+    // A derived store and a projection write their own draft.
+    assert_eq!(f.source("derived"), None);
+    assert_eq!(
+        f.unproven("derived"),
+        Some(Unproven::Store(Unwritten::Computed))
+    );
+    assert_eq!(f.source("projection"), None);
+    // A memo that re-runs and returns the same value; one whose result is computed from the
+    // read; one that reads after an `await` (it subscribes nothing).
+    for name in ["same", "comma", "nothing", "awaited"] {
+        assert_eq!(f.source(name), None, "{name}");
+    }
+    assert_eq!(f.source("fresh"), Some(Source::Memo));
+}
+
+/// Store writes the fact does not read may write every path.
+#[test]
+fn store_writes_the_fact_does_not_read() {
+    for write in [
+        "setState((d) => ({ ...d, n: 2 }));",
+        "setState((d) => { return next; });",
+        "setState((d) => { mutate(d); });",
+        "setState((d) => { const all = d; all.fixed = 2; });",
+        "setState(reconcile(next));",
+        "setState(async (d) => { d.n = 2; });",
+        "run(setState);",
+        "setState((d) => { d[key] = 2; });",
+        "setState((d) => { Object.assign(d, next); });",
+    ] {
+        let f = facts(&format!(
+            "import {{ createStore }} from 'solid-js';\nexport function A(props) {{\n  const [state, setState] = createStore({{ n: 1, fixed: 1 }});\n  {write}\n  const fixed = state.fixed;\n  return <i />;\n}}"
+        ));
+        assert_eq!(f.source("fixed"), Some(Source::Store), "{write}");
+    }
+    // Under a path: the object there keeps its identity, what is under it may change.
+    for (write, whole, member) in [
+        ("d.user.name = 'b';", false, true),
+        ("d.user = next;", true, true),
+        ("delete d.user;", true, true),
+        ("d.user.tags.push(1);", false, false),
+        ("mutate(d.user);", false, true),
+        ("d.user[key] = 1;", false, true),
+        ("d.other.name = 'b';", false, false),
+    ] {
+        let f = facts(&format!(
+            "import {{ createStore }} from 'solid-js';\nexport function A(props) {{\n  const [state, setState] = createStore({{ user: {{ name: '', tags: [] }}, other: {{}} }});\n  setState((d) => {{ {write} }});\n  const whole = state.user;\n  const member = state.user.name;\n  return <i />;\n}}"
+        ));
+        assert_eq!(f.source("whole").is_some(), whole, "{write}");
+        assert_eq!(f.source("member").is_some(), member, "{write}");
+    }
+}
+
+/// Where a use is read: tracked JSX, marked static at any depth, read through, a tag.
+#[test]
+fn placements() {
+    use solid_semantic::snapshots::Read;
+    let f = facts(
+        "export function A(props) {\n  const v = props.v;\n  const C = props.c;\n  return <p title={v} onClick={() => v} ref={v} {...v}>{v}{() => v}{/*@static*/ v}{() => <i>{/*@static*/ v}</i>}{v.a}{v()}{new v()}{v`x`}{{ v }}<C /><v.Item /></p>;\n}",
+    );
+    let scoping = &f.eager.scoping;
+    let of = |name: &str| -> Vec<(Read, bool, bool)> {
+        let mut uses: Vec<_> = scoping
+            .get_resolved_reference_ids(f.symbol(name))
+            .iter()
+            .filter_map(|&reference| f.placements.of(reference))
+            .collect();
+        uses.sort_by_key(|placement| placement.span.start);
+        uses.into_iter()
+            .map(|placement| (placement.read, placement.tracked, placement.marked))
+            .collect()
+    };
+    assert_eq!(
+        of("v"),
+        [
+            (Read::Whole, true, false),     // title={v}
+            (Read::Whole, false, false),    // onClick={() => v}
+            (Read::Whole, false, false),    // ref={v}
+            (Read::Whole, false, false),    // {...v}
+            (Read::Whole, true, false),     // {v}
+            (Read::Whole, false, false),    // {() => v}
+            (Read::Whole, true, true),      // {/*@static*/ v}
+            (Read::Whole, true, true),      // {() => <i>{/*@static*/ v}</i>}
+            (Read::Through, true, false),   // {v.a}
+            (Read::Through, true, false),   // {v()}
+            (Read::Through, true, false),   // {new v()}
+            (Read::Through, true, false),   // {v`x`}
+            (Read::Shorthand, true, false), // {{ v }}
+            (Read::Through, false, false),  // <v.Item />
+        ]
+    );
+    assert_eq!(
+        of("C"),
+        [(Read::Tag, false, false)],
+        "a self-closing tag is one reference"
+    );
+    // The module's components, with their props objects.
+    let components = f.placements.components();
+    assert_eq!(components.len(), 1);
+    assert_eq!(components[0].props.len(), 1);
+    assert_eq!(components[0].props[0].symbol, f.symbol("props"));
+}
+
+/// Owners the module does not show to outlive their code, and phases where a read is not a
+/// plain read (review of PR #4, blockers 1 and 6).
+#[test]
+fn detached_and_strict() {
+    let f = facts(
+        "import { createEffect, createMemo, createRoot, runWithOwner, onCleanup, onSettled, untrack } from 'solid-js';\nexport function A(props) {\n  'body';\n  function register() { 'register'; onCleanup(() => { 'indirect'; }); }\n  function shared() { 'shared'; }\n  function fromEffect() { 'fromEffect'; }\n  function fromHandler() { 'fromHandler'; }\n  createRoot((dispose) => { 'root'; register(); createMemo(() => { 'rootedMemo'; return props.a; }); createEffect(() => props.a, () => { 'rootedEffect'; }); dispose(); });\n  runWithOwner(owner, () => { onCleanup(() => { 'owned'; }); });\n  onCleanup(() => { 'direct'; });\n  (() => { onCleanup(() => { 'iife'; }); })();\n  createMemo(() => { 'memo'; onCleanup(() => { 'inMemo'; }); return props.a; });\n  createEffect(() => props.a, () => { 'apply'; shared(); fromEffect(); untrack(() => { 'applyUntrack'; }); });\n  createMemo(() => props.a && untrack(() => { 'memoUntrack'; }));\n  setTimeout(() => { 'timer'; onCleanup(() => { 'inTimer'; }); });\n  shared();\n  return <button onClick={() => { 'handler'; shared(); fromHandler(); }}>{() => { 'child'; return props.a; }}</button>;\n}",
+    );
+    let timing = f.timing();
+    let detached = |marker: &str| timing.detached(f.at(marker));
+    let strict = |marker: &str| timing.strict(f.at(marker));
+    // A cleanup registered through a helper a root's callback calls, a computation and an
+    // effect created there: owned by the root, which the callback disposes.
+    for marker in [
+        "'root'",
+        "'register'",
+        "'rootedMemo'",
+        "'timer'",
+        "'handler'",
+    ] {
+        assert!(detached(marker), "{marker}");
+    }
+    for marker in ["'indirect'", "'owned'", "'rootedEffect'"] {
+        assert_eq!(f.after_any(marker), None, "{marker}");
+    }
+    assert_eq!(
+        f.reruns("'rootedMemo'").map(|rerun| rerun.premise),
+        Some(true)
+    );
+    for marker in ["'body'", "'memo'", "'child'"] {
+        assert!(!detached(marker), "{marker}");
+    }
+    for marker in ["'direct'", "'iife'", "'inMemo'"] {
+        assert_eq!(f.later(marker), Some(Scheduled::Cleanup), "{marker}");
+    }
+    // Strict: the component's setup, an effect's callback, what they call or run at once.
+    for marker in [
+        "'body'",
+        "'apply'",
+        "'applyUntrack'",
+        "'shared'",
+        "'fromEffect'",
+        "'register'",
+        "'root'",
+    ] {
+        assert!(strict(marker), "{marker}");
+    }
+    for marker in [
+        "'handler'",
+        "'fromHandler'",
+        "'timer'",
+        "'direct'",
+        "'memo'",
+        "'memoUntrack'",
+        "'child'",
+    ] {
+        assert!(!strict(marker), "{marker}");
+    }
+    // A helper a handler and the setup both call runs later, and is strict.
+    assert_eq!(f.later("'shared'"), Some(Scheduled::Effect));
 }
 
 #[test]
@@ -450,6 +698,65 @@ fn linear() {
                 )
                 .unwrap();
             }
+            source
+        },
+        |source| measure(source),
+    );
+    // Many captures reading one shared binding: whether it is written is asked once.
+    scaling::assert_linear(
+        "snapshots shared-references",
+        200,
+        |n| {
+            let mut source =
+                String::from("const table = { offset: 0 };\nexport function A(props) {\n");
+            for index in 0..n {
+                writeln!(source, "  const v{index} = props.n + table.offset;").unwrap();
+            }
+            source.push_str("  return <button onClick={() => log([");
+            for index in 0..n {
+                write!(source, "v{index}, ").unwrap();
+            }
+            source.push_str("])} />;\n}");
+            source
+        },
+        |source| measure(source),
+    );
+    // Components nested in components: one use index and one timing for the module.
+    scaling::assert_linear(
+        "snapshots nested-components",
+        24,
+        |n| {
+            let mut source = String::new();
+            for index in 0..n {
+                writeln!(
+                    source,
+                    "function C{index}(p) {{ const v = p.n; createMemo(() => p.x && untrack(() => v));"
+                )
+                .unwrap();
+            }
+            for _ in 0..n {
+                source.push_str("return <button onClick={() => log(v)} />; }\n");
+            }
+            source
+        },
+        |source| measure(source),
+    );
+    // Many stores' paths written and read.
+    scaling::assert_linear(
+        "snapshots store-paths",
+        100,
+        |n| {
+            let mut source = String::from(
+                "import { createStore } from 'solid-js';\nexport function A(props) {\n  const [state, setState] = createStore({});\n",
+            );
+            for index in 0..n {
+                writeln!(
+                    source,
+                    "  setState((d) => {{ d.k{index}.a.b = 1; }}); const v{index} = state.k{index}.a.b;"
+                )
+                .unwrap();
+            }
+            source.push_str("  return <i />;\n}");
             source
         },
         |source| measure(source),
