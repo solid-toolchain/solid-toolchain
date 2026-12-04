@@ -224,14 +224,23 @@ fn disk_states_follow_files_and_listings() {
         seen[0],
         "unchanged, from the stamps"
     );
-    for change in 0..3 {
+    // What a package's lookup may find, whether or not a program read a file of it (#165
+    // B1): its root's entries, its `package.json`.
+    let changes = 7;
+    for change in 0..changes {
         match change {
             0 => std::fs::create_dir(modules.join("tp")).unwrap(),
             1 => std::fs::create_dir(modules.join("@types/tp")).unwrap(),
-            _ => {
+            2 => {
                 std::fs::remove_file(modules.join("x")).unwrap();
                 std::os::unix::fs::symlink("../store/x@2", modules.join("x")).unwrap();
             }
+            // An untyped package gains its types; then a `package.json`, edited in place at
+            // the same size; and a scoped package's.
+            3 => std::fs::write(modules.join("tp/index.d.ts"), "export {};\n").unwrap(),
+            4 => std::fs::write(modules.join("tp/package.json"), r#"{"types":"a"}"#).unwrap(),
+            5 => std::fs::write(modules.join("tp/package.json"), r#"{"types":"b"}"#).unwrap(),
+            _ => std::fs::write(modules.join("@types/tp/package.json"), "{}").unwrap(),
         }
         std::thread::sleep(TICK);
         let state = disk(&cache, &modules);
@@ -243,7 +252,7 @@ fn disk_states_follow_files_and_listings() {
     cache.flush().unwrap();
     let reopened =
         DiskCache::open(dir.join("cache.pack"), u64::MAX).with_racy_margin(Duration::ZERO);
-    assert_eq!(disk(&reopened, &modules), seen[3]);
+    assert_eq!(disk(&reopened, &modules), seen[changes]);
 
     // Recorded for an answer whose reader started at `since`: only what was there before.
     let since = std::time::SystemTime::now();

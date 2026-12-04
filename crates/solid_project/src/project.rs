@@ -2864,17 +2864,10 @@ impl<R: Resolver> Project<R> {
         for path in added {
             solid_kernel::work::tick();
             let state = store.disk(&path, since)?;
-            if state == crate::cache::OnDisk::Absent {
-                if inputs.contains(path.as_str()) {
-                    // A file the programs read, gone since.
-                    return None;
-                }
-                // A package's `package.json` gone since moved its directory's times (which
-                // holds a file the programs read). A `node_modules` directory needs no such
-                // proof: one a program took a package from holds an input, checked above.
-                if let Some(package) = path.strip_suffix("/package.json") {
-                    store.disk(package, since)?;
-                }
+            // A file the programs read, gone since. (Nothing at a directory to record is a
+            // state: a `node_modules` directory a program took a package from holds an input.)
+            if state == crate::cache::OnDisk::Absent && inputs.contains(path.as_str()) {
+                return None;
             }
             states.push((path, state));
         }

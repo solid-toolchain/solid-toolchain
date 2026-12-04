@@ -11,14 +11,22 @@
 //!
 //! An edit, a `git checkout`, an editor's save by rename, a `cp -p` or an extracted archive
 //! (old modification times restored) all change the inode or the status-change time, which no
-//! tool can set: the kernel stamps it on every write, rename, link or attribute change. What a
+//! tool can set on a file system that keeps one: the kernel stamps it on every write, rename,
+//! link or attribute change. FAT and exFAT keep none (their status-change time is the
+//! modification time, which `touch -r` or `cp -p` set back), nor do NTFS through FUSE or a
+//! network share, whose server sets it: a stamp is never recorded nor trusted there
+//! (`statfs`, once per device), and every file is read. What a
 //! stamp cannot tell apart is a write in the same clock tick as the read it was recorded with
 //! (git's "racily clean" entries): file systems store times to their own granularity (from a
 //! nanosecond to two seconds), and a write right after the read can leave both times as they
 //! were. So a stamp is recorded only when the file's last change (the later of its two times)
 //! is at least [`RACY_MARGIN`] older than the clock just before the stat: any later write then
 //! stamps a later time. The margin also absorbs a file system whose clock runs behind this
-//! machine's (a network share, a container's mount) by less than it. A file changed within the
+//! machine's (a network share, a container's mount) by less than it. A margin set lower
+//! (`SOLID_CHECK_CACHE_RACY_MS`, tests) is never taken below one clock tick, nor below two
+//! seconds for times kept in whole seconds (`solid_project::outside::least_margin`): Linux
+//! stamps file times from its coarse clock, up to a tick behind the one read here, so a write
+//! after the read can carry an earlier time. A file changed within the
 //! margin, or with a time in the future (clock skew, an archive from a machine ahead), or a
 //! time of zero, is read every time until it settles. Only Unix stamps are used; elsewhere every
 //! file is read as before.
@@ -78,14 +86,18 @@ impl Stamp {
         None
     }
 
-    /// Whether the file's last change is more than `margin` before `now` (see the module
-    /// documentation): a write after `now` would stamp a later time.
+    /// Whether the file's last change is more than `margin` before `now`, never less than a
+    /// clock tick, nor two seconds for times kept in whole seconds
+    /// (`solid_project::outside::least_margin`; see the module documentation): a write after
+    /// `now` would stamp a later time.
     fn settled(&self, now: SystemTime, margin: Duration) -> bool {
         let nanos =
             |(seconds, nanos): (i64, i64)| i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
         if self.mtime.0 <= 0 || self.ctime.0 <= 0 {
             return false;
         }
+        let margin =
+            solid_project::outside::least_margin(margin, self.mtime.1 == 0 && self.ctime.1 == 0);
         let changed = nanos(self.mtime).max(nanos(self.ctime));
         let Ok(now) = now.duration_since(UNIX_EPOCH) else {
             return false;
@@ -191,7 +203,8 @@ impl DiskCache {
     pub(crate) fn contents_at(&self, path: &str, now: SystemTime) -> std::io::Result<Contents> {
         let stamp = std::fs::metadata(Path::new(path))
             .ok()
-            .and_then(|metadata| Stamp::of(&metadata));
+            .and_then(|metadata| Stamp::of(&metadata))
+            .filter(|stamp| self.trusts(stamp, Path::new(path)));
         if let Some(stamp) = &stamp
             && let Some(digest) = self.peek(key(path), |bytes| decode(bytes, path, stamp))
         {
@@ -208,6 +221,87 @@ impl DiskCache {
     }
 }
 
+/// Whether the file system holding `path` keeps a status-change time that only the kernel
+/// sets, on every write, rename, link or attribute change. FAT and exFAT keep none (their
+/// `st_ctime` is the modification time, which `touch -r` or `cp -p` set back), nor do NTFS
+/// through FUSE or a network share (NFS, SMB: the server sets it): a stamp there may be the
+/// same after an edit of the same size, so none is trusted, and every file is read.
+#[cfg(unix)]
+fn real_change_times(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `statfs` writes a `libc::statfs` it is given and reads the C string.
+    let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut info) } != 0 {
+        return false;
+    }
+    trusted_file_system(&info)
+}
+
+#[cfg(not(unix))]
+fn real_change_times(_: &Path) -> bool {
+    false
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd"
+))]
+fn trusted_file_system(info: &libc::statfs) -> bool {
+    // SAFETY: `f_fstypename` is a NUL-terminated name the kernel filled.
+    let name = unsafe { std::ffi::CStr::from_ptr(info.f_fstypename.as_ptr()) };
+    !matches!(
+        name.to_bytes(),
+        b"msdos"
+            | b"exfat"
+            | b"ntfs"
+            | b"smbfs"
+            | b"nfs"
+            | b"webdav"
+            | b"afpfs"
+            | b"cd9660"
+            | b"udf"
+    ) && !name.to_bytes().starts_with(b"fuse")
+        && !name.to_bytes().starts_with(b"macfuse")
+}
+
+#[cfg(target_os = "linux")]
+fn trusted_file_system(info: &libc::statfs) -> bool {
+    // `f_type` magic numbers (linux/magic.h).
+    const UNTRUSTED: [i64; 9] = [
+        0x4d44,      // MSDOS (vfat, fat)
+        0x2011_BAB0, // exFAT
+        0x5346_544e, // NTFS (ntfs3)
+        0x6573_5546, // FUSE (exfat-fuse, ntfs-3g, sshfs)
+        0x6969,      // NFS
+        0x517B,      // SMB
+        0xFE53_4D42, // SMB2
+        0xFF53_4D42, // CIFS
+        0x9660,      // ISO 9660
+    ];
+    #[allow(clippy::unnecessary_cast)]
+    let kind = info.f_type as i64;
+    !UNTRUSTED.contains(&kind)
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "linux"
+    ))
+))]
+fn trusted_file_system(_: &libc::statfs) -> bool {
+    false
+}
+
 /// The key of the stamp entry for the directory at `path` ([`DiskCache::disk`]).
 fn directory_key(path: &str) -> u128 {
     let mut hasher = Xxh3::new();
@@ -222,10 +316,11 @@ fn directory_key(path: &str) -> u128 {
     hasher.digest128()
 }
 
-/// A directory's stamp entry: the version, the path, the stamps of the directory and of the
-/// scopes its listing holds (`solid_project::outside::listing`), the listing's hash, a
+/// A directory's stamp entry: the version, the path, the stamps of the directory and of what
+/// its listing covers (`solid_project::outside::covered`: a `node_modules` directory's scopes,
+/// package roots and `package.json` files, each present or not), the listing's hash, a
 /// checksum.
-fn encode_directory(path: &str, stamps: &[(String, Stamp)], listing: u128) -> Vec<u8> {
+fn encode_directory(path: &str, stamps: &[(String, Option<Stamp>)], listing: u128) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + path.len() + stamps.len() * (STAMP_BYTES + 64));
     out.push(DIRECTORY_VERSION);
     out.extend_from_slice(&(path.len() as u64).to_le_bytes());
@@ -234,7 +329,13 @@ fn encode_directory(path: &str, stamps: &[(String, Stamp)], listing: u128) -> Ve
     for (at, stamp) in stamps {
         out.extend_from_slice(&(at.len() as u64).to_le_bytes());
         out.extend_from_slice(at.as_bytes());
-        stamp.write(&mut out);
+        match stamp {
+            Some(stamp) => {
+                out.push(1);
+                stamp.write(&mut out);
+            }
+            None => out.push(0),
+        }
     }
     out.extend_from_slice(&listing.to_le_bytes());
     let checksum = checksum(&out);
@@ -243,9 +344,15 @@ fn encode_directory(path: &str, stamps: &[(String, Stamp)], listing: u128) -> Ve
 }
 
 /// The listing a directory's stamp entry records for `path` when the directory (`stamp`) and
-/// every scope it recorded still have the stamps it recorded; `None` otherwise, or for an
-/// entry that does not check.
-fn decode_directory(bytes: &[u8], path: &str, stamp: &Stamp) -> Option<u128> {
+/// everything else it recorded still have the stamps it recorded (or are still absent), each on
+/// a file system whose stamps are trusted (`trusts`); `None` otherwise, or for an entry that
+/// does not check.
+fn decode_directory(
+    bytes: &[u8],
+    path: &str,
+    stamp: &Stamp,
+    trusts: impl Fn(&Stamp, &Path) -> bool,
+) -> Option<u128> {
     let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
     if u64::from_le_bytes(sum.try_into().ok()?) != checksum(body) {
         return None;
@@ -264,17 +371,31 @@ fn decode_directory(bytes: &[u8], path: &str, stamp: &Stamp) -> Option<u128> {
     for index in 0..count {
         let len = u64::from_le_bytes(take(8)?.try_into().ok()?);
         let at = std::str::from_utf8(take(usize::try_from(len).ok()?)?).ok()?;
-        let recorded = take(STAMP_BYTES)?;
-        // The directory's own stamp first, then each scope's, stat now.
+        let present = take(1)?[0] == 1;
+        // The directory's own stamp first, then each covered path's, stat now.
         let now = if index == 0 {
-            (at == path).then_some(*stamp)?
+            (at == path).then_some(*stamp)
         } else {
-            Stamp::of(&std::fs::metadata(at).ok()?)?
+            match std::fs::metadata(at) {
+                Ok(metadata) => Some(Stamp::of(&metadata)?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return None,
+            }
         };
-        let mut own = [0u8; STAMP_BYTES];
-        now.write_into(&mut &mut own[..]);
-        if recorded != own {
-            return None;
+        match (present, now) {
+            (false, None) => {}
+            (true, Some(now)) => {
+                if !trusts(&now, Path::new(at)) {
+                    return None;
+                }
+                let recorded = take(STAMP_BYTES)?;
+                let mut own = [0u8; STAMP_BYTES];
+                now.write_into(&mut &mut own[..]);
+                if recorded != own {
+                    return None;
+                }
+            }
+            _ => return None,
         }
     }
     let listing = u128::from_le_bytes(take(16)?.try_into().ok()?);
@@ -282,6 +403,16 @@ fn decode_directory(bytes: &[u8], path: &str, stamp: &Stamp) -> Option<u128> {
 }
 
 impl DiskCache {
+    /// Whether a stamp of the file system holding `at` (device `stamp.dev`, asked once per
+    /// device) can be trusted: one whose status-change time no tool can set
+    /// ([`real_change_times`]).
+    pub(crate) fn trusts(&self, stamp: &Stamp, at: &Path) -> bool {
+        let mut devices = crate::lock(&self.devices);
+        *devices
+            .entry(stamp.dev)
+            .or_insert_with(|| real_change_times(at))
+    }
+
     /// [`Store::disk`] with the clock read before the stat at `now`. Without `since` (a
     /// manifest checked, a declaration file of the type layer's universe), a file whose stamp
     /// is the one recorded with its last read (the stamp entry [`DiskCache::contents`] keeps
@@ -320,7 +451,8 @@ impl DiskCache {
             }
             Err(_) => return None,
         };
-        let stamp = Stamp::of(&metadata);
+        // A stamp on a file system that keeps no real status-change time is never taken.
+        let stamp = Stamp::of(&metadata).filter(|stamp| self.trusts(stamp, at));
         if metadata.is_file() {
             if let Some(stamp) = &stamp
                 && let Some(digest) = self.peek(key(path), |bytes| decode(bytes, path, stamp))
@@ -345,30 +477,38 @@ impl DiskCache {
         }
         if let Some(stamp) = &stamp
             && let Some(listing) = self.peek(directory_key(path), |bytes| {
-                decode_directory(bytes, path, stamp)
+                decode_directory(bytes, path, stamp, |stamp, at| self.trusts(stamp, at))
             })
         {
             return Some(OnDisk::Directory(listing));
         }
         // The stamps before the listing: a change while it is read moves them.
-        let scopes = solid_project::outside::scopes(at);
-        let mut stamps: Option<Vec<(String, Stamp)>> =
-            stamp.map(|stamp| vec![(path.to_owned(), stamp)]);
-        for scope in &scopes {
-            let scope_stamp = std::fs::metadata(scope).ok().and_then(|m| Stamp::of(&m));
-            stamps = match (stamps, scope.to_str(), scope_stamp) {
-                (Some(mut stamps), Some(scope), Some(stamp)) => {
-                    stamps.push((scope.to_owned(), stamp));
-                    Some(stamps)
-                }
-                _ => None,
+        let mut stamps: Option<Vec<(String, Option<Stamp>)>> =
+            stamp.map(|stamp| vec![(path.to_owned(), Some(stamp))]);
+        for covered in solid_project::outside::covered(at) {
+            let Some(list) = stamps.as_mut() else {
+                break;
             };
+            let covered_stamp = match std::fs::metadata(&covered) {
+                Ok(metadata) => match Stamp::of(&metadata) {
+                    Some(stamp) if self.trusts(&stamp, &covered) => Some(Some(stamp)),
+                    _ => None,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+                Err(_) => None,
+            };
+            match (covered.to_str(), covered_stamp) {
+                (Some(covered), Some(stamp)) => list.push((covered.to_owned(), stamp)),
+                _ => stamps = None,
+            }
         }
         let listing = solid_project::outside::listing(at)?;
         if let Some(stamps) = stamps
-            && stamps
-                .iter()
-                .all(|(_, stamp)| stamp.settled(now, self.racy_margin))
+            && stamps.iter().all(|(_, stamp)| {
+                stamp
+                    .as_ref()
+                    .is_none_or(|stamp| stamp.settled(now, self.racy_margin))
+            })
         {
             self.put(
                 directory_key(path),
@@ -394,6 +534,14 @@ mod tests {
         }
     }
 
+    /// The temporary directory's file system keeps real status-change times (APFS, ext4,
+    /// tmpfs): its stamps are trusted.
+    #[cfg(unix)]
+    #[test]
+    fn a_local_file_system_is_trusted() {
+        assert!(real_change_times(&std::env::temp_dir()));
+    }
+
     #[test]
     fn settled_only_past_the_margin() {
         let at = |seconds: u64, nanos: u32| UNIX_EPOCH + Duration::new(seconds, nanos);
@@ -404,9 +552,16 @@ mod tests {
         // The later of the two times counts: a status change (a `cp -p`, a rename) is a change.
         assert!(!stamp((10, 0), (101, 0)).settled(at(105, 1), margin));
         assert!(!stamp((101, 0), (10, 0)).settled(at(105, 1), margin));
-        // The same tick as the read (no margin): not settled.
-        assert!(!old.settled(at(100, 0), Duration::ZERO));
-        assert!(old.settled(at(100, 1), Duration::ZERO));
+        // No margin is never less than a clock tick: the kernel stamps times from a clock up to
+        // a tick behind the one read (Linux), so a later write may carry an earlier time.
+        let fine = stamp((100, 5), (100, 5));
+        assert!(!fine.settled(at(100, 20_000_005), Duration::ZERO));
+        assert!(fine.settled(at(100, 20_000_006), Duration::ZERO));
+        // Times in whole seconds (ext3, HFS+, FAT): two seconds at least.
+        assert!(!old.settled(at(102, 0), Duration::ZERO));
+        assert!(old.settled(at(102, 1), Duration::ZERO));
+        assert!(!stamp((100, 0), (100, 1)).settled(at(100, 20_000_000), Duration::ZERO));
+        assert!(stamp((100, 0), (100, 1)).settled(at(100, 20_000_002), Duration::ZERO));
         // In the future, at zero, before the epoch: never.
         assert!(!stamp((200, 0), (200, 0)).settled(at(105, 0), margin));
         assert!(!stamp((0, 0), (100, 0)).settled(at(1000, 0), margin));

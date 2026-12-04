@@ -41,10 +41,13 @@ mode, size, modification and status-change times to the nanosecond) with the tex
 `Contents::Unread(digest)`, which finds the file's results in the pack; anything else reads the
 file (`Contents::Text`). An edit, a checkout, an editor's save by rename, a `cp -p` or an
 archive that puts old modification times back all change the inode or the status-change time,
-which the kernel sets on every change. What a stamp cannot see is a write in the same clock
+which the kernel sets on every change. Not on FAT, exFAT, FUSE or network file systems, whose
+status-change time is set from outside: no stamp is recorded or trusted there (`statfs`, once
+per device), and every file is read. What a stamp cannot see is a write in the same clock
 tick as the read it was recorded with (git's "racily clean" case), so a stamp is recorded only
 when the file's last change is more than `RACY_MARGIN` (5 s; `SOLID_CHECK_CACHE_RACY_MS`, for
-tests) older than the clock before the stat: a later write then stamps a later time, and the
+tests, lowers it in a debug build only, never below a clock tick) older than the clock before
+the stat: a later write then stamps a later time, and the
 margin absorbs a file system clock behind this machine's by less than it. A file changed within
 the margin, with a time in the future or at zero is read every time until it settles. Unix
 only (elsewhere every file is read). A stamp lookup is not counted as a hit or a miss.

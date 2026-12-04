@@ -70,25 +70,33 @@
 //! - after a batch, before an answer is kept, the oracle's [`TypeReply::inputs`] (every source
 //!   file of the programs that answered) give the paths to record
 //!   ([`crate::outside::outside_paths`]): each input the project does not hold, the
-//!   `package.json` of each package an input lies in, and the `node_modules` directory beside
-//!   every directory above an input, where a bare specifier is looked up (its listing: a
-//!   package added, removed or relinked; a scope's, `@types/`, too). Each is recorded as the
+//!   directories holding it (in a package, down from its root: a file added beside one read),
+//!   and the `node_modules` directory beside every directory above an input, where a bare
+//!   specifier is looked up. TypeScript's API does not say where resolution looked and found
+//!   nothing (its failed-lookup locations), so a `node_modules` directory's state covers every
+//!   package in it, read or not: the names and link targets (a package added, removed or
+//!   relinked), each package root's listing and `package.json` (an untyped package that gains
+//!   `index.d.ts`, a `types` or `exports` edit), scopes (`@types/`) alike. Each is recorded as the
 //!   host's store sees it ([`crate::cache::Store::disk`]: a file's text digest, a directory's
 //!   listing, or nothing), only once it settled before the oracle's session began
 //!   ([`TypeReply::read_since`]): an input that changed since, or a file the programs read that
 //!   is gone, keeps nothing of the batch. Recording new paths grows the generation; the
 //!   earlier ones stay (up to `crate::outside::GENERATIONS`), since what was kept under them
 //!   read a part of the entries, so a run that reads a new package does not lose the others;
+//!   A batch is kept only while every entry already recorded is still settled the same way;
 //! - a later process reads the manifest once and checks every entry (a stat, and a read only
-//!   when the file's metadata changed: `solid_cache`); any entry that differs (an edit, an
-//!   install, a removal) takes nothing from the cache, and that run records a new manifest.
+//!   when the metadata changed, or on a file system whose stamps are not trusted:
+//!   `solid_cache`); any entry that differs (an edit, an install, a removal) takes nothing
+//!   from the cache, and that run records a new manifest.
 //!
 //! The same inputs in the same states give the same generation, so switching back to an
-//! earlier state finds its answers again. Not seen: a file appearing inside an installed
-//! package where an import failed before (beside no file a program read, with no
-//! `package.json` or `node_modules` listing changed), and an installed package's config a
-//! `tsconfig` extends, edited by hand (the lockfile in the environment, and the membership
-//! key's universe, hold it).
+//! earlier state finds its answers again. Not seen:
+//! - a file appearing in a subdirectory of an installed package that holds none of the files
+//!   read (`tp/sub/x.d.ts`, where `import('tp/sub/x')` failed), with the package's root and
+//!   `package.json` unchanged;
+//! - for the answers that do not read programs (not [`Ask::Checked`] nor [`Ask::Rejected`]),
+//!   a hand edit of an installed package's config a `tsconfig` extends (the membership key's
+//!   universe reads it, the lockfile in the environment stands for its installs).
 //!
 //! # Across processes
 //!

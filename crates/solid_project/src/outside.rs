@@ -28,8 +28,7 @@ pub enum OnDisk {
     /// A file (a symbolic link followed): its bytes' length and hash.
     File(Digest),
     /// A directory (a symbolic link followed): a hash of its entries' names, kinds and link
-    /// targets; for a `node_modules` directory, of its scopes' (`@types/`) entries too
-    /// ([`listing`]).
+    /// targets; for a `node_modules` directory, of every package in it too ([`listing`]).
     Directory(u128),
 }
 
@@ -95,17 +94,23 @@ pub fn is_declaration_name(name: &str) -> bool {
 ///
 /// - each input the project does not hold (a `node_modules` file, a package's JSON, a
 ///   gitignored module or declaration file);
-/// - the `package.json` of each package an input lies in (its `types`, `exports`,
-///   `typesVersions` decide what a specifier resolves to);
+/// - the directory holding such an input, and in a package every directory between the
+///   package's root and the input (`.../tp/dist/types`): a file added beside what was read
+///   (`tp/extra.d.ts`, where `import('tp/extra')` failed) changes its listing;
 /// - the `node_modules` directory beside every directory above an input, where TypeScript
-///   looks a bare specifier up: a package added there, removed or linked elsewhere changes what
-///   it resolves to, whatever the lockfile says.
+///   looks a bare specifier up. Its state covers every package in it ([`covered`]): the names
+///   and link targets (a package added, removed or relinked), each package root's listing and
+///   `package.json` (an untyped package that gains `index.d.ts` or a `types`, `exports` or
+///   `typesVersions` edit), whether or not a program read a file of it, whatever the lockfile
+///   says. TypeScript's API does not tell where resolution looked and found nothing, so every
+///   package such a lookup may have reached is covered.
 ///
 /// Sorted, without duplicates. Linear: each directory is visited once, however many inputs
 /// lie under it.
 pub fn outside_paths(inputs: &[String], held: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out: FxHashSet<String> = FxHashSet::default();
     let mut seen: FxHashSet<&str> = FxHashSet::default();
+    let mut holding: FxHashSet<&str> = FxHashSet::default();
     for input in inputs {
         solid_kernel::work::tick();
         if input.starts_with("bundled:") {
@@ -113,9 +118,21 @@ pub fn outside_paths(inputs: &[String], held: impl Fn(&str) -> bool) -> Vec<Stri
         }
         if !held(input) {
             out.insert(input.clone());
-        }
-        if let Some(package) = package_json(input) {
-            out.insert(package);
+            // The directories holding it, down from its package's root (a package's root is
+            // its `node_modules` directory's), or its own directory.
+            let root = package_root(input);
+            let mut directory = input.as_str();
+            while let Some(slash) = directory.rfind('/') {
+                solid_kernel::work::tick();
+                directory = &directory[..slash];
+                if root.is_some_and(|root| directory.len() <= root) || !holding.insert(directory) {
+                    break;
+                }
+                out.insert(directory.to_owned());
+                if root.is_none() {
+                    break;
+                }
+            }
         }
         // Every directory above it, up to the first one already seen.
         let mut directory = input.as_str();
@@ -136,11 +153,12 @@ pub fn outside_paths(inputs: &[String], held: impl Fn(&str) -> bool) -> Vec<Stri
     out
 }
 
-/// The `package.json` of the package `path` lies in under its last `node_modules` segment
-/// (`.../node_modules/@scope/name/package.json`), if it lies in one.
-fn package_json(path: &str) -> Option<String> {
+/// The length of the root of the package `path` lies in under its last `node_modules`
+/// segment (`.../node_modules/@scope/name`), if it lies in one.
+fn package_root(path: &str) -> Option<usize> {
     let at = path.rfind("/node_modules/")?;
-    let rest = &path[at + "/node_modules/".len()..];
+    let start = at + "/node_modules/".len();
+    let rest = &path[start..];
     let mut segments = rest.split('/');
     let first = segments.next()?;
     let len = if first.starts_with('@') {
@@ -148,13 +166,7 @@ fn package_json(path: &str) -> Option<String> {
     } else {
         first.len()
     };
-    // The package's own `package.json` is an input already (or is the path itself).
-    segments.next()?;
-    Some(format!(
-        "{}/node_modules/{}/package.json",
-        &path[..at],
-        &rest[..len]
-    ))
+    Some(start + len)
 }
 
 /// The generation of a manifest that holds `entries` (sorted by path), grown from `from` (the
@@ -288,8 +300,9 @@ pub fn read_disk(path: &str, since: Option<SystemTime>, margin: Duration) -> Opt
 }
 
 /// Whether what `at` holds (`state`, just read) was there before `since` by more than
-/// `margin`: its own times (the link's and the target's), a `node_modules` directory's scopes'
-/// too. Nothing there: see [`read_disk`].
+/// `margin`: its own times (the link's and the target's), and for a `node_modules` directory
+/// those of what its state covers that exists ([`covered`]). Nothing there: see
+/// [`read_disk`].
 pub fn settled_path(at: &Path, state: &OnDisk, since: SystemTime, margin: Duration) -> bool {
     let times = |path: &Path| {
         let link = std::fs::symlink_metadata(path).ok()?;
@@ -301,22 +314,53 @@ pub fn settled_path(at: &Path, state: &OnDisk, since: SystemTime, margin: Durati
         OnDisk::File(_) => times(at).unwrap_or(false),
         OnDisk::Directory(_) => {
             times(at).unwrap_or(false)
-                && scopes(at).iter().all(|scope| times(scope).unwrap_or(false))
+                && covered(at)
+                    .iter()
+                    .all(|path| times(path).unwrap_or(!path.exists()))
         }
     }
 }
 
-/// Whether a path's last change (the later of its modification and status-change times; the
-/// modification time where there is no status-change time) lies before `since` by more than
-/// `margin`. A time in the future or at zero never is.
+/// The least margin a file's times are compared with the clock by ([`least_margin`]). A file
+/// system stamps them from the kernel's coarse clock (Linux: the time of the last timer tick,
+/// up to one tick behind the clock `SystemTime::now` reads, 10 ms at the lowest `HZ`), so a
+/// write made after a time read from the clock can carry an earlier time: under a tick's
+/// margin, a change after `since` passes for settled, and a stamp recorded just before a write
+/// can equal the stat after it.
+pub const CLOCK_TICK: Duration = Duration::from_millis(20);
+
+/// The least margin for times with no fraction of a second: a file system that keeps whole
+/// seconds (ext3, HFS+) or two (FAT) truncates a later write's time to one that may lie before
+/// the clock's reading.
+pub const WHOLE_SECONDS: Duration = Duration::from_secs(2);
+
+/// The margin a file's times are compared with the clock by: `margin` (a host's racy margin),
+/// at least a clock tick ([`CLOCK_TICK`]), at least two seconds for times kept in whole seconds
+/// (`whole`: no fraction in either time, [`WHOLE_SECONDS`]).
+pub fn least_margin(margin: Duration, whole: bool) -> Duration {
+    margin.max(if whole { WHOLE_SECONDS } else { CLOCK_TICK })
+}
+
+/// Whether a path's last change (its status-change time, which every write, rename, link or
+/// `utimes` moves to the clock's time; the modification time where there is none) lies before
+/// `since` by more than `margin`, never less than [`least_margin`]. A time in the future or at
+/// zero never is; a modification time set into the future does not keep a file unsettled.
 pub fn settled(metadata: &std::fs::Metadata, since: SystemTime, margin: Duration) -> bool {
-    let Some(limit) = since.checked_sub(margin) else {
-        return false;
-    };
     let Ok(modified) = metadata.modified() else {
         return false;
     };
-    let changed = changed_time(metadata).map_or(modified, |changed| changed.max(modified));
+    let status = changed_time(metadata);
+    let fraction = |time: SystemTime| {
+        time.duration_since(SystemTime::UNIX_EPOCH)
+            .is_ok_and(|since| since.subsec_nanos() != 0)
+    };
+    let whole = !fraction(modified) && !status.is_some_and(fraction);
+    let Some(limit) = since.checked_sub(least_margin(margin, whole)) else {
+        return false;
+    };
+    // The status-change time where there is one: the kernel sets it on every change, while a
+    // modification time is set at will (`touch -d 2030`: a future one would never settle).
+    let changed = status.unwrap_or(modified);
     changed > SystemTime::UNIX_EPOCH && changed < limit
 }
 
@@ -333,39 +377,68 @@ fn changed_time(_: &std::fs::Metadata) -> Option<SystemTime> {
     None
 }
 
-/// The scope directories (`@types`, `@solidjs`) of a `node_modules` directory: where a scoped
-/// package is looked up, part of its listing. None for another directory.
-pub fn scopes(directory: &Path) -> Vec<std::path::PathBuf> {
+/// What a `node_modules` directory's state covers besides its own entries ([`listing`]): its
+/// scopes (`@types`), and each package's root directory (a scope's too) and `package.json`,
+/// sorted; the names starting with `.` (`.pnpm`, `.cache`) are no package. None for another
+/// directory.
+pub fn covered(directory: &Path) -> Vec<std::path::PathBuf> {
     if directory
         .file_name()
         .is_none_or(|name| name != "node_modules")
     {
         return Vec::new();
     }
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
+    let mut out = Vec::new();
+    let packages = |directory: &Path, out: &mut Vec<std::path::PathBuf>, scoped: bool| {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return Vec::new();
+        };
+        let mut scopes = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            solid_kernel::work::tick();
+            let name = entry.file_name();
+            let bytes = name.as_encoded_bytes();
+            let path = entry.path();
+            if bytes.starts_with(b".") || !path.is_dir() {
+                continue;
+            }
+            if !scoped && bytes.starts_with(b"@") {
+                out.push(path.clone());
+                scopes.push(path);
+            } else {
+                out.push(path.join("package.json"));
+                out.push(path);
+            }
+        }
+        scopes
     };
-    let mut scopes: Vec<std::path::PathBuf> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"@"))
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
-    scopes.sort();
-    scopes
+    for scope in packages(directory, &mut out, false) {
+        packages(&scope, &mut out, true);
+    }
+    out.sort();
+    out
 }
 
 /// The hash of a directory's entries: each name, kind and (a symbolic link's) target, sorted;
-/// for a `node_modules` directory, each scope's ([`scopes`]) the same way. `None` when it
-/// cannot be read.
+/// for a `node_modules` directory, of what it covers ([`covered`]) too: each scope's and
+/// package root's entries the same way, each `package.json`'s bytes. `None` when it cannot be
+/// read.
 pub fn listing(directory: &Path) -> Option<u128> {
     let mut hasher = Xxh3::new();
     hash_entries(&mut hasher, directory)?;
-    for scope in scopes(directory) {
+    for path in covered(directory) {
         solid_kernel::work::tick();
         hasher.update(&[0xff]);
-        hasher.update(scope.as_os_str().as_encoded_bytes());
-        hash_entries(&mut hasher, &scope)?;
+        hasher.update(path.as_os_str().as_encoded_bytes());
+        if path.is_dir() {
+            hasher.update(&[1]);
+            hash_entries(&mut hasher, &path)?;
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            hasher.update(&[2]);
+            hasher.update(&xxh3_128(&bytes).to_le_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
     }
     Some(hasher.digest128())
 }
@@ -439,28 +512,33 @@ mod tests {
             "/r/node_modules/@types/tp/index.d.ts",
             "/r/node_modules/.pnpm/x@1/node_modules/x/dist/x.d.ts",
             "/r/src/node_modules/h/index.d.ts",
+            "/r/gen/g.d.ts",
             "bundled:///libs/lib.d.ts",
         ]
         .map(str::to_owned);
         let held = |path: &str| path.starts_with("/r/src/") && !path.contains("node_modules");
         let paths = outside_paths(&inputs, held);
+        // Each input not held, the directories holding it below its package's root (the root
+        // is in its `node_modules` directory's state) or its own directory, and the
+        // `node_modules` directory beside every directory above an input.
         let expected = [
             "/node_modules",
+            "/r/gen",
+            "/r/gen/g.d.ts",
+            "/r/gen/node_modules",
             "/r/node_modules",
             "/r/node_modules/.pnpm/node_modules",
             "/r/node_modules/.pnpm/x@1/node_modules",
+            "/r/node_modules/.pnpm/x@1/node_modules/x/dist",
             "/r/node_modules/.pnpm/x@1/node_modules/x/dist/node_modules",
             "/r/node_modules/.pnpm/x@1/node_modules/x/dist/x.d.ts",
             "/r/node_modules/.pnpm/x@1/node_modules/x/node_modules",
-            "/r/node_modules/.pnpm/x@1/node_modules/x/package.json",
             "/r/node_modules/@types/node_modules",
             "/r/node_modules/@types/tp/index.d.ts",
             "/r/node_modules/@types/tp/node_modules",
-            "/r/node_modules/@types/tp/package.json",
             "/r/src/node_modules",
             "/r/src/node_modules/h/index.d.ts",
             "/r/src/node_modules/h/node_modules",
-            "/r/src/node_modules/h/package.json",
             "/r/src/sub/node_modules",
         ];
         assert_eq!(paths, expected);

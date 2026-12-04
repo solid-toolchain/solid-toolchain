@@ -137,6 +137,19 @@ pub struct DiskCache {
     misses: std::sync::atomic::AtomicUsize,
     /// How settled a file must be for [`DiskCache::contents`] to record its stamp.
     racy_margin: Duration,
+    /// Per device: whether its file system's stamps are trusted (`files`, `statfs` once).
+    devices: Mutex<FxHashMap<u64, bool>>,
+}
+
+/// The racy margin `SOLID_CHECK_CACHE_RACY_MS` asks for (`set`), a test's knob: honoured as it
+/// is only in a debug build (the tests'); a release build takes it only above [`RACY_MARGIN`],
+/// so no setting weakens what a stamp is trusted on, nor which type answers are kept.
+fn racy_margin(set: Option<Duration>) -> Duration {
+    match set {
+        Some(set) if cfg!(debug_assertions) => set,
+        Some(set) => set.max(RACY_MARGIN),
+        None => RACY_MARGIN,
+    }
 }
 
 /// What a [`DiskCache::flush`] did.
@@ -170,10 +183,13 @@ impl DiskCache {
             added: Mutex::default(),
             hits: std::sync::atomic::AtomicUsize::new(0),
             misses: std::sync::atomic::AtomicUsize::new(0),
-            racy_margin: std::env::var("SOLID_CHECK_CACHE_RACY_MS")
-                .ok()
-                .and_then(|ms| ms.trim().parse::<u64>().ok())
-                .map_or(RACY_MARGIN, Duration::from_millis),
+            racy_margin: racy_margin(
+                std::env::var("SOLID_CHECK_CACHE_RACY_MS")
+                    .ok()
+                    .and_then(|ms| ms.trim().parse::<u64>().ok())
+                    .map(Duration::from_millis),
+            ),
+            devices: Mutex::default(),
         }
     }
 
@@ -508,5 +524,25 @@ fn clean_dir(dir: &Path, keep: &Path) {
         if old {
             let _ = std::fs::remove_file(&path);
         }
+    }
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+
+    /// `SOLID_CHECK_CACHE_RACY_MS` lowers the margin in a debug build (the tests') only.
+    #[test]
+    fn a_release_build_never_lowers_the_margin() {
+        let low = Some(Duration::ZERO);
+        let expected = if cfg!(debug_assertions) {
+            Duration::ZERO
+        } else {
+            RACY_MARGIN
+        };
+        assert_eq!(racy_margin(low), expected);
+        assert_eq!(racy_margin(None), RACY_MARGIN);
+        let high = RACY_MARGIN * 2;
+        assert_eq!(racy_margin(Some(high)), high);
     }
 }

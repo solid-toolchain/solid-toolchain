@@ -1782,8 +1782,10 @@ fn single_arg_create_effect_cache_follows_untracked_importers() {
 /// monorepo checked from a package (the workspace root's lockfile and `node_modules`), no
 /// lockfile, an unchanged lockfile, a gitignored one, a package's JSON read with
 /// `resolveJsonModule`, a `node_modules` directory in the sources reached by a relative import;
-/// and a package added with no lockfile, a `package.json` whose `types` moves. Then S1: a
-/// program holding a `.d.mts` is answered from the cache.
+/// and a package added with no lockfile, a `package.json` whose `types` moves; then where
+/// resolution found nothing (opus-pr165 B1): an untyped package gaining its types, a file
+/// beside one the program read, a file in a package nothing was read from. Then S1: a program
+/// holding a `.d.mts` is answered from the cache.
 #[cfg(feature = "types")]
 #[test]
 fn script_url_cache_follows_node_modules() {
@@ -1955,6 +1957,41 @@ fn script_url_cache_follows_node_modules() {
             "node_modules/tp/package.json",
             r#"{ "name": "tp", "types": "b.d.ts" }"#,
         )],
+    );
+    // #165 B1: where resolution looked and found nothing, or took an untyped `.js`. An
+    // untyped package gains its types (patch-package's "add types"); a file appears beside one
+    // the program read (`import('tp/extra')` failed, `tp/index.d.ts` an input); the same with
+    // nothing of the package read.
+    let untyped = [
+        (
+            "node_modules/tp/package.json",
+            r#"{ "name": "tp", "version": "1.0.0", "main": "index.js" }"#,
+        ),
+        ("node_modules/tp/index.js", "exports.kind = 'x';\n"),
+    ];
+    case(
+        "untyped-gains-types",
+        "",
+        "import('tp').Href",
+        &untyped,
+        &[("node_modules/tp/index.d.ts", "export type Href = number;\n")],
+    );
+    case(
+        "beside-an-input",
+        "",
+        "import('tp').H & import('tp/extra').H",
+        &[
+            ("node_modules/tp/package.json", r#"{ "name": "tp" }"#),
+            ("node_modules/tp/index.d.ts", string),
+        ],
+        &[("node_modules/tp/extra.d.ts", number)],
+    );
+    case(
+        "nothing-of-it-read",
+        "",
+        "import('tp/extra').H",
+        &untyped,
+        &[("node_modules/tp/extra.d.ts", number)],
     );
     // S1: a `.d.mts` (and a `.d.cts`) in the program is keyed by its text, so the answer is
     // kept; an edit is asked again.

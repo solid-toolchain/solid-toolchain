@@ -773,6 +773,9 @@ fn cached_run(
     tracked: &[&str],
     path: &str,
 ) -> (Vec<String>, usize) {
+    // What the test just wrote settles first: a file changed within a clock tick of the
+    // session's start is not recorded as read, and nothing read through it is kept (#164).
+    std::thread::sleep(std::time::Duration::from_millis(30));
     let resolver = NodeResolver::new(ResolveOptions::default());
     resolver.set_workspace(vec![root.to_owned()]);
     let mut project = Project::with_checks(resolver, checks());
