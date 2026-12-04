@@ -162,6 +162,14 @@ what guarantees a check is read-only.
   the constants do not answer (`Opaque`: the module; `Unfolded { span }`: a leaf). Through
   parentheses and TypeScript wrappers: a type changes no answer. `no-innerhtml` reads it, and
   reports all but `Constant`.
+- `CheckCx::guards()` (`cx/guards.rs`, one walk of the module on first use, within the depth
+  gate): where each reference sits, by reference id (`Place`: in a test, a comparison, the
+  operand of `!`/`typeof` or an assertion statement's argument; in a variable's initializer;
+  the innermost component element whose prop or child holds it; its function), each binding's
+  first reference in a test, and the argument spans of each setter's calls (`in_write_of`).
+  Every question after the walk is a lookup or one closure-free binary search, so an answer
+  never costs the depth or the other references (#146). `reactivity` reads it to withhold the
+  fixes another reference may guard or narrow, and the write-backs.
 - `CheckCx::reruns(expression)` (FACTS2 E, `src/cx/evaluation.rs`): whether an expression in a
   tracked position can make it run again, `Reruns::{Yes(evidence), No(settled), Unknown(why)}`
   (`solid_semantic::evaluation`), kept by node (a part's answer never depends on the order

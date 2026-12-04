@@ -11,6 +11,7 @@ mod contexts;
 mod depth;
 mod escapes;
 mod evaluation;
+mod guards;
 mod host;
 mod imports;
 mod modes;
@@ -29,6 +30,7 @@ mod values;
 mod written;
 
 pub use depth::TooDeep;
+pub use guards::{Guards, Place, Stabbed, at_or_before};
 pub use host::Loads;
 pub use prototypes::Extended;
 pub use render::{Render, Unbuilt, Unrendered};
@@ -60,6 +62,7 @@ pub struct Shared {
     depth: depth::Cells,
     escapes: escapes::Cells,
     evaluation: evaluation::Cells,
+    guards: guards::Cells,
     show: show::Cells,
     host: host::Cells,
     prototypes: prototypes::Cells,

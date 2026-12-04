@@ -1729,6 +1729,11 @@ impl Calls {
         self.setters.get(&getter).copied()
     }
 
+    /// Every setter [`Calls::setter`] answers. Nothing in an opaque module.
+    pub fn setters(&self) -> impl Iterator<Item = SymbolId> + '_ {
+        self.setters.values().copied().filter(|_| !self.opaque)
+    }
+
     /// The primitive call at `call` (a `CallExpression`'s node), proven or candidate
     /// ([`PrimitiveCall::proven`]).
     pub fn primitive(&self, call: NodeId) -> Option<&PrimitiveCall> {

@@ -40,8 +40,9 @@ mod rules;
 pub mod types;
 
 pub use cx::{
-    Extended, InvalidTemplate, Layout, LayoutRefused, Loads, Render, Shared, StyleEntry,
-    StyleObject, StyleValue, TooDeep, Unbuilt, Unlaid, Unlowered, Unrendered, Unused, Unvalued,
+    Extended, Guards, InvalidTemplate, Layout, LayoutRefused, Loads, Place, Render, Shared,
+    Stabbed, StyleEntry, StyleObject, StyleValue, TooDeep, Unbuilt, Unlaid, Unlowered, Unrendered,
+    Unused, Unvalued,
 };
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,

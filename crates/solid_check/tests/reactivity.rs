@@ -1707,10 +1707,10 @@ fn the_fix_conditions_are_linear_in_the_uses() {
             "tested and handed to components",
             true,
             (|n: usize| -> String {
-                let uses: String = (0..n)
-                    .map(|_| "{t && <Box a={t}>{t}</Box>}")
-                    .collect();
-                format!("export function C(props) {{ const t = props.text; return <b>{uses}</b>; }}")
+                let uses: String = (0..n).map(|_| "{t && <Box a={t}>{t}</Box>}").collect();
+                format!(
+                    "export function C(props) {{ const t = props.text; return <b>{uses}</b>; }}"
+                )
             }) as fn(usize) -> String,
         ),
         ("shown in native elements", false, |n: usize| {
@@ -1728,11 +1728,41 @@ fn the_fix_conditions_are_linear_in_the_uses() {
                 let found = analyzed.run(RULE);
                 assert!(!found.is_empty());
                 assert_eq!(
-                    found.iter().all(|diagnostic| diagnostic.suggestions.is_empty()),
+                    found
+                        .iter()
+                        .all(|diagnostic| diagnostic.suggestions.is_empty()),
                     guarded,
                     "{what}"
                 );
             },
         );
     }
+}
+
+/// #146 follow-up (CI's instruction gate, `check siblings/stale-nested-components@top`):
+/// components nested `n` deep, each with a snapshot read later. Each component's fix
+/// conditions walk that component only, never the ones written inside it, and a use's checks
+/// do not cost the function depth.
+#[test]
+fn the_fix_conditions_are_linear_in_nested_components() {
+    use solid_kernel::SourceType;
+    use support::scaling::assert_linear;
+    assert_linear(
+        "reactivity fixes, nested components",
+        12,
+        |n| {
+            let open: String = (0..n)
+                .map(|i| format!("function C{i}(p) {{ const v = s();\n"))
+                .collect();
+            let close = "return <button onClick={() => v} />; }\n".repeat(n);
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetS(1);\nexport {open}{close}"
+            );
+            (Analyzed::new(source, SourceType::tsx(), dom_options()), n)
+        },
+        |(analyzed, n)| {
+            let found = analyzed.run(RULE);
+            assert_eq!(found.len(), *n);
+        },
+    );
 }

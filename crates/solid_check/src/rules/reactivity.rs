@@ -150,14 +150,13 @@
 //! `createStore`, ...), the other arguments, and a component's props (`<For>`'s children).
 
 use oxc_ast::ast::*;
-use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ReferenceId, SymbolId};
 use oxc_span::GetSpan;
 use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive};
+use solid_semantic::calls::{Scheduled, SolidPrimitive};
 use solid_semantic::snapshots::{Inline, Read, Snapshot, Source, Typed};
 
 use super::member_access;
@@ -459,13 +458,14 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
         groups[group].found.push(found);
     }
     if !fixes.is_empty() {
-        withhold_unsafe_fixes(cx, component, &captures, &mut groups, &fixes);
+        withhold_unsafe_fixes(cx, &captures, &mut groups, &fixes);
     }
     groups
 }
 
 /// Takes back each fix that would not be the same program but for the read (#146, the third
-/// audit's FIX-2 to FIX-4), from one walk of the component ([`Positions`]):
+/// audit's FIX-2 to FIX-4), from where the module's references sit ([`CheckCx::guards`], one
+/// walk of the module) and one summary per binding:
 ///
 /// - **another reference of the binding may guard or narrow this use, or this use guards
 ///   another**: a reference in a test or a comparison (`{t !== undefined && <Child text={t}
@@ -488,13 +488,10 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
 ///   the property read in a closure does not.
 fn withhold_unsafe_fixes(
     cx: &CheckCx<'_, '_>,
-    component: ComponentFn<'_, '_>,
     captures: &solid_semantic::snapshots::Captures,
     groups: &mut [Group],
     fixes: &[(usize, usize, SymbolId, ReferenceId, bool)],
 ) {
-    let scoping = &cx.facts.scoping;
-    let calls = cx.calls();
     // Past the depth gate: nothing is walked, no fix proven.
     if cx.depth().is_err() {
         for &(group, at, ..) in fixes {
@@ -502,89 +499,48 @@ fn withhold_unsafe_fixes(
         }
         return;
     }
-    let mut wanted: FxHashSet<SymbolId> = FxHashSet::default();
-    let mut setters: FxHashSet<SymbolId> = FxHashSet::default();
-    for &(.., symbol, _, _) in fixes {
-        if !wanted.insert(symbol) {
-            continue;
-        }
-        let snapshot = captures.snapshot(symbol).expect("wanted");
-        for (_, root) in &snapshot.roots {
-            let Some(root) = *root else { continue };
-            wanted.insert(root);
-            setters.extend(calls.setter(root));
-        }
-    }
-    let mut positions = Positions {
-        scoping,
-        wanted: &wanted,
-        setters: &setters,
-        owners: Vec::new(),
-        elements: Vec::new(),
-        guard: 0,
-        alias: 0,
-        statement_call: None,
-        writes: Vec::new(),
-        found: FxHashMap::default(),
-    };
-    component.visit(&mut positions);
-    let found = positions.found;
+    let scoping = &cx.facts.scoping;
+    let calls = cx.calls();
+    let guards = cx.guards();
     let may_be_checked = cx.type_scope().may_be_checked();
-    // Each root's first test, by offset (a narrowing before a binding's declaration).
-    let mut first_test: FxHashMap<SymbolId, u32> = FxHashMap::default();
-    for position in found.values() {
-        if position.guard {
-            let first = first_test.entry(position.symbol).or_insert(position.start);
-            *first = (*first).min(position.start);
+    // A function's span (the module's: everything).
+    let function_span = |id: solid_semantic::calls::FnId| {
+        let function = calls.get(id);
+        if function.node.is_some() {
+            (function.span.start, function.span.end)
+        } else {
+            (0, u32::MAX)
         }
-    }
-    // Each binding's references, summed once (`Summary`): a use then costs its depth.
+    };
+    // Each binding's references, summed once (`Summary`): a use then costs a few lookups.
     let mut summaries: FxHashMap<SymbolId, Summary> = FxHashMap::default();
     for &(group, at, symbol, reference, top) in fixes {
         let snapshot = captures.snapshot(symbol).expect("wanted");
-        let Some(this) = found.get(&reference) else {
+        let Some(this) = guards.place(reference) else {
             groups[group].found[at].2 = None;
             continue;
         };
         let summary = summaries
             .entry(symbol)
-            .or_insert_with(|| Summary::of(scoping, calls, &found, symbol));
-        let function = calls.enclosing(this.start);
-        let ancestors = || {
-            std::iter::successors(Some(function), |&id| {
-                solid_kernel::work::tick();
-                calls.get(id).parent
-            })
-        };
+            .or_insert_with(|| Summary::of(scoping, guards, &function_span, symbol));
         // A test reaches the code of its own function and of the functions written in it. A
         // reference at the same source span (a `.tsrx` `@switch`'s discriminant, which each case
         // reads) is rewritten by the same edit.
         let guarded = summary.unknown
-            || (this.guard
-                && summary
-                    .under
-                    .get(&function)
-                    .is_some_and(|seen| seen.besides(this.start)))
-            || ancestors().any(|id| {
-                summary
-                    .tests
-                    .get(&id)
-                    .is_some_and(|seen| seen.besides(this.start))
+            || (this.guard && {
+                let (start, end) = function_span(this.function);
+                summary.between(start, end) > summary.between(this.start, this.start + 1)
             })
-            || this.inside.iter().any(|element| {
-                summary
-                    .owners
-                    .get(&(element.start, element.end))
-                    .is_some_and(|seen| seen.besides(this.start))
-            });
+            || summary.tests.holds(this.start, this.start)
+            || summary.owners.holds(this.start, this.start);
         let roots = || snapshot.roots.iter().filter_map(|(_, root)| *root);
         let written_back = roots()
             .filter_map(|root| calls.setter(root))
-            .any(|setter| this.writes.contains(&setter));
+            .any(|setter| guards.in_write_of(setter, this.start));
         let declared = scoping.symbol_span(symbol).start;
         let narrowed_before = || {
             matches!(snapshot.source, Source::Props | Source::Store)
-                && roots().any(|root| first_test.get(&root).is_some_and(|&at| at < declared))
+                && roots().any(|root| guards.first_test(root).is_some_and(|at| at < declared))
         };
         if guarded || written_back || (!top && may_be_checked && narrowed_before()) {
             groups[group].found[at].2 = None;
@@ -592,30 +548,60 @@ fn withhold_unsafe_fixes(
     }
 }
 
-/// References counted under a key, and whether they lie at more than one source span.
-#[derive(Clone, Copy)]
-struct Seen {
-    start: u32,
-    mixed: bool,
+/// Spans, each held by a reference (its offset), that nest or are disjoint: whether a point
+/// lies in one held by a reference other than one at a given offset. By distinct start, with
+/// the running two largest ends held by different references, a binary search per question
+/// (`crate::cx::at_or_before`).
+#[derive(Default)]
+struct StabbedBy {
+    starts: Vec<u32>,
+    /// The largest end so far and its reference, then the largest held by another.
+    best: Vec<((u32, u32), u32)>,
 }
 
-impl Seen {
-    fn add(entry: Option<&mut Seen>, start: u32) -> Option<Seen> {
-        match entry {
-            Some(seen) => {
-                seen.mixed |= seen.start != start;
-                None
+impl StabbedBy {
+    fn new(mut spans: Vec<(u32, u32, u32)>) -> Self {
+        spans.sort_unstable();
+        let mut best = Vec::with_capacity(spans.len());
+        let (mut first, mut second) = ((0u32, u32::MAX), 0u32);
+        // `second`'s holder: only needed to merge a repeated holder into it.
+        let mut second_by = u32::MAX;
+        let mut starts: Vec<u32> = Vec::with_capacity(spans.len());
+        for (start, end, by) in spans {
+            solid_kernel::work::tick();
+            if by == first.1 {
+                first.0 = first.0.max(end);
+            } else if by == second_by {
+                second = second.max(end);
+                if second > first.0 {
+                    std::mem::swap(&mut first.0, &mut second);
+                    std::mem::swap(&mut first.1, &mut second_by);
+                }
+            } else if end > first.0 {
+                second = first.0;
+                second_by = first.1;
+                first = (end, by);
+            } else if end > second {
+                second = end;
+                second_by = by;
             }
-            None => Some(Seen {
-                start,
-                mixed: false,
-            }),
+            if starts.last() == Some(&start) {
+                *best.last_mut().expect("beside its start") = (first, second);
+            } else {
+                starts.push(start);
+                best.push((first, second));
+            }
         }
+        Self { starts, best }
     }
 
-    /// Whether a reference other than at `start` is counted.
-    fn besides(self, start: u32) -> bool {
-        self.mixed || self.start != start
+    /// Whether `at` lies in a span held by a reference not at `besides`.
+    fn holds(&self, at: u32, besides: u32) -> bool {
+        let Some(index) = crate::cx::at_or_before(&self.starts, at) else {
+            return false;
+        };
+        let ((end, by), second) = self.best[index];
+        if by != besides { end > at } else { second > at }
     }
 }
 
@@ -624,309 +610,67 @@ impl Seen {
 struct Summary {
     /// A reference the walk did not see.
     unknown: bool,
-    /// Every reference, under each function that holds it (its own and the ones around it).
-    under: FxHashMap<FnId, Seen>,
-    /// The references in a test or copied into a local, by their own function.
-    tests: FxHashMap<FnId, Seen>,
-    /// The references in a component's prop or child, by that element.
-    owners: FxHashMap<(u32, u32), Seen>,
+    /// The references' distinct offsets, sorted, and how many lie before each.
+    starts: Vec<u32>,
+    before: Vec<usize>,
+    /// The functions of the references in a test or copied into a local.
+    tests: StabbedBy,
+    /// The component elements whose prop or child holds a reference.
+    owners: StabbedBy,
 }
 
 impl Summary {
     fn of(
         scoping: &oxc_semantic::Scoping,
-        calls: &solid_semantic::calls::Calls,
-        found: &FxHashMap<ReferenceId, Position>,
+        guards: &crate::Guards,
+        function_span: &dyn Fn(solid_semantic::calls::FnId) -> (u32, u32),
         symbol: SymbolId,
     ) -> Self {
         let mut summary = Summary::default();
-        fn count<K: std::hash::Hash + Eq>(map: &mut FxHashMap<K, Seen>, key: K, start: u32) {
-            if let Some(seen) = Seen::add(map.get_mut(&key), start) {
-                map.insert(key, seen);
-            }
-        }
-        for reference in scoping.get_resolved_reference_ids(symbol) {
+        let (mut tests, mut owners) = (Vec::new(), Vec::new());
+        for &reference in scoping.get_resolved_reference_ids(symbol) {
             solid_kernel::work::tick();
-            let Some(position) = found.get(reference) else {
+            let Some(place) = guards.place(reference) else {
                 summary.unknown = true;
                 continue;
             };
-            let function = calls.enclosing(position.start);
-            let mut at = Some(function);
-            while let Some(id) = at {
-                solid_kernel::work::tick();
-                count(&mut summary.under, id, position.start);
-                at = calls.get(id).parent;
+            summary.starts.push(place.start);
+            if place.guard || place.alias {
+                let (start, end) = function_span(place.function);
+                tests.push((start, end, place.start));
             }
-            if position.guard || position.alias {
-                count(&mut summary.tests, function, position.start);
-            }
-            if let Some(owner) = position.owner {
-                count(
-                    &mut summary.owners,
-                    (owner.start, owner.end),
-                    position.start,
-                );
+            if let Some(owner) = place.owner {
+                owners.push((owner.start, owner.end, place.start));
             }
         }
+        summary.starts.sort_unstable();
+        let mut distinct: Vec<u32> = Vec::with_capacity(summary.starts.len());
+        for (index, &start) in summary.starts.iter().enumerate() {
+            solid_kernel::work::tick();
+            if distinct.last() != Some(&start) {
+                distinct.push(start);
+                summary.before.push(index);
+            }
+        }
+        summary.before.push(summary.starts.len());
+        summary.starts = distinct;
+        summary.tests = StabbedBy::new(tests);
+        summary.owners = StabbedBy::new(owners);
         summary
     }
-}
 
-/// Where a reference of a wanted binding sits ([`Positions`]).
-struct Position {
-    symbol: SymbolId,
-    start: u32,
-    /// In a test or an operand that may guard or narrow: an `if`, loop or `?:` test, a logical
-    /// operator's left, a `switch`'s discriminant or a case's test, the operand of `!`,
-    /// `typeof` or a comparison, the identifier alone as an argument of a call made as a
-    /// statement (an assertion function's).
-    guard: bool,
-    /// In a variable's initializer (not a function declared so): the value, or what is
-    /// computed from it, held by another local, which may be tested in its place.
-    alias: bool,
-    /// In a component's prop or child (an expression, at any depth: `when={t}`,
-    /// `when={ctx.getNode(i)}`): the innermost such element's span, whose content the component
-    /// may render or not by it.
-    owner: Option<Span>,
-    /// The wanted setters whose call's arguments hold it, at any depth.
-    writes: Vec<SymbolId>,
-    /// The component elements around it, outermost first.
-    inside: Vec<Span>,
-}
-
-/// One walk of a component: each reference of the wanted bindings, by reference, where it sits.
-struct Positions<'s> {
-    scoping: &'s oxc_semantic::Scoping,
-    wanted: &'s FxHashSet<SymbolId>,
-    setters: &'s FxHashSet<SymbolId>,
-    /// The component elements whose prop or child (an expression) holds the walk, innermost
-    /// last.
-    owners: Vec<Span>,
-    /// The component elements the walk is in, outermost first.
-    elements: Vec<Span>,
-    guard: u32,
-    alias: u32,
-    /// The call an expression statement makes, by its start (its arguments: a guard).
-    statement_call: Option<u32>,
-    writes: Vec<SymbolId>,
-    found: FxHashMap<ReferenceId, Position>,
-}
-
-impl Positions<'_> {
-    fn guarded<'a>(&mut self, expression: &Expression<'a>) {
-        self.guard += 1;
-        self.visit_expression(expression);
-        self.guard -= 1;
+    /// How many references lie in `start..end`.
+    fn between(&self, start: u32, end: u32) -> usize {
+        self.below(end) - self.below(start)
     }
 
-    /// `expression`, a prop or a child of the component element `element`: what it reads, the
-    /// component may test.
-    fn owned<'a>(&mut self, expression: &Expression<'a>, element: Span) {
-        self.owners.push(element);
-        self.visit_expression(expression);
-        self.owners.pop();
-    }
-}
-
-impl<'a> Visit<'a> for Positions<'_> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+    /// How many references lie before `at`.
+    fn below(&self, at: u32) -> usize {
         solid_kernel::work::tick();
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        let Some(reference) = identifier.reference_id.get() else {
-            return;
+        let index = match self.starts.binary_search(&at) {
+            Ok(index) | Err(index) => index,
         };
-        let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
-            return;
-        };
-        if !self.wanted.contains(&symbol) {
-            return;
-        }
-        self.found.insert(
-            reference,
-            Position {
-                symbol,
-                start: identifier.span.start,
-                guard: self.guard > 0,
-                alias: self.alias > 0,
-                owner: self.owners.last().copied(),
-                writes: self.writes.clone(),
-                inside: self.elements.clone(),
-            },
-        );
-    }
-
-    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        if !solid_semantic::jsx::is_component_tag(&element.opening_element.name) {
-            walk::walk_jsx_element(self, element);
-            return;
-        }
-        self.visit_jsx_element_name(&element.opening_element.name);
-        self.elements.push(element.span);
-        for attribute in &element.opening_element.attributes {
-            match attribute {
-                JSXAttributeItem::Attribute(attribute) => match &attribute.value {
-                    Some(JSXAttributeValue::ExpressionContainer(container)) => {
-                        if let Some(expression) = container.expression.as_expression() {
-                            self.owned(expression, element.span);
-                        }
-                    }
-                    Some(value) => self.visit_jsx_attribute_value(value),
-                    None => {}
-                },
-                JSXAttributeItem::SpreadAttribute(spread) => {
-                    self.owned(&spread.argument, element.span);
-                }
-            }
-        }
-        for child in &element.children {
-            match child {
-                JSXChild::ExpressionContainer(container) => {
-                    if let Some(expression) = container.expression.as_expression() {
-                        self.owned(expression, element.span);
-                    }
-                }
-                child => self.visit_jsx_child(child),
-            }
-        }
-        self.elements.pop();
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        self.visit_binding_pattern(&declarator.id);
-        let Some(init) = &declarator.init else {
-            return;
-        };
-        // A function declared so holds no value of its own: a read in it is a use where it
-        // runs (a test there is a guard all the same).
-        let value = !matches!(
-            init.without_parentheses(),
-            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-        );
-        self.alias += u32::from(value);
-        self.visit_expression(init);
-        self.alias -= u32::from(value);
-    }
-
-    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
-        if let Expression::CallExpression(call) = statement.expression.without_parentheses() {
-            self.statement_call = Some(call.span.start);
-        }
-        walk::walk_expression_statement(self, statement);
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let assertion = self.statement_call.take() == Some(call.span.start);
-        self.visit_expression(&call.callee);
-        let setter = match call.callee.without_parentheses() {
-            Expression::Identifier(callee) => callee
-                .reference_id
-                .get()
-                .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-                .filter(|symbol| self.setters.contains(symbol)),
-            _ => None,
-        };
-        if let Some(setter) = setter {
-            self.writes.push(setter);
-        }
-        for argument in &call.arguments {
-            // An assertion function narrows the argument it is given as it is.
-            let asserted = assertion
-                && matches!(
-                    argument
-                        .as_expression()
-                        .map(Expression::without_parentheses),
-                    Some(Expression::Identifier(_))
-                );
-            self.guard += u32::from(asserted);
-            self.visit_argument(argument);
-            self.guard -= u32::from(asserted);
-        }
-        if setter.is_some() {
-            self.writes.pop();
-        }
-    }
-
-    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
-        self.guarded(&statement.test);
-        self.visit_statement(&statement.consequent);
-        if let Some(alternate) = &statement.alternate {
-            self.visit_statement(alternate);
-        }
-    }
-
-    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
-        self.guarded(&statement.test);
-        self.visit_statement(&statement.body);
-    }
-
-    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
-        self.visit_statement(&statement.body);
-        self.guarded(&statement.test);
-    }
-
-    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
-        if let Some(init) = &statement.init {
-            self.visit_for_statement_init(init);
-        }
-        if let Some(test) = &statement.test {
-            self.guarded(test);
-        }
-        if let Some(update) = &statement.update {
-            self.visit_expression(update);
-        }
-        self.visit_statement(&statement.body);
-    }
-
-    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
-        self.guarded(&statement.discriminant);
-        for case in &statement.cases {
-            if let Some(test) = &case.test {
-                self.guarded(test);
-            }
-            for statement in &case.consequent {
-                self.visit_statement(statement);
-            }
-        }
-    }
-
-    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
-        self.guarded(&conditional.test);
-        self.visit_expression(&conditional.consequent);
-        self.visit_expression(&conditional.alternate);
-    }
-
-    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
-        self.guarded(&logical.left);
-        self.visit_expression(&logical.right);
-    }
-
-    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
-        if matches!(
-            unary.operator,
-            UnaryOperator::LogicalNot | UnaryOperator::Typeof
-        ) {
-            self.guarded(&unary.argument);
-        } else {
-            walk::walk_unary_expression(self, unary);
-        }
-    }
-
-    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
-        if binary.operator.is_equality()
-            || binary.operator.is_compare()
-            || matches!(
-                binary.operator,
-                BinaryOperator::Instanceof | BinaryOperator::In
-            )
-        {
-            self.guarded(&binary.left);
-            self.guarded(&binary.right);
-        } else {
-            walk::walk_binary_expression(self, binary);
-        }
+        self.before[index]
     }
 }
 
