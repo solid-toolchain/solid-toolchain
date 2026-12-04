@@ -36,6 +36,8 @@ solid_plan.workspace = true
 # layer off: no Node host to link against).
 solid_check_cli.workspace = true
 solidjs-compiler = { workspace = true, default-features = false }
+# Crash parity's entry points on a rayon worker.
+rayon = "1"
 
 [lints.rust]
 # `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).

@@ -20,9 +20,9 @@ pub const BASE: usize = 1 << 20;
 /// through the whole check and the whole compile, in a release build: the densest is nested
 /// type arguments (`A<A<…>>`), 544 bytes of stack per byte of source, then nested arrays (441)
 /// and template literals (384). 1 KiB is about twice that. A debug build's frames are several
-/// times larger.
+/// times larger (and larger on Linux than on macOS): 16 KiB there.
 pub const PER_BYTE: usize = if cfg!(debug_assertions) {
-    8 << 10
+    16 << 10
 } else {
     1 << 10
 };
@@ -72,27 +72,64 @@ mod tests {
         assert_eq!(needed(&"x".repeat(MAX / PER_BYTE + 1)), MAX);
     }
 
-    /// A recursion that overflows the thread's stack survives when sized for.
-    #[test]
-    fn a_recursion_deeper_than_the_thread_survives() {
-        #[inline(never)]
-        fn deep(n: usize) -> usize {
-            let frame = std::hint::black_box([n; 64]);
-            if n == 0 {
-                0
-            } else {
-                deep(n - 1) + frame[n % 64] % 2
-            }
+    /// The stack pointer, near enough.
+    #[inline(never)]
+    fn stack_pointer() -> usize {
+        let marker = 0u8;
+        std::hint::black_box(&marker) as *const u8 as usize
+    }
+
+    /// `n` levels of a recursion whose frames hold 512 bytes; with `deepest`, records the stack
+    /// pointer at the bottom.
+    #[inline(never)]
+    fn deep(n: usize, deepest: &mut usize) -> usize {
+        let frame = std::hint::black_box([n; 64]);
+        if n == 0 {
+            *deepest = stack_pointer();
+            0
+        } else {
+            deep(n - 1, deepest) + frame[n % 64] % 2
         }
-        // About 512 bytes a level: 64k levels need about 32 MiB, on a 256 KiB thread.
+    }
+
+    /// The stack one level of [`deep`] takes in this build (debug frames are larger, and larger
+    /// on Linux than on macOS: 1,328 bytes against under 1,024).
+    fn frame() -> usize {
+        let top = stack_pointer();
+        let mut deepest = 0;
+        deep(64, &mut deepest);
+        top.abs_diff(deepest).div_ceil(64)
+    }
+
+    /// 64k levels of [`deep`] on `thread` (spawned with that stack, or Rust's default), with
+    /// twice the stack they take: far more than the thread has.
+    fn survives_on(thread: std::thread::Builder) {
         let levels = 64 << 10;
-        let result = std::thread::Builder::new()
-            .stack_size(256 << 10)
-            .spawn(move || with(levels * 1024, || deep(levels)))
+        let result = thread
+            .spawn(move || {
+                let size = levels * frame() * 2;
+                with(size, || deep(levels, &mut 0))
+            })
             .unwrap()
             .join()
             .unwrap();
         assert!(result > 0);
+    }
+
+    /// A recursion that overflows the thread's stack survives when sized for, on a thread whose
+    /// stack is tiny and on one of Rust's default size (2 MiB, or `RUST_MIN_STACK`).
+    #[test]
+    fn a_recursion_deeper_than_the_thread_survives() {
+        survives_on(std::thread::Builder::new().stack_size(256 << 10));
+        survives_on(std::thread::Builder::new());
+    }
+
+    /// On the test's own thread (libtest's, or nextest's process): whatever made it.
+    #[test]
+    fn a_recursion_deeper_than_the_test_thread_survives() {
+        let levels = 64 << 10;
+        let size = levels * frame() * 2;
+        assert!(with(size, || deep(levels, &mut 0)) > 0);
     }
 
     #[test]

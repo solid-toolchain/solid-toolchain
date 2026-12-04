@@ -32,7 +32,8 @@
 //! The entry points a user runs never abort (#54): `solid-check` (`solid_check_cli::main_with`,
 //! `--no-types`, one file) and the binding's `transform` and `check` (`solidjs_compiler::compile`
 //! and `check`, what the napi exports run), each in a child process on a 2 MB and an 8 MB thread
-//! (Node's main thread and the CLI's are 8 MB), at 2k, 4k, 8k and 16k levels of the same nesting
+//! (Node's main thread and the CLI's are 8 MB), on a thread `std::thread::spawn` makes, on a
+//! rayon worker and on the test harness's thread, at 2k, 4k, 8k and 16k levels of the same nesting
 //! shapes: the child exits (a compile error is a clean answer; the CLI must report its one
 //! file), never by a signal. Every call that works on a module runs on a stack sized for its
 //! length (`solid_kernel::stack`), so how deep the calling thread's stack is does not matter.
@@ -60,15 +61,21 @@ const STACKS: [usize; 2] = [2 << 20, 8 << 20];
 
 const HOSTS: [&str; 4] = ["project", "check", "transform", "agree"];
 
-/// The entry points of [`no_entry_point_aborts`], and the depths they run at.
+/// The entry points of [`no_entry_point_aborts`], the depths they run at, and the threads they
+/// run on: a thread of 2 MB and one of 8 MB (the main thread's, `parallel_map`'s workers'), one
+/// `std::thread::spawn` makes (Rust's default, 2 MiB or `RUST_MIN_STACK`), a rayon worker, and
+/// the test harness's own thread (libtest's, or nextest's process's).
 const ENTRIES: [&str; 2] = ["cli", "binding"];
+const ENTRY_THREADS: [&str; 5] = ["2097152", "8388608", "default", "rayon", "test"];
 const ENTRY_DEPTHS: [usize; 4] = [2_000, 4_000, 8_000, 16_000];
 
 /// The search's cap: a host that survives this deep with no rule is run there with every rule.
 /// Since every call working on a module runs on a stack sized for it (#54), every host reaches
-/// it; it is twice [`ENTRY_DEPTHS`]' deepest, and bounds the run's time (oxc's semantic analysis
-/// is quadratic in some nestings, #54's first half).
-const CAP: usize = 1 << 15;
+/// it, so it bounds the run's time and memory: oxc's semantic analysis is quadratic in some
+/// nestings (#54's first half), and so is a compile's output, whose every line is indented once
+/// per level it nests in (32k nested `<Show>`s print about 2 GB; the compile peaked at 7.5 GB, and
+/// two of those at once were killed for memory on a 16 GB Linux host). [`ENTRY_DEPTHS`]' deepest.
+const CAP: usize = 1 << 14;
 
 /// A child's exit statuses besides success and an abort: the fixture never reached the render
 /// probe; `check()` and `transform({ checks })` disagree.
@@ -324,18 +331,28 @@ fn crash_parity_child() {
     let host = host.to_owned();
     let source = nesting()[shape.parse::<usize>().unwrap()].source(depth.parse().unwrap());
     let on = rules == "on";
-    let status = std::thread::Builder::new()
-        .stack_size(stack.parse().unwrap())
-        .spawn(move || {
-            if ENTRIES.contains(&host.as_str()) {
-                entry(&host, &source);
-                return None;
-            }
-            run(&host, &source, on)
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+    let work = move || {
+        if ENTRIES.contains(&host.as_str()) {
+            entry(&host, &source);
+            return None;
+        }
+        run(&host, &source, on)
+    };
+    let status = match stack {
+        "default" => std::thread::spawn(work).join().unwrap(),
+        "rayon" => rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(work),
+        "test" => work(),
+        size => std::thread::Builder::new()
+            .stack_size(size.parse().unwrap())
+            .spawn(work)
+            .unwrap()
+            .join()
+            .unwrap(),
+    };
     if let Some(status) = status {
         std::process::exit(status);
     }
@@ -383,10 +400,10 @@ fn entry(host: &str, source: &str) {
     }
 }
 
-/// Runs the entry point `host` on the shape at `depth` on a thread of `stack` bytes, in a child
-/// process: `Err` when the child aborted (an overflow: a signal, no exit status) or did not
-/// answer.
-fn run_entry(host: &str, shape: usize, depth: usize, stack: usize) -> Result<(), String> {
+/// Runs the entry point `host` on the shape at `depth` on the thread `stack`
+/// ([`ENTRY_THREADS`]), in a child process: `Err` when the child aborted (an overflow: a signal,
+/// no exit status) or did not answer.
+fn run_entry(host: &str, shape: usize, depth: usize, stack: &str) -> Result<(), String> {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -412,7 +429,7 @@ fn run_entry(host: &str, shape: usize, depth: usize, stack: usize) -> Result<(),
 }
 
 /// No entry point a user runs aborts on any nesting shape at 2k, 4k, 8k or 16k levels, on a
-/// 2 MB or an 8 MB thread (#54): each finishes, with its answer or a compile error.
+/// thread of [`ENTRY_THREADS`] (#54): each finishes, with its answer or a compile error.
 #[test]
 #[cfg_attr(
     any(debug_assertions, feature = "count-work", solid_scaling),
@@ -424,11 +441,11 @@ fn no_entry_point_aborts() {
     }
     let shapes = nesting();
     let chosen = subset(&shapes);
-    let cases: Vec<(&str, usize, usize, usize)> = ENTRIES
+    let cases: Vec<(&str, usize, usize, &str)> = ENTRIES
         .iter()
         .flat_map(|&host| {
             let chosen = &chosen;
-            STACKS.iter().flat_map(move |&stack| {
+            ENTRY_THREADS.iter().flat_map(move |&stack| {
                 chosen.iter().flat_map(move |&shape| {
                     ENTRY_DEPTHS
                         .iter()
@@ -457,7 +474,7 @@ fn no_entry_point_aborts() {
                         };
                         if let Err(why) = run_entry(host, shape, depth, stack) {
                             failures.push(format!(
-                                "{host}, {} at {depth} on {stack} bytes: {why}",
+                                "{host}, {} at {depth} on the {stack} thread: {why}",
                                 shapes[shape].name()
                             ));
                         }

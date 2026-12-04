@@ -2576,3 +2576,89 @@ fn a_component_from_a_skipped_directory_is_proven_on_demand() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Deep nesting never aborts the binary (#54): a module nested 4k (and 16k) levels deep (nested
+/// functions, IIFEs, elements, arrays, Show callbacks) is checked to the end, alone (on the
+/// process's main thread) and beside another file (on `parallel_map`'s workers): the run reports
+/// its files instead of dying by a signal. Before, nested functions aborted at about 3.6k levels
+/// (oxc's parser on the 8 MB main thread).
+#[test]
+fn deep_nesting_never_aborts() {
+    let shapes: [(&str, [&str; 5]); 5] = [
+        (
+            "functions",
+            [
+                "export function C() { return ",
+                "function () { return ",
+                "1",
+                " }",
+                " }",
+            ],
+        ),
+        (
+            "iifes",
+            ["export function C() { return ", "(() => ", "1", ")()", " }"],
+        ),
+        (
+            "elements",
+            ["export const x = ", "<div>", "a", "</div>", ";"],
+        ),
+        ("arrays", ["export const x = ", "[", "1", "]", ";"]),
+        (
+            "show-callbacks",
+            [
+                "import { Show } from 'solid-js'; export const x = ",
+                "<Show when={a}>{() => ",
+                "1",
+                "}</Show>",
+                ";",
+            ],
+        ),
+    ];
+    for (name, [prefix, open, middle, close, suffix]) in shapes {
+        // 16k levels only where the debug build stays quick (oxc's semantic analysis is quadratic
+        // in nested callbacks); crash parity runs every shape at 16k in release.
+        let depths: &[usize] = if matches!(name, "functions" | "elements") {
+            &[4_000, 16_000]
+        } else {
+            &[4_000]
+        };
+        for &depth in depths {
+            let source = format!(
+                "{prefix}{}{middle}{}{suffix}\n",
+                open.repeat(depth),
+                close.repeat(depth)
+            );
+            for beside in [false, true] {
+                let dir = std::env::temp_dir().join(format!(
+                    "solid-check-cli-{}-deep-{name}-{depth}-{beside}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(dir.join("src/deep.tsx"), &source).unwrap();
+                let files = if beside {
+                    std::fs::write(dir.join("src/other.ts"), "export const y = 1;\n").unwrap();
+                    2
+                } else {
+                    1
+                };
+                let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+                    .arg(&dir)
+                    .args(["--no-types", "--no-cache"])
+                    .env("SOLID_PROJECT_THREADS", if beside { "2" } else { "1" })
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    matches!(output.status.code(), Some(0 | 1)),
+                    "{name} at {depth} ({files} files): {}\n{out}\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(out.contains(&format!(" of {files} files")), "{out}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+}
