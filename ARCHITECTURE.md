@@ -558,6 +558,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   `Writers::of`), rendered by a build (`CheckCx::reach`), only where nothing hydrates
   (`hydratable` or `server_render` known `false`) and TypeScript accepts the value
   (`report_where_accepted`). No fix (`docs/rules/no-boolean-enumerated-attribute.md`).
+- `solid/no-browser-globals-in-server-function`: an unbound `document` read directly in a server
+  function the pass extracts (`server::extracted`, the slot `CheckCx::server_functions`), where M
+  proves it runs in the server build; only `document` (no server runtime defines it); only where
+  TypeScript accepts the token (the `Ask::Rejected` gate, in server code).
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its

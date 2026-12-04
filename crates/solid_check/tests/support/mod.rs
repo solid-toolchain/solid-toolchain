@@ -55,6 +55,18 @@ pub fn check_under(
     dialect: SourceType,
     render: &RenderConfig,
 ) -> Vec<Diagnostic> {
+    check_hosted(rule, source, universal, dialect, render, false)
+}
+
+/// [`check_under`], `test_module` saying whether the host marks the module a test runner's.
+pub fn check_hosted(
+    rule: &str,
+    source: &str,
+    universal: bool,
+    dialect: SourceType,
+    render: &RenderConfig,
+    test_module: bool,
+) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, dialect)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
@@ -64,6 +76,7 @@ pub fn check_under(
         universal,
         host: Host {
             render,
+            test_module,
             ..Host::default()
         },
         ..AnalysisOptions::default()
