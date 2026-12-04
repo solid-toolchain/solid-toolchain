@@ -30,11 +30,27 @@ jobs:
   # *.md outside the test inputs: conformance/, fixtures, examples, __tests__) skips the build
   # and test jobs below; they report as skipped, never pending. Push to main: the pushed range;
   # pull request: the PR against its base; a manual run, or a range git cannot diff: everything.
+  #
+  # `tested` (push to main only): whether the pushed commit is a merged pull request's squash
+  # whose tree its head already had, and a ci.yml run on that head passed
+  # (.github/scripts/main-tested.sh). Then main repeats no test: the jobs that save no cache are
+  # skipped, the jobs that save one on main (rust-cache `save-if` main) only build, and only
+  # when their cache key missed (an exact hit saves nothing). Every other event, and any push
+  # the lookup cannot match (a direct push, a branch behind main, a failed API call), runs
+  # everything. Known gaps, accepted:
+  #   - crash parity's seed rotates by commit SHA: each skipped run loses one rotation step;
+  #   - the tree does not cover the runner image, which may have changed since the PR's run;
+  #   - a pull request merged while behind main falls back to the full run on its own.
   changes:
     name: changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      tested: ${{ steps.tested.outputs.tested || 'false' }}
     steps:
       - uses: actions/checkout@v7
       - id: diff
@@ -58,6 +74,13 @@ jobs:
             done <<<"$files"
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+      - id: tested
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: .github/scripts/main-tested.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
+        continue-on-error: true
 
   # Unit, fixture and structure tests of every crate, with the host's feature variants:
   # the default build (napi + TSRX), the embeddable build without the Node-API adapter, and that
@@ -67,6 +90,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      # test, or (main, tested: `changes`) build in the shards that save a cache, none in the others.
+      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') && 'build' || 'none' }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,43 +116,58 @@ jobs:
           - variant: no-default-features + tsrx
             args: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
     steps:
-      - uses: actions/checkout@v7
+      - if: env.RUN != 'none'
+        uses: actions/checkout@v7
       # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
       # images differ in what they preinstall.
-      - name: Install the pinned toolchain (rust-toolchain.toml)
+      - if: env.RUN != 'none'
+        name: Install the pinned toolchain (rust-toolchain.toml)
         run: |
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       # The default shards build the same dependencies: one cache, saved by `rest`. The two
       # builds without default features share one too, saved by the larger (+ tsrx).
-      - uses: Swatinem/rust-cache@v2.9.3
+      - if: env.RUN != 'none'
+        id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: test-${{ matrix.variant == 'default' && 'default' || 'no-default-features' }}
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') }}
-      - if: matrix.variant == 'default'
+      - if: env.RUN == 'test' && matrix.variant == 'default'
         uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       # solid_diff's control tests and the fuzz seeds read the real-world corpus (third-party
       # sources at pinned commits, never committed).
-      - if: matrix.variant == 'default'
+      - if: env.RUN == 'test' && matrix.variant == 'default'
         uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
-      - if: matrix.variant == 'default'
+      - if: env.RUN == 'test' && matrix.variant == 'default'
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - uses: taiki-e/install-action@v2
+      - if: env.RUN != 'none'
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # Main, tested: only the build, for the cache (an exact hit saves nothing).
+      - if: env.RUN == 'build' && steps.rust-cache.outputs.cache-hit != 'true'
+        name: Build only (main, tested)
+        env:
+          ARGS: ${{ matrix.args || '--workspace' }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          read -ra args <<<"$ARGS"
+          cargo nextest run --locked --no-run "${args[@]}"
+          if [ "$VARIANT" = default ]; then cargo build --locked --workspace --examples; fi
       # The doctests stay on `cargo test` (nextest does not run them).
-      - if: matrix.variant != 'default'
+      - if: env.RUN == 'test' && matrix.variant != 'default'
         run: |
           cargo nextest run --locked ${{ matrix.args }}
           cargo test --locked --doc ${{ matrix.args }}
-      - if: matrix.tests
+      - if: env.RUN == 'test' && matrix.tests
         name: cargo test --workspace (${{ matrix.tests }})
         env:
           TESTS: ${{ matrix.tests }}
@@ -134,7 +175,7 @@ jobs:
           args=()
           for name in $TESTS; do args+=(--test "$name"); done
           cargo nextest run --locked --workspace "${args[@]}"
-      - if: matrix.skip_tests
+      - if: env.RUN == 'test' && matrix.skip_tests
         name: cargo test --workspace (the other targets)
         env:
           EXCLUDE: ${{ matrix.skip_tests }}
@@ -175,23 +216,34 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           key: types
           workspaces: tools/types -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The Solid 2.0.4 types the `tsc` ledger test (solid_types_tsrs tests/ledger.rs) reads.
-      - run: pnpm install --frozen-lockfile
-      - run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
-      - run: cargo clippy --locked --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
-      - name: cargo test (the real tsrs; the binaries' suites with types)
+      - if: needs.changes.outputs.tested != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.changes.outputs.tested != 'true'
+        run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
+      # Clippy's check build is in the cache too: main, tested, it runs when the key missed.
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: cargo clippy --locked --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
+      - if: needs.changes.outputs.tested != 'true'
+        name: cargo test (the real tsrs; the binaries' suites with types)
         run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace
+      - if: needs.changes.outputs.tested == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        name: Build only (main, tested)
+        run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace --no-run
 
   # tsrs pins exact versions (`unicode-id-start = "=1.1.2"`); only the types workspace may
   # resolve them. The main workspace's lock (the compiler, napi, the Vite plugin's binding, the
   # harness) must hold no tsrs crate and no unicode-id-start older than 1.4 (ARCHITECTURE.md D12).
   lockfiles:
     name: lockfiles (tsrs only in tools/types)
+    needs: changes
+    if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -226,13 +278,18 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo fmt --all --check
+      # The clippy runs are this cache's build: main, tested, they run when the key missed.
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: needs.changes.outputs.tested != 'true'
+        run: cargo fmt --all --check
       # The test files the types workspace also compiles, without the type layer.
-      - run: cargo clippy --locked -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: cargo clippy --locked -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
 
   # The output contract: every in-repo input (conformance/solid, probes, pass fixtures) under
   # every task must hash to crates/solid_diff/snapshot.tsv, and a fixed fuzz run must violate no
@@ -240,7 +297,7 @@ jobs:
   harness:
     name: solid-diff + fuzz gate
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -339,6 +396,7 @@ jobs:
       - name: Build (the counter meter's build)
         run: crates/solid_scaling/coverage/cargo build -p solid_scaling --release --tests
       - name: The gate (twice), the mutants, the pins, the cover, the catalog, the corpus
+        if: needs.changes.outputs.tested != 'true'
         run: crates/solid_scaling/coverage/cargo test -p solid_scaling --release -- --nocapture
         env:
           SOLID_SCALING_REQUIRE_CORPUS: "1"
@@ -346,7 +404,7 @@ jobs:
       # parent: the pull request's base branch) and on this checkout, in this job; fails past +1%
       # of the base's total (crates/solid_scaling/scripts/corpus-gate.sh).
       - name: The corpus gate (counters, against the base)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
         run: crates/solid_scaling/scripts/corpus-gate.sh counters "" corpus-counters.md
       - name: The pin lines today's counts describe (on failure)
         if: ${{ failure() }}
@@ -423,16 +481,18 @@ jobs:
       # counter (`count-work`): the shipped build's stack limits, each host searched in processes
       # of its own (crates/solid_scaling/tests/crash_parity.rs).
       - name: Crash parity (plain release)
+        if: needs.changes.outputs.tested != 'true'
         run: cargo test -p solid_scaling --release --no-default-features --test crash_parity -- --nocapture
         env:
           SOLID_CRASH_PARITY_SEED: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Callgrind on the cover
+        if: needs.changes.outputs.tested != 'true'
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
       # The corpus gate by instructions: the sample under every workload on the base (the
       # checkout's first parent) and on this checkout, on this runner; fails past +1% of the
       # base's total (per-file breakdown; crates/solid_scaling/scripts/corpus-gate.sh).
       - name: Callgrind on the corpus sample (against the base)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
         run: crates/solid_scaling/scripts/corpus-gate.sh instructions "" corpus-instructions.md
       - name: Report
         if: ${{ always() }}
@@ -469,26 +529,38 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: needs.changes.outputs.tested == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        name: Build only (main, tested)
+        run: |
+          cargo test --locked -p solid_equiv --release --no-run
+          cargo build --locked -p solid_equiv --release
       # jsdom, esbuild and the Solid runtime: packages/compiler's devDependencies.
-      - run: pnpm install --frozen-lockfile
-      - name: Install the official compiler (2.0.3, the release official-expected.tsv records)
+      - if: needs.changes.outputs.tested != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.changes.outputs.tested != 'true'
+        name: Install the official compiler (2.0.3, the release official-expected.tsv records)
         run: |
           mkdir -p "$RUNNER_TEMP/official"
           cd "$RUNNER_TEMP/official"
           npm init -y > /dev/null
           npm install --no-audit --no-fund @solidjs/compiler@2.0.3
-      - uses: taiki-e/install-action@v2
+      - if: needs.changes.outputs.tested != 'true'
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - name: Harness tests (pairs, A/A on the DOM probes, an option on and off)
+      - if: needs.changes.outputs.tested != 'true'
+        name: Harness tests (pairs, A/A on the DOM probes, an option on and off)
         run: cargo nextest run --locked -p solid_equiv --release --run-ignored all
-      - name: A/A on the conformance set and the probes
+      - if: needs.changes.outputs.tested != 'true'
+        name: A/A on the conformance set and the probes
         run: cargo run --locked -p solid_equiv --release -- --threads 4
-      - name: This compiler against the official one
+      - if: needs.changes.outputs.tested != 'true'
+        name: This compiler against the official one
         run: >-
           cargo run --locked -p solid_equiv --release -- --threads 4
           --official "$RUNNER_TEMP/official"
@@ -570,17 +642,23 @@ jobs:
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       # node, vite-plugin and vite-plugin-examples build the same binding (`build:debug`): one
       # cache, saved here.
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: napi-debug
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pnpm install --frozen-lockfile
-      - name: Build the binding
+      # Main, tested: only the builds, for the cache, when its key missed.
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: pnpm install --frozen-lockfile
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        name: Build the binding
         run: pnpm --filter ./packages/compiler run build:debug
       # tsrx-mapper-virtual-text.test.js compares the binding with the tsrs mapper's output.
-      - name: Build the .tsrx mapper
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        name: Build the .tsrx mapper
         run: cargo build --locked -p solid_tsrx_mapper
-      - name: vitest
+      - if: needs.changes.outputs.tested != 'true'
+        name: vitest
         working-directory: packages/compiler
         run: pnpm exec vitest run
 
@@ -619,23 +697,30 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           key: tsrx-mapper-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pnpm install --frozen-lockfile
-      - name: Build the mapper and the shim
+      - if: needs.changes.outputs.tested != 'true'
+        run: pnpm install --frozen-lockfile
+      # Main, tested: only the build, for the cache, when its key missed.
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        name: Build the mapper and the shim
         run: cargo build --locked -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
-      - name: tsrs and tsgo e2e
+      - if: needs.changes.outputs.tested != 'true'
+        name: tsrs and tsgo e2e
         working-directory: packages/tsrx-mapper
         # Windows: only the installed layout (the repository has no bin/solid-tsrx-mapper.exe).
         env:
           E2E_MODES: ${{ matrix.os == 'windows-latest' && 'installed' || '' }}
         run: node test/e2e.mjs
-      - name: tsgo language server
+      - if: needs.changes.outputs.tested != 'true'
+        name: tsgo language server
         working-directory: packages/tsrx-mapper
         run: node test/lsp.mjs
-      - name: tsrs language server
+      - if: needs.changes.outputs.tested != 'true'
+        name: tsrs language server
         working-directory: packages/tsrx-mapper
         env:
           LSP_SERVER: tsrs
@@ -643,7 +728,7 @@ jobs:
       # The package version is tsrs's cache key: the projection of test/fixtures must match the
       # hash recorded for it, and the platform packages must be in lockstep (test/version.mjs).
       - name: Version check
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true'
         working-directory: packages/tsrx-mapper
         run: node test/version.mjs
 
@@ -653,7 +738,7 @@ jobs:
   vite-plugin:
     name: vite plugin (vitest)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -687,7 +772,7 @@ jobs:
   vite-plugin-examples:
     name: vite plugin (examples + e2e)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -749,20 +834,27 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           key: napi-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pnpm install --frozen-lockfile
-      - name: Build the binding
+      # Main, tested: only the build, for the cache, when its key missed.
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: pnpm install --frozen-lockfile
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        name: Build the binding
         run: pnpm --filter ./packages/compiler run build
-      - uses: actions/cache@v6
+      - if: needs.changes.outputs.tested != 'true'
+        uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
-      - name: Fetch the corpus
+      - if: needs.changes.outputs.tested != 'true'
+        name: Fetch the corpus
         working-directory: packages/compiler
         run: node scripts/corpus.mjs fetch
-      - name: Compare with the ledger
+      - if: needs.changes.outputs.tested != 'true'
+        name: Compare with the ledger
         working-directory: packages/compiler
         run: node scripts/corpus.mjs run
