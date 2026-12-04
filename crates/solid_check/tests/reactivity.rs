@@ -125,10 +125,10 @@ fn not_reported() {
         // A ref, a spread (stale captures in handlers and function children: `stale_captures`).
         "export function A(props) { const label = props.label; return <i ref={label} />; }",
         "export function A(props) { const rest = props.rest; return <i {...rest} />; }",
-        // Not a read: a call on props, a computed member, `let`, a non-props parameter.
+        // Not a read: a call on props, a computed member, a `let` written, a non-props parameter.
         "export function A(props) { const v = props.get(); return <i>{v}</i>; }",
         "export function A(props) { const v = props[key]; return <i>{v}</i>; }",
-        "export function A(props) { let v = props.v; return <i>{v}</i>; }",
+        "export function A(props) { let v = props.v; v = 1; return <i>{v}</i>; }",
         "export function A({ v: w }) { const v = w.x; return <i>{v}</i>; }",
         "export function A(props, other) { const v = props.v; return <i>{v}</i>; }",
         // A reassigned props parameter.
@@ -558,8 +558,8 @@ fn stale_captures_not_reported() {
         "import { createRoot, onCleanup } from 'solid-js';\nexport function A(props) { const id = props.id; createRoot((dispose) => { onCleanup(() => log(id)); dispose(); }); return <i />; }",
         // Read through: a store or props object stays reactive however reached.
         "export function A(props) { const user = props.user; return <button onClick={() => save(user.name, user.get())} />; }",
-        // Snapshots on purpose, `children`, a signal nothing can write, a `let`.
-        "import { createSignal } from 'solid-js';\nexport function A(props) { const initialId = props.id; const c = props.children; const [mode] = createSignal('dark'); const m = mode(); let id = props.id; return <button onClick={() => log(initialId, c, m, id)} />; }",
+        // Snapshots on purpose, `children`, a signal nothing can write, a `let` written later.
+        "import { createSignal } from 'solid-js';\nexport function A(props) { const initialId = props.id; const c = props.children; const [mode] = createSignal('dark'); const m = mode(); let id = props.id; return <button onClick={() => { log(initialId, c, m, id); id = 1; }} />; }",
         // Not a component.
         "export function useThing(props) { const id = props.id; return () => id; }",
         // A classic script (no `import`, no `export`): the facts decide nothing there.
@@ -1085,4 +1085,164 @@ fn called_in_place_not_reported() {
     // The same polling block, not named: run once, so reported.
     let source = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nexport const bump = () => setS(1);\nexport function A(props) { (function (n) { const id = s(); setTimeout(() => { log(id); }, 20); })(0); return <i />; }";
     assert_eq!(stale(source), pairs(&[("id", "timer")]));
+}
+
+/// A `let` no reference writes holds its initializer's value as a `const` does; an alias of a
+/// props object (`const p = props`) is that object, its members the same props.
+#[test]
+fn unwritten_lets_and_props_aliases_read_once() {
+    // A `let` never written: reported and fixed as a `const`.
+    let source = "export function A(props) {\n  let id = props.id;\n  return <button onClick={() => select(id)}>{id}</button>;\n}";
+    assert_eq!(stale(source), pairs(&[("id", "handler"), ("id", "jsx")]));
+    assert_eq!(fixable(source), (vec!["id", "id"], vec![]));
+    assert_eq!(
+        fixed_all(source),
+        source
+            .replace("select(id)", "select(props.id)")
+            .replace("{id}<", "{props.id}<")
+    );
+    assert_none(RULE, &fixed_all(source));
+    // An alias of the props object, and an alias of an alias.
+    let source = "export function A(props) {\n  const p = props;\n  let q = p;\n  const label = q.label;\n  return <b title={label} />;\n}";
+    assert_eq!(stale(source), pairs(&[("label", "jsx")]));
+    assert!(check(RULE, source)[0].message.contains(
+        "`label` holds `q.label`, the prop's value when the component ran: this JSX shows it once and never updates"
+    ));
+    assert_eq!(
+        fixed_all(source),
+        source.replace("title={label}", "title={q.label}")
+    );
+    assert_none(RULE, &fixed_all(source));
+
+    for (body, expected) in [
+        // A `let` in a block called in place; a `let` holding a derived function's call.
+        (
+            "const t = (() => { let label = props.name; return <b onClick={() => send(label)} />; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "handler")]),
+        ),
+        (
+            "const full = () => props.a + props.b;\n  let label = full();\n  return <p>{label}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+        // A `let` of a signal and of a store member destructured.
+        (
+            "const [n, setN] = createSignal(0);\n  let count = n();\n  return <p onClick={() => setN(1)}>{count}</p>;",
+            pairs(&[("count", "jsx")]),
+        ),
+        (
+            "const [s, setS] = createStore({ a: 1 });\n  let { a } = s;\n  return <p onClick={() => setS((d) => { d.a = 2; })}>{a}</p>;",
+            pairs(&[("a", "jsx")]),
+        ),
+        // An alias of `merge`'s result keeps its hidden keys; `omit` of an alias.
+        (
+            "const m = merge({ size: 1 }, props);\n  const p = m;\n  const size = p.size;\n  return <p>{size}</p>;",
+            pairs(&[("size", "jsx")]),
+        ),
+        (
+            "const p = props;\n  const rest = omit(p, 'x');\n  const y = rest.y;\n  return <p>{y}</p>;",
+            pairs(&[("y", "jsx")]),
+        ),
+        // A computation reading an alias's member re-runs (the props premise).
+        (
+            "const p = props;\n  const doubled = createMemo(() => p.n * 2);\n  const d = doubled();\n  return <p>{d}</p>;",
+            pairs(&[("d", "jsx")]),
+        ),
+    ] {
+        let source = format!(
+            "import {{ createSignal, createMemo, createStore, merge, omit }} from \"solid-js\";\nexport function A(props) {{\n  {body}\n}}"
+        );
+        assert_eq!(stale(&source), expected, "{source}");
+        fixed_all(&source);
+    }
+}
+
+/// A `let` that is written, and what only looks like an alias: never reported.
+#[test]
+fn written_lets_and_non_aliases_not_reported() {
+    for source in [
+        // Written anywhere: assigned, updated, compound-assigned, destructured into, in a loop.
+        "export function A(props) { let id = props.id; id = props.other; return <p>{id}</p>; }",
+        "export function A(props) { let id = props.id; return <p onClick={() => { id = 1; }}>{id}</p>; }",
+        "export function A(props) { let n = props.n; n++; return <p>{n}</p>; }",
+        "export function A(props) { let n = props.n; n ||= 1; return <p>{n}</p>; }",
+        "export function A(props) { let n = props.n; ({ n } = props); return <p>{n}</p>; }",
+        "export function A(props) { let n = props.n; for (n of [1]) {} return <p>{n}</p>; }",
+        // One binding of a destructuring `let` written.
+        "import { createStore } from 'solid-js';\nexport function A() { const [s, setS] = createStore({ a: 1, b: 2 }); let { a, b } = s; b = 3; setS((d) => { d.a = 2; }); return <p>{a}{b}</p>; }",
+        // A `var`, a `let` with no initializer.
+        "export function A(props) { var id = props.id; return <p>{id}</p>; }",
+        "export function A(props) { let id; return <p>{id}</p>; }",
+        // An alias written; the props parameter written; an alias in a nested block.
+        "export function A(props) { let p = props; p = other; const v = p.v; return <p>{v}</p>; }",
+        "export function A(props) { const p = props; props = other; const v = p.v; return <p>{v}</p>; }",
+        "export function A(props) { if (c) { const p = props; const v = p.v; return <p>{v}</p>; } return null; }",
+        // Not an alias: a member, a call, a conditional, a logical.
+        "export function A(props) { const p = props.inner; const v = p.v; return <p>{v}</p>; }",
+        "export function A(props) { const p = id(props); const v = p.v; return <p>{v}</p>; }",
+        "export function A(props) { const p = c ? props : other; const v = p.v; return <p>{v}</p>; }",
+        "export function A(props) { const p = props || {}; const v = p.v; return <p>{v}</p>; }",
+        // A member of an alias's prop, and a hidden key through an alias.
+        "export function A(props) { const p = props; const v = p.user.name; return <p>{v}</p>; }",
+        "import { omit } from 'solid-js';\nexport function A(props) { const o = omit(props, 'v'); const p = o; const v = p.v; return <p>{v}</p>; }",
+        // Destructuring an alias is `solid/no-destructure`'s.
+        "export function A(props) { const p = props; const { v } = p; return <p>{v}</p>; }",
+        // Spelled as a snapshot.
+        "export function A(props) { const p = props; let initialV = p.v; return <p>{initialV}</p>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// A JSX `ref={id}` writes the `let` (the compiler's `id = <element>`, or the component's ref
+/// argument; `solid_plan::assigned_ref`), which the scopes see as a read: written, never
+/// reported (opus-pr8 B1). A ref the compiler only applies leaves it unwritten.
+#[test]
+fn lets_a_ref_writes_not_reported() {
+    let child = "function Child(p) { return <b ref={p.ref}>c</b>; }\n";
+    for body in [
+        // A native element, a component, through `!`/`as`, and `satisfies` on a component.
+        r#"let id = props.p; return <button ref={id} onClick={() => log("read " + id)}>x</button>;"#,
+        r#"let id = props.p; setTimeout(() => log("read " + id), 5); return <Child ref={id} />;"#,
+        r#"let id = props.p; return <button ref={id!} onClick={() => log(id)}>x</button>;"#,
+        r#"let id = props.p; return <button ref={id as any} onClick={() => log(id)}>x</button>;"#,
+        r#"let id = props.p; return <><Child ref={id satisfies any} /><i onClick={() => log(id)} /></>;"#,
+        // An alias a component's ref writes, and a memo over its member.
+        r#"let q = props; const m = createMemo(() => "m:" + q.p); const id = m(); setTimeout(() => log("read " + id), 5); return <Child ref={q} />;"#,
+        r#"let q = props; const id = q.p; return <button ref={q} onClick={() => log(id)}>x</button>;"#,
+    ] {
+        let source = format!(
+            "import {{ createMemo }} from 'solid-js';\n{child}export function A(props) {{ {body} }}"
+        );
+        assert_none(RULE, &source);
+    }
+    for (body, expected) in [
+        // `satisfies` on a native element is applied, never assigned; a spread's `ref` is only
+        // applied: the `let` stays unwritten.
+        (
+            r#"let id = props.p; return <button ref={id satisfies any} onClick={() => log(id)}>x</button>;"#,
+            pairs(&[("id", "handler")]),
+        ),
+        (
+            r#"let id = props.p; return <button {...{ ref: id }} onClick={() => log(id)}>x</button>;"#,
+            pairs(&[("id", "handler")]),
+        ),
+        // A `ref` writing another binding.
+        (
+            r#"let el; let id = props.p; return <button ref={el} onClick={() => log(id)}>x</button>;"#,
+            pairs(&[("id", "handler")]),
+        ),
+    ] {
+        let source = format!("export function A(props) {{ {body} }}");
+        assert_eq!(stale(&source), expected, "{source}");
+    }
+}
+
+/// A direct `eval` may write any binding in scope: the module may be opaque
+/// (`solid_semantic::snapshots::may_be_opaque`), so an unwritten-looking `let` is not reported.
+#[test]
+fn a_let_eval_may_write_not_reported() {
+    assert_none(
+        RULE,
+        r#"export function A(props) { let id = props.id; return <button onClick={() => { eval("id = 1"); log(id); }}>x</button>; }"#,
+    );
 }

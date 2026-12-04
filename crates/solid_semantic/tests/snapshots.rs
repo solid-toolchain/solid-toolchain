@@ -848,3 +848,34 @@ fn called_in_place_named_function() {
     let label = f.snapshot("label").expect("label");
     assert_eq!(label.source, Source::Props);
 }
+
+/// An alias of a props object is a props object: the same getters, the same hidden keys
+/// (shared, not copied); a `let` never written holds its initializer's read as a `const` does.
+#[test]
+fn props_aliases_and_unwritten_lets() {
+    let f = facts(
+        "import { merge } from 'solid-js';\nexport function A(props) {\n  const p = props;\n  let q = p;\n  const m = merge(q, { k: 1 });\n  const n = m;\n  let w = props; w = other;\n  const c = cond ? props : other;\n  const viaAlias = q.a;\n  const hidden = n.k;\n  let unwritten = p.b;\n  let later = p.b; later = 1;\n  return <i />;\n}",
+    );
+    let components = f.placements.components();
+    let props = &components[0].props;
+    let symbols: Vec<_> = props.iter().map(|object| object.symbol).collect();
+    for name in ["props", "p", "q", "m", "n"] {
+        assert!(symbols.contains(&f.symbol(name)), "{name}");
+    }
+    assert_eq!(props.len(), 5, "not `w` (written) nor `c` (a conditional)");
+    let hidden = |name: &str| {
+        props
+            .iter()
+            .find(|object| object.symbol == f.symbol(name))
+            .unwrap()
+            .hidden
+            .clone()
+    };
+    assert_eq!(&*hidden("n"), ["k".to_owned()]);
+    assert!(std::sync::Arc::ptr_eq(&hidden("m"), &hidden("n")));
+    assert_eq!(f.source("viaAlias"), Some(Source::Props));
+    assert_eq!(f.source("unwritten"), Some(Source::Props));
+    for name in ["hidden", "later"] {
+        assert_eq!(f.source(name), None, "{name}");
+    }
+}

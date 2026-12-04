@@ -64,7 +64,10 @@
 //!   answer that rests on it says so ([`Source::Props`], [`Rerun::premise`]). `merge` is
 //!   followed when every argument is a props object or an object literal of plain static keys
 //!   (the keys of the literals after the last props object are hidden); `omit` when every key
-//!   is a string literal (those keys are hidden).
+//!   is a string literal (those keys are hidden). An alias of a props object (a `const` or a
+//!   `let` at the top level, never written, whose initializer through TypeScript's wrappers is
+//!   a props object's binding: `const p = props`) is the same object, with the same hidden
+//!   keys.
 //! - **The owner premise**: the owner a component's setup runs under outlives the setup (a
 //!   component is not rendered in a root disposed before it returns).
 //! - **The read contract**: reading a source again (a prop, an accessor's call, a store's
@@ -78,7 +81,10 @@
 //!
 //! # Snapshots
 //!
-//! A `const` declarator at the top level of a component-shaped function's body, whose
+//! A `const` declarator at the top level of a component-shaped function's body (or a `let`'s,
+//! when no reference writes any binding it declares: it holds its initializer's value, as a
+//! `const` would; a `let` written anywhere, even later or by the same value, is not followed),
+//! whose
 //! initializer (through TypeScript's wrappers) is made only of:
 //!
 //! - **leaves read once**: a source above;
@@ -209,8 +215,13 @@
 //! - [`Snapshot::through`] is new (derived functions, above).
 //! - A [`Captures`] also holds the snapshots of the functions its component calls in place
 //!   (above): a snapshot's binding may be declared in such a block, not only in the body.
+//! - A snapshot's binding may be a `let` no reference writes; [`PropsObject`]s include the
+//!   aliases of props objects, and [`PropsObject::hidden`] is shared (`Arc<[String]>`).
 //!
 //! # Cost
+//!
+//! Whether a `let` is written, like any binding, is the host's answer kept by symbol. An alias
+//! shares its object's hidden keys: n aliases of an object hiding k keys cost n + k.
 //!
 //! Each input is built only when an answer needs it ([`Sources`]): [`Captures::find`] reads a
 //! component's own top-level statements, scoping and imports; the call graph, the origins and
@@ -260,7 +271,9 @@ pub trait Sources {
     fn calls(&self) -> &Calls;
     /// The evaluation fact's answer for `expression` (`crate::evaluation`), kept by node.
     fn reruns(&self, expression: &Expression<'_>) -> Reruns;
-    /// Whether any reference writes `symbol`, kept by symbol ([`written`] computes it).
+    /// Whether any reference writes `symbol`, kept by symbol ([`written`] computes the scopes'
+    /// answer; a host adds the writes they see as reads: `solid_check`'s, a JSX `ref` the compiler
+    /// assigns).
     fn written(&self, symbol: SymbolId) -> bool;
     /// The store write paths (`stores`), built on first use.
     fn stores(&self) -> &Stores;
@@ -461,14 +474,15 @@ pub struct Premises {
     pub universal: bool,
 }
 
-/// A props object of a component (the props premise): the props parameter, or what `merge` or
-/// `omit` derives from one.
+/// A props object of a component (the props premise): the props parameter, what `merge` or
+/// `omit` derives from one, or an alias of one (`const p = props`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropsObject {
     pub symbol: SymbolId,
     /// The keys whose value is not a prop's: `omit`'s keys, the keys of the object literals
-    /// after the last props object given to `merge`. Sorted.
-    pub hidden: Vec<String>,
+    /// after the last props object given to `merge`. Sorted. Shared with the object's aliases,
+    /// never copied per alias.
+    pub hidden: Arc<[String]>,
 }
 
 /// One component's props objects and snapshots ([`Captures::find`]).
@@ -1081,8 +1095,9 @@ fn symbol_of(scoping: &Scoping, identifier: &IdentifierReference<'_>) -> Option<
 
 /// The props objects of the component-shaped function whose parameters and body statements
 /// these are (the props premise of the module documentation), sorted by symbol: its props
-/// parameter (a plain identifier, never written) and the `const`s at its top level, never
-/// written, that Solid's `merge` or `omit` derives from one.
+/// parameter (a plain identifier, never written), and the `const`s and `let`s at its top level,
+/// never written, that Solid's `merge` or `omit` derives from one or that alias one (`const p =
+/// props`: the same object, so the same getters and the same hidden keys, shared).
 pub fn props_objects(
     params: &FormalParameters<'_>,
     statements: &[Statement<'_>],
@@ -1105,67 +1120,85 @@ pub fn props_objects(
     if sources.written(symbol) {
         return props;
     }
-    props.push(PropsObject {
-        symbol,
-        hidden: Vec::new(),
-    });
-    if !sources.solid().derives {
-        return props;
-    }
+    let derives = sources.solid().derives;
     let imports = sources.imports();
-    // The objects found so far, by symbol (a derived one may be derived from again).
-    let mut known: FxHashSet<SymbolId> = FxHashSet::default();
-    known.insert(symbol);
+    // The objects found so far, by symbol, with their hidden keys (a derived one may be derived
+    // from, or aliased, again).
+    type Known = FxHashMap<SymbolId, Arc<[String]>>;
+    let mut known: Known = FxHashMap::default();
+    known.insert(symbol, Arc::from([]));
+    // The props object `expression` names, through TypeScript's wrappers.
+    let object_of = |expression: &Expression<'_>, known: &Known| {
+        let Expression::Identifier(identifier) = strip(expression) else {
+            return None;
+        };
+        symbol_of(scoping, identifier).filter(|symbol| known.contains_key(symbol))
+    };
     for statement in statements {
         let Statement::VariableDeclaration(declaration) = statement else {
             continue;
         };
-        if declaration.kind != VariableDeclarationKind::Const {
+        if !matches!(
+            declaration.kind,
+            VariableDeclarationKind::Const | VariableDeclarationKind::Let
+        ) {
             continue;
         }
         for declarator in &declaration.declarations {
-            let (BindingPattern::BindingIdentifier(id), Some(Expression::CallExpression(call))) =
-                (&declarator.id, declarator.init.as_ref().map(strip))
+            solid_kernel::work::tick();
+            let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                (&declarator.id, declarator.init.as_ref())
             else {
                 continue;
             };
-            let Expression::Identifier(callee) = strip(&call.callee) else {
+            let Some(derived) = id.symbol_id.get() else {
                 continue;
             };
-            let Some(callee) = symbol_of(scoping, callee) else {
-                continue;
-            };
-            let is_props = |argument: &Argument<'_>| {
-                argument
-                    .as_expression()
-                    .and_then(|argument| match strip(argument) {
-                        Expression::Identifier(identifier) => symbol_of(scoping, identifier),
-                        _ => None,
-                    })
-                    .is_some_and(|symbol| known.contains(&symbol))
-            };
-            let hidden = if imports.is_solid(callee, "merge") {
-                merged(&call.arguments, is_props)
-            } else if imports.is_solid(callee, "omit") {
-                omitted(&call.arguments, is_props)
+            let hidden: Option<Arc<[String]>> = if let Some(object) = object_of(init, &known) {
+                // An alias: the same object.
+                Some(Arc::clone(&known[&object]))
+            } else if let (true, Expression::CallExpression(call)) = (derives, strip(init)) {
+                let Expression::Identifier(callee) = strip(&call.callee) else {
+                    continue;
+                };
+                let Some(callee) = symbol_of(scoping, callee) else {
+                    continue;
+                };
+                let is_props = |argument: &Argument<'_>| {
+                    argument
+                        .as_expression()
+                        .and_then(|argument| object_of(argument, &known))
+                        .is_some()
+                };
+                let hidden = if imports.is_solid(callee, "merge") {
+                    merged(&call.arguments, is_props)
+                } else if imports.is_solid(callee, "omit") {
+                    omitted(&call.arguments, is_props)
+                } else {
+                    None
+                };
+                hidden.map(|mut hidden| {
+                    hidden.sort_unstable();
+                    hidden.dedup();
+                    Arc::from(hidden)
+                })
             } else {
                 None
             };
-            let (Some(mut hidden), Some(derived)) = (hidden, id.symbol_id.get()) else {
+            let Some(hidden) = hidden else {
                 continue;
             };
             if sources.written(derived) {
                 continue;
             }
-            hidden.sort_unstable();
-            hidden.dedup();
-            known.insert(derived);
-            props.push(PropsObject {
-                symbol: derived,
-                hidden,
-            });
+            known.insert(derived, hidden);
         }
     }
+    props.extend(
+        known
+            .into_iter()
+            .map(|(symbol, hidden)| PropsObject { symbol, hidden }),
+    );
     props.sort_unstable_by_key(|object| object.symbol);
     props
 }
@@ -1253,6 +1286,26 @@ impl Walk<'_> {
         (flags.is_const_variable() || flags.is_import()) && !self.sources.written(symbol)
     }
 
+    /// Whether no reference writes any binding `pattern` declares: a plain binding, or an
+    /// object pattern of plain bindings (the only patterns a snapshot is read from).
+    fn unwritten(&self, pattern: &BindingPattern<'_>) -> bool {
+        let binding = |id: &BindingIdentifier<'_>| {
+            id.symbol_id
+                .get()
+                .is_some_and(|symbol| !self.sources.written(symbol))
+        };
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => binding(id),
+            BindingPattern::ObjectPattern(pattern) => {
+                pattern.rest.is_none()
+                    && pattern.properties.iter().all(|property| {
+                        matches!(&property.value, BindingPattern::BindingIdentifier(id) if binding(id))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Declines a read of a source, with the reason.
     fn decline<T>(&self, why: Unproven) -> Option<T> {
         self.why.set(Some(why));
@@ -1295,7 +1348,7 @@ impl Walk<'_> {
                 }
                 _ => continue,
             };
-            let constant = declaration.kind == VariableDeclarationKind::Const;
+            let kind = declaration.kind;
             // A block called in place in an initializer runs once, there; after this
             // statement's other declarators in the list, which only read their own scopes.
             let mut blocks = Vec::new();
@@ -1306,7 +1359,10 @@ impl Walk<'_> {
                 if let Some(block) = in_place(self.scoping(), init) {
                     blocks.push(block);
                 }
-                if !constant {
+                // A `let` no reference writes holds its initializer's value, as a `const` would.
+                if !(kind == VariableDeclarationKind::Const
+                    || kind == VariableDeclarationKind::Let && self.unwritten(&declarator.id))
+                {
                     continue;
                 }
                 // `(() => expression)()` holds what `expression` holds, read once, there.
