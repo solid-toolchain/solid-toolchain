@@ -74,3 +74,5 @@ check	nesting/fors@fragment	3.379	debt 4: oxc's SemanticBuilder on nested callba
 dom	siblings/booleans@custom-element	2.340	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
 dom-hydratable	siblings/booleans@custom-element	2.341	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
 dom-lower-show	siblings/booleans@custom-element	2.348	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
+ssr	nesting/stale-nested-closures@top	2.553	debt #82: the SSR emitter on nested closures (DOM modes linear)
+ssr-hydratable	nesting/stale-nested-closures@top	2.553	debt #82: the SSR emitter on nested closures (DOM modes linear)
