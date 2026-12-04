@@ -11,7 +11,11 @@
 //! free does nothing, so no step of the allocator depends on the heap's history. What the meter
 //! still sees: our code's loops, the standard library's (`slice::contains`), and every byte
 //! copied (memcpy, a `realloc` that moves: the copy is ours, not the allocator's). The number of
-//! allocations is the allocation meter's (the counter meter's build, which never switches this on).
+//! allocations is the allocation meter's.
+//!
+//! The plain build's global allocator only ([`crate::meter`]): the counter meter's build keeps its
+//! counting allocator on the system's, unchanged, since a branch of ours per allocation would add
+//! to every case's coverage counters; there, switching on changes nothing.
 //!
 //! Memory is never reused once it is on: a measuring child allocates what its runs allocate in
 //! all (the corpus child, every file of the sample three times, about a gigabyte under the
@@ -19,8 +23,8 @@
 //! mmap threshold, so each is its own mapping, zeroed, at a cost that does not depend on the
 //! heap); an allocation larger than a quarter of a chunk gets a chunk of its own.
 //!
-//! Off, every call goes to the system allocator: the parent processes, the tests and the exact
-//! meters' runs never switch it on. Once on it stays on, so nothing it handed out ever reaches
+//! Off, every call goes to the system allocator: the parent processes and the tests never
+//! switch it on. Once on it stays on, so nothing it handed out ever reaches
 //! the system allocator's `free`; what the system allocator handed out before is leaked when
 //! freed after.
 

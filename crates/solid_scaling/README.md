@@ -111,7 +111,9 @@ one run; the third is the backstop for what they cannot see.
 it, so this table stays true. Their cover counts are measured by hand (`SOLID_SCALING_MUTANT=<name>
 crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- instructions --cover
 --filter references/`, under Valgrind): the counter meter's build, whose coverage counters add
-to the instructions but not to these verdicts. Until #101 neither was caught: the first matched
+to the instructions but not to these verdicts, and whose allocator is glibc's (47 and 35 cases
+there; the table's counts are the bump allocator's, measured with it switched on in that build
+for #101). Until #101 neither was caught: the first matched
 the first entry of a list that repeated one name, the second copied a few bytes per reference,
 and both stayed under 2.2 (on glibc's malloc as on the bump allocator).
 Closing them per PR on the whole catalog needs the standard library instrumented
@@ -154,9 +156,10 @@ pinned with it. Measuring is faster too: the cover takes about 25% less time.
 What it keeps: every instruction of our code and the dependencies, the standard library's loops
 (`slice::contains`, `str::find`), and every byte copied (memcpy in a clone, a reallocation that
 moves): `reference-contains` and `reference-raw-copy` fail the cover as before. What it drops:
-the allocator's own work, whose growth is the allocation meter's (the number of calls; the
-counter meter's build, which never switches the bump allocator on, nor do the parent processes
-and the tests). Memory is never reused: a case's child allocates what its seven runs allocate,
+the allocator's own work, whose growth is the allocation meter's (the number of calls). Only the
+plain build has it: the counter meter's build keeps its counting allocator on the system's,
+unchanged (a branch of ours per allocation would add to every case's coverage counters), and
+the parent processes and the tests never switch it on. Memory is never reused: a case's child allocates what its seven runs allocate,
 and the corpus child what three runs of every sampled file do, in 64 MiB chunks. The corpus
 gate measures its base with the base's own binary, so both sides run the same allocator once
 the base has it (the pull request that switched, #101, measured a glibc base: its corpus total

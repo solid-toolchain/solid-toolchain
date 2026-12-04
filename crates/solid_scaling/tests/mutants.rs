@@ -36,7 +36,8 @@
 //!   reference (memcpy).
 //!
 //! The cover's verdict on those two is checked by hand, under Valgrind (README, "The
-//! mutants"): 48 and 36 of the 175 `references/` cases on the bump allocator.
+//! mutants"): 48 and 36 of the 175 `references/` cases on the bump allocator, 47 and 35 on
+//! glibc's (the counter meter's build keeps the system allocator).
 
 /// `mutant`, the filter of the cases it is run on, the verdicts the gate may print for it (empty:
 /// the exact gate passes), and the fewest cases that must fail with them.

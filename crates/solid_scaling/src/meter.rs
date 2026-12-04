@@ -94,29 +94,65 @@ mod coverage {
     pub fn quiet() {}
 }
 
-/// The process's allocator: the system's, or the bump allocator once a measuring child of the
-/// instruction meter switched it on ([`crate::bump`]); in the counter meter's build, counting
-/// every allocation and reallocation on the way (the allocation meter, which never switches the
-/// bump allocator on).
+#[cfg(solid_scaling)]
 mod allocations {
     use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
 
-    #[cfg(solid_scaling)]
     thread_local! {
-        static COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static COUNT: Cell<u64> = const { Cell::new(0) };
     }
 
-    #[inline]
     fn add() {
         // `try_with`: an allocation during the thread's teardown, after the slot is gone.
-        #[cfg(solid_scaling)]
         let _ = COUNT.try_with(|count| count.set(count.get() + 1));
     }
 
     pub fn count() -> u64 {
-        #[cfg(solid_scaling)]
-        return COUNT.with(std::cell::Cell::get);
-        #[cfg(not(solid_scaling))]
+        COUNT.with(Cell::get)
+    }
+
+    struct Counting;
+
+    // SAFETY: every call forwards to the system allocator with the same arguments.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            add();
+            // SAFETY: the caller's contract.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            add();
+            // SAFETY: the caller's contract.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the caller's contract.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            add();
+            // SAFETY: the caller's contract.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+}
+
+/// The plain build's allocator (the instruction meter's): the system's, or the bump allocator
+/// once a measuring child switched it on ([`crate::bump`]). Not in the counter meter's build,
+/// whose allocator above stays as it is: a branch of ours per allocation would add to the
+/// coverage counters of every case.
+#[cfg(not(solid_scaling))]
+mod allocations {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    pub fn count() -> u64 {
         0
     }
 
@@ -127,7 +163,6 @@ mod allocations {
     // the system allocator never sees a pointer the bump allocator handed out.
     unsafe impl GlobalAlloc for Global {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            add();
             if crate::bump::on() {
                 return crate::bump::alloc(layout);
             }
@@ -136,7 +171,6 @@ mod allocations {
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            add();
             if crate::bump::on() {
                 // Zeroed: the bump allocator's memory is never reused.
                 return crate::bump::alloc(layout);
@@ -154,7 +188,6 @@ mod allocations {
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            add();
             if crate::bump::on() {
                 // SAFETY: the caller's contract.
                 return unsafe { crate::bump::realloc(ptr, layout, new_size) };
