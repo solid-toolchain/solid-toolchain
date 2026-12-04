@@ -275,6 +275,19 @@ pub struct NodeResolver {
     /// Per directory: the `package.json` whose scope its files are in (the nearest one), until
     /// the caches are dropped.
     scopes: Mutex<FxHashMap<PathBuf, Option<PathBuf>>>,
+    /// Per scope `package.json`: its `name` and `imports`, read and parsed once until the
+    /// caches are dropped ([`NodeResolver::manifest`]).
+    manifests: Mutex<FxHashMap<PathBuf, Arc<ScopeManifest>>>,
+    /// Per (directory, package name): whether a `node_modules/<name>` lies at or above it
+    /// ([`NodeResolver::installed_above`]), until the caches are dropped.
+    installed: Mutex<FxHashMap<PathBuf, FxHashMap<String, bool>>>,
+}
+
+/// What [`Resolver::alias_targets`] reads of a scope's `package.json`.
+#[derive(Default)]
+struct ScopeManifest {
+    name: Option<String>,
+    imports: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// The configs whose path mapping may apply to a directory's files
@@ -377,6 +390,8 @@ impl NodeResolver {
             solid_installs: Mutex::default(),
             aliases: Mutex::default(),
             scopes: Mutex::default(),
+            manifests: Mutex::default(),
+            installed: Mutex::default(),
         }
     }
 
@@ -916,10 +931,55 @@ impl NodeResolver {
         found
     }
 
+    /// The scope `package.json` at `path`, read and parsed once (a missing or invalid one is
+    /// empty).
+    fn manifest(&self, path: &Path) -> Arc<ScopeManifest> {
+        if let Some(known) = lock(&self.manifests).get(path) {
+            return Arc::clone(known);
+        }
+        let manifest = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .map(|value| ScopeManifest {
+                name: value
+                    .get("name")
+                    .and_then(|name| name.as_str())
+                    .map(str::to_owned),
+                imports: value
+                    .get("imports")
+                    .and_then(|imports| imports.as_object())
+                    .cloned(),
+            })
+            .unwrap_or_default();
+        let manifest = Arc::new(manifest);
+        lock(&self.manifests).insert(path.to_owned(), Arc::clone(&manifest));
+        manifest
+    }
+
+    /// Whether `node_modules/<name>` lies in `directory` or an ancestor: memoized per
+    /// (directory, name), an ancestor's answer shared by every directory under it.
+    fn installed_above(&self, directory: &Path, name: &str) -> bool {
+        if let Some(&known) = lock(&self.installed)
+            .get(directory)
+            .and_then(|names| names.get(name))
+        {
+            return known;
+        }
+        let found = directory.join("node_modules").join(name).exists()
+            || directory
+                .parent()
+                .is_some_and(|parent| self.installed_above(parent, name));
+        lock(&self.installed)
+            .entry(directory.to_owned())
+            .or_default()
+            .insert(name.to_owned(), found);
+        found
+    }
+
     /// Where `specifier`, written in a file of `directory` under `config`, is looked for by
-    /// every host that applies TypeScript's `paths` (tsc, esbuild, `vite-tsconfig-paths`), when
-    /// the hosts agree and a host that does not apply them fails to resolve it instead of
-    /// loading another module:
+    /// every host that applies TypeScript's `paths` (tsc, esbuild, `vite-tsconfig-paths`, and
+    /// Vite 8 itself, whose rolldown reads the tsconfig with `oxc_resolver`'s rules), when the
+    /// hosts agree and a host that does not apply them finds no other module to load:
     ///
     /// - one pattern of `config` maps it (an exact key, or a single `*` pattern that no other
     ///   matches), to one target (no fallbacks);
@@ -928,7 +988,7 @@ impl NodeResolver {
     ///   `paths` first, and a plugin's choice of config is its own) maps it to the same target;
     /// - no package of that name is installed in a `node_modules` at or above the directory,
     ///   it is no Node builtin, and it is not the package's own name (a self-reference): a
-    ///   build without the mapping fails to resolve it rather than loading that;
+    ///   host without the mapping finds nothing to load rather than that;
     /// - the target lies outside `node_modules`.
     fn paths_targets(
         &self,
@@ -950,16 +1010,10 @@ impl NodeResolver {
         }
         let name = package_name(specifier)?;
         if nodejs_built_in_modules::is_nodejs_builtin_module(name)
-            || directory
-                .ancestors()
-                .any(|ancestor| ancestor.join("node_modules").join(name).exists())
+            || self.installed_above(directory, name)
             || self
                 .scope(directory)
-                .and_then(|scope| std::fs::read(scope).ok())
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .is_some_and(|manifest| {
-                    manifest.get("name").and_then(serde_json::Value::as_str) == Some(name)
-                })
+                .is_some_and(|scope| self.manifest(&scope).name.as_deref() == Some(name))
         {
             return None;
         }
@@ -1385,6 +1439,8 @@ impl NodeResolver {
         lock(&self.solid_installs).clear();
         lock(&self.aliases).clear();
         lock(&self.scopes).clear();
+        lock(&self.manifests).clear();
+        lock(&self.installed).clear();
         // A JSON file edited, created or removed: the host's walk may no longer list them all.
         lock(&self.workspace).walked = None;
         self.drop_programs();
@@ -1508,8 +1564,9 @@ impl Resolver for NodeResolver {
             if self.path_mapped(oxc, directory, specifier) {
                 None
             } else {
-                self.scope(directory)
-                    .and_then(|scope| package_imports(&scope, specifier))
+                self.scope(directory).and_then(|scope| {
+                    package_imports(&scope, self.manifest(&scope).imports.as_ref()?, specifier)
+                })
             }
         } else {
             config.and_then(|config| self.paths_targets(oxc, &config, directory, specifier))
@@ -1871,13 +1928,14 @@ fn package_name(specifier: &str) -> Option<&str> {
 /// (no value of its own). `None` when the field does not map it to project files alone: no
 /// `imports`, no key matching it, two patterns matching it (a host's order may differ), a
 /// fallback array, a target that is a package or leaves the package, or an invalid one.
-fn package_imports(scope: &Path, specifier: &str) -> Option<Box<[String]>> {
+fn package_imports(
+    scope: &Path,
+    imports: &serde_json::Map<String, serde_json::Value>,
+    specifier: &str,
+) -> Option<Box<[String]>> {
     if specifier == "#" || specifier.starts_with("#/") {
         return None;
     }
-    let bytes = std::fs::read(scope).ok()?;
-    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let imports = manifest.get("imports")?.as_object()?;
     let (value, matched) = match imports.get(specifier) {
         Some(value) if !specifier.contains('*') => (value, None),
         _ => {

@@ -176,6 +176,31 @@ pub fn run(
         while let Ok(event) = receiver.recv_timeout(Duration::from_millis(30)) {
             take(event);
         }
+        // Module files outside what the project holds (a `.mjs`, a gitignored emit): one beside
+        // a file a constant is read through can make its specifier name one file or two
+        // (`Project::disk_changed`).
+        let beside: Vec<String> = paths
+            .iter()
+            .filter(|path| {
+                path.starts_with(root)
+                    && !path.components().any(|part| {
+                        part.as_os_str() == "node_modules" || part.as_os_str() == ".git"
+                    })
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name == "package.json"
+                                || [
+                                    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
+                                    ".tsrx",
+                                ]
+                                .iter()
+                                .any(|extension| name.ends_with(extension))
+                        })
+            })
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
         let paths: Vec<PathBuf> = paths
             .into_iter()
             .filter(|path| {
@@ -192,7 +217,12 @@ pub fn run(
         for path in &environment {
             types.environment_changed(path);
         }
-        if paths.is_empty() && configs.is_empty() && environment.is_empty() && !settings_changed {
+        if paths.is_empty()
+            && beside.is_empty()
+            && configs.is_empty()
+            && environment.is_empty()
+            && !settings_changed
+        {
             continue;
         }
 
@@ -311,6 +341,22 @@ pub fn run(
                     removed.push(shown);
                 }
                 Err(_) => {}
+            }
+        }
+        {
+            // What the project does not hold (the files it holds went through `update` and
+            // `remove`, which ask the same).
+            let others: Vec<&str> = beside
+                .iter()
+                .map(String::as_str)
+                .filter(|path| loaded.project.graph().file(path).is_none())
+                .collect();
+            if !others.is_empty() {
+                let update = loaded.project.disk_changed(&others);
+                if !update.dirty.files.is_empty() {
+                    edited.extend(others.iter().map(|name| report.display(name).to_owned()));
+                }
+                absorb(update, &mut dirty);
             }
         }
         if edited.is_empty() && removed.is_empty() && environment.is_empty() {

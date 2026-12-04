@@ -305,7 +305,7 @@ struct Exports<'q, R, S> {
     /// Per (file, non-relative specifier), when kept ([`ConstantQuery`]): what
     /// [`Resolver::alias_targets`] proved, and once asked, the one file each of those names
     /// ([`crate::resolve::one_file`]; `None` where one names no single file).
-    aliases: rustc_hash::FxHashMap<(FileId, String), Alias>,
+    aliases: rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<String, Alias>>,
     /// [`crate::resolve::one_file`] per alias target: the importers of one alias share its
     /// targets, so each is asked on disk once per query.
     one_files: rustc_hash::FxHashMap<String, Option<String>>,
@@ -316,11 +316,12 @@ struct Exports<'q, R, S> {
 enum Alias {
     /// Not proven: no step through it.
     Opaque,
-    /// The paths the hosts look at, before any is asked on disk.
-    Targets(Vec<String>),
-    /// The one file each target names, in the targets' order, without repeats; `None`: some
-    /// target names no single file.
-    Files(Option<Vec<String>>),
+    /// The paths the hosts look at, and once asked on disk, the one file each names, in the
+    /// targets' order, without repeats (`Some(None)`: some target names no single file).
+    Proven {
+        targets: Vec<String>,
+        files: Option<Option<Vec<String>>>,
+    },
 }
 
 /// One question: the export `name` of `file`.
@@ -361,8 +362,8 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
     /// `specifier` of `file` (asked once per (file, specifier); no look at the disk).
     fn aliased(&mut self, file: FileId, specifier: &str) -> bool {
         let graph = self.graph;
-        let key = (file, specifier.to_owned());
-        if let Some(alias) = self.aliases.get(&key) {
+        // Looked up by `&str`: a repeated ask allocates nothing.
+        if let Some(alias) = self.aliases.get(&file).and_then(|by| by.get(specifier)) {
             return !matches!(alias, Alias::Opaque);
         }
         solid_kernel::work::tick();
@@ -370,9 +371,15 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             .path(file)
             .and_then(|importer| graph.resolver().alias_targets(importer, specifier))
             .filter(|targets| !targets.is_empty())
-            .map_or(Alias::Opaque, Alias::Targets);
+            .map_or(Alias::Opaque, |targets| Alias::Proven {
+                targets,
+                files: None,
+            });
         let answer = !matches!(alias, Alias::Opaque);
-        self.aliases.insert(key, alias);
+        self.aliases
+            .entry(file)
+            .or_default()
+            .insert(specifier.to_owned(), alias);
         answer
     }
 
@@ -388,9 +395,17 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
         let one_files = &mut self.one_files;
         let alias = self
             .aliases
-            .get_mut(&(file, specifier.to_owned()))
+            .get_mut(&file)
+            .and_then(|by| by.get_mut(specifier))
             .expect("asked above");
-        if let Alias::Targets(targets) = alias {
+        let Alias::Proven {
+            targets,
+            files: found_files,
+        } = alias
+        else {
+            return None;
+        };
+        if found_files.is_none() {
             let mut files: Vec<String> = Vec::with_capacity(targets.len());
             let mut all = true;
             for target in targets.iter() {
@@ -409,12 +424,9 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
                     None => all = false,
                 }
             }
-            *alias = Alias::Files(all.then_some(files));
+            *found_files = Some(all.then_some(files));
         }
-        match alias {
-            Alias::Files(files) => files.clone(),
-            _ => None,
-        }
+        found_files.clone().flatten()
     }
 
     /// Whether `specifier`, written in `file` and resolved to `next`, names `next` under every
@@ -777,6 +789,79 @@ pub fn relative_specifier(specifier: &str) -> bool {
 ///   summary has a `const` line for the name.
 pub struct ConstantQuery<'q, R, S> {
     exports: Exports<'q, R, S>,
+    /// The names a constant can be read under ([`constant_names`]): a non-relative import of
+    /// another name is no answer, asked of no resolver and wanted worked out by no one. Built on
+    /// the first such ask (in the host's cell when given: [`ConstantQuery::with_names`]), so a
+    /// pass with none builds nothing.
+    names: Option<std::sync::Arc<rustc_hash::FxHashSet<String>>>,
+    shared: Option<&'q std::sync::OnceLock<std::sync::Arc<rustc_hash::FxHashSet<String>>>>,
+}
+
+/// What one summary adds to [`constant_names`]: its constants' names, and its by-name
+/// re-export renames as `imported\0name`, sorted. The names move only where these do.
+pub fn name_keys(summary: &Summary) -> Vec<String> {
+    let mut keys: Vec<String> = summary
+        .constants()
+        .iter()
+        .map(|(name, _)| name.clone())
+        .chain(
+            summary
+                .exports()
+                .iter()
+                .filter_map(|export| match &export.binding {
+                    Binding::ReExport {
+                        imported: Imported::Name(imported),
+                        ..
+                    } if imported != &export.name => Some(format!("{imported}\0{}", export.name)),
+                    _ => None,
+                }),
+        )
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// The names a constant can be read under, over every summary of the graph: each declared
+/// constant's (`Summary::constants`), and to a fixpoint each by-name re-export's whose
+/// imported name is one (`export { a as b } from`, `b` once `a` is). A star forwards a name
+/// as it is. An answer is a declared constant reached through by-name hops and stars, each
+/// hop's name in the set, so a name outside it has none.
+pub fn constant_names<R: Resolver>(
+    graph: &ModuleGraph<R>,
+    summaries: &impl Summaries,
+) -> rustc_hash::FxHashSet<String> {
+    let mut names = rustc_hash::FxHashSet::default();
+    let mut renames: Vec<(&str, &str)> = Vec::new();
+    for file in graph.files() {
+        let Some(summary) = summaries.summary(file) else {
+            continue;
+        };
+        for (constant, _) in summary.constants() {
+            names.insert(constant.clone());
+        }
+        for export in summary.exports() {
+            if let Binding::ReExport {
+                imported: Imported::Name(imported),
+                ..
+            } = &export.binding
+                && imported != &export.name
+            {
+                renames.push((imported.as_str(), export.name.as_str()));
+            }
+        }
+    }
+    // Each round adds a name or ends: at most one round per rename.
+    loop {
+        let before = names.len();
+        for (from, to) in &renames {
+            if names.contains(*from) && !names.contains(*to) {
+                names.insert((*to).to_owned());
+            }
+        }
+        if names.len() == before {
+            return names;
+        }
+    }
 }
 
 impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
@@ -785,7 +870,32 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
         exports.constants = true;
         exports.targets = Some(rustc_hash::FxHashMap::default());
         exports.unique = Some(rustc_hash::FxHashMap::default());
-        ConstantQuery { exports }
+        ConstantQuery {
+            exports,
+            names: None,
+            shared: None,
+        }
+    }
+
+    /// [`ConstantQuery::new`] with the [`constant_names`] kept in `names` (a host's cell, which
+    /// it empties when a summary changes), built there on the first non-relative ask.
+    pub fn with_names(
+        graph: &'q ModuleGraph<R>,
+        summaries: &'q S,
+        names: &'q std::sync::OnceLock<std::sync::Arc<rustc_hash::FxHashSet<String>>>,
+    ) -> Self {
+        let mut query = ConstantQuery::new(graph, summaries);
+        query.shared = Some(names);
+        query
+    }
+
+    /// The paths [`Resolver::alias_targets`] proved for the non-relative `specifier` of
+    /// `importer`, if this query asked it.
+    pub fn asked_targets(&self, importer: FileId, specifier: &str) -> Option<&[String]> {
+        match self.exports.aliases.get(&importer)?.get(specifier)? {
+            Alias::Proven { targets, .. } => Some(targets),
+            Alias::Opaque => None,
+        }
     }
 
     /// What `import { name } from "specifier"` (`"default"` for a default import), written in
@@ -793,6 +903,17 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
         solid_kernel::work::tick();
         if !relative_specifier(specifier) {
+            let (graph, summaries) = (self.exports.graph, self.exports.summaries);
+            let shared = self.shared;
+            let names = self.names.get_or_insert_with(|| match shared {
+                Some(cell) => std::sync::Arc::clone(
+                    cell.get_or_init(|| std::sync::Arc::new(constant_names(graph, summaries))),
+                ),
+                None => std::sync::Arc::new(constant_names(graph, summaries)),
+            });
+            if !names.contains(name) {
+                return None;
+            }
             return self.aliased_answer(importer, specifier, name);
         }
         // The import's own step is asked whether it names one file only once a constant is

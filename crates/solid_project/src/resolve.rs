@@ -565,6 +565,33 @@ pub fn one_file(base: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
     if count == 1 { found } else { None }
 }
 
+/// The stem of a path a specifier names (`src/c` of `src/c.js`, `src/c.ts` or `src/c`): its
+/// module extension, if any, stripped. Every candidate [`one_file`] asks for a base lies at
+/// its stem plus an extension, or under the stem as a directory.
+pub fn stem(path: &str) -> &str {
+    // Longest first: `.cts` is not `.ts` after `c.c`.
+    const EXTENSIONS: [&str; 10] = [
+        ".tsrx", ".json", ".mjs", ".mts", ".jsx", ".tsx", ".cts", ".cjs", ".js", ".ts",
+    ];
+    EXTENSIONS
+        .iter()
+        .find_map(|extension| path.strip_suffix(extension))
+        .unwrap_or(path)
+}
+
+/// The stems ([`stem`]) whose candidates a file created or removed at `path` (normalized) may
+/// be: its own (`src/c` for `src/c.mjs`), and its directory's for an `index.*` or a
+/// `package.json` (`src/c` for `src/c/index.ts`).
+pub fn stems_of(path: &str) -> Vec<&str> {
+    let mut stems = vec![stem(path)];
+    if let Some((directory, name)) = path.rsplit_once('/')
+        && (name == "package.json" || stem(name) == "index")
+    {
+        stems.push(directory);
+    }
+    stems
+}
+
 /// Whether `path` is a JavaScript module ([`Resolver::js_programs`] applies to it).
 pub fn is_javascript(path: &str) -> bool {
     [".js", ".jsx", ".mjs", ".cjs"]

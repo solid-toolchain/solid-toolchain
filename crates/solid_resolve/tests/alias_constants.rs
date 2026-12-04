@@ -1,8 +1,9 @@
 //! Exported constants read through an alias (`Resolver::alias_targets`): a `package.json`
 //! `imports` key (`#c`) or a tsconfig `paths` pattern (`@/*`) is as known as a relative import
 //! where every host that may build the importer looks for the same file (Node, Vite, esbuild
-//! and tsc for `imports`; tsc, esbuild and `vite-tsconfig-paths` for `paths`, a build without
-//! the plugin failing to resolve it), and stays opaque where a host may load another module:
+//! and tsc for `imports`; tsc, esbuild, `vite-tsconfig-paths` and Vite 8's own tsconfig
+//! reading for `paths`, a host that applies none finding no other module), and stays opaque
+//! where a host may load another module:
 //! conditions that pick files with different values, fallback targets, a package of the
 //! alias's name installed, two configs that map it differently. An edit of the `imports` or
 //! the `paths` reaches the importer.
@@ -486,4 +487,183 @@ fn every_import_resolved_again_reaches_the_importer() {
     let a = project.graph().file(&fixture.path("src/a.tsx")).unwrap();
     assert!(update.dirty.files.contains(&a));
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+}
+
+/// Edits a file the project holds, as a watch or a language server does, then loads what
+/// the questions want.
+fn edit(
+    project: &mut Project<NodeResolver>,
+    packages: &mut Packages,
+    fixture: &Fixture,
+    path: &str,
+    text: &str,
+) {
+    fixture.write(path, text);
+    project.update(&fixture.path(path), text);
+    packages.load_demanded(project, |_| Source::Library);
+}
+
+/// #125 review B1: an import whose conditions name two files is answered from both, but the
+/// graph has an edge to one (`browser` → `b.js`). An edit of the other (`n.js`) reaches the
+/// importer through the names it reads by alias (`Project::alias_readers`).
+#[test]
+fn an_edit_of_a_condition_target_the_graph_did_not_pick_reaches_the_importer() {
+    let fixture = Fixture::new(&[
+        (
+            "package.json",
+            r##"{ "type": "module", "imports": { "#c": { "browser": "./src/b.js", "default": "./src/n.js" } } }"##,
+        ),
+        ("src/b.js", C),
+        ("src/n.js", C),
+        ("src/a.tsx", &app("#c")),
+    ]);
+    let (mut project, mut packages) = load(&fixture);
+    let quiet: Vec<String> = Vec::new();
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), quiet);
+    edit(&mut project, &mut packages, &fixture, "src/n.js", OTHER);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+    edit(&mut project, &mut packages, &fixture, "src/n.js", C);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), quiet);
+    // The name removed from the other file (only the old summary had it), then restored.
+    edit(
+        &mut project,
+        &mut packages,
+        &fixture,
+        "src/n.js",
+        "export const HTML = \"<b>smail_inbox</b>\";\n",
+    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+    edit(&mut project, &mut packages, &fixture, "src/n.js", C);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), quiet);
+}
+
+/// A name no summary holds as a constant is not resolved through its alias (the name filter);
+/// once a summary holds it, the readers are asked again and the alias worked out.
+#[test]
+fn a_name_that_becomes_a_constant_is_asked_again() {
+    let fixture = Fixture::new(&[
+        ("package.json", r##"{ "imports": { "#c": "./src/c.js" } }"##),
+        (
+            "src/c.js",
+            "export let FLAG = false;\nexport let HTML = \"\";\n",
+        ),
+        ("src/a.tsx", &app("#c")),
+    ]);
+    let (mut project, mut packages) = load(&fixture);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+    edit(&mut project, &mut packages, &fixture, "src/c.js", C);
+    assert_eq!(
+        reported(&project, &fixture, "src/a.tsx"),
+        Vec::<String>::new()
+    );
+    edit(
+        &mut project,
+        &mut packages,
+        &fixture,
+        "src/c.js",
+        "export let FLAG = false;\nexport let HTML = \"\";\n",
+    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+}
+
+/// A file created beside the one a constant is read through (#115's one-file rule: `c.js`
+/// beside `c.ts`, which Vite takes first) makes the import opaque, and removing it makes it
+/// known again: for a project file (`Project::update`, `remove`) and for one the project does
+/// not hold (`c.mjs`, `Project::disk_changed`), through a relative import and an alias.
+#[test]
+fn a_sibling_created_or_removed_reaches_the_importer() {
+    for specifier in ["./c", "#c"] {
+        let fixture = Fixture::new(&[
+            ("package.json", r##"{ "imports": { "#c": "./src/c.ts" } }"##),
+            ("src/c.ts", C),
+            ("src/a.tsx", &app(specifier)),
+        ]);
+        let (mut project, mut packages) = load(&fixture);
+        let quiet: Vec<String> = Vec::new();
+        assert_eq!(
+            reported(&project, &fixture, "src/a.tsx"),
+            quiet,
+            "{specifier}"
+        );
+        // `#c` names `./src/c.ts` with its extension: only `./c` has `c.js` as a candidate.
+        if specifier == "./c" {
+            edit(&mut project, &mut packages, &fixture, "src/c.js", OTHER);
+            assert_eq!(
+                reported(&project, &fixture, "src/a.tsx"),
+                OPAQUE,
+                "{specifier}"
+            );
+            fixture.remove("src/c.js");
+            project.remove(&fixture.path("src/c.js"));
+            assert_eq!(
+                reported(&project, &fixture, "src/a.tsx"),
+                quiet,
+                "{specifier}"
+            );
+            fixture.write("src/c.mjs", OTHER);
+            let update = project.disk_changed(&[&fixture.path("src/c.mjs")]);
+            let a = project.graph().file(&fixture.path("src/a.tsx")).unwrap();
+            assert!(update.dirty.files.contains(&a));
+            assert_eq!(
+                reported(&project, &fixture, "src/a.tsx"),
+                OPAQUE,
+                "{specifier}"
+            );
+            fixture.remove("src/c.mjs");
+            project.disk_changed(&[&fixture.path("src/c.mjs")]);
+            assert_eq!(
+                reported(&project, &fixture, "src/a.tsx"),
+                quiet,
+                "{specifier}"
+            );
+        }
+    }
+    // An extensionless alias target: `c.js` and `c.mjs` are candidates.
+    let fixture = Fixture::new(&[
+        ("package.json", r##"{ "imports": { "#c": "./src/c" } }"##),
+        ("src/c.ts", C),
+        ("src/a.tsx", &app("#c")),
+    ]);
+    let (mut project, mut packages) = load(&fixture);
+    assert_eq!(
+        reported(&project, &fixture, "src/a.tsx"),
+        Vec::<String>::new()
+    );
+    edit(&mut project, &mut packages, &fixture, "src/c.js", OTHER);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+    fixture.remove("src/c.js");
+    project.remove(&fixture.path("src/c.js"));
+    assert_eq!(
+        reported(&project, &fixture, "src/a.tsx"),
+        Vec::<String>::new()
+    );
+    fixture.write("src/c.mjs", OTHER);
+    project.disk_changed(&[&fixture.path("src/c.mjs")]);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+}
+
+/// A name a constant is read under only through a re-export rename (`export { FLAG as ON }`):
+/// the rename appearing makes the name one, and the reader is asked again.
+#[test]
+fn a_rename_that_makes_a_name_a_constant_is_asked_again() {
+    let reader = "import { ON } from \"#m\";\nexport function B() {\n  if (ON) return null;\n  return <b>x</b>;\n}\n";
+    let fixture = Fixture::new(&[
+        ("package.json", r##"{ "imports": { "#m": "./src/m.js" } }"##),
+        ("src/c.js", C),
+        ("src/m.js", "export let ON = false;\n"),
+        ("src/a.tsx", reader),
+    ]);
+    let (mut project, mut packages) = load(&fixture);
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
+    edit(
+        &mut project,
+        &mut packages,
+        &fixture,
+        "src/m.js",
+        "export { FLAG as ON } from \"./c.js\";\n",
+    );
+    assert_eq!(
+        reported(&project, &fixture, "src/a.tsx"),
+        Vec::<String>::new()
+    );
 }

@@ -1040,11 +1040,21 @@ key or the one matching pattern; every target any condition set may pick, `types
 hold the same constant; no fallback array, no package target, no `paths` mapping it too), or
 another one through one `paths` pattern of the importer's config with one target, mapped alike
 by every config at or above it that maps it, and naming no installed package, Node builtin or
-the package itself, so a build without the mapping (plain Vite) fails to resolve it instead of
-loading another module. Vite's `resolve.alias` is not read: a specifier only it maps stays
-opaque. A deferred alias a constant is read through is wanted worked out (`Project::take_demand`),
-and a config edit asks every importer that read one again (`Project::invalidate`,
-`resolve_all`). Never from a `"use server"`
+the package itself. The hosts that apply `paths` (tsc, esbuild, `vite-tsconfig-paths`, and Vite
+8 itself: rolldown reads the tsconfig with oxc_resolver's rules, for TypeScript importers and
+JavaScript ones under `allowJs`) then load the mapped file, and a host that does not apply
+them finds no package of that name to load instead. Vite's `resolve.alias` is not read: a
+specifier only it maps stays opaque. A non-relative import is asked at all only for a name some
+summary can hold as a constant (`query::constant_names`: declared constants, closed over
+by-name re-export renames; kept by the project until a summary changes), so the imports of
+functions and components (`Show`, `Button`) cost no alias work. A deferred alias a constant is
+read through is wanted worked out (`Project::take_demand`). What moves an answer with no
+edge to the importer is indexed: by name, the files reading it through an alias
+(`Project::alias_readers`: a summary that gains, changes or loses the name asks them again,
+such as a condition's target the graph did not pick); by stem, the files reading a constant
+through a specifier (`Project::stem_readers`: a file created or removed beside it, a `c.js` or
+a `c.mjs` the project does not hold, `Project::disk_changed`); and a config edit asks every
+alias reader again (`Project::invalidate`, `resolve_all`). Never from a `"use server"`
 module (its exports are server references on the client), re-exports and stars
 followed as `resolve_export` follows them (a cycle, an ambiguous star or an opaque module is no
 answer). The file's checks record every answer they read (`FileChecks::constants`, in the

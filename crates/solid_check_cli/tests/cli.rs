@@ -1784,6 +1784,124 @@ fn watch_follows_the_aliases_of_imported_constants() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+/// `--watch` after an edit of an `imports` condition target the graph did not pick (#125
+/// review B1): `#c` names `b.js` for the browser, `n.js` elsewhere, and the import is a
+/// constant only while both agree. `n.js` turned `true` reports the early return, as a fresh
+/// run does; back to `false`, silent again.
+#[test]
+fn watch_follows_a_condition_target_the_graph_did_not_pick() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let dir = layout(
+        "watch-alias-conditions",
+        &[
+            GIT,
+            (
+                "package.json",
+                r##"{"type":"module","imports":{"#c":{"browser":"./src/b.js","default":"./src/n.js"}}}"##,
+            ),
+            ("src/b.js", "export const FLAG = false;\n"),
+            ("src/n.js", "export const FLAG = false;\n"),
+            (
+                "src/App.jsx",
+                "import { FLAG } from \"#c\";\nexport function App() { if (FLAG) return null; return <div />; }\n",
+            ),
+            ("src/z.js", UNASSIGNED),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started("no-unassigned-vars");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("components-return-once")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(dir.join("src/n.js"), "export const FLAG = true;\n").unwrap();
+    let seen = watch.until("components-return-once");
+    assert!(
+        seen.iter().any(|line| line.contains("src/App.jsx")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(dir.join("src/n.js"), "export const FLAG = false;\n").unwrap();
+    watch.until("src/App.jsx: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--watch` after a file is created or removed beside the one a constant is read through
+/// (#115's one-file rule): `c.js` or `c.mjs` beside `c.ts` makes `./c` and `#c` (`./src/c`)
+/// opaque, as a fresh run does (Vite takes the `.mjs` and `.js` first); removed, they are
+/// constant again. `c.mjs` is no file the project holds.
+#[test]
+fn watch_follows_a_sibling_of_a_constant_s_module() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let early = |specifier: &str| {
+        format!(
+            "import {{ FLAG }} from \"{specifier}\";\nexport function B() {{\n  if (FLAG) return null;\n  return <b>x</b>;\n}}\n"
+        )
+    };
+    let dir = layout(
+        "watch-alias-siblings",
+        &[
+            GIT,
+            (
+                "package.json",
+                r##"{ "type": "module", "imports": { "#c": "./src/c" } }"##,
+            ),
+            ("src/c.ts", "export const FLAG = false;\n"),
+            ("src/a.jsx", &early("./c")),
+            ("src/e.jsx", &early("#c")),
+            ("src/z.js", UNASSIGNED),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started("no-unassigned-vars");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("components-return-once")),
+        "{seen:#?}"
+    );
+    for sibling in ["src/c.js", "src/c.mjs"] {
+        pause();
+        std::fs::write(dir.join(sibling), "export const FLAG = true;\n").unwrap();
+        let mut seen = watch.until("components-return-once");
+        if !(seen.iter().any(|line| line.contains("src/a.jsx"))
+            && seen.iter().any(|line| line.contains("src/e.jsx")))
+        {
+            seen.extend(watch.until("components-return-once"));
+        }
+        assert!(
+            seen.iter().any(|line| line.contains("src/a.jsx"))
+                && seen.iter().any(|line| line.contains("src/e.jsx")),
+            "{sibling}: {seen:#?}"
+        );
+        pause();
+        std::fs::remove_file(dir.join(sibling)).unwrap();
+        let mut seen = watch.until("no problems");
+        if !(seen
+            .iter()
+            .any(|line| line.contains("src/a.jsx: no problems"))
+            && seen
+                .iter()
+                .any(|line| line.contains("src/e.jsx: no problems")))
+        {
+            seen.extend(watch.until("no problems"));
+        }
+        assert!(
+            seen.iter()
+                .any(|line| line.contains("src/a.jsx: no problems"))
+                && seen
+                    .iter()
+                    .any(|line| line.contains("src/e.jsx: no problems")),
+            "{sibling}: {seen:#?}"
+        );
+    }
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 // no-single-arg-create-effect:end
 // removed-api:begin
 /// A project with Solid 2.0.4's package shape (`solid-js` exports `.` and `./internal`, no
