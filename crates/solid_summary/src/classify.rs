@@ -376,6 +376,18 @@ impl<'p, 'a> Classifier<'p, 'a> {
                         continue;
                     };
                     for specifier in &export.specifiers {
+                        // `export type { A } from` / `export { type A } from`: TypeScript erases
+                        // it, so it provides no value (#141 B2). It still holds the name, as the
+                        // local form does: in TypeScript's view it shadows an `export *` that
+                        // provides `A`, whose value then reaches importers at run time, so no
+                        // answer may come through either.
+                        if export.export_kind.is_type() || specifier.export_kind.is_type() {
+                            exports.push(
+                                specifier.exported.name().as_str().to_owned(),
+                                Binding::Local(ExportKind::Type),
+                            );
+                            continue;
+                        }
                         exports.push(
                             specifier.exported.name().as_str().to_owned(),
                             Binding::ReExport {

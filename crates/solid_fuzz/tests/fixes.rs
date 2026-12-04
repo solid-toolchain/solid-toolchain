@@ -1432,6 +1432,28 @@ fn a_list_in_an_imported_component_inserted_in_place_renders_the_same_through_fo
                 ),
             ],
         ),
+        // Renamed on the way, and two hops of `export *` (#141's review).
+        (
+            "renamed",
+            vec![
+                ("ui.ts", "export { Panel as Box } from \"./primitives\";\n"),
+                (
+                    "primitives.tsx",
+                    "export function Panel(props) { return <div>{props.children}</div>; }\nexport function Box(props) { return <div title={String(props.children)} />; }\n",
+                ),
+            ],
+        ),
+        (
+            "star-chain",
+            vec![
+                ("ui.ts", "export * from \"./mid\";\n"),
+                ("mid.ts", "export * from \"./primitives\";\n"),
+                (
+                    "primitives.tsx",
+                    "export function Box(props) { return <div>{props.children}</div>; }\n",
+                ),
+            ],
+        ),
     ] {
         let (case, offer) = cross_module(name, &files);
         let offer = offer.unwrap_or_else(|| panic!("{name}: no fix offered"));
@@ -1454,6 +1476,53 @@ fn a_list_in_an_imported_component_inserted_in_place_renders_the_same_through_fo
                 "ui.tsx",
                 "export function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\n",
             )],
+        ),
+        // #141 B1: a named default function the module rebinds to one that prints.
+        (
+            "default-reassigned",
+            vec![
+                ("ui.ts", "export { default as Box } from \"./d\";\n"),
+                (
+                    "d.tsx",
+                    "export default function Box(props) { return <div>{props.children}</div>; }\nBox = (props) => <div title={String(props.children)} />;\n",
+                ),
+            ],
+        ),
+        // #141 B2: a type-only re-export of the in-place `Box`, erased: the star's printing
+        // `Box` is the value.
+        (
+            "type-reexport",
+            vec![
+                (
+                    "ui.ts",
+                    "export type { Box } from \"./a\";\nexport * from \"./b\";\n",
+                ),
+                (
+                    "a.tsx",
+                    "export function Box(props) { return <div>{props.children}</div>; }\n",
+                ),
+                (
+                    "b.tsx",
+                    "export function Box(props) { return <div title={String(props.children)} />; }\n",
+                ),
+            ],
+        ),
+        (
+            "type-specifier",
+            vec![
+                (
+                    "ui.ts",
+                    "export { type Box } from \"./a\";\nexport * from \"./b\";\n",
+                ),
+                (
+                    "a.tsx",
+                    "export function Box(props) { return <div>{props.children}</div>; }\n",
+                ),
+                (
+                    "b.tsx",
+                    "export function Box(props) { return <div title={String(props.children)} />; }\n",
+                ),
+            ],
         ),
     ] {
         let (case, offer) = cross_module(name, &files);

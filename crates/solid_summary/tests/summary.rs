@@ -371,6 +371,14 @@ fn values_types_unknown() {
         ("export type T = string;", "T", ExportKind::Type),
         ("export interface I {}", "I", ExportKind::Type),
         ("type T = 1;\nexport type { T };", "T", ExportKind::Type),
+        // #141 B2: a type-only re-export provides no value (TypeScript erases it).
+        ("export type { T } from \"./a\";", "T", ExportKind::Type),
+        ("export { type T } from \"./a\";", "T", ExportKind::Type),
+        (
+            "export { type T as U } from \"./a\";",
+            "U",
+            ExportKind::Type,
+        ),
         ("type T = 1;\nexport { type T };", "T", ExportKind::Type),
         ("export const a = foo();", "a", ExportKind::Unknown),
         ("export const a = foo.bar;", "a", ExportKind::Unknown),
@@ -898,6 +906,18 @@ fn components_inserting_in_place() {
             "{source}: {found:?}"
         );
     }
+    // #141 B1: a named default function exports its binding, which the module rebinds; an
+    // anonymous one, or a named one never written, keeps its proof.
+    assert_eq!(
+        in_place(
+            "export default function Box(props) { return <div>{props.children}</div>; }\nBox = (props) => <div title={String(props.children)} />;",
+        ),
+        []
+    );
+    assert_eq!(
+        in_place("export default function Box(props) { return <div>{props.children}</div>; }"),
+        [entry("default", &["children"])]
+    );
     // A declaration file and a module with no JSX record nothing.
     assert!(
         summarize("export declare function Box(props: any): any;", "/a.d.ts")

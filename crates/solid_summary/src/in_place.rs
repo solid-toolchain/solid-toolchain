@@ -200,7 +200,16 @@ fn exported_functions<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Exported<'p
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
                     if function.body.is_some() && one_parameter(&function.params) {
-                        found.push(("default", Exported::Function(function.span)));
+                        // A named one exports its binding, which the module may write
+                        // (`Box = …`): through the binding's rule ([`top_level_functions`]:
+                        // never written nor redeclared). An anonymous one nothing can rebind.
+                        found.push((
+                            "default",
+                            match &function.id {
+                                Some(id) => Exported::Binding(id.name.as_str()),
+                                None => Exported::Function(function.span),
+                            },
+                        ));
                     }
                 }
                 declaration => {

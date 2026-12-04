@@ -956,6 +956,23 @@ impl<R: Resolver> Project<R> {
         }
     }
 
+    /// What the module summaries prove of `import { name } from "specifier"` written in `file`,
+    /// as the file's checks read it (D8: an exported constant, or the props a component inserts
+    /// in place, #134), under the summaries the project holds now: the answer the store hands
+    /// its checks through `Host::ask_import` and `Host::ask_component`. A host that runs a
+    /// file's checks itself (a compile beside the project) passes it there to get the same
+    /// results.
+    pub fn imported(
+        &self,
+        file: FileId,
+        specifier: &str,
+        name: &str,
+    ) -> Option<solid_semantic::values::Exported> {
+        self.constant_asker()
+            .constant(Some(file), specifier, name)
+            .and_then(|fact| crate::store::exported(&fact))
+    }
+
     /// The file's summary: the last one that succeeded.
     pub fn summary(&self, file: FileId) -> Option<&Summary> {
         self.state(file)?.summary.as_ref()

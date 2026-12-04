@@ -246,6 +246,40 @@ fn what_the_summaries_do_not_prove_stays_withheld() {
             "export function Box(props) { return <div>{props.children}</div>; }\nBox = (props) => <div title={String(props.children)} />;\n",
         ),
     );
+    // #141 B2: a type-only re-export holds the name (in TypeScript's view it shadows the
+    // star), but erased at run time, the star's printing `Box` is the value.
+    for reexport in [
+        "export type { Box } from './a.jsx';\n",
+        "export { type Box } from './a.jsx';\n",
+    ] {
+        withheld(
+            RELATIVE,
+            &[
+                ("/src/a.jsx", IN_PLACE),
+                ("/src/b.jsx", PRINTS),
+                (
+                    "/src/ui.ts",
+                    format!("{reexport}export * from './b.jsx';\n").leak(),
+                ),
+                (
+                    "/src/app.jsx",
+                    APP.replace("'./ui.jsx'", "'./ui.ts'").leak(),
+                ),
+            ],
+        );
+    }
+    // #141 B1: a named default function, rebound, reached through `export { default as Box }`.
+    withheld(
+        RELATIVE,
+        &[
+            (
+                "/src/d.jsx",
+                "export default function Box(props) { return <div>{props.children}</div>; }\nBox = (props) => <div title={String(props.children)} />;\n",
+            ),
+            ("/src/ui.jsx", "export { default as Box } from './d.jsx';\n"),
+            ("/src/app.jsx", APP),
+        ],
+    );
     // Local transitivity only: an import the exporter renders proves nothing there.
     withheld(
         RELATIVE,

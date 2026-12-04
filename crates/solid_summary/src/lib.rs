@@ -41,9 +41,9 @@ pub use constants::Constant;
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).
-pub const FORMAT_VERSION: &str = "1.3";
+pub const FORMAT_VERSION: &str = "1.4";
 pub const FORMAT_MAJOR: u32 = 1;
-pub const FORMAT_MINOR: u32 = 3;
+pub const FORMAT_MINOR: u32 = 4;
 
 /// What an export is, as far as another module needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

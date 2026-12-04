@@ -2,7 +2,7 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.3
+//! solid-summary 1.4
 //! server
 //! export Button component
 //! export LABEL value
@@ -35,6 +35,9 @@
 //!   round-trip text of the `f64`: `-0`, `NaN`, `inf`, `-inf` included) or `string <text>`.
 //! - `inplace <name> <prop>`: the declared export, a component, inserts the prop in place
 //!   ([`Summary::in_place`], [`crate::in_place`]; since 1.3), one line per prop.
+//!
+//! 1.4 changes no line: a type-only re-export (`export type { A } from`, `export { type A }
+//! from`) is an `export <name> type` line, no `reexport` (it provides no value).
 //!
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
 //! specifier, then the `plain` lines sorted by name, then the `const` lines sorted by name, then
