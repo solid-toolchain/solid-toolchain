@@ -1,0 +1,47 @@
+<!-- solid/prefer-structured-class: its entries in the generated rule lists (docs/rules/README.md, "Rule lists"). -->
+
+## check-readme
+
+| `solid/prefer-structured-class` | a native element's `class` built as a string (eslint-plugin-solid's trigger: a template or `+` holding a conditional, logical or call part, or `.join`), written by that attribute alone (the writers: `Sole::Yes` on the class in the DOM, no class token apart, not under a static marker) in an effect (`WritePath::Unknown { effect: Some(true) }`: the host knows its effect wrapper is on; not a compile for the server), re-run by a proven signal, memo or store read of a source that can change (`Reruns::Yes`, `Calls::changes`), every piece's printed text known (`Values::leaves`; a join's nullish and a filtered join's falsy leaves print nothing in both forms) with the token sequence a class array's item prints the same in the DOM and on the server (`print::class_item`: no inherited name such as `toString`, no array index, no repeat) and an order the array's writes keep (`print::class_array`: one piece changes, the last that prints, its outcomes sharing no class; two outcomes at most unless the host says `hydratable: false`), whole class names, and a list (a class always there before the piece that changes) | none: the array form keeps classes code outside the element adds, the string form wipes them |
+
+## check-readme-facts
+
+- `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
+
+## compiler-readme
+
+| `solid/prefer-structured-class` | a native element's `class` built as a string (a template, a `+` chain or a `.join`) that re-runs on a proven read of a signal, memo or store something writes, written in an effect by that attribute alone (no spread, `ref` or other class writer; not with `effectWrapper: false`, not in a server compile), every piece's text known and whole class names, fixed classes before the one part that changes, with a class array of the same parts that Solid 2.0.4 leaves with the same class tokens in the same order after every write (the white space around them aside); Solid 2's `class` takes arrays and objects; no fix |
+
+## architecture
+
+- `solid/prefer-structured-class`: a native element's `class` built as a string (eslint-plugin-
+  solid's trigger: a template or `+` holding a conditional, logical or call part, or
+  `.join(…)`), decided from the facts only: the writers (FACTS2 W, `Render::writers`, DOM mode:
+  the attribute is the class's sole writer, `Sole::Yes`: no spread, no `ref` in any form, no
+  other spelling or refused form, not a custom element; no class token written apart; its one
+  write is this value, not under a static marker, `WriteValue::Dynamic { marked }`, and bound
+  in an effect, `WritePath::Unknown { effect }` under the host's `RenderConfig::effect_wrapper`;
+  not a compile for the server), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
+  `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
+  change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
+  nothing writes are not) and the printed text (FACTS2 P: each piece's result leaves,
+  `Values::leaves`, every one known; `print::class_item`: each outcome's token sequence, the
+  same as a class array's item prints in the DOM and on the server, no inherited name, index
+  or repeat; `print::class_array`: the array's writes keep that order, one piece changing, the
+  last that prints, with at most two outcomes where the element may hydrate), then whole class
+  names (no outcome glued to a name before it) and a list (a class always there before the
+  piece that changes). What is promised is the sequence of class tokens after every write, not
+  the white space around them. Report only: the string form rewrites the whole attribute and wipes classes code
+  outside the element adds, the array form keeps them; no fact proves which one the page sees.
+
+## lint-design-status
+
+✅ shipped (facts: the class's sole writer, a proven re-run, printed text and tokens; whole class names; report only)
+
+## lint-design-plan
+
+done
+
+## lint-comparison
+
+- [`prefer-structured-class`](../rules/prefer-structured-class.md)

@@ -151,6 +151,11 @@ fn is_void(name: &str) -> bool {
     )
 }
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&SelfClosingComp::DEFAULT, crate::Presets::all(1))
+        .with_options(&["component", "html"]);
+
 impl Check for SelfClosingComp {
     fn rule(&self) -> &'static str {
         "solid/self-closing-comp"

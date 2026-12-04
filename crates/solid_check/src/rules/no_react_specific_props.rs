@@ -19,6 +19,10 @@ pub struct NoReactSpecificProps;
 
 const RENAMED: [(&str, &str); 2] = [("className", "class"), ("htmlFor", "for")];
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoReactSpecificProps, crate::Presets::split(1, 2));
+
 impl Check for NoReactSpecificProps {
     fn rule(&self) -> &'static str {
         "solid/no-react-specific-props"

@@ -16,42 +16,36 @@ const apply = (source, suggestion) => {
   return out + source.slice(at);
 };
 
-const RULES = [
-  "solid/components-return-once",
-  "solid/event-handlers", // rule: event-handlers
-  // imports:begin
-  "solid/imports",
-  // imports:end
-  "solid/jsx-no-script-url",
-  "solid/no-destructure",
-  "solid/no-innerhtml", // rule: no-innerhtml
-  // no-invalid-server-capture: begin
-  "solid/no-invalid-server-capture",
-  // no-invalid-server-capture: end
-  "solid/no-react-specific-props",
-  "solid/no-restated-default-options", // rule: no-restated-default-options
-  "solid/no-single-arg-create-effect", // rule: no-single-arg-create-effect
-  // no-unassigned-vars:begin
-  "solid/no-unassigned-vars",
-  // no-unassigned-vars:end
-  "solid/no-unused-signal",
-  "solid/no-write-in-pure-computation",
-  "solid/prefer-for",
-  // prefer-structured-class:begin
-  "solid/prefer-structured-class",
-  // prefer-structured-class:end
-  "solid/reactivity",
-  // self-closing-comp:begin
-  "solid/self-closing-comp",
-  // self-closing-comp:end
-  "solid/style-prop" // rule: style-prop
-];
+// The compiler's rules, from the registry (`checkRules()`), never listed here: a new rule
+// touches nothing in this file. The generated `CheckRuleId` union in types.d.ts (the same
+// registry, `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists`) must agree.
+const RULES = compiler.checkRules().map((rule) => rule.id);
+const TYPED_RULES = (() => {
+  const types = fs.readFileSync(path.join(__dirname, "../types.d.ts"), "utf8");
+  const region = types.slice(
+    types.indexOf("rule-list:check-rule-ids begin"),
+    types.indexOf("rule-list:check-rule-ids end")
+  );
+  return [...region.matchAll(/^\s*\| "(solid\/[^"]+)"$/gm)].map((match) => match[1]);
+})();
+const PROJECT_RULES = ["solid/no-accessor-as-prop"];
+const every = (ids, level) => Object.fromEntries(ids.map((id) => [id, level]));
 
 describe("checkRules", () => {
   test("lists every rule with a description", () => {
     const rules = compiler.checkRules();
-    expect(rules.map((rule) => rule.id)).toEqual(RULES);
-    for (const rule of rules) expect(rule.description.length).toBeGreaterThan(10);
+    const ids = rules.map((rule) => rule.id);
+    expect(ids).toEqual(TYPED_RULES);
+    expect(ids).toEqual(
+      [...new Set(ids)].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+    );
+    for (const id of ["solid/no-destructure", "solid/prefer-for", "solid/reactivity"]) {
+      expect(ids).toContain(id);
+    }
+    for (const rule of rules) {
+      expect(rule.id).toMatch(/^solid\/[A-Za-z-]+$/);
+      expect(rule.description.length).toBeGreaterThan(10);
+    }
   });
 });
 
@@ -133,76 +127,17 @@ export function List(props) {
 
   test("resolveChecks", () => {
     expect(compiler.resolveChecks(true)).toEqual({
-      rules: {
-        "solid/components-return-once": "warn",
-        "solid/event-handlers": "warn",
-        // imports:begin
-        "solid/imports": "warn",
-        // imports:end
-        "solid/jsx-no-script-url": "warn",
-        "solid/no-destructure": "warn",
-        "solid/no-innerhtml": "warn", // rule: no-innerhtml
-        "solid/no-invalid-server-capture": "warn",
-        "solid/no-react-specific-props": "warn",
-        "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
-        "solid/no-single-arg-create-effect": "warn", // rule: no-single-arg-create-effect
-        // no-unassigned-vars:begin
-        "solid/no-unassigned-vars": "warn",
-        // no-unassigned-vars:end
-        "solid/no-unused-signal": "warn",
-        "solid/no-write-in-pure-computation": "warn",
-        "solid/prefer-for": "warn",
-        // prefer-structured-class:begin
-        "solid/prefer-structured-class": "warn",
-        // prefer-structured-class:end
-        "solid/reactivity": "warn",
-        // self-closing-comp:begin
-        "solid/self-closing-comp": "warn",
-        // self-closing-comp:end
-        "solid/style-prop": "warn", // rule: style-prop
-        "solid/no-accessor-as-prop": "warn"
-      },
-      compileRules: {
-        "solid/components-return-once": "warn",
-        "solid/event-handlers": "warn",
-        // imports:begin
-        "solid/imports": "warn",
-        // imports:end
-        "solid/jsx-no-script-url": "warn",
-        "solid/no-destructure": "warn",
-        "solid/no-innerhtml": "warn", // rule: no-innerhtml
-        "solid/no-invalid-server-capture": "warn",
-        "solid/no-react-specific-props": "warn",
-        "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
-        "solid/no-single-arg-create-effect": "warn", // rule: no-single-arg-create-effect
-        // no-unassigned-vars:begin
-        "solid/no-unassigned-vars": "warn",
-        // no-unassigned-vars:end
-        "solid/no-unused-signal": "warn",
-        "solid/no-write-in-pure-computation": "warn",
-        "solid/prefer-for": "warn",
-        // prefer-structured-class:begin
-        "solid/prefer-structured-class": "warn",
-        // prefer-structured-class:end
-        "solid/reactivity": "warn",
-        // self-closing-comp:begin
-        "solid/self-closing-comp": "warn",
-        // self-closing-comp:end
-        "solid/style-prop": "warn" // rule: style-prop
-      },
-      projectRules: { "solid/no-accessor-as-prop": "warn" },
+      rules: every([...RULES, ...PROJECT_RULES], "warn"),
+      compileRules: every(RULES, "warn"),
+      projectRules: every(PROJECT_RULES, "warn"),
       warnings: []
     });
     const strict = compiler.resolveChecks("solid/v2-strict");
     expect(strict.rules["solid/no-accessor-as-prop"]).toBe("error");
     expect(strict.rules["solid/reactivity"]).toBe("warn");
-    // prefer-structured-class:begin
     expect(strict.rules["solid/prefer-structured-class"]).toBe("error");
-    // prefer-structured-class:end
     expect(strict.rules["solid/no-invalid-server-capture"]).toBe("error");
-    // imports:begin
     expect(strict.rules["solid/imports"]).toBe("warn");
-    // imports:end
     expect(compiler.resolveChecks("solid/v2").rules["solid/no-invalid-server-capture"]).toBe("error");
     // Every rule lands in exactly one of the two maps, at its level: the single-file ones are
     // `checkRules`' (what a compile runs), the others the cross-module ones.
@@ -211,9 +146,7 @@ export function List(props) {
     for (const id of Object.keys(strict.compileRules)) expect(ids).toContain(id);
     for (const id of Object.keys(strict.projectRules)) expect(ids).not.toContain(id);
     expect(strict.projectRules).toEqual({ "solid/no-accessor-as-prop": "error" });
-    // no-unassigned-vars:begin
     expect(strict.rules["solid/no-unassigned-vars"]).toBe("error");
-    // no-unassigned-vars:end
     expect(compiler.resolveChecks("solid/recommended").rules["solid/no-accessor-as-prop"]).toBeUndefined();
     expect(compiler.resolveChecks({ "solid/prefer-for": "error" })).toEqual({
       rules: { "solid/prefer-for": "error" },
@@ -472,7 +405,6 @@ describe("transform with checks", () => {
   });
 });
 
-// no-unassigned-vars:begin
 describe("solid/no-unassigned-vars", () => {
   const rules = { "solid/no-unassigned-vars": "error" };
   test("read, never assigned; `ref={el}` assigns", () => {
@@ -519,7 +451,6 @@ describe("solid/no-unassigned-vars", () => {
     expect(() => compiler.check(source, { filename: "a.jsx", rules, checkJs: "yes" })).toThrow(/`checkJs` option must be boolean or null/);
   });
 });
-// no-unassigned-vars:end
 
 describe("checksJs", () => {
   const os = require("os");
@@ -649,7 +580,6 @@ describe("checksJs", () => {
     expect(compiler.checksJs(file)).toBe(false);
   });
 });
-// self-closing-comp:begin
 // rule: event-handlers
 // Merge gate B3: in a `.jsx` under the project's `checkJs`, TypeScript reports these attributes
 // (TS2322 with Solid's JSX types); the compile channel reads `checkJs` and stays silent.
@@ -723,9 +653,7 @@ describe("solid/self-closing-comp", () => {
     }
   });
 });
-// self-closing-comp:end
 
-// no-invalid-server-capture: begin
 describe("solid/no-invalid-server-capture", () => {
   const source = `export function make(table) {\n  return async (id) => {\n    "use server";\n    return db.get(table, id);\n  };\n}\n`;
   const rules = { "solid/no-invalid-server-capture": "warn" };
@@ -771,7 +699,6 @@ describe("solid/no-invalid-server-capture", () => {
     }
   });
 });
-// no-invalid-server-capture: end
 
 // The host render configuration (`render`, and the compile's own mode over it): validated, and
 // the premise of `solid/no-react-specific-props` (a DOM or SSR write).
@@ -798,7 +725,6 @@ describe("render", () => {
   });
 });
 
-// imports:begin
 describe("solid/imports", () => {
   test("decided from the project's summaries: nothing without a project host", () => {
     const rules = { "solid/imports": "warn" };
@@ -809,4 +735,3 @@ describe("solid/imports", () => {
     }
   });
 });
-// imports:end

@@ -138,6 +138,9 @@ fn preferred(name: &str) -> Option<SolidModule> {
     }
 }
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&Imports, crate::Presets::all(1));
+
 impl Check for Imports {
     fn rule(&self) -> &'static str {
         "solid/imports"

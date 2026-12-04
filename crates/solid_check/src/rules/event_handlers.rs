@@ -70,6 +70,10 @@ use crate::{Check, CheckCx, Needs, Visits};
 
 pub struct EventHandlers;
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&EventHandlers, crate::Presets::split(1, 2));
+
 impl Check for EventHandlers {
     fn rule(&self) -> &'static str {
         "solid/event-handlers"

@@ -474,7 +474,7 @@ noise), the corpus 440.5 → 427.4 ms (−3.0 ms).
 Each rule's own results (the plugin against `solid-check` on the real apps and the corpus,
 fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rules/README.md):
 
-<!-- One line per rule, sorted by id. -->
+<!-- rule-list:rule-pages begin: generated from docs/rules/listing/ by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 - [`event-handlers`](../rules/event-handlers.md): what TypeScript leaves, decided by the compiler's event rule
 - [`imports`](../rules/imports.md): broken imports TypeScript does not check, from the packages' summaries
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
@@ -483,13 +483,14 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-restated-default-options`](../rules/no-restated-default-options.md): Solid 2.0.4's defaults table, props and primitive options; fixes held to Solid 2.0.4
 - [`no-single-arg-create-effect`](../rules/no-single-arg-create-effect.md): where the build that runs it throws and TypeScript does not check; the host's build, the mode facts
 - [`no-unassigned-vars`](../rules/no-unassigned-vars.md)
+- [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
 - [`no-unused-signal`](../rules/no-unused-signal.md): narrowed to signals over primitive literals, report only
 - [`no-write-in-pure-computation`](../rules/no-write-in-pure-computation.md): rebuilt on the call-graph facts, report only
-- [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
 - [`prefer-onSettled-for-side-effects`](../rules/prefer-onSettled-for-side-effects.md): not shipped
 - [`prefer-structured-class`](../rules/prefer-structured-class.md)
 - [`self-closing-comp`](../rules/self-closing-comp.md)
 - [`style-prop`](../rules/style-prop.md): rebuilt on the writers, keys and printed-text facts; fixes held to Solid 2.0.4
+<!-- rule-list:rule-pages end -->
 
 ## Caveats
 

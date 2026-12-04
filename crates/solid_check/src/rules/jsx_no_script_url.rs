@@ -137,6 +137,10 @@ const URL_WORDS: [&str; 8] = [
     "longdesc",
 ];
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&JsxNoScriptUrl, crate::Presets::all(2));
+
 impl Check for JsxNoScriptUrl {
     fn rule(&self) -> &'static str {
         "solid/jsx-no-script-url"

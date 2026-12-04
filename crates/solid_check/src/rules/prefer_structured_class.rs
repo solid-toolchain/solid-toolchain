@@ -91,6 +91,10 @@ const MAX_PIECE_TEXT: usize = 1024;
 
 const MESSAGE: &str = "Manually building class strings re-runs the whole expression on every change. In Solid 2.0, `class` accepts arrays and objects directly: `class={[base, { active: active() }]}`.";
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&PreferStructuredClass, crate::Presets::v2(1, 2));
+
 impl Check for PreferStructuredClass {
     fn rule(&self) -> &'static str {
         "solid/prefer-structured-class"

@@ -35,6 +35,10 @@ pub struct ComponentsReturnOnce;
 const EARLY: &str = "Solid components run once, so an early return breaks reactivity: the branch is never decided again. Move the condition inside JSX, such as a fragment or <Show />";
 const CONDITIONAL: &str = "Solid components run once, so a conditional return breaks reactivity: the branch is never decided again. Move the condition inside JSX, such as a fragment or <Show />";
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&ComponentsReturnOnce, crate::Presets::all(1));
+
 impl Check for ComponentsReturnOnce {
     fn rule(&self) -> &'static str {
         "solid/components-return-once"

@@ -65,6 +65,10 @@ fn captures<'s>(cx: &'s CheckCx<'_, '_>) -> Vec<CaptureError> {
     )
 }
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoInvalidServerCapture, crate::Presets::v2(2, 2));
+
 impl Check for NoInvalidServerCapture {
     fn rule(&self) -> &'static str {
         "solid/no-invalid-server-capture"

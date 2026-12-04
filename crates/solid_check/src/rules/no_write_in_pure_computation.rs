@@ -93,6 +93,10 @@ use crate::{Check, CheckCx};
 
 pub struct NoWriteInPureComputation;
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoWriteInPureComputation, crate::Presets::v2(2, 2));
+
 impl Check for NoWriteInPureComputation {
     fn rule(&self) -> &'static str {
         "solid/no-write-in-pure-computation"

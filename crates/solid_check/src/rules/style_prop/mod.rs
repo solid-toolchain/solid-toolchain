@@ -285,6 +285,9 @@ fn candidate<'e, 'a>(
     Some((attribute, written))
 }
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&StyleProp, crate::Presets::all(1));
+
 impl Check for StyleProp {
     fn rule(&self) -> &'static str {
         "solid/style-prop"

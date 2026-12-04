@@ -1,0 +1,60 @@
+<!-- solid/reactivity: its entries in the generated rule lists (docs/rules/README.md, "Rule lists"). -->
+
+## check-readme
+
+| `solid/reactivity` | a top-level `const` of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`), used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
+
+## check-readme-decisions
+
+| `reactivity` | the props objects; a value read once | its own syntax over the initializer (`source`, `derived`), `Origins::primitive` | `solid_semantic::snapshots::Captures` (the props premise with its hidden keys; `Calls::changes` for a signal, `snapshots::Stores` for a store's path, `Timing::changes` for a memo; `Inline` for the fix; `Unproven` with the reason otherwise), kept by component |
+| `reactivity` | code that runs after the body; a tracked computation | — (JSX only) | `Calls::runs` roles (S, with `Microtask`, `Observer`, handlers bound by name, `Inserted`), `snapshots::Settled` and `Timing` (the module's re-runs under the props premise, `After` with its anchor, `strict`, `detached`) |
+| `reactivity`, `no-destructure` | where a binding is read (tracked JSX, marked static, whole or through) | a walk of each component's subtree | `solid_semantic::snapshots::Placements`, one walk of the module, by reference (`CheckCx::placements`) |
+| `reactivity` | a zero-argument call of a `const`/import is an accessor read | always the type layer (`Ask::Accessor` at the callee) | `Origins::accessor` first: anything imported from Solid (`createUniqueId`, `createSignal` destructured), a function, class or value of its own type is no accessor (nothing asked); an imported callee carries its import (`ImportedToken`) and `solid_project` settles it from the summaries (D8 `plain`); the type layer only for the rest |
+| `reactivity` | `initial*`/`default*`/`static*` names, `props.children` | names | kept: eslint-plugin-solid's conventions |
+
+## check-readme-facts
+
+- `reactivity`: components, imports, origins (primitives, accessors), scoping, the JSX facts; summaries and types for an unknown callee.
+
+## compiler-readme
+
+| `solid/reactivity` | a prop, store or signal read once into a `const` in a component's body, then shown in JSX (which never updates), read in a computation (which never tracks it) or read by code that runs later (an event handler, a timer, a cleanup, an effect: it reads the old value); fix: read it there, where that is the same program but for the read |
+
+## architecture
+
+- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a value read
+  once (`solid_semantic::snapshots::Captures`), at a path the module shows can change: a prop
+  (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise, a component's
+  props may change; not a key `omit` removes or a later argument of `merge` defines), a
+  signal's call whose setter is used, a store's member chain at a path the module writes
+  (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
+  its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value
+  computed from such reads with operators, literals and constants only (`props.size ?? "md"`,
+  `count() * 2`). Reported where it is stale: used as a whole value in a tracked JSX position
+  (not in a function there, an event handler, a `ref`, a spread), in the own code of a
+  computation (a compute function, a derived signal's function, a native element's function
+  child: `Settled::tracking`), or in code that runs after the body (`Timing::after`: a native
+  event handler and the helpers it calls, a timer, an observer, `onCleanup`, an effect half or
+  the untracked code of a computation that re-runs, with what they hold). Fixed by reading the
+  source there, only where that is the same program but for the read: the value is one proven
+  source's read (`Inline::Exact`; a computed value is reported and never inlined), every name
+  it reads is the same binding at the use, and the use is in no function that may run where a
+  read is not a plain read (`Timing::strict`: an effect's callback, a helper the setup or an
+  effect also calls). Not reported: `initial*`/`default*`/`static[A-Z]*` names,
+  `props.children`, `let`, a computation with a call, an object or a function, a member of a
+  value (`props.user.name`, `user().name`, `const { name } = user()`: the object may stay the
+  same while the source is replaced, `Unproven::Field`), an array pattern, a store path nothing
+  writes, a memo that returns the same value, uses that read through the value (`node.kind`),
+  a JSX tag, a use inside an expression marked `/*@static*/` (at any depth), a cleanup or a
+  computation under an owner the module does not show to outlive it (`Timing::detached`:
+  a `createRoot` callback and what it calls), code whose timing the facts do not show (a
+  callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
+  module that may be a classic script.
+
+## lint-design-status
+
+✅ shipped (narrow subset)
+
+## lint-design-plan
+
+widen within zero-false-positive bar

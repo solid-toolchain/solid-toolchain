@@ -511,6 +511,7 @@ the tree (a cache hit's facts included); with `passes`, on the first analysis th
 *Rules* (eslint-plugin-solid's names and semantics, MIT, narrowed to what the facts decide;
 every one tested reported and not reported, every fix applied and re-checked):
 
+<!-- rule-list:architecture-rules begin: generated from docs/rules/listing/ by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 - `solid/components-return-once`: an early `return` in a component; a final `return` of a
   ternary or logical expression (not when only conditions that never change decide it,
   the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
@@ -534,7 +535,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   nor for SVG `onbegin`/`onend`/`onrepeat` (the browser fires `endEvent`). Only where TypeScript does not check the attribute (D12, `TypeScope`: unchecked
   JavaScript, `// @ts-nocheck`; an object literal spread's undeclared props; an element whose
   one spread is `any`, asked with the `Ask::Any` gate).
-<!-- imports:begin -->
 - `solid/imports`: `import { X }` from `solid-js` or `@solidjs/web` that does not link (no file
   the module can load exports the name: `Ask::MissingExport`, from the resolver's runtime link
   fact), where eslint-plugin-solid's `v2` table places `X` in the other module, only in
@@ -543,7 +543,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   the specifier into the file's import of the other module when that import links
   (`Ask::ExportedBy`) and no comment stands in either declaration; nothing without a project
   host.
-<!-- imports:end -->
+- `solid/jsx-no-script-url` (security): on a native element a web renderer lays out, a
+  `javascript:` URL (the WHATWG parser's scheme) that the element's own attributes leave in a
+  URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build the mode
+  facts do not rule out; the value from the compiler's folded text, the printed text of a
+  constant, or the constants' known start (`Values::prefix`). No fix; nothing TypeScript
+  rejects; not a component's prop nor an imported constant.
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its
@@ -556,12 +561,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
-- `solid/jsx-no-script-url` (security): on a native element a web renderer lays out, a
-  `javascript:` URL (the WHATWG parser's scheme) that the element's own attributes leave in a
-  URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build the mode
-  facts do not rule out; the value from the compiler's folded text, the printed text of a
-  constant, or the constants' known start (`Values::prefix`). No fix; nothing TypeScript
-  rejects; not a component's prop nor an imported constant.
 - `solid/no-innerhtml` (security): on a native element a web renderer lays out, `innerHTML`
   (or `prop:innerHTML`) whose value is not proven to be text the program writes (the text
   fact, `solid_semantic::written`: the constants' result leaves and closed data; anything
@@ -572,7 +571,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   to `textContent` where the DOM write is final and nothing in the module can run with the
   element first), React's `dangerouslySetInnerHTML` (no fix). Every report gated on TypeScript
   reporting no TS2322 in the attribute (`Ask::Rejected`) where it may check the file.
-<!-- no-invalid-server-capture: begin -->
 - `solid/no-invalid-server-capture`: the server-function pass's capture check exposed
   (`solid_semantic::server::invalid_captures`, the pass's validator going on past its first
   error): a function-level server function reading a binding declared between the module and
@@ -585,11 +583,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   transform never runs that pass and `transformDirectives` runs no rules; in Vite the pass
   rejects a capturing module before the JSX compile's rules see it: one report per channel. No
   fix.
-<!-- no-invalid-server-capture: end -->
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
-<!-- no-unassigned-vars:begin -->
 - `solid/no-restated-default-options` (style): an option or prop passed the value Solid 2.0.4
   uses without it, from one table (`solid_semantic::defaults`: primitive options read by their
   truth, `mapArray`'s and `<For>`'s `keyed: true`, `<Show>`'s `keyed={false}` where
@@ -634,8 +630,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   block function assigns and `var arguments` are skipped. A pruned walk: only the statements
   and expressions holding a candidate's declaration or JSX (`Extents`); whether a read is in a
   function is found once per scope; a ref's conditionals are decided in one walk.
-<!-- no-unassigned-vars:end -->
-<!-- no-unused-signal: begin -->
 - `solid/no-unused-signal`: a `createSignal` tuple, destructured in a `const`, over a primitive
   literal (or nothing) and with no options, from the facts layer's
   `solid_semantic::signal_tuples` on the call-graph facts (`solid_semantic::calls`: the proven
@@ -650,8 +644,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   `sourceMap`. A binding TypeScript reports unused (TS6133) is left to it wherever it
   checks the file (D12: `solid_semantic::pragmas::type_checked` with the host's
   `AnalysisOptions::checks_js`; no `tsconfig.json` option is read).
-<!-- no-unused-signal: end -->
-<!-- no-write-in-pure-computation: begin -->
 - `solid/no-write-in-pure-computation`: a signal's or store's setter called by its name directly
   in a pure owned scope, where Solid 2.0.4's dev build throws (`REACTIVE_WRITE_IN_OWNED_SCOPE`),
   decided only from the call-graph facts' confident core (`solid_semantic::calls`): the scope a
@@ -668,14 +660,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   referencing `onCleanup`. Nothing in a module mentioning `isServer` or `import.meta.env.SSR`. Report only.
   A light walk (a necessary condition, linear: JSX depth per function) gates building the call
   graph.
-<!-- no-write-in-pure-computation: end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over anything but an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
-<!-- prefer-structured-class:begin -->
 - `solid/prefer-structured-class`: a native element's `class` built as a string (eslint-plugin-
   solid's trigger: a template or `+` holding a conditional, logical or call part, or
   `.join(…)`), decided from the facts only: the writers (FACTS2 W, `Render::writers`, DOM mode:
@@ -695,7 +685,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   piece that changes). What is promised is the sequence of class tokens after every write, not
   the white space around them. Report only: the string form rewrites the whole attribute and wipes classes code
   outside the element adds, the array form keeps them; no fact proves which one the page sees.
-<!-- prefer-structured-class:end -->
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a value read
   once (`solid_semantic::snapshots::Captures`), at a path the module shows can change: a prop
   (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise, a component's
@@ -724,7 +713,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   a `createRoot` callback and what it calls), code whose timing the facts do not show (a
   callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
   module that may be a classic script.
-<!-- self-closing-comp:begin -->
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,
   "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
   the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
@@ -736,7 +724,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   ASCII whitespace only (SSR
   reads a non-breaking space as an `<option>`'s value). On the shared walk
   (`Check::jsx_whole_element`).
-<!-- self-closing-comp:end -->
 - `solid/style-prop` (style): a native element's `style` as the render facts' writers say it is
   written (the plan's winner of the style sink, no later spread, no unordered spelling, the
   host's output mode known): a camelCase key, which no CSS property spells (Solid 2.0.4 writes
@@ -749,6 +736,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   fact (`print::style_declarations`: what every mode sets for the text, plain declarations
   only, and only where the object prints the string's own text). Fixes declared to the fix check (`Renames::Styles`) and held
   to Solid 2.0.4 there. On the shared walk (`Check::jsx_whole_element`).
+<!-- rule-list:architecture-rules end -->
 
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX
 classification, static folding and built-in shadowing (`shadowing_at`, the same rule as the

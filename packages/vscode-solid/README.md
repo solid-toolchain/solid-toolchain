@@ -14,7 +14,7 @@ What you get:
 - the Solid compiler's rules, the cross-module rule `solid/no-accessor-as-prop` (with the
   signal's declaration as related information) and compile errors, as you type. The compiler's
   rules:
-  <!-- One line per rule, sorted by id. -->
+  <!-- rule-list:compiler-rule-ids begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
   - `solid/components-return-once`
   - `solid/event-handlers`
   - `solid/imports`
@@ -33,6 +33,7 @@ What you get:
   - `solid/reactivity`
   - `solid/self-closing-comp`
   - `solid/style-prop`
+  <!-- rule-list:compiler-rule-ids end -->
 - their fixes as quick fixes, "Fix all `<rule>` problems in this file", and
   `source.fixAll.solid` for `"editor.codeActionsOnSave": { "source.fixAll.solid": "explicit" }`;
 - hovers on JSX saying what the compiler decided: reactive or not and the reads that make it

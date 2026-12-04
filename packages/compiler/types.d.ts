@@ -276,32 +276,26 @@ export function createDevProject(
 
 /** A lint rule's id: `solid/<rule>` (see `checkRules()`). */
 export type CheckRuleId =
+  // rule-list:check-rule-ids begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists`
   | "solid/components-return-once"
   | "solid/event-handlers"
-  // imports:begin
   | "solid/imports"
-  // imports:end
   | "solid/jsx-no-script-url"
   | "solid/no-destructure"
-  | "solid/no-innerhtml" // rule: no-innerhtml
+  | "solid/no-innerhtml"
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
-  | "solid/no-restated-default-options" // rule: no-restated-default-options
-  | "solid/no-single-arg-create-effect" // rule: no-single-arg-create-effect
-  // no-unassigned-vars:begin
+  | "solid/no-restated-default-options"
+  | "solid/no-single-arg-create-effect"
   | "solid/no-unassigned-vars"
-  // no-unassigned-vars:end
   | "solid/no-unused-signal"
   | "solid/no-write-in-pure-computation"
   | "solid/prefer-for"
-  // prefer-structured-class:begin
   | "solid/prefer-structured-class"
-  // prefer-structured-class:end
   | "solid/reactivity"
-  // self-closing-comp:begin
   | "solid/self-closing-comp"
-  // self-closing-comp:end
-  | "solid/style-prop" // rule: style-prop
+  | "solid/style-prop"
+  // rule-list:check-rule-ids end
   | (string & {});
 
 /** A rule's level: `"off"`/`0`, `"warn"`/`1` (a warning) or `"error"`/`2`. */

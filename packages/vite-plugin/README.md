@@ -367,7 +367,7 @@ Fork addition. Runs the compiler's lint rules (below; the compiler's README desc
 on the compiler's own analysis of the module as written: no second parse, no ESLint process, and
 the rules see what the compiler sees (which names are Solid's built-ins, which JSX it tracks).
 
-<!-- One line per rule, sorted by id. -->
+<!-- rule-list:compiler-rule-ids begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 - `solid/components-return-once`
 - `solid/event-handlers`
 - `solid/imports`
@@ -386,6 +386,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/reactivity`
 - `solid/self-closing-comp`
 - `solid/style-prop`
+<!-- rule-list:compiler-rule-ids end -->
 
 The configuration takes eslint-plugin-solid's presets, rule ids and levels, as `solid-check.json`
 and the language server do:
