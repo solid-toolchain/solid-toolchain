@@ -14,6 +14,9 @@ const PROBES: &[&str] = &[
     "dom-labeled-import.tsx",
     "ssr-import-in-function-hoist-props.tsx",
     "ssr-export-in-function.tsx",
+    // #55: two `__proto__` props once emitted two `__proto__: value` entries in one object
+    // literal (the `valid` property).
+    "dom-props-proto.tsx",
 ];
 
 #[test]

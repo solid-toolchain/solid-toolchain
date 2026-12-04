@@ -102,7 +102,10 @@ fn key<'a>(ast: &AstBuilder<'a>, span: Span, name: &str, identifier: bool) -> Pr
     }
 }
 
-/// `name: value`.
+/// `name: value`. A `__proto__` prop is written `["__proto__"]: value`: a plain `__proto__:`
+/// (or `"__proto__":`) entry would set the object's prototype rather than define the prop, and
+/// two of them in one literal are a SyntaxError (#55). The computed key defines an own property,
+/// the last one written wins, as for any other repeated prop.
 #[inline]
 pub fn init_property<'a>(
     ast: &AstBuilder<'a>,
@@ -110,13 +113,17 @@ pub fn init_property<'a>(
     name: &str,
     value: Expression<'a>,
 ) -> ObjectPropertyKind<'a> {
-    ObjectPropertyKind::new_object_property(
-        span,
-        key(ast, span, name, is_identifier_key(name)),
-        value,
-        false,
-        ast,
-    )
+    let key = if name == "__proto__" {
+        PropertyKey::from(Expression::new_string_literal(
+            span,
+            Str::from_str_in(name, ast),
+            None,
+            ast,
+        ))
+    } else {
+        key(ast, span, name, is_identifier_key(name))
+    };
+    ObjectPropertyKind::new_object_property(span, key, value, false, ast)
 }
 
 #[inline]

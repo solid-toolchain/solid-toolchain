@@ -120,8 +120,10 @@ fn emits_code(task: &Task) -> bool {
 }
 
 /// The output parses as a module, as the compiler parses its input (with the input's dialect:
-/// the passes before the JSX transform keep JSX and types), printing it again gives the same
-/// code up to whitespace and comments, and it declares every element and template name it reads.
+/// the passes before the JSX transform keep JSX and types), has no early error the input lacks
+/// (two `__proto__: value` entries in one object literal, #55: the parser takes them, the
+/// engine's early errors do not), printing it again gives the same code up to whitespace and
+/// comments, and it declares every element and template name it reads.
 fn output(task: &Task, input: &Input, code: &str, found: &mut Vec<Difference>) {
     let source_type = match input.kind {
         InputKind::Tsrx => SourceType::tsx(),
@@ -163,9 +165,15 @@ fn output(task: &Task, input: &Input, code: &str, found: &mut Vec<Difference>) {
     {
         found.push(violation(task, input, "reprints", code, reprinted));
     }
-    let semantic = oxc_semantic::SemanticBuilder::new()
-        .build(&module.program)
-        .semantic;
+    let built = oxc_semantic::SemanticBuilder::new()
+        .with_check_syntax_error(true)
+        .build(&module.program);
+    if let Some(error) = built.diagnostics.first()
+        && early_errors(input, source_type) == 0
+    {
+        found.push(violation(task, input, "valid", "", error.to_string()));
+    }
+    let semantic = built.semantic;
     let mut undeclared: Vec<&str> = semantic
         .scoping()
         .root_unresolved_references()
@@ -184,6 +192,23 @@ fn output(task: &Task, input: &Input, code: &str, found: &mut Vec<Difference>) {
             "",
             undeclared.join(", "),
         ));
+    }
+}
+
+/// The early errors of the input itself (checked only once an output has one).
+fn early_errors(input: &Input, source_type: SourceType) -> usize {
+    if input.kind == InputKind::Tsrx {
+        return 0;
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(&input.source, &input.filename);
+    match solid_syntax::parse_as(&allocator, &document, source_type) {
+        Ok(module) => oxc_semantic::SemanticBuilder::new()
+            .with_check_syntax_error(true)
+            .build(&module.program)
+            .diagnostics
+            .len(),
+        Err(_) => 1,
     }
 }
 

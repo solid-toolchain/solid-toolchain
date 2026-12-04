@@ -193,6 +193,30 @@ crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate A→B vs A/A	dom
 crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate A→B vs A/A	error
 crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-props-proto.tsx	client	calls
+crates/solid_diff/probes/dom-props-proto.tsx	client	dom
+crates/solid_diff/probes/dom-props-proto.tsx	client	error
+crates/solid_diff/probes/dom-props-proto.tsx	client	order
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-props-proto.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/dom-props-proto.tsx	ssr	calls
+crates/solid_diff/probes/dom-props-proto.tsx	ssr	error
+crates/solid_diff/probes/dom-props-proto.tsx	ssr	html
+crates/solid_diff/probes/dom-props-proto.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-props-proto.tsx	ssr	order
+crates/solid_diff/probes/dom-props-proto.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-props-proto.tsx	ssr-hydratable	error
+crates/solid_diff/probes/dom-props-proto.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-props-proto.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-props-proto.tsx	ssr-hydratable	order
 crates/solid_diff/probes/dom-ref-optional-kept.tsx	client	calls
 crates/solid_diff/probes/dom-ref-optional-kept.tsx	hydrate A→B vs A/A	calls
 crates/solid_diff/probes/dom-ref-optional-kept.tsx	hydrate B/B vs A/A	calls

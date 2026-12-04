@@ -458,9 +458,18 @@ fn component_props() {
         props(r#"const v = <C {...rest} keyed />;"#, "keyed").2,
         Reasons::SPREAD_BEFORE
     );
+    // A `__proto__` prop is an own prop (`["__proto__"]: base`), not the props' prototype (#55).
     assert_eq!(
-        props(r#"const v = <C __proto__={base} a={1} />;"#, "keyed").2,
-        Reasons::PROTO
+        props(r#"const v = <C __proto__={base} a={1} />;"#, "keyed"),
+        (vec![], None, Reasons::NONE, Sole::No)
+    );
+    assert_eq!(
+        props(
+            r#"const v = <C __proto__={a} __proto__={b} />;"#,
+            "__proto__"
+        )
+        .1,
+        Some(1)
     );
     let (_, winner, reasons, sole) = props(r#"const v = <C children="a">b</C>;"#, "children");
     assert_eq!((winner, reasons, sole), (None, Reasons::NONE, Sole::No));

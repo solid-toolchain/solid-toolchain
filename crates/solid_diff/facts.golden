@@ -168,6 +168,8 @@ dom-parse-error-comma.tsx	dom	bf49aa66a0ffe0a4
 dom-parse-error-comma.tsx	dom/static-marker	bf49aa66a0ffe0a4
 dom-prop-dashed-names.tsx	dom	616bbf4d1751a568
 dom-prop-dashed-names.tsx	dom/static-marker	616bbf4d1751a568
+dom-props-proto.tsx	dom	14c7978d22426ecd
+dom-props-proto.tsx	dom/static-marker	14c7978d22426ecd
 dom-ref-optional-kept.tsx	dom	351ab12b12f1861f
 dom-ref-optional-kept.tsx	dom/static-marker	351ab12b12f1861f
 dom-removed-before-fragment.tsx	dom	e4c35dca9051c63c
