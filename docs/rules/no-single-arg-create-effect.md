@@ -104,17 +104,23 @@ through `RenderConfig::module_build` / `CheckCx::module_build`, unknown with its
   otherwise unknown: `Unbuilt::Unstated`, `Unbuilt::ServerRender`): the build fact
   (`solid_project::builds`, `Ask::Loaded`) proves which builds load the module, from the
   builds' entries over the imports every bundler keeps, read from a Vite app's own
-  configuration (its default export an object literal, read as written, never run): the client
-  build loads each `<script type="module" src>` of the `index.html` beside the config (unless
-  the config moves the root, the app type, or the client inputs), and what it imports; the
-  server build, the SSR entries the config names (`build.ssr: "<entry>"`, `build.ssr: true` with
-  a literal `rollupOptions.input`, or `environments.ssr.build`'s input) that call `@solidjs/web`'s
-  `renderToString` or `renderToStream`. Only imports that load the target under every host are
-  followed (a relative specifier that names one file, or an alias every host maps to one; a
-  binding a live value position uses, so no TypeScript elision or tree-shaking drops it): a module an unresolved edge alone reaches
-  (an `import()` of a template, a workspace package) stays unknown, and silent. `solid-js` is
-  reported where the client build is proven to load the module; `@solidjs/signals` where a
-  build M proves runs the call is.
+  configuration: the one default-named `vite.config.*` of a directory whose `package.json`
+  scripts run `vite` there, its default export an object literal (alone or in `defineConfig`
+  from `vite`), read as written, never run, with no `root`, no `resolve` touching a Solid
+  specifier, and no plugin but Solid's, `vite-tsconfig-paths` and Tailwind's. The client build
+  loads each `<script type="module" src>` of the `index.html` beside the config as Vite parses
+  it (raw-text and RCDATA content is no markup; a public file of that path wins), unless the
+  config moves the app type or the client inputs, and what it imports; the server build, the
+  SSR entries the config names (`build.ssr: "<entry>"`, `build.ssr: true` with a literal
+  `rollupOptions.input`, or `environments.ssr.build`'s input) that call `@solidjs/web`'s
+  `renderToString` or `renderToStream` at their top level or in a function they export. Only
+  imports that load the target under every host are followed (a relative specifier that names
+  one file, or an alias every host maps to one; a binding a live value position uses, so no
+  TypeScript elision or tree-shaking drops it; a literal `import()` only where the module's
+  evaluation runs it, never in a callback, a handler or a branch): a module an unresolved or
+  conditional edge alone reaches (an `import()` of a template or in an event handler, a
+  workspace package) stays unknown, and silent. `solid-js` is reported where the client build
+  is proven to load the module; `@solidjs/signals` where a build M proves runs the call is.
 - **A test runner's file** (a project's, by its path: `*.test.*`, `*.spec.*`, `__tests__/`,
   `test/`, Node's, Bun's and Deno's default names; `Host::test_module`): unknown
   (`Unbuilt::TestRunner`). The runner's environment picks the entry (Vitest's

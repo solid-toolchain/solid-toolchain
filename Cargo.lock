@@ -2310,6 +2310,7 @@ dependencies = [
  "solid_check",
  "solid_compile",
  "solid_frontend",
+ "solid_html",
  "solid_kernel",
  "solid_semantic",
  "solid_summary",

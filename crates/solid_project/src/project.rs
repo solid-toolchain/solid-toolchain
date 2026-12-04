@@ -1881,10 +1881,11 @@ impl<R: Resolver> Project<R> {
         readers
     }
 
-    /// Recomputes the cross-module diagnostics of `files` from their stored uses.
-    fn recheck_cross(&mut self, files: &[FileId]) {
+    /// Recomputes the cross-module diagnostics of `files` from their stored uses; the files whose
+    /// cross-module results moved.
+    fn recheck_cross(&mut self, files: &[FileId]) -> Vec<FileId> {
         let Some(checks) = &self.checks else {
-            return;
+            return Vec::new();
         };
         let rules = &checks.project_rules;
         let demand = query::Demand::new(&*self);
@@ -1933,6 +1934,7 @@ impl<R: Resolver> Project<R> {
                 self.build_readers.remove(&file);
             }
         }
+        let mut moved = Vec::new();
         for (file, (cross, pending), origins) in results {
             self.set_signal_origins(file, origins);
             if !pending.is_empty() {
@@ -1952,8 +1954,10 @@ impl<R: Resolver> Project<R> {
                 checks.cross_definite = cross;
                 checks.cross_pending = pending;
                 checks.resolve(Some(&types.answers));
+                moved.push(file);
             }
         }
+        moved
     }
 
     /// Records the modules declaring the imported signals `file`'s cross-module diagnostics
@@ -2099,8 +2103,14 @@ impl<R: Resolver> Project<R> {
                 .filter(|file| !walked.contains(file))
                 .collect()
         };
+        // A reader whose results moved is in the update, as a dirty file is: a host republishes
+        // those (the language server, `--watch`).
         if !readers.is_empty() {
-            self.recheck_cross(&readers);
+            for file in self.recheck_cross(&readers) {
+                if !dirty.files.contains(&file) {
+                    dirty.files.push(file);
+                }
+            }
         }
         self.stale_types(&change);
         let update = Update { change, dirty };

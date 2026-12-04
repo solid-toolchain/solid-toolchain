@@ -1734,3 +1734,58 @@ fn an_editors_inferred_check_js_decides_a_loose_javascript_file() {
         client.shutdown();
     }
 }
+
+/// The build fact in the editor (opus-pr139 B2, `pd`): an edit that moves which build loads
+/// another open file (`main.js` stops using `h.js`'s import, so no build is proven to load
+/// `h.js`) republishes that file, though its text and its own edges did not change.
+#[test]
+fn an_edit_republishes_a_file_whose_build_moved() {
+    const EFFECT: &str = "solid/no-single-arg-create-effect";
+    let used = "// @ts-nocheck\nimport { h } from './h.js';\nh();\n";
+    let helper = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nexport function h() {}\ncreateEffect(() => 0);\n";
+    let project = Project::new(
+        "build-fact",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            ("vite.config.js", "export default {};\n"),
+            (
+                "index.html",
+                r#"<script type="module" src="/src/main.js"></script>"#,
+            ),
+            ("src/main.js", used),
+            ("src/h.js", helper),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let (main, h) = (project.path("src/main.js"), project.path("src/h.js"));
+    client.open(&main, used);
+    client.open(&h, helper);
+    client.wait_loaded();
+    // Settled once the whole project is loaded: `h.js` is the client build's.
+    let published = client.take_published();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&h))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&EFFECT.to_owned()))
+    };
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    // The only use goes: `h.js` is published again, without the report.
+    client.change(
+        &main,
+        None,
+        "// @ts-nocheck\nimport { h } from './h.js';\nvoid 0;\n",
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    // And back.
+    client.change(&main, None, used);
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    client.shutdown();
+}

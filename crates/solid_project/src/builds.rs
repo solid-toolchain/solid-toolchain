@@ -24,26 +24,46 @@
 //!
 //! # Entries (the builds' roots, read from a Vite app's own configuration)
 //!
-//! A Vite app is a directory holding a `vite.config.*` the project holds and a `package.json`
-//! with no `sideEffects` field other than `true` (a production bundle may drop a module whose
-//! exports are unused). Its config is read as written, never run: its default export must be an
-//! object literal, alone or as `defineConfig`'s one argument, and every property read on the
-//! way an object literal with static keys and no spread. Anything else (a function config, a
-//! variable, a spread, a computed key) proves no entry.
+//! A Vite app is a directory holding exactly one of Vite's default config names
+//! (`vite.config.{js,mjs,ts,cjs,mts,cts}`, which Vite looks for in that order; with two, which
+//! one a command reads is not read here; any other name is one only `--config` loads), the
+//! project holding it or not, and a `package.json`:
 //!
-//! - **The client build**: each `<script type="module" src="…">` of the app's `index.html`
-//!   (outside comments) whose `src` names a project file, as Vite serves the page. Not when the
-//!   config names `root` (the page may be another), an `appType` other than `spa`/`mpa`,
-//!   `server.middlewareMode`, an `environments.client`, or client build inputs
-//!   (`build.rollupOptions`/`rolldownOptions` with `input`, `build.ssr` unset).
+//! - with no `sideEffects` field other than `true` (a production bundle may drop a module whose
+//!   exports are unused);
+//! - whose scripts run `vite` and give it no other root (a positional directory, `--root`) or
+//!   config (`--config`, `-c`): Vite's root defaults to the directory it runs in, which a
+//!   package script's is (a command run from elsewhere is not read).
+//!
+//! Its config is read as written, never run: its default export must be an object literal,
+//! alone or as the one argument of `defineConfig` imported from `vite`, and every property read
+//! on the way an object literal with static keys and no spread. Anything else (a function
+//! config, a variable, a spread, a computed key) proves no entry. Nothing is proven either when
+//! the config names `root`, a `resolve` other than `dedupe` and an `alias` whose keys (or
+//! `find` strings) match no Solid specifier (`solid-js`, `@solidjs/web`, `@solidjs/signals`:
+//! both builds read it), or a plugin other than Solid's (they only add scripts to the page),
+//! `vite-tsconfig-paths` and Tailwind's (any other may rewrite the page, add entries or
+//! redirect imports).
+//!
+//! - **The client build**: each `<script type="module" src="…">` of the app's `index.html` as
+//!   Vite reads it (`solid_html::page::module_script_sources`: the HTML parser with scripting
+//!   off, template contents included, raw-text and RCDATA content never markup, `vite-ignore`
+//!   left out) whose `src` names a project file that no file of the public directory
+//!   (`publicDir`, `public` by default) shadows at that URL path (Vite serves the public one,
+//!   unbundled). Not when the config names an `appType` other than `spa`/`mpa`,
+//!   `server.middlewareMode`, an `environments.client`, client build inputs
+//!   (`build.rollupOptions`/`rolldownOptions` with `input`, `build.ssr` unset or `false`), or a
+//!   `publicDir` not written as a string or `false`.
 //! - **The server build**: the SSR entries the config names, relative to the app's directory:
 //!   `build.ssr: "<entry>"`; `build.ssr: true` with `build.rollupOptions.input` (or
 //!   `rolldownOptions.input`) a string, an array of strings or an object of strings; and the
 //!   same under `environments.ssr.build` (Vite 6 and later). An entry counts only when it calls
-//!   `renderToString` or `renderToStream` imported from `@solidjs/web`: the build renders.
-//!   Unknown when the config moves Solid's resolution on the server (`ssr.resolve`,
-//!   `environments.ssr.resolve`), or names `root`. An SSR entry given only on the command line
-//!   (`vite build --ssr <entry>`) or by a custom server (`ssrLoadModule`) is not read.
+//!   `renderToString` or `renderToStream` imported from `@solidjs/web` where its evaluation
+//!   runs the call, or in the own body of a function it exports (the server calls it per
+//!   request: the premise); a call in any other function proves nothing. Unknown when the
+//!   config moves Solid's resolution on the server (`ssr.resolve`, `environments.ssr.resolve`).
+//!   An SSR entry given only on the command line (`vite build --ssr <entry>`) or by a custom
+//!   server (`ssrLoadModule`) is not read.
 //!
 //! Test files (`solid_semantic::host::test_module`) never ask (`Unbuilt::TestRunner`). The Vite
 //! plugin needs none of this: its compiles know their environment (a `dom` compile is the
@@ -52,7 +72,10 @@
 //! # Propagation
 //!
 //! From the entries, through every import a module keeps in every bundler: a static import or a
-//! value re-export, or a literal dynamic `import()` (the target joins the same build), that
+//! value re-export, or a literal dynamic `import()` the module's evaluation runs
+//! unconditionally (a top-level statement's or declarator's whole value: the target joins the
+//! same build; one in a function, a callback, a handler, `lazy(() => import(…))` or a branch
+//! is not proven to run), that
 //!
 //! - the module keeps ([`crate::store::FileChecks::live_imports`], [`crate::scan::live_imports`]:
 //!   a binding used in a live value position, a side-effect import, a re-export; not an import
@@ -69,8 +92,8 @@
 //! Proof obligations:
 //!
 //! - yes for a build only on a chain of such edges from one of its entries: each module on it
-//!   is evaluated when the module before it is (a kept import, or a dynamic import that runs
-//!   when its unit runs), with the target every host names;
+//!   is evaluated when the module before it is (a kept import, or a dynamic import the module's
+//!   own evaluation runs), with the target every host names;
 //! - "client-only" or "server-only" is never claimed (above), so no unknown edge can make a
 //!   claim wrong: it only leaves its target unknown.
 //!
@@ -78,7 +101,8 @@
 //!
 //! One walk of the graph per build per app (linear in the edges: each module expanded once per
 //! build), the files' paths matched once to find the apps, one parse of each app's config and
-//! SSR entries, and a few small reads on disk per app (its `package.json` and `index.html`).
+//! SSR entries, one parse of its `index.html`, and a few small reads on disk per app (its
+//! `package.json`, the config names' existence, the public files the page's scripts name).
 //! Computed only when a rule asked (`crate::Project`'s `builds`), once per graph change.
 
 use oxc_allocator::Allocator;
@@ -248,27 +272,52 @@ impl<'f, R: Resolver, F: Fn(FileId) -> FileFacts<'f>> Walk<'_, R, F> {
     }
 }
 
+/// The names Vite looks for its config under, in its order (`DEFAULT_CONFIG_FILES`): it loads
+/// the first that exists.
+const VITE_CONFIG_NAMES: [&str; 6] = [
+    "vite.config.js",
+    "vite.config.mjs",
+    "vite.config.ts",
+    "vite.config.cjs",
+    "vite.config.mts",
+    "vite.config.cts",
+];
+
 /// The Vite apps the project's configuration proves, with their entries (see the module
-/// documentation, *Entries*).
+/// documentation, *Entries*). A directory with more than one config name is none: which one a
+/// command reads depends on its flags, and Vite's own pick is the first, whatever the others
+/// say.
 fn apps<'f, R: Resolver>(
     graph: &ModuleGraph<R>,
     facts: &impl Fn(FileId) -> FileFacts<'f>,
 ) -> Vec<Entries> {
-    let mut vites: Vec<(String, FileId)> = Vec::new();
+    let mut directories: Vec<String> = Vec::new();
     for file in graph.files() {
         solid_kernel::work::tick();
         let Some(path) = graph.path(file) else {
             continue;
         };
         let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if name.starts_with("vite.config.") {
-            vites.push((directory.to_owned(), file));
+        if VITE_CONFIG_NAMES.contains(&name) {
+            directories.push(directory.to_owned());
         }
     }
-    vites.sort_unstable();
-    vites
+    directories.sort_unstable();
+    directories.dedup();
+    directories
         .iter()
-        .filter_map(|(directory, config)| vite_app(graph, facts, directory, *config))
+        .filter_map(|directory| {
+            let mut configs = VITE_CONFIG_NAMES.iter().filter_map(|name| {
+                let path = format!("{directory}/{name}");
+                (graph.file(&path).is_some() || graph.resolver().exists_beyond_project(&path))
+                    .then_some(path)
+            });
+            let config = configs.next()?;
+            if configs.next().is_some() {
+                return None;
+            }
+            vite_app(graph, facts, directory, &config)
+        })
         .collect()
 }
 
@@ -304,41 +353,58 @@ fn manifest<'f, R: Resolver>(
     }
 }
 
-/// A Vite app at `directory`, configured by `config` (see the module documentation,
+/// A Vite app at `directory`, configured by the file at `config` (see the module documentation,
 /// *Entries*).
 fn vite_app<'f, R: Resolver>(
     graph: &ModuleGraph<R>,
     facts: &impl Fn(FileId) -> FileFacts<'f>,
     directory: &str,
-    config: FileId,
+    config: &str,
 ) -> Option<Entries> {
-    let path = graph.path(config)?;
-    let text = read(graph, facts, path)?;
-    manifest(graph, facts, directory)?;
-    let read = vite_config(path, &text)?;
+    let text = read(graph, facts, config)?;
+    // Vite's root is the directory it runs in: proven this one when the package's scripts run
+    // it here, with no other root or config.
+    if !runs_here(&manifest(graph, facts, directory)?) {
+        return None;
+    }
+    let proven = vite_config(config, &text)?;
     let in_app = |source: &str| {
         let mut path = String::new();
         crate::resolve::normalize_into(&mut path, &[directory, source.trim_start_matches('/')]);
-        graph.file(&path)
+        path
     };
     let mut entries = Entries::default();
-    if read.page {
-        let html = read_html(graph, facts, directory);
-        for source in html.as_deref().map(module_scripts).unwrap_or_default() {
+    if let Some(public) = proven.page {
+        let html = read(graph, facts, &format!("{directory}/index.html"));
+        let sources = html
+            .as_deref()
+            .map(solid_html::page::module_script_sources)
+            .unwrap_or_default();
+        for source in sources {
             // A URL path from the page's directory (Vite's root); no other origin.
             if source.contains("://") || source.starts_with("//") {
                 continue;
             }
-            if let Some(file) = in_app(source.split(['?', '#']).next().unwrap_or("")) {
+            let source = source.split(['?', '#']).next().unwrap_or("");
+            // A file of the public directory at that URL path is what Vite serves (and leaves
+            // unbundled): the project's file there is never loaded.
+            if let Some(public) = &public {
+                let shadow = in_app(&format!("{public}/{}", source.trim_start_matches('/')));
+                if graph.file(&shadow).is_some() || graph.resolver().exists_beyond_project(&shadow)
+                {
+                    continue;
+                }
+            }
+            if let Some(file) = graph.file(&in_app(source)) {
                 entries.client.push(file);
             }
         }
     }
-    for source in read.ssr.iter().flatten() {
-        if let Some(file) = in_app(source)
+    for source in proven.ssr.iter().flatten() {
+        if let Some(file) = graph.file(&in_app(source))
             && graph
                 .path(file)
-                .and_then(|path| Some((path, read_text(graph, facts, path)?)))
+                .and_then(|path| Some((path, read(graph, facts, path)?)))
                 .is_some_and(|(path, text)| renders(path, &text))
         {
             entries.server.push(file);
@@ -347,29 +413,105 @@ fn vite_app<'f, R: Resolver>(
     (!entries.client.is_empty() || !entries.server.is_empty()).then_some(entries)
 }
 
-/// The app's `index.html`.
-fn read_html<'f, R: Resolver>(
-    graph: &ModuleGraph<R>,
-    facts: &impl Fn(FileId) -> FileFacts<'f>,
-    directory: &str,
-) -> Option<std::borrow::Cow<'f, str>> {
-    read(graph, facts, &format!("{directory}/index.html"))
-}
-
-/// [`read`], for a path the caller holds.
-fn read_text<'f, R: Resolver>(
-    graph: &ModuleGraph<R>,
-    facts: &impl Fn(FileId) -> FileFacts<'f>,
-    path: &str,
-) -> Option<std::borrow::Cow<'f, str>> {
-    read(graph, facts, path)
+/// Whether the package's scripts run Vite in the package's directory with its own config and
+/// root: at least one script invokes `vite`, and none gives it another root (a positional
+/// directory, `--root`) or config (`--config`, `-c`). Vite's root defaults to the directory it
+/// runs in, which a package script's is; a command run from elsewhere is not read.
+fn runs_here(manifest: &serde_json::Value) -> bool {
+    /// The flags of Vite's command line that take a value.
+    const VALUED: [&str; 11] = [
+        "--mode",
+        "-m",
+        "--base",
+        "--outDir",
+        "--assetsDir",
+        "--ssr",
+        "--port",
+        "--host",
+        "--logLevel",
+        "-l",
+        "--target",
+    ];
+    let Some(scripts) = manifest
+        .get("scripts")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    let mut invoked = false;
+    for script in scripts.values() {
+        let Some(script) = script.as_str() else {
+            return false;
+        };
+        // The words, with a command separator (`&&`, `||`, `;`, `|`, `&`, a parenthesis) as a
+        // token of its own (`None`): it ends Vite's arguments.
+        let mut words: Vec<Option<&str>> = Vec::new();
+        let mut start = None;
+        for (index, c) in script.char_indices() {
+            let separator = matches!(c, '&' | '|' | ';' | '(' | ')');
+            if c.is_whitespace() || separator {
+                if let Some(begin) = start.take() {
+                    words.push(Some(&script[begin..index]));
+                }
+                if separator && words.last() != Some(&None) {
+                    words.push(None);
+                }
+            } else if start.is_none() {
+                start = Some(index);
+            }
+        }
+        if let Some(begin) = start {
+            words.push(Some(&script[begin..]));
+        }
+        let mut tokens = words.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            solid_kernel::work::tick();
+            let Some(token) = token else {
+                continue;
+            };
+            if token != "vite" && !token.ends_with("/vite") {
+                continue;
+            }
+            invoked = true;
+            // Its arguments, to the end of the command.
+            let mut first = true;
+            while let Some(Some(argument)) = tokens.peek().copied() {
+                tokens.next();
+                let subcommand =
+                    first && matches!(argument, "dev" | "serve" | "build" | "preview" | "optimize");
+                first = false;
+                if subcommand {
+                    continue;
+                }
+                if let Some(flag) = argument.strip_prefix('-') {
+                    let name = argument.split('=').next().unwrap_or(argument);
+                    if matches!(name, "--root" | "--config" | "-c") {
+                        return false;
+                    }
+                    // A flag's value: only the flags that take one.
+                    if !flag.contains('=')
+                        && VALUED.contains(&name)
+                        && matches!(tokens.peek(), Some(Some(_)))
+                    {
+                        tokens.next();
+                    }
+                    continue;
+                }
+                // A positional argument is Vite's root.
+                return false;
+            }
+        }
+    }
+    invoked
 }
 
 /// What a Vite config proves ([`vite_config`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ViteConfig {
-    /// The app's `index.html` is the page Vite serves the client build from.
-    page: bool,
+    /// The app's `index.html` is the page Vite serves the client build from: `Some` with the
+    /// public directory (relative to the root; `None` inside when there is none), whose files
+    /// Vite serves at their path before any other.
+    page: Option<Option<String>>,
     /// The SSR entries it names, as written; `None`: not proven (a form not read).
     ssr: Option<Vec<String>>,
 }
@@ -498,12 +640,111 @@ fn ssr_inputs(build: &ObjectExpression<'_>) -> Result<Vec<String>, ()> {
     }
 }
 
+/// The Solid specifiers a bundler's alias may redirect.
+const SOLID_SPECIFIERS: [&str; 3] = ["solid-js", "@solidjs/web", "@solidjs/signals"];
+
+/// The plugins whose presence leaves the page and the builds' entries as written: Solid's own
+/// (they only add scripts to the page: `transformIndexHtml` injects the diagnostics bridge and
+/// the performance tracks), `vite-tsconfig-paths` (the `paths` the project's resolver reads
+/// already) and Tailwind's (styles only). Any other plugin may rewrite the page, add entries or
+/// redirect imports.
+const KNOWN_PLUGINS: [&str; 5] = [
+    "@solidjs/vite-plugin",
+    "vite-plugin-solid",
+    "@yumemi-thomas/solid-toolchain-vite-plugin",
+    "vite-tsconfig-paths",
+    "@tailwindcss/vite",
+];
+
+/// Whether `specifier` is one an alias keyed `find` (Vite's string match: the whole specifier,
+/// or a prefix followed by `/`) redirects.
+fn alias_matches(find: &str, specifier: &str) -> bool {
+    specifier == find
+        || specifier
+            .strip_prefix(find)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether a `resolve` object leaves every build's resolution of Solid's packages and of the
+/// project's relative imports as Vite's defaults: only `alias` (string keys, or `find` strings,
+/// none matching a Solid specifier) and `dedupe`.
+fn resolve_clear(resolve: &ObjectExpression<'_>) -> bool {
+    resolve.properties.iter().all(|item| {
+        solid_kernel::work::tick();
+        let ObjectPropertyKind::ObjectProperty(item) = item else {
+            return false;
+        };
+        match key_name(&item.key) {
+            Ok(Some("dedupe")) => true,
+            Ok(Some("alias")) => {
+                let clear = |find: &str| {
+                    !SOLID_SPECIFIERS
+                        .iter()
+                        .any(|specifier| alias_matches(find, specifier))
+                };
+                match item.value.without_parentheses() {
+                    Expression::ObjectExpression(aliases) => {
+                        aliases.properties.iter().all(|alias| match alias {
+                            ObjectPropertyKind::ObjectProperty(alias) => {
+                                matches!(key_name(&alias.key), Ok(Some(find)) if clear(find))
+                            }
+                            _ => false,
+                        })
+                    }
+                    Expression::ArrayExpression(aliases) => {
+                        aliases.elements.iter().all(|alias| match alias {
+                            ArrayExpressionElement::ObjectExpression(alias) => {
+                                matches!(property(alias, "find"), Property::Value(find)
+                                    if string(find).is_some_and(clear))
+                            }
+                            _ => false,
+                        })
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    })
+}
+
 /// What the Vite config at `path` (`text`) proves of its app's entries, read as written (see the
-/// module documentation, *Entries*); `None` when its default export is no object literal.
+/// module documentation, *Entries*); `None` when its default export is no object literal (or
+/// `defineConfig` from `vite` called with one).
 fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
     let allocator = Allocator::default();
     let source_type = solid_syntax::source_type(path).ok()?;
     let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
+    // The local names of what the config imports, by package: `defineConfig` from `vite`, and
+    // each plugin factory's package.
+    let mut imported: FxHashMap<&str, (&str, &str)> = FxHashMap::default();
+    for statement in &module.program.body {
+        let Statement::ImportDeclaration(import) = statement else {
+            continue;
+        };
+        if import.import_kind.is_type() {
+            continue;
+        }
+        let Some(source) = import.source.value.as_str() else {
+            continue;
+        };
+        for specifier in import.specifiers.iter().flatten() {
+            match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(named)
+                    if !named.import_kind.is_type() =>
+                {
+                    imported.insert(
+                        named.local.name.as_str(),
+                        (source, named.imported.name().as_str()),
+                    );
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
+                    imported.insert(default.local.name.as_str(), (source, "default"));
+                }
+                _ => {}
+            }
+        }
+    }
     let config = module.program.body.iter().find_map(|statement| {
         let Statement::ExportDefaultDeclaration(export) = statement else {
             return None;
@@ -512,7 +753,8 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
         match expression {
             Expression::ObjectExpression(config) => Some(&**config),
             Expression::CallExpression(call)
-                if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "defineConfig") =>
+                if matches!(&call.callee, Expression::Identifier(callee)
+                    if imported.get(callee.name.as_str()) == Some(&("vite", "defineConfig"))) =>
             {
                 match call.arguments.as_slice() {
                     [argument] => match argument.as_expression()?.without_parentheses() {
@@ -526,8 +768,30 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
         }
     })?;
     let mut read = ViteConfig::default();
-    let root = property(config, "root");
-    if !matches!(root, Property::Absent) {
+    // Nothing proven: another root, a resolution of Solid's packages or of the project's
+    // imports other than Vite's, a plugin that may rewrite the page or the entries.
+    let resolution = match object(config, "resolve") {
+        Ok(None) => true,
+        Ok(Some(resolve)) => resolve_clear(resolve),
+        Err(()) => false,
+    };
+    let plugins = match property(config, "plugins") {
+        Property::Absent => true,
+        Property::Value(Expression::ArrayExpression(plugins)) => {
+            plugins.elements.iter().all(|plugin| match plugin {
+                ArrayExpressionElement::CallExpression(call) => matches!(
+                    &call.callee,
+                    Expression::Identifier(callee)
+                        if imported
+                            .get(callee.name.as_str())
+                            .is_some_and(|(source, _)| KNOWN_PLUGINS.contains(source))
+                ),
+                _ => false,
+            })
+        }
+        _ => false,
+    };
+    if !matches!(property(config, "root"), Property::Absent) || !resolution || !plugins {
         return Some(read);
     }
     let build = object(config, "build");
@@ -543,10 +807,17 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
         Ok(Some(server)) => !matches!(property(server, "middlewareMode"), Property::Absent),
         Err(()) => true,
     };
+    // `ssr: false` (or absent): `build` is the client's, and its inputs replace the page.
     let client_inputs = match build {
         Ok(None) => false,
         Ok(Some(build)) => {
-            matches!(property(build, "ssr"), Property::Absent)
+            let client = match property(build, "ssr") {
+                Property::Absent => true,
+                Property::Value(Expression::BooleanLiteral(flag)) => !flag.value,
+                Property::Value(_) => false,
+                Property::Unknown => true,
+            };
+            client
                 && ["rollupOptions", "rolldownOptions"].iter().any(|options| {
                     match object(build, options) {
                         Ok(None) => false,
@@ -564,7 +835,15 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
         Ok(Some(environments)) => !matches!(property(environments, "client"), Property::Absent),
         Err(()) => true,
     };
-    read.page = app_type && !middleware && !client_inputs && !client_environment;
+    let public = match property(config, "publicDir") {
+        Property::Absent => Some(Some("public".to_owned())),
+        Property::Value(Expression::BooleanLiteral(flag)) if !flag.value => Some(None),
+        Property::Value(directory) => string(directory).map(|directory| Some(directory.to_owned())),
+        Property::Unknown => None,
+    };
+    if app_type && !middleware && !client_inputs && !client_environment {
+        read.page = public;
+    }
     // The SSR entries, under Solid's own resolution on the server.
     read.ssr = (|| {
         let resolved = |holder: &ObjectExpression<'_>| match object(holder, "ssr") {
@@ -612,7 +891,10 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
 }
 
 /// Whether the module at `path` (`text`) renders with Solid 2.0.4's server renderers: it imports
-/// `renderToString` or `renderToStream` from `@solidjs/web` and calls the binding.
+/// `renderToString` or `renderToStream` from `@solidjs/web` and calls the binding where the
+/// module's evaluation runs it, or in the own body of a function it exports (the server's
+/// handler calls it, per request: the premise). A call in another function (one nothing may
+/// call, a callback) proves nothing.
 fn renders(path: &str, text: &str) -> bool {
     let allocator = Allocator::default();
     let Ok(source_type) = solid_syntax::source_type(path) else {
@@ -646,15 +928,67 @@ fn renders(path: &str, text: &str) -> bool {
     }
     let mut calls = Calls {
         locals: &locals,
+        depth: 0,
         found: false,
     };
-    calls.visit_program(&module.program);
-    calls.found
+    for statement in &module.program.body {
+        // An exported function: its own body, as if at the top level.
+        let exported: Option<Body<'_, '_>> = match statement {
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                oxc_ast::ast::Declaration::FunctionDeclaration(function) => {
+                    function.body.as_deref().map(Body::Function)
+                }
+                oxc_ast::ast::Declaration::VariableDeclaration(variables)
+                    if variables.declarations.len() == 1 =>
+                {
+                    variables.declarations[0]
+                        .init
+                        .as_ref()
+                        .and_then(|init| function_body(init.without_parentheses()))
+                }
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    function.body.as_deref().map(Body::Function)
+                }
+                declaration => declaration
+                    .as_expression()
+                    .and_then(|expression| function_body(expression.without_parentheses())),
+            },
+            _ => None,
+        };
+        match exported {
+            Some(Body::Function(body)) => calls.visit_function_body(body),
+            Some(Body::Arrow(body)) => calls.visit_arrow_function_body(body),
+            None => calls.visit_statement(statement),
+        }
+        if calls.found {
+            return true;
+        }
+    }
+    false
 }
 
-/// [`renders`]' walk: a call of one of `locals` by name.
+/// A function's own body.
+enum Body<'b, 'a> {
+    Function(&'b oxc_ast::ast::FunctionBody<'a>),
+    Arrow(&'b oxc_ast::ast::ArrowFunctionBody<'a>),
+}
+
+/// The body of a function or arrow expression.
+fn function_body<'b, 'a>(expression: &'b Expression<'a>) -> Option<Body<'b, 'a>> {
+    match expression {
+        Expression::ArrowFunctionExpression(arrow) => Some(Body::Arrow(&arrow.body)),
+        Expression::FunctionExpression(function) => function.body.as_deref().map(Body::Function),
+        _ => None,
+    }
+}
+
+/// [`renders`]' walk: a call of one of `locals` by name, outside any nested function.
 struct Calls<'l> {
     locals: &'l [&'l str],
+    depth: u32,
     found: bool,
 }
 
@@ -663,8 +997,34 @@ impl<'a> Visit<'a> for Calls<'_> {
         solid_kernel::work::tick();
     }
 
+    fn visit_function(
+        &mut self,
+        function: &oxc_ast::ast::Function<'a>,
+        flags: oxc_syntax::scope::ScopeFlags,
+    ) {
+        self.depth += 1;
+        oxc_ast_visit::walk::walk_function(self, function, flags);
+        self.depth -= 1;
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        self.depth += 1;
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, arrow);
+        self.depth -= 1;
+    }
+
+    fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+        self.depth += 1;
+        oxc_ast_visit::walk::walk_class(self, class);
+        self.depth -= 1;
+    }
+
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        if let Expression::Identifier(callee) = call.callee.without_parentheses()
+        if self.depth == 0
+            && let Expression::Identifier(callee) = call.callee.without_parentheses()
             && self.locals.contains(&callee.name.as_str())
         {
             self.found = true;
@@ -673,97 +1033,9 @@ impl<'a> Visit<'a> for Calls<'_> {
     }
 }
 
-/// The `src` of each `<script type="module" src="…">` of an HTML page, outside comments.
-fn module_scripts(html: &str) -> Vec<&str> {
-    let mut sources = Vec::new();
-    let mut rest = html;
-    loop {
-        solid_kernel::work::tick();
-        let comment = rest.find("<!--");
-        let script = find_ascii_case(rest, "<script");
-        match (comment, script) {
-            (Some(comment), Some(script)) if comment < script => {
-                let Some(end) = rest[comment..].find("-->") else {
-                    break;
-                };
-                rest = &rest[comment + end + 3..];
-            }
-            (_, Some(script)) => {
-                let tag = &rest[script + "<script".len()..];
-                let Some(end) = tag.find('>') else {
-                    break;
-                };
-                let attributes = &tag[..end];
-                if attribute(attributes, "type").is_some_and(|kind| kind == "module")
-                    && let Some(source) = attribute(attributes, "src")
-                {
-                    sources.push(source);
-                }
-                rest = &tag[end..];
-            }
-            (_, None) => break,
-        }
-    }
-    sources
-}
-
-/// The byte offset of `needle` (ASCII, lowercase) in `haystack`, matched ignoring ASCII case.
-fn find_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
-/// The quoted value of the attribute `name` in a tag's attribute text (`type="module"`), when it
-/// is written once with quotes; `None` otherwise.
-fn attribute<'h>(attributes: &'h str, name: &str) -> Option<&'h str> {
-    let mut found = None;
-    let bytes = attributes.as_bytes();
-    let mut at = 0;
-    while let Some(offset) = find_ascii_case(&attributes[at..], name) {
-        let start = at + offset;
-        at = start + name.len();
-        // A whole attribute name: preceded by whitespace.
-        if start == 0 || !bytes[start - 1].is_ascii_whitespace() {
-            continue;
-        }
-        let after = attributes[at..].trim_start();
-        let Some(value) = after.strip_prefix('=') else {
-            continue;
-        };
-        let value = value.trim_start();
-        let quote = value.chars().next()?;
-        if quote != '"' && quote != '\'' {
-            return None;
-        }
-        let end = value[1..].find(quote)?;
-        if found.is_some() {
-            return None;
-        }
-        found = Some(&value[1..1 + end]);
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_module_scripts() {
-        let html = r#"<!doctype html><html><head>
-            <!-- <script type="module" src="/src/old.tsx"></script> -->
-            <SCRIPT TYPE="module" SRC="/src/index.tsx"></SCRIPT>
-            <script src="/src/classic.js"></script>
-            <script type="module">import "./inline.js"</script>
-            <script type='module' src='./src/other.ts?v=1'></script>
-        </head></html>"#;
-        assert_eq!(
-            module_scripts(html),
-            vec!["/src/index.tsx", "./src/other.ts?v=1"]
-        );
-    }
 
     fn config(text: &str) -> Option<ViteConfig> {
         vite_config("/app/vite.config.ts", text)
@@ -773,43 +1045,67 @@ mod tests {
         Some(list.iter().map(|entry| (*entry).to_owned()).collect())
     }
 
+    const VITE: &str = "import { defineConfig } from 'vite';\n";
+
+    fn public() -> Option<Option<String>> {
+        Some(Some("public".to_owned()))
+    }
+
     #[test]
     fn reads_a_vite_config_as_written() {
-        let spa = config("export default defineConfig({ plugins: [solid()] });").unwrap();
+        let spa = config(&format!(
+            "{VITE}import solid from '@solidjs/vite-plugin';\nexport default defineConfig({{ plugins: [solid()] }});"
+        ))
+        .unwrap();
         assert_eq!(
             spa,
             ViteConfig {
-                page: true,
+                page: public(),
                 ssr: entries(&[])
             }
         );
         assert_eq!(
             config("export default { build: { ssr: 'src/entry-server.tsx' } };").unwrap(),
             ViteConfig {
-                page: true,
+                page: public(),
                 ssr: entries(&["src/entry-server.tsx"])
             }
         );
         assert_eq!(
-            config("export default defineConfig({ build: { ssr: true, rollupOptions: { input: { server: './src/server.ts' } } } });").unwrap(),
-            ViteConfig { page: true, ssr: entries(&["./src/server.ts"]) }
+            config(&format!("{VITE}export default defineConfig({{ build: {{ ssr: true, rollupOptions: {{ input: {{ server: './src/server.ts' }} }} }} }});")).unwrap(),
+            ViteConfig { page: public(), ssr: entries(&["./src/server.ts"]) }
         );
         assert_eq!(
-            config("export default defineConfig({ environments: { ssr: { build: { rollupOptions: { input: ['src/a.tsx', 'src/b.tsx'] } } } } });").unwrap(),
-            ViteConfig { page: true, ssr: entries(&["src/a.tsx", "src/b.tsx"]) }
+            config("export default { environments: { ssr: { build: { rollupOptions: { input: ['src/a.tsx', 'src/b.tsx'] } } } } };").unwrap(),
+            ViteConfig { page: public(), ssr: entries(&["src/a.tsx", "src/b.tsx"]) }
         );
-        // Not read: a function config, a spread, an input built elsewhere, Solid's server
-        // resolution moved.
         assert_eq!(
-            config("export default defineConfig(({ command }) => ({}));"),
+            config("export default { publicDir: false };").unwrap().page,
+            Some(None)
+        );
+        assert_eq!(
+            config("export default { publicDir: 'static' };")
+                .unwrap()
+                .page,
+            Some(Some("static".to_owned()))
+        );
+        // Not read: a function config, a variable, `defineConfig` not Vite's.
+        assert_eq!(
+            config(&format!(
+                "{VITE}export default defineConfig(({{ command }}) => ({{}}));"
+            )),
             None
         );
         assert_eq!(config("const c = {}; export default c;"), None);
+        assert_eq!(config("export default defineConfig({});"), None);
         assert_eq!(
-            config("export default { ...base, build: { ssr: 'x.ts' } };")
-                .unwrap()
-                .ssr,
+            config("import { defineConfig } from './mine.js';\nexport default defineConfig({});"),
             None
+        );
+        // Nothing proven: a spread, an input built elsewhere, Solid's server resolution moved.
+        assert_eq!(
+            config("export default { ...base, build: { ssr: 'x.ts' } };").unwrap(),
+            ViteConfig::default()
         );
         assert_eq!(
             config("export default { build: { ssr: true, rollupOptions: { input } } };")
@@ -821,16 +1117,65 @@ mod tests {
             config("export default { build: { ssr: 'x.ts' }, ssr: { resolve: { conditions: ['browser'] } } };").unwrap().ssr,
             None
         );
-        // The page: not when the config may serve or build another.
+        // Every build: a top-level `resolve` touching Solid or the project's resolution, a
+        // plugin not known to leave the page and the entries, another root.
         for text in [
-            "export default { root: 'web' };",
+            "export default { resolve: { alias: { 'solid-js': '/src/shim.js' } }, build: { ssr: 'x.ts' } };",
+            "export default { resolve: { alias: { '@solidjs': '/src/shim' } }, build: { ssr: 'x.ts' } };",
+            "export default { resolve: { alias: [{ find: /solid/, replacement: 'x' }] }, build: { ssr: 'x.ts' } };",
+            "export default { resolve: { alias }, build: { ssr: 'x.ts' } };",
+            "export default { resolve: { conditions: ['node'] }, build: { ssr: 'x.ts' } };",
+            "export default { resolve: { extensions: ['.ts', '.js'] }, build: { ssr: 'x.ts' } };",
+            "import html from 'vite-plugin-html';\nexport default { plugins: [html()], build: { ssr: 'x.ts' } };",
+            "export default { plugins: [{ name: 'mine', transformIndexHtml: () => '' }], build: { ssr: 'x.ts' } };",
+            "export default { plugins, build: { ssr: 'x.ts' } };",
+            "export default { root: 'web', build: { ssr: 'x.ts' } };",
+        ] {
+            assert_eq!(config(text).unwrap(), ViteConfig::default(), "{text}");
+        }
+        // An alias clear of Solid's packages, and the known plugins: the same as none.
+        assert_eq!(
+            config("import paths from 'vite-tsconfig-paths';\nimport solid from 'vite-plugin-solid';\nexport default { plugins: [paths(), solid({ ssr: true })], resolve: { alias: { '~': '/src', 'solid-jsx': 'x' }, dedupe: ['solid-js'] }, build: { ssr: 'x.ts' } };").unwrap(),
+            ViteConfig { page: public(), ssr: entries(&["x.ts"]) }
+        );
+        // The page: not when the config may serve or build another; `ssr: false` is a client
+        // build whose inputs replace the page (review B4 `pa`).
+        for text in [
             "export default { appType: 'custom' };",
             "export default { server: { middlewareMode: true } };",
             "export default { build: { rollupOptions: { input: 'other.html' } } };",
+            "export default { build: { ssr: false, rollupOptions: { input: 'other.html' } } };",
             "export default { environments: { client: {} } };",
+            "export default { publicDir: dir };",
         ] {
-            assert!(!config(text).unwrap().page, "{text}");
+            assert_eq!(config(text).unwrap().page, None, "{text}");
         }
+    }
+
+    #[test]
+    fn vite_runs_in_the_package_s_directory() {
+        let scripts = |scripts: &str| {
+            runs_here(&serde_json::from_str(&format!("{{ \"scripts\": {scripts} }}")).unwrap())
+        };
+        assert!(scripts(
+            r#"{ "dev": "vite", "build": "vite build", "preview": "vite preview --port 4000" }"#
+        ));
+        assert!(scripts(
+            r#"{ "build": "vite build && vite build --ssr src/entry-server.tsx --outDir dist/server" }"#
+        ));
+        assert!(scripts(
+            r#"{ "dev": "node_modules/.bin/vite --mode staging --open" }"#
+        ));
+        // No Vite run from here; another root or config.
+        assert!(!scripts(r#"{ "dev": "node server.js" }"#));
+        assert!(!runs_here(&serde_json::json!({})));
+        assert!(!scripts(r#"{ "dev": "vite web" }"#));
+        assert!(!scripts(r#"{ "dev": "vite --root web" }"#));
+        assert!(!scripts(r#"{ "dev": "vite --root=web" }"#));
+        assert!(!scripts(
+            r#"{ "dev": "vite", "e2e": "vite -c vite.config.e2e.ts" }"#
+        ));
+        assert!(!scripts(r#"{ "dev": "vite --config other.ts" }"#));
     }
 
     #[test]
@@ -844,6 +1189,14 @@ mod tests {
             path,
             "import { renderToStream as stream } from '@solidjs/web';\nexport const render = (req) => stream(() => <App />);"
         ));
+        assert!(renders(
+            path,
+            "import { renderToString } from '@solidjs/web';\nexport const html = renderToString(() => <App />);"
+        ));
+        assert!(renders(
+            path,
+            "import { renderToString } from '@solidjs/web';\nexport default function render() { return renderToString(() => <App />); }"
+        ));
         // Not called, another package (Solid 1's `solid-js/web`), a type import.
         assert!(!renders(
             path,
@@ -856,6 +1209,19 @@ mod tests {
         assert!(!renders(
             path,
             "import type { renderToString } from '@solidjs/web';\nrenderToString(() => 1);"
+        ));
+        // Only in a function nothing proves called (review follow-up `ps`), or in a callback.
+        assert!(!renders(
+            path,
+            "import { renderToString } from '@solidjs/web';\nfunction unused() { return renderToString(() => <App />); }\nexport const page = App;"
+        ));
+        assert!(!renders(
+            path,
+            "import { renderToString } from '@solidjs/web';\nexport function render() { return () => renderToString(() => <App />); }"
+        ));
+        assert!(!renders(
+            path,
+            "import { renderToString } from '@solidjs/web';\nsetTimeout(() => renderToString(() => <App />));"
         ));
     }
 }

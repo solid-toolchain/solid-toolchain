@@ -180,7 +180,11 @@ impl<'a> Visit<'a> for Dynamic {
 /// - `import "x"` (no bindings): kept. `import {} from "x"`: not proven;
 /// - a value re-export (`export … from`): kept (an isolated-modules transform cannot tell a
 ///   type from a value there);
-/// - a dynamic `import("x")`: kept when the unit holding it is live;
+/// - a dynamic `import("x")`: kept only when the module's own evaluation runs it, unconditionally:
+///   it is a top-level statement's whole expression, or a top-level declarator's initializer
+///   (each through parentheses and `await`), in a live unit. One inside a function (a
+///   callback, a handler, `lazy(() => import(…))`) or a branch (`if (isServer)`,
+///   `import.meta.env.SSR`, `&&`, `?:`) is not proven to run in any build;
 /// - a type-only import or re-export: never.
 ///
 /// One walk of the program (every binding and identifier reference of the root scope's
@@ -205,11 +209,28 @@ pub fn live_imports(
         used: Vec::new(),
         dynamic: Vec::new(),
         dynamic_wanted: has_dynamic_import(source),
+        unconditional: rustc_hash::FxHashSet::default(),
         current: 0,
     };
     for statement in &program.body {
         solid_kernel::work::tick();
         statement_unit.push(declaration.len());
+        // The dynamic imports the module's evaluation runs unconditionally.
+        match statement {
+            Statement::ExpressionStatement(expression) => {
+                if let Some(span) = evaluated_import(&expression.expression) {
+                    walk.unconditional.insert(span.start);
+                }
+            }
+            Statement::VariableDeclaration(variables) => {
+                for declarator in &variables.declarations {
+                    if let Some(span) = declarator.init.as_ref().and_then(evaluated_import) {
+                        walk.unconditional.insert(span.start);
+                    }
+                }
+            }
+            _ => {}
+        }
         match statement {
             Statement::VariableDeclaration(variables) if !variables.declarations.is_empty() => {
                 for declarator in &variables.declarations {
@@ -310,7 +331,11 @@ pub fn live_imports(
             _ => {}
         }
     }
-    records.extend(dynamic.into_iter().map(|unit| live[unit]));
+    records.extend(
+        dynamic
+            .into_iter()
+            .map(|(unit, unconditional)| unconditional && live[unit]),
+    );
     records
 }
 
@@ -323,8 +348,12 @@ struct Uses<'s> {
     declared: Vec<u32>,
     /// (unit, symbol): a value use of a root-scope symbol.
     used: Vec<(usize, u32)>,
-    dynamic: Vec<usize>,
+    /// (unit, whether the module's evaluation runs it unconditionally).
+    dynamic: Vec<(usize, bool)>,
     dynamic_wanted: bool,
+    /// The spans of the dynamic imports a top-level statement or declarator evaluates as its
+    /// whole value ([`evaluated_import`]).
+    unconditional: rustc_hash::FxHashSet<u32>,
     current: usize,
 }
 
@@ -378,9 +407,23 @@ impl<'a> Visit<'a> for Uses<'_> {
                 _ => false,
             };
             if literal {
-                self.dynamic.push(self.current);
+                let unconditional = self.unconditional.contains(&it.span.start);
+                self.dynamic.push((self.current, unconditional));
             }
         }
         oxc_ast_visit::walk::walk_import_expression(self, it);
+    }
+}
+
+/// The span of the `import()` that `expression` is, through parentheses and `await`: what a
+/// top-level statement or declarator evaluates as its whole value.
+fn evaluated_import(expression: &Expression<'_>) -> Option<oxc_span::Span> {
+    let mut expression = expression.without_parentheses();
+    while let Expression::AwaitExpression(awaited) = expression {
+        expression = awaited.argument.without_parentheses();
+    }
+    match expression {
+        Expression::ImportExpression(import) => Some(import.span),
+        _ => None,
     }
 }

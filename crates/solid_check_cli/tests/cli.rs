@@ -2197,6 +2197,55 @@ fn watch_follows_a_sibling_of_a_constant_s_module() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+/// The build fact in `--watch` (opus-pr139 B2, `pd`): an edit that moves which build loads
+/// another file (`main.js` stops using `h.js`'s import, so no build is proven to load `h.js`)
+/// prints that file again, though its text and its own edges did not change.
+#[test]
+fn watch_republishes_a_file_whose_build_moved() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let used = "// @ts-nocheck\nimport { h } from './h.js';\nh();\n";
+    let dir = layout(
+        "watch-build-fact",
+        &[
+            GIT,
+            (
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            ("vite.config.js", "export default {};\n"),
+            (
+                "index.html",
+                r#"<script type="module" src="/src/main.js"></script>"#,
+            ),
+            ("src/main.js", used),
+            (
+                "src/h.js",
+                "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nexport function h() {}\ncreateEffect(() => 0);\n",
+            ),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started(EFFECT_RULE);
+    assert!(
+        seen.iter()
+            .any(|line| line.contains("h.js") && line.contains(EFFECT_RULE)),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(
+        dir.join("src/main.js"),
+        "// @ts-nocheck\nimport { h } from './h.js';\nvoid 0;\n",
+    )
+    .unwrap();
+    watch.until("h.js: no problems");
+    pause();
+    std::fs::write(dir.join("src/main.js"), used).unwrap();
+    let seen = watch.until(EFFECT_RULE);
+    assert!(seen.last().unwrap().contains("h.js"), "{seen:#?}");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // no-single-arg-create-effect:end
 // removed-api:begin
 /// A project with Solid 2.0.4's package shape (`solid-js` exports `.` and `./internal`, no
