@@ -760,6 +760,9 @@ fn expected_function_silent() {
         "import { createMemo } from 'solid-js';\nexport function f(createMemo) { return createMemo(1); }",
         "import { createMemo } from 'solid-js/dist/solid';\nexport const a = createMemo(1);",
         "import { createMemo } from 'solid-js';\nexport const a = createMemo(...[1]);",
+        // `createProjection` skips a falsy derive function: a store holding the seed (opus-pr5 B1).
+        "import { createProjection } from 'solid-js';\nexport const a = [createProjection(null, { t: 'dark' }), createProjection(void 0, {}), createProjection(0, {}), createProjection(false, {}), createProjection('', {})];",
+        "import { createProjection } from '@solidjs/signals';\nexport const a = createProjection(null, { theme: 'dark' });",
     ] {
         let diagnostics = unchecked(source);
         assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");

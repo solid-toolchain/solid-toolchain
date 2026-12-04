@@ -78,7 +78,10 @@
 //! `latest`, `createProjection`; and when that argument is provably not a function
 //! (`PrimitiveCall::value_first`: a literal, a template, an object or array literal, a unary or
 //! binary operation, whatever its operands). Such a value is evaluated once, where the call is
-//! made, and the primitive fails on it (it throws, or the effect never runs).
+//! made, and the primitive fails on it (it throws, or the effect never runs). `createProjection`
+//! skips a falsy derive function (its store then holds the seed), so it is reported only for a
+//! value proven truthy (an object, array or regexp literal, `true`, a non-zero number, a
+//! non-empty string).
 //!
 //! Only where TypeScript does not check the file ([`CheckCx::report_unless_checked`]): with
 //! Solid's types every one of these is TypeScript's own error. No fix: the program with a
@@ -88,7 +91,7 @@
 //! builds without failing at once), the positions with a value form (`createSignal`,
 //! `createStore`, ...), the other arguments, and a component's props (`<For>`'s children).
 
-use oxc_ast::ast::CallExpression;
+use oxc_ast::ast::{CallExpression, Expression};
 use oxc_semantic::SymbolId;
 use oxc_span::GetSpan;
 use oxc_str::Ident;
@@ -196,11 +199,31 @@ fn expected_function(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
         | SolidPrimitive::CreateProjection) => primitive.name(),
         _ => return,
     };
+    // `createProjection` skips a falsy derive function (`if (el._fn)`): the projection is then
+    // a store holding its seed, which works. Only a value proven truthy is a non-function it
+    // calls (opus-pr5 B1).
+    if primitive.primitive == SolidPrimitive::CreateProjection && !provably_truthy(argument) {
+        return;
+    }
     let message = format!(
         "Solid's `{name}` takes a function as its first argument, and this is not one: it is a value, evaluated once, here, which `{name}` cannot call. Pass a function that returns it (`() => …`)"
     );
     let diagnostic = cx.diagnostic(argument.span(), message, Vec::new());
     cx.report_unless_checked(diagnostic);
+}
+
+/// Whether a value written in place is truthy whatever runs: an object, array or regexp
+/// literal, `true`, a non-zero number, a non-empty string. Anything else answers no.
+fn provably_truthy(expression: &Expression<'_>) -> bool {
+    match expression.without_parentheses() {
+        Expression::ObjectExpression(_)
+        | Expression::ArrayExpression(_)
+        | Expression::RegExpLiteral(_) => true,
+        Expression::BooleanLiteral(literal) => literal.value,
+        Expression::NumericLiteral(literal) => literal.value != 0.0 && !literal.value.is_nan(),
+        Expression::StringLiteral(literal) => !literal.value.is_empty(),
+        _ => false,
+    }
 }
 
 type Found = Vec<(Span, String, Option<Suggestion>, Vec<Asked>)>;
