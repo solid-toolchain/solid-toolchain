@@ -1,0 +1,201 @@
+# `no-single-arg-create-effect`
+
+A correctness rule (`crates/solid_check/src/rules/no_single_arg_create_effect.rs`),
+eslint-plugin-solid's id, `error` in `solid/v2` and `solid/v2-strict`. Built on facts: the call
+graph's identities, the host's build, the mode facts (M) and the coverage fact. It reads no
+syntax a fact answers: no text markers, no rule-local `isServer` walk, no pragma parser.
+
+Solid 2.0.4's `createEffect(compute, effect)` takes a compute function and an effect function.
+Called with one, the client implementation (`@solidjs/signals`, which `solid-js`'s browser entry
+re-exports) throws: `createEffect(fn)` at once (`MISSING_EFFECT_FN` in development, a
+`TypeError` reading `effect` of `undefined` in production), `createRenderEffect(fn)` once it has
+run the compute and calls the missing effect. `solid-js`'s server entry (`dist/server.js`) does
+not throw: its `serverEffect` runs the compute and calls the effect optionally.
+
+```jsx
+// view.jsx: unchecked JavaScript, in a build the host says is the client's
+import { createEffect, createRenderEffect as cre } from "solid-js";
+import * as S from "@solidjs/signals";
+import { isServer } from "@solidjs/web";
+
+createEffect(() => console.log(count()));    // reported
+cre(() => update(count()));                  // reported (render effect message)
+S.createEffect(track);                       // reported (any build: one implementation)
+if (!isServer) createEffect(track);          // reported: the client build runs it
+
+createEffect(() => count(), (v) => log(v));  // fine
+createEffect(...fns);                        // silent: a spread may pass two
+if (isServer) createEffect(track);           // silent: the client build never runs it
+if (props.ready) createEffect(track);        // silent: runtime data may skip it
+```
+
+The messages follow the plugin's two (`createEffect` / `createRenderEffect`). There is no fix:
+the split between what to track and what to do is the author's.
+
+## The decision, fact by fact
+
+| Question | Fact | Silent when |
+| --- | --- | --- |
+| Is the callee Solid's effect? | `Calls::primitive` (`proven`: the import binding itself or a namespace member written directly, from `solid-js` or `@solidjs/signals`, not redirected by anything the host knows: `CheckCx::solid_host`, below), `arity == 1` | an alias (`const g = createEffect`), an object member, `.call`, a spread, a local re-export, a bundler alias that may touch a Solid specifier, a Solid specifier the project's own resolver sends elsewhere |
+| Which implementation runs it? | `PrimitiveCall::package` (new): `solid-js` has two entries, `@solidjs/signals` one | `@solidjs/web` (exports no effect) |
+| Which build runs the module? | `CheckCx::module_build` (new host fact, `RenderConfig::build`, `Host::test_module`) | unknown, with its reason (`Unbuilt`): a module may be loaded by the server build alone, a test runner's file, a universal renderer's output, a platform and conditions that disagree |
+| Does the call run in that build? | `CheckCx::reach` (M): `Runs` | `Never` (an `isServer` guard, a constant test, dead code, an unreferenced declaration) and every `Unknown` (data, the environment, an entangled module, a module too deep) |
+| Does anything run its function? | `Calls::runs`: not `Unrun::Unused` | a function nothing in or outside the module can run |
+| Does TypeScript report it? | the coverage fact (`report_unless_checked`) | the file is checked (TS2554, TS2556 for a spread), or unknown (the type layer asked: `Ask::Checked`) |
+| Is it server-only code? | `ServerOnly` | a `"use server"` function |
+
+`solid-js`: reported on a proven client build and client `Runs`. `@solidjs/signals`: the module's
+build's `Runs`, or, with the build unknown, `Runs` in both builds.
+
+## Whose `solid-js` it is (`CheckCx::solid_host`)
+
+The host's premise is Solid 2.0.4. A redirect the host knows of leaves no identity proven, and
+the rule (with every rule that reads `Calls::primitive`) is silent:
+
+- **A compile**: the bundler's aliases the host forwarded (`render.aliases`,
+  `Host::of_bundler`).
+- **A project** (`solid-check`, the language server): what its own resolver says of the Solid
+  specifiers written in the file (`Resolver::solid_redirects`, asked once per file through
+  `Host::redirects`, one resolution per directory and config). A specifier is redirected when
+  - a `tsconfig.json`/`jsconfig.json` `paths` pattern matches it, or a `baseUrl` holds a file
+    or directory of that name, in any config at or above the file or one such a config
+    references or extends (a bundler applies the mapping whichever config TypeScript reads for
+    the file); or
+  - the resolver's answer is not a file of that package as installed
+    (`node_modules/<name>/…`, under a manifest of that name): a workspace package or a linked
+    directory of that name, another package installed under it (`"solid-js": "npm:other"`), a
+    `browser` field's replacement.
+
+  A package that is not installed keeps the premise. Kept per file in the persistent cache (an
+  entry records the answer it was computed under) and recomputed when a config changes
+  (`--watch`, the editor).
+
+A `paths` alias that sends `solid-js` to a compatibility module whose `createEffect` takes one
+function does not throw (opus-pr23-r2 B1, executed), and is not reported.
+
+## The build that runs a module (new host fact)
+
+`RenderConfig::build: Result<Build, Unbuilt>` (`solid_semantic::host::{Build, Unbuilt}`), read
+through `RenderConfig::module_build` / `CheckCx::module_build`, unknown with its reason:
+
+- **A compile** (the Vite plugin, the compiler's `check`/`transform`): its own output mode.
+  `generate: "dom"` is the client build: the Vite plugin compiles a module for the DOM only in
+  its client environment, which resolves Solid's `browser` entries. `ssr` is the server build.
+  A universal renderer's is unknown, and a `dynamic` compile's with it (`Unbuilt::Universal`:
+  where the output runs is the renderer's).
+- **A project** (`solid-check`, the language server): with `render.serverRender: false` in
+  `solid-check.json` and a DOM output, every module runs in the build the resolver's platform
+  and listed conditions pick for `solid-js` (`Build::of_resolution`, from 2.0.4's `exports`
+  order: `worker`, `browser`, `deno`, `node`, then `default`, the browser entry):
+
+  | `resolve` | Build | As executed (Node 26, Bun 1.4, esbuild) |
+  | --- | --- | --- |
+  | browser (the default), or conditions that name no runtime (`development`) | client | a browser bundle loads `dist/solid.js` |
+  | any platform, `worker` listed | server | `worker` is first in `exports` |
+  | any platform, `browser` listed (no `worker`) | client | `node --conditions=browser` loads `dist/solid.js` too |
+  | `node`, with or without conditions | server | Node resolves with `node` whatever `--conditions` adds: `--conditions=development` alone is `dist/server.dev.js` (opus-pr23-r2 B2) |
+  | browser, with `node`, `deno`, `bun` or another runtime's condition and no `browser` | unknown (`Unbuilt::Conditions`) | a browser bundler adds `browser`, which wins; the runtime named loads the server entry |
+
+  Otherwise unknown: `Unbuilt::ServerRender` (a server render exists, and the project host does
+  not know which modules each build loads: a helper only the server entry imports is the
+  server's alone), `Unbuilt::ServerOutput` (`generate: "ssr"`), `Unbuilt::Universal`
+  (`"universal"`, `"dynamic"`) or `Unbuilt::Unstated` (nothing said).
+- **A test runner's file** (a project's, by its path: `*.test.*`, `*.spec.*`, `__tests__/`,
+  `test/`, Node's, Bun's and Deno's default names; `Host::test_module`): unknown
+  (`Unbuilt::TestRunner`). The runner's environment picks the entry (Vitest's
+  `environment: "node"` resolves Solid's server entries, `jsdom` the browser's), and the
+  project host reads no runner's configuration. The Vite plugin's compiles know their build.
+
+So the command line and the editor report nothing for `solid-js` unless the project says it has
+no server render:
+
+```jsonc
+// solid-check.json
+{ "render": { "serverRender": false } }
+```
+
+That is the cost of soundness: no fact says which modules a server render loads, and markers in
+the module's text (a `renderToString` import, a `.server.` path) were the old rule's guess,
+which the server-only helper of gate-pr23 A defeats. Cross-module "loaded only by the server"
+is a follow-up (issue #77).
+
+## What it reports
+
+| Input | Reports |
+| --- | ---: |
+| corpus (5,384 files), as it is | 0 (every call is in TypeScript, or in a project with no `render` settings) |
+| the same, `render.serverRender: false` | 0 |
+| injected: the corpus's 394 files that name an effect, types stripped to `.jsx` (esbuild), as one unchecked project (`checkJs: false`, a git root), `serverRender: false` | **169** in 117 files |
+| the same, no `render` settings | 0 |
+| the same, `serverRender: false` and `resolve.platform: "node"` | 0 |
+| the same, `serverRender: false`, `resolve.platform: "node"` and `resolve.conditions: ["development"]` | 0 |
+
+Before the test runner's files were set apart the injected project had 209 reports in 123
+files: the 40 no longer reported are all in `*.test.jsx` files and `test/` directories
+(solid-primitives 33, solid-devtools 7), whose build is the runner's environment.
+
+A random sample of 12 of the 209, checked by hand: each a one-function `createEffect` (Solid 1.x
+code: `createEffect(() => …)`, `s.createEffect(defer(…))`, `Solid.createEffect(…)`) of a proven
+`solid-js` import, in a component's or a function's body that M proves runs in the client
+build. Under Solid 2.0.4 each throws when it runs. Of the one-argument calls a textual scan
+finds outside test files, the ones left silent are M's `Unknown`: a `<For>` child callback, an
+`ErrorBoundary`'s `fallback`, a loop body, code after a `return` on runtime data, and a guard on
+another package's `isServer` (`@tanstack/router-core`).
+
+No file of the corpus redirects a Solid specifier (72 configs have `paths` or `baseUrl`, none
+matches one; no package is installed), so the identity fact changes nothing there. With an
+alias injected at the corpus's root (`"paths": { "solid-js": ["./compat.js"] }`, and the same
+for `@solidjs/web` and `@solidjs/signals`), the rules that read a Solid identity fall silent
+(`solid/no-unused-signal`: 48 to 0; `solid/prefer-structured-class`: 1 to 0) and no rule
+reports anything new.
+
+## Runtime agreement
+
+`crates/solid_equiv/tests/no_single_arg_create_effect.rs`: 20 probes, each rendered under a
+root and flushed, compiled by this compiler for the DOM (fresh and hydratable, jsdom, Solid's
+browser entries) and SSR (Node, the server entries), in production and development; and each
+against its twin with the effect filled in the harness's scenarios (DOM, SSR, the client
+hydrating the server's HTML; production). The rule's verdict under a client build, a server
+build and an unknown build must be the probe's, and a reported call throws whenever that build
+runs it: the reported shapes (direct, alias, namespace with parentheses and an optional call, the helper the
+render calls, the `!isServer` branch, after a server return, `@solidjs/signals` in both builds
+and in each `isServer` branch), the silent ones that do not throw (the named, aliased and
+namespace `isServer` guards, an early client return, a constant test, a function nothing runs)
+and the documented false negatives that do (a one-element spread, a `const` alias).
+
+A report says the call throws **whenever it runs** in that build, as TypeScript's TS2554 does:
+code the build never reaches at run time (a function only a dead branch calls, a generator
+nobody iterates, a handler never fired) is reported like any other.
+
+The project host's premises are executed there too: `the_project_s_build_is_the_entry_tools_load`
+(20 platform and condition rows, each loaded by Node, by Bun when installed, and bundled by
+esbuild for the browser, for Node and with exactly the listed conditions: 68 runs) and
+`a_redirected_solid_is_not_reported` (the `paths` alias and its siblings, bundled for the
+browser: none throws, none is reported; the controls throw and are reported).
+
+## False negatives (by design)
+
+- Every file TypeScript checks (TS2554/TS2556), and JavaScript whose coverage is unknown.
+- Every module whose build the host does not say (above): in a project, everything until
+  `render.serverRender: false` is set, and every test runner's file.
+- Every file whose Solid specifiers the project's resolver sends elsewhere, or may (a `paths`
+  wildcard such as `"*"` matches them all).
+- Every call M does not prove `Runs`: behind runtime data, a namespace `isServer`
+  (`web.isServer`), `import.meta.env.SSR` and other bundler flags (issue #74), inside a
+  component's children or props.
+- A callee the call graph does not prove: a `const` alias, an object member, `.call`, a computed
+  member, a local re-export; a spread argument.
+- `createEffect()` with no argument (the plugin does not count it either).
+
+## Cost
+
+One argument and no spread first; a file whose pragma or dialect makes TypeScript check it
+returns. Then a hash lookup in the call graph (computed once per module). Only a proven
+candidate asks the host's build (a field), the mode facts (computed once per module, then a
+binary search) and, last, the file's coverage. Scaling catalog (`crates/solid_scaling`):
+`siblings/single-arg-effects@nocheck` (many calls, four kinds),
+`siblings/single-arg-effects-is-server@nocheck` (each under `isServer` tests M folds),
+`nesting/single-arg-effects-deep-is-server@nocheck` (an `&&` chain of n levels, a call at each)
+and `siblings/single-arg-effect-aliases@nocheck` (n aliases and namespaces): linear by counters
+and allocations under every workload; the check workload's project says it has no server render
+and resolves for the browser, so the rule runs to its end there.

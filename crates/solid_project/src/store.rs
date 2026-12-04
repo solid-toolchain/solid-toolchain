@@ -28,7 +28,10 @@ use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::{Diagnostic, Edit};
-use solid_semantic::host::{AskPrograms, Host, Known, RenderConfig, TypeScope};
+use solid_semantic::calls::Redirected;
+use solid_semantic::host::{
+    AskPrograms, AskRedirects, Host, Known, Platform, RenderConfig, TypeScope,
+};
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
@@ -90,6 +93,20 @@ impl Checks {
         }
     }
 
+    /// These checks with the build their modules run in known where the project and what it
+    /// resolves for decide it ([`RenderConfig::resolved_with`]: no server render, and the
+    /// resolver's `platform` and listed `conditions`, which pick Solid's entry), else the
+    /// reason it is not. The command line and the language server call it with their
+    /// resolver's options.
+    pub fn resolved_with<S: AsRef<str>>(
+        mut self,
+        platform: Platform,
+        conditions: Option<&[S]>,
+    ) -> Checks {
+        self.render = self.render.resolved_with(platform, conditions);
+        self
+    }
+
     /// The directive the server-function pass extracts, `None` when none runs; the default
     /// one where the configuration does not say (the facts need one; the rule reading it is
     /// silent then).
@@ -108,6 +125,8 @@ impl Checks {
             server_directive: self.server_directive(),
             host: Host {
                 render: &self.render,
+                // A test runner's module: its build is the runner's, not the project's.
+                test_module: solid_semantic::host::test_module(path),
                 ..Host::default()
             },
             ..analysis_options(path, &self.built_ins)
@@ -190,16 +209,28 @@ pub(crate) struct FileChecks {
     /// it ([`Coverage`]): a JavaScript file's results depend on it then; `None` when no rule
     /// asked (always for another file), and the results do not.
     pub programs: Option<TypeScope>,
+    /// What the resolver said of the file's Solid specifiers when they were computed
+    /// ([`crate::Resolver::solid_redirects`]), when a fact asked it ([`Coverage::redirects`]:
+    /// the call graph's identities rest on it); `None` when none asked, and the results do
+    /// not depend on it.
+    pub redirects: Option<Redirected>,
 }
 
-/// A file's coverage for one processing ([`process`]): what the host knows of the TypeScript
-/// programs that hold it, asked only when a rule needs it (a JavaScript file with no pragma
-/// that has something to report), then remembered. The project's answer may cost a search of
-/// the workspace's configs (`solid_resolve`'s discovery), which a load no rule asks it of never
-/// pays.
+/// What the host's resolver knows of one file, for one processing ([`process`]), each asked
+/// only when something needs it, then remembered:
+///
+/// - its coverage: what the host knows of the TypeScript programs that hold it (a JavaScript
+///   file with no pragma that has something to report). The project's answer may cost a
+///   search of the workspace's configs (`solid_resolve`'s discovery), which a load no rule
+///   asks it of never pays;
+/// - where its Solid specifiers resolve ([`crate::Resolver::solid_redirects`]), for the call
+///   graph's identities: a resolution per directory, which a run no rule asks an identity of
+///   never pays.
 pub(crate) struct Coverage<'a> {
     source: CoverageSource<'a>,
     answer: std::cell::OnceCell<TypeScope>,
+    resolver: RedirectSource<'a>,
+    redirects: std::cell::OnceCell<Redirected>,
 }
 
 enum CoverageSource<'a> {
@@ -207,21 +238,43 @@ enum CoverageSource<'a> {
     Ask(&'a dyn Fn() -> TypeScope),
 }
 
+enum RedirectSource<'a> {
+    Known(Redirected),
+    Ask(&'a dyn Fn() -> Redirected),
+}
+
 impl<'a> Coverage<'a> {
-    /// An answer known already.
-    pub(crate) fn known(scope: TypeScope) -> Self {
+    /// Answers known already.
+    pub(crate) fn known(scope: TypeScope, redirects: Redirected) -> Self {
         Self {
             source: CoverageSource::Known(scope),
             answer: std::cell::OnceCell::new(),
+            resolver: RedirectSource::Known(redirects),
+            redirects: std::cell::OnceCell::new(),
         }
     }
 
-    /// An answer `ask` gives when first needed.
-    pub(crate) fn ask(ask: &'a dyn Fn() -> TypeScope) -> Self {
+    /// Answers `ask` and `resolve` give when first needed.
+    pub(crate) fn ask(ask: &'a dyn Fn() -> TypeScope, resolve: &'a dyn Fn() -> Redirected) -> Self {
         Self {
             source: CoverageSource::Ask(ask),
             answer: std::cell::OnceCell::new(),
+            resolver: RedirectSource::Ask(resolve),
+            redirects: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Where the file's Solid specifiers resolve, asked now if it was not.
+    pub(crate) fn redirects(&self) -> Redirected {
+        *self.redirects.get_or_init(|| match self.resolver {
+            RedirectSource::Known(redirects) => redirects,
+            RedirectSource::Ask(resolve) => resolve(),
+        })
+    }
+
+    /// [`Coverage::redirects`], when something asked it.
+    pub(crate) fn redirects_asked(&self) -> Option<Redirected> {
+        self.redirects.get().copied()
     }
 
     /// The answer, asked now if it was not.
@@ -287,6 +340,7 @@ pub(crate) fn process(
             fixes_verified: true,
             verdicts: Mutex::default(),
             programs: coverage.asked(),
+            redirects: coverage.redirects_asked(),
         }),
     };
     let allocator = Allocator::default();
@@ -322,10 +376,14 @@ pub(crate) fn process(
     // What the host knows of the programs that hold the file, for the checks that report only
     // what TypeScript accepts (D12): asked when one needs it.
     let ask = || coverage.get();
+    // Where the resolver sends the file's Solid specifiers, for the identities: asked when a
+    // fact needs it.
+    let resolve = || coverage.redirects();
     let base = checks.transform(path);
     let transform = TransformOptions {
         host: Host {
             ask_programs: Some(AskPrograms(&ask)),
+            ask_redirects: Some(AskRedirects(&resolve)),
             ..base.host
         },
         ..base
@@ -412,6 +470,7 @@ pub(crate) fn process(
         generated,
         verify_fixes,
         coverage.asked(),
+        coverage.redirects_asked(),
         script,
     )
 }
@@ -518,7 +577,8 @@ fn observe(
         &checks.rules,
         next,
     )?;
-    let coverage = Coverage::known(programs);
+    // No single-file rule runs here (above), so nothing asks an identity.
+    let coverage = Coverage::known(programs, Redirected::NONE);
     let text = session.source();
     let imports = scan_program(&session.module().program, text);
     let script = solid_semantic::script::is_script(&session.module().program);
@@ -542,6 +602,7 @@ fn observe(
         None,
         true,
         coverage.asked(),
+        coverage.redirects_asked(),
         script,
     ))
 }
@@ -635,6 +696,7 @@ fn split(
     generated: Option<Vec<solid_kernel::Span>>,
     fixes_verified: bool,
     programs: Option<TypeScope>,
+    redirects: Option<Redirected>,
     script: bool,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
@@ -671,6 +733,7 @@ fn split(
             fixes_verified,
             verdicts: Mutex::default(),
             programs,
+            redirects,
         }),
     }
 }

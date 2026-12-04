@@ -29,6 +29,7 @@ const RULES = [
   // no-invalid-server-capture: end
   "solid/no-react-specific-props",
   "solid/no-restated-default-options", // rule: no-restated-default-options
+  "solid/no-single-arg-create-effect", // rule: no-single-arg-create-effect
   // no-unassigned-vars:begin
   "solid/no-unassigned-vars",
   // no-unassigned-vars:end
@@ -142,6 +143,7 @@ export function List(props) {
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
+        "solid/no-single-arg-create-effect": "warn", // rule: no-single-arg-create-effect
         // no-unassigned-vars:begin
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
@@ -169,6 +171,7 @@ export function List(props) {
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
+        "solid/no-single-arg-create-effect": "warn", // rule: no-single-arg-create-effect
         // no-unassigned-vars:begin
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
@@ -663,6 +666,38 @@ describe("solid/event-handlers", () => {
       expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules, checkJs: false }).diagnostics ?? [])).toBe(3);
       expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules }))).toBe(0);
       expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules }).diagnostics ?? [])).toBe(0);
+    }
+  });
+});
+
+describe("solid/no-single-arg-create-effect", () => {
+  const rules = { "solid/no-single-arg-create-effect": "warn" };
+  const source = `import { createEffect } from "solid-js";\nexport function compute() { createEffect(() => 1); }\n`;
+  const codes = (diagnostics) => diagnostics.filter((d) => d.code === "solid/no-single-arg-create-effect").length;
+  test("a DOM compile is the client build: reported where TypeScript does not check", () => {
+    expect(codes(compiler.check(source, { filename: "a.jsx", rules, checkJs: false }))).toBe(1);
+    expect(codes(compiler.transform(source, { filename: "a.jsx", checks: rules, checkJs: false }).diagnostics ?? [])).toBe(1);
+    // TypeScript's TS2554 there.
+    expect(codes(compiler.check(source, { filename: "a.jsx", rules, checkJs: true }))).toBe(0);
+    expect(codes(compiler.check(source, { filename: "a.tsx", rules, checkJs: false }))).toBe(0);
+    // Unknown coverage: silent.
+    expect(codes(compiler.check(source, { filename: "a.jsx", rules }))).toBe(0);
+  });
+  test("an SSR compile is the server build, whose solid-js runs it", () => {
+    expect(codes(compiler.check(source, { filename: "a.jsx", generate: "ssr", rules, checkJs: false }))).toBe(0);
+    expect(codes(compiler.transform(source, { filename: "a.jsx", generate: "ssr", checks: rules, checkJs: false }).diagnostics ?? [])).toBe(0);
+  });
+  test("a universal or dynamic compile is its renderer's: where it runs is not known", () => {
+    const universal = { generate: "universal", moduleName: "solid-universal" };
+    const dynamic = { generate: "dynamic", moduleName: "solid-universal", renderers: [{ name: "dom", moduleName: "@solidjs/web", elements: ["div"] }] };
+    for (const options of [universal, dynamic]) {
+      expect(codes(compiler.check(source, { filename: "a.jsx", ...options, rules, checkJs: false }))).toBe(0);
+      expect(codes(compiler.transform(source, { filename: "a.jsx", ...options, checks: rules, checkJs: false }).diagnostics ?? [])).toBe(0);
+    }
+    // `@solidjs/signals` has one implementation, which throws in every build.
+    const signals = source.replace('"solid-js"', '"@solidjs/signals"');
+    for (const options of [universal, dynamic, { generate: "ssr" }, {}]) {
+      expect(codes(compiler.check(signals, { filename: "a.jsx", ...options, rules, checkJs: false }))).toBe(1);
     }
   });
 });

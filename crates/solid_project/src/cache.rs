@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 10;
+pub const FORMAT: u32 = 11;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -138,7 +138,8 @@ impl Digest {
 /// The key of the text with `digest` at `path` under `context`. What the host knew of the
 /// programs that hold a JavaScript file ([`crate::rules::TypeScope`]) is not part of it: it is
 /// asked only when a rule needs it, so the entry records the answer it was computed under
-/// ([`FileChecks::programs`]) and a lookup compares it (`Project`'s `lookup`).
+/// ([`FileChecks::programs`]) and a lookup compares it (`Project`'s `lookup`). The same for
+/// where the resolver sends the file's Solid specifiers ([`FileChecks::redirects`]).
 pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest) -> u128 {
     let mut hasher = context.clone();
     field(&mut hasher, path.as_bytes());
@@ -454,6 +455,15 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                 Some(TypeScope::Unchecked) => 2,
                 Some(TypeScope::Unknown) => 3,
             });
+            // The resolver's answer for the file's Solid specifiers, when asked: 0, or 1 and
+            // the set's bits.
+            match checks.redirects {
+                None => out.u8(0),
+                Some(redirects) => {
+                    out.u8(1);
+                    out.u8(redirects.bits());
+                }
+            }
         }
     }
     out.u8(u8::from(parsed.script));
@@ -575,6 +585,11 @@ pub(crate) fn decode(
                 3 => Some(TypeScope::Unknown),
                 _ => return None,
             };
+            let redirects = match input.u8()? {
+                0 => None,
+                1 => Some(solid_semantic::calls::Redirected::from_bits(input.u8()?)?),
+                _ => return None,
+            };
             Some(FileChecks {
                 generation,
                 analyzed,
@@ -592,6 +607,7 @@ pub(crate) fn decode(
                 fixes_verified: marker != 2,
                 verdicts: std::sync::Mutex::default(),
                 programs,
+                redirects,
             })
         }
         _ => return None,

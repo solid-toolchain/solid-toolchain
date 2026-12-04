@@ -16,7 +16,10 @@
 //! - **TypeScript does not check the file** ([`CheckCx::type_scope`], known unchecked): elsewhere
 //!   TypeScript reports a missing export itself (TS2305, TS2724), or may.
 //! - **The host's resolution is the build's**: no bundler alias the host forwarded touches a
-//!   Solid specifier ([`CheckCx::solid_host`]); one that may, and the rule is silent.
+//!   Solid specifier ([`CheckCx::solid_host`], `Host::aliased_away`); one that may, and the
+//!   rule is silent. A redirect of the project's own resolver (a `paths` pattern, a workspace
+//!   package: `Unproven::Resolver`) is the runtime link fact's to read, per specifier and per
+//!   name, and it does (`RuntimeUnknown::PathMapping`, `WorkspacePackage`, ...).
 //!
 //! Without a project host (the compile's own `check()`, the Vite plugin's `checks`) nothing is
 //! reported: the gate is never answered. Type-only specifiers and declarations are left alone,
@@ -185,7 +188,7 @@ impl Check for Imports {
         }
         // Known unchecked only: where TypeScript checks, or may, the missing export is its to
         // report.
-        if cx.type_scope() != TypeScope::Unchecked || !cx.solid_host().redirected.is_empty() {
+        if cx.type_scope() != TypeScope::Unchecked || cx.solid_host().aliased_away() {
             return;
         }
         for (declaration, named, preferred) in candidates {

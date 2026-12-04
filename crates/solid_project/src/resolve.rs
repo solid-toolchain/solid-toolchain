@@ -148,6 +148,18 @@ pub trait Resolver: Sync {
         false
     }
 
+    /// The Solid specifiers (`solid_semantic::calls::SolidPackage`) that, written in the file
+    /// at `importer`, this resolver does not send to that package's installed copy
+    /// (`node_modules/<name>`, the package's own manifest): the host's premise, Solid 2, is
+    /// then no proof of what the import names (`solid_semantic::host::Host::redirects`, which
+    /// `solid_check`'s `CheckCx::solid_host` reads, once per file). A specifier that resolves
+    /// to nothing is not one (not installed: the premise stands). None by default (a resolver
+    /// that reads no package).
+    fn solid_redirects(&self, importer: &str) -> solid_semantic::calls::Redirected {
+        let _ = importer;
+        solid_semantic::calls::Redirected::NONE
+    }
+
     /// Whether `import { name } from "specifier"`, written in the file at `importer`, links
     /// when the module runs ([`RuntimeExport`]): the runtime link fact `solid/imports` reports
     /// on. The graph's own edges do not answer it: they are resolved for analysis (one

@@ -242,7 +242,12 @@ pub fn run(
                         // Any import may now name a file to load.
                         reresolved.extend(all.iter().copied());
                     }
-                    loaded.project.set_checks(Some(config.checks()));
+                    loaded
+                        .project
+                        .set_checks(Some(config.checks().resolved_with(
+                            settings.resolve.platform,
+                            settings.resolve.conditions.as_deref(),
+                        )));
                     dirty.extend(all);
                     update_time += update_start.elapsed();
                     edited.push(report.display(&settings.path.to_string_lossy()).to_owned());

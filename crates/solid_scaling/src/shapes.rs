@@ -1248,6 +1248,64 @@ static CONSTRUCTS: &[Construct] = &[
         "\n",
         |i| format!("export {{ render as e{i}, For as f{i} }} from \"@solidjs/web\";")
     )),
+    // `solid/no-single-arg-create-effect`: many one-function effect calls (`solid-js`'s, a
+    // render effect, a `@solidjs/signals` namespace member, a two-function one), each a proven
+    // candidate that asks the host's build and the mode facts (computed once, then a binary
+    // search per call).
+    construct!("single-arg-effects", Siblings, Unchecked, |n| format!(
+        "import {{ createRenderEffect }} from \"solid-js\";\nimport * as Signals from \"@solidjs/signals\";\n{}",
+        items(n, "\n", |i| match i % 4 {
+            0 => format!("createEffect(() => s() + {i});"),
+            1 => format!("createRenderEffect(() => s() + {i});"),
+            2 => format!("Signals.createEffect(() => s() + {i});"),
+            _ => format!("createEffect(() => s() + {i}, (v) => helper(v));"),
+        })
+    )),
+    // The same calls under `isServer` tests M folds per build, each item a few levels deep
+    // (below the depth gate: every call's reach is decided), and n levels deep (past it): an
+    // `&&` chain, a call at every level, which nests no scope (a call in n nested blocks would
+    // measure oxc's resolution of a name from each depth, the pinned debt 4).
+    construct!(
+        "single-arg-effects-is-server",
+        Siblings,
+        Unchecked,
+        |n| format!(
+            "import {{ isServer }} from \"@solidjs/web\";\n{}",
+            items(n, "\n", |i| format!(
+                "if (!isServer) {{ createEffect(() => s() + {i}); if (isServer) {{ createEffect(() => s()); }} else if (s()) {{ createEffect(() => s()); }} else {{ createEffect(() => s()); }} }}"
+            ))
+        )
+    ),
+    construct!(
+        "single-arg-effects-deep-is-server",
+        Nesting,
+        Unchecked,
+        |n| format!(
+            "import {{ isServer }} from \"@solidjs/web\";\n{};",
+            nest(
+                n,
+                "!isServer && (createEffect(() => s()), ",
+                "helper()",
+                ")"
+            )
+        )
+    ),
+    // Many aliases and namespaces of the effects, each called once (the import table and the
+    // call graph read once per module, never per call).
+    construct!(
+        "single-arg-effect-aliases",
+        Siblings,
+        Unchecked,
+        |n| format!(
+            "{}\n{}",
+            items(n, "\n", |i| format!(
+                "import {{ createEffect as e{i}, createRenderEffect as r{i} }} from \"solid-js\";\nimport * as N{i} from \"@solidjs/signals\";"
+            )),
+            items(n, "\n", |i| format!(
+                "e{i}(() => s()); r{i}(() => s()); N{i}.createEffect(() => s());"
+            ))
+        )
+    ),
     // ---- Module graphs ----------------------------------------------------------------------
     // An imported signal set as an attribute: the cross-module rule resolves the import through
     // `n` modules of re-exports (`solid_project::query`), each answered once (sol-pr34 3).

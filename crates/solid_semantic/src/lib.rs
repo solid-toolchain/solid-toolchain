@@ -41,7 +41,8 @@ pub mod written;
 
 pub use bindings::{BindingFacts, StaticValues, Visible};
 pub use calls::{
-    Calls, FnId, Host, PrimitiveCall, Reach, Redirected, Region, Rendered, Role, SolidPrimitive,
+    Calls, FnId, Host, PrimitiveCall, Reach, Redirected, Region, Rendered, Role, SolidPackage,
+    SolidPrimitive,
 };
 pub use components::ComponentShapes;
 pub use imports::{Import, Imports, is_solid_module};

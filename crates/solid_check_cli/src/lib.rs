@@ -229,7 +229,12 @@ fn run() -> Result<ExitCode, String> {
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
-        project: Project::with_checks(resolver, config.checks()),
+        project: Project::with_checks(
+            resolver,
+            config
+                .checks()
+                .resolved_with(options.platform, options.conditions.as_deref()),
+        ),
         packages: Packages::new(),
         eager: args.eager_packages,
     };

@@ -599,11 +599,11 @@ impl<'o> TransformOptions<'o> {
     }
 
     /// The render configuration of this compile (`solid_semantic::host::RenderConfig`): its own
-    /// output mode, hydration, `dev`, effect wrapper and server-function directive, over what the host knows
+    /// output mode, the build it is for, hydration, `dev`, effect wrapper and server-function directive, over what the host knows
     /// beyond it ([`TransformOptions::host`]: whether a server render exists, the server
     /// runtime, aliases). A host builds it before the options that borrow it.
     pub fn render_config(&self) -> solid_semantic::host::RenderConfig {
-        use solid_semantic::host::{Known, OutputMode, RenderConfig};
+        use solid_semantic::host::{Build, Known, OutputMode, RenderConfig, Unbuilt};
         let (generate, hydratable, dev) = match &self.generate {
             Generate::Dom(dom) => (OutputMode::Dom, dom.hydratable, dom.dev),
             Generate::Ssr(ssr) => (OutputMode::Ssr, ssr.hydratable, ssr.dev),
@@ -642,6 +642,16 @@ impl<'o> TransformOptions<'o> {
             },
             server_directive: Known::Known(self.server_directive.map(str::to_owned)),
             effect_wrapper,
+            // The build this compile is for: a DOM compile is the client build's (the Vite
+            // plugin compiles for the DOM only in its client environment, which resolves
+            // Solid's browser entries), an SSR compile the server build's. A universal
+            // renderer's is its own, and a dynamic compile's with it (its tags outside the DOM
+            // list are that renderer's).
+            build: match &self.generate {
+                Generate::Dom(_) => Ok(Build::Client),
+                Generate::Ssr(_) => Ok(Build::Server),
+                Generate::Universal(_) | Generate::Dynamic(_) => Err(Unbuilt::Universal),
+            },
             ..RenderConfig::UNKNOWN
         }
         .over(self.host.render.clone())

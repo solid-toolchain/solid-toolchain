@@ -226,3 +226,68 @@ fn the_server_directive_is_the_host_s() {
     assert_eq!(reported(Some("use remote")), ["b"]);
     assert_eq!(reported(None), Vec::<&str>::new());
 }
+
+/// A compile is for one build (`TransformOptions::render_config`: `dom` the client's, `ssr` the
+/// server's, a universal renderer's unknown, and a dynamic compile's with it, whose other tags
+/// are that renderer's: opus-pr23-r2 follow-up 2): `solid/no-single-arg-create-effect` reads
+/// it (the Vite plugin compiles a module for the DOM only in its client environment).
+#[test]
+fn the_compile_s_build() {
+    use solid_compile::check::check;
+    use solid_compile::host::{Build, Host, TypeScope, Unbuilt};
+    use solid_compile::{DynamicOptions, SsrOptions, UniversalOptions};
+    let built_ins = solid_compile::default_built_ins();
+    let source = "import { createEffect } from \"solid-js\";\ncreateEffect(() => 1);\n";
+    let rules = [RuleSetting::new(
+        solid_check::rule("solid/no-single-arg-create-effect").unwrap(),
+        Severity::Warning,
+    )];
+    let ssr = Generate::Ssr(SsrOptions {
+        module_name: "@solidjs/web",
+        hydratable: true,
+        validate: true,
+        wrap_conditionals: true,
+        memo_wrapper: Some("memo"),
+        component_names: false,
+        location_base: None,
+        hoist_props: true,
+        dev: false,
+    });
+    let universal = Generate::Universal(UniversalOptions {
+        module_name: "solid-universal",
+        effect_wrapper: Some("effect"),
+        memo_wrapper: Some("memo"),
+        wrap_conditionals: true,
+    });
+    let elements = ["div".to_owned()];
+    let Generate::Dom(dom) = options(&built_ins).generate else {
+        panic!("a DOM compile by default");
+    };
+    let dynamic = Generate::Dynamic(DynamicOptions {
+        dom,
+        module_name: "solid-universal",
+        elements: &elements,
+    });
+    let render = Default::default();
+    for (generate, build, reported) in [
+        (options(&built_ins).generate, Ok(Build::Client), 1),
+        (ssr, Ok(Build::Server), 0),
+        (universal, Err(Unbuilt::Universal), 0),
+        (dynamic, Err(Unbuilt::Universal), 0),
+    ] {
+        let transform = TransformOptions {
+            filename: Some("view.jsx"),
+            // The compile's `checkJs: false`.
+            host: Host {
+                programs: TypeScope::Unchecked,
+                render: &render,
+                ..Host::default()
+            },
+            generate,
+            ..options(&built_ins)
+        };
+        assert_eq!(transform.render_config().build, build);
+        let found = check(source, &CheckOptions::new(&transform, &rules)).unwrap();
+        assert_eq!(found.len(), reported, "{build:?}: {found:#?}");
+    }
+}

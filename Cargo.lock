@@ -2337,6 +2337,7 @@ dependencies = [
  "serde",
  "serde_json",
  "solid_project",
+ "solid_semantic",
  "solid_summary",
  "xxhash-rust",
 ]

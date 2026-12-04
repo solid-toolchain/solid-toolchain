@@ -1390,3 +1390,332 @@ fn imports_through_another_copy_of_solid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 // imports:end
+
+// no-single-arg-create-effect:begin
+const EFFECT_RULE: &str = "solid/no-single-arg-create-effect";
+
+/// The one-function call at the module's top level, unchecked by its own pragma.
+const EFFECT: &str =
+    "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 1);\n";
+
+/// A repository with Solid's packages installed (2.0.4's `exports` for `solid-js`), the rule on
+/// and no server render (`render`, `resolve`: the rest of `solid-check.json`), then `files`.
+fn effect_project(name: &str, settings: &str, files: &[(&str, &str)]) -> PathBuf {
+    let config = format!(
+        r#"{{ "rules": {{ "{EFFECT_RULE}": "warn" }}, "render": {{ "serverRender": false }}{settings} }}"#
+    );
+    let mut all: Vec<(&str, &str)> = vec![
+        GIT,
+        ("solid-check.json", &config),
+        (
+            "node_modules/solid-js/package.json",
+            r#"{ "name": "solid-js", "version": "2.0.4", "type": "module",
+                 "exports": { ".": { "worker": "./dist/server.js", "browser": "./dist/solid.js", "deno": "./dist/server.js", "node": "./dist/server.js", "default": "./dist/solid.js" } } }"#,
+        ),
+        (
+            "node_modules/solid-js/dist/solid.js",
+            "export function createEffect() {}\n",
+        ),
+        (
+            "node_modules/solid-js/dist/server.js",
+            "export function createEffect() {}\n",
+        ),
+    ];
+    all.extend_from_slice(files);
+    layout(name, &all)
+}
+
+/// The rule's reports, as `file:line:column`.
+fn effect_reports(dir: &Path, args: &[&str]) -> Vec<String> {
+    let (_, out, err) = run(dir, &[&["--format", "json"][..], args].concat());
+    assert!(!err.contains("panicked"), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}\n{err}"));
+    let mut found = Vec::new();
+    for file in json["files"].as_array().unwrap() {
+        for diagnostic in file["diagnostics"].as_array().unwrap() {
+            if diagnostic["rule"] == EFFECT_RULE {
+                found.push(format!(
+                    "{}:{}:{}",
+                    file["path"].as_str().unwrap(),
+                    diagnostic["line"],
+                    diagnostic["column"]
+                ));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// opus-pr23-r2 B2 and its siblings: the build `solid-js`'s entry is picked by, from
+/// `--platform` and `--conditions` (or `resolve` in the configuration). Node resolves with
+/// `node` whatever conditions are listed, so `--platform node --conditions development` is
+/// the server entry, which runs the call (executed in `solid_equiv`); a browser platform with
+/// a runtime's condition is not known; a test runner's file is the runner's.
+#[test]
+fn single_arg_create_effect_by_platform_and_conditions() {
+    let files = [
+        ("src/main.jsx", EFFECT),
+        ("src/main.test.jsx", EFFECT),
+        ("src/__tests__/main.jsx", EFFECT),
+    ];
+    let dir = effect_project("effect-build", "", &files);
+    let reported = vec!["src/main.jsx:3:1".to_owned()];
+    let silent = Vec::<String>::new();
+    for (flags, expected) in [
+        (&[][..], &reported),
+        (&["--platform", "browser"][..], &reported),
+        (&["--platform", "node"][..], &silent),
+        // B2's reproducer, by flags.
+        (
+            &["--platform", "node", "--conditions", "development"][..],
+            &silent,
+        ),
+        (
+            &["--platform", "node", "--conditions", "production,import"][..],
+            &silent,
+        ),
+        (
+            &["--platform", "node", "--conditions", "worker"][..],
+            &silent,
+        ),
+        // `node --conditions=browser` loads the browser entry.
+        (
+            &["--platform", "node", "--conditions", "browser"][..],
+            &reported,
+        ),
+        (&["--conditions", "development"][..], &reported),
+        (&["--conditions", "browser,node"][..], &reported),
+        (&["--conditions", "worker,browser"][..], &silent),
+        // A browser platform with a runtime's condition: the two disagree.
+        (&["--conditions", "node"][..], &silent),
+        (&["--conditions", "deno"][..], &silent),
+        (&["--conditions", "bun"][..], &silent),
+    ] {
+        // With the persistent cache, in this order: an entry made under one build is never
+        // another's.
+        assert_eq!(effect_reports(&dir, flags), *expected, "{flags:?}");
+        assert_eq!(
+            effect_reports(&dir, &[flags, &["--no-cache"][..]].concat()),
+            *expected,
+            "{flags:?} --no-cache"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // B2's reproducer, by the configuration; and the other settings that leave the build
+    // unknown (follow-ups 2 and 6: a dynamic or universal output is its renderer's).
+    for (settings, expected) in [
+        (
+            r#", "resolve": { "platform": "node", "conditions": ["development"] }"#,
+            &silent,
+        ),
+        (r#", "resolve": { "platform": "node" }"#, &silent),
+        (
+            r#", "resolve": { "conditions": ["development"] }"#,
+            &reported,
+        ),
+        (
+            r#", "resolve": { "conditions": ["node", "import"] }"#,
+            &silent,
+        ),
+        (r#", "resolve": { "platform": "browser" }"#, &reported),
+    ] {
+        let dir = effect_project("effect-build-config", settings, &files);
+        assert_eq!(
+            effect_reports(&dir, &["--no-cache"]),
+            *expected,
+            "{settings}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    for generate in [
+        r#""dom""#,
+        r#""ssr""#,
+        r#""universal""#,
+        r#"{ "dynamic": ["div"] }"#,
+    ] {
+        let config = format!(
+            r#"{{ "rules": {{ "{EFFECT_RULE}": "warn" }}, "render": {{ "serverRender": false, "generate": {generate} }} }}"#
+        );
+        let dir = effect_project("effect-build-generate", "", &files);
+        std::fs::write(dir.join("solid-check.json"), config).unwrap();
+        let expected = if generate.contains("dom") {
+            &reported
+        } else {
+            &silent
+        };
+        assert_eq!(
+            effect_reports(&dir, &["--no-cache"]),
+            *expected,
+            "{generate}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// opus-pr23-r2 B1: a `tsconfig.json` `paths` alias that sends `solid-js` to a project file
+/// (a compatibility module whose `createEffect` takes one function; executed in
+/// `solid_equiv`) is not reported: the project's own resolver says where the specifier goes
+/// (`Resolver::solid_redirects`). With and without the type layer and the persistent cache,
+/// whose entries are kept apart by the answer; and the siblings: `baseUrl`, an extended
+/// config, a package installed under the name. A sibling package of the workspace that does
+/// not redirect is still reported.
+#[test]
+fn single_arg_create_effect_through_a_redirected_solid() {
+    let compat = (
+        "compat.js",
+        "export { createRoot, createTrackedEffect as createEffect, flush } from 'solid-real';\n",
+    );
+    let paths = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "baseUrl": ".", "paths": { "solid-js": ["./compat.js"], "solid-real": ["./node_modules/solid-js/dist/solid.js"] } } }"#;
+    let plain = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false } }"#;
+    let reported = vec!["src/main.jsx:3:1".to_owned()];
+    let silent = Vec::<String>::new();
+    let modes: [&[&str]; 4] = [&[], &["--no-types"], &["--no-cache"], &["--eager-packages"]];
+
+    // The review's reproducer (`p02`).
+    let dir = effect_project(
+        "effect-alias",
+        "",
+        &[("src/main.jsx", EFFECT), compat, ("tsconfig.json", paths)],
+    );
+    for mode in modes {
+        assert_eq!(effect_reports(&dir, mode), silent, "{mode:?}");
+    }
+    // The alias removed: reported, also from the cache the aliased runs filled; and back.
+    std::fs::write(dir.join("tsconfig.json"), plain).unwrap();
+    for mode in modes {
+        assert_eq!(effect_reports(&dir, mode), reported, "{mode:?}");
+    }
+    std::fs::write(dir.join("tsconfig.json"), paths).unwrap();
+    for mode in modes {
+        assert_eq!(effect_reports(&dir, mode), silent, "{mode:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Its siblings.
+    for (name, files) in [
+        (
+            "baseUrl",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "baseUrl": "./shims" } }"#,
+                ),
+                ("shims/solid-js.js", compat.1),
+            ],
+        ),
+        (
+            "extends",
+            vec![
+                ("tsconfig.json", r#"{ "extends": "./config/base.json" }"#),
+                (
+                    "config/base.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "paths": { "solid-js": ["../compat.js"] } } }"#,
+                ),
+                compat,
+            ],
+        ),
+        (
+            "a referenced config",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }"#,
+                ),
+                (
+                    "tsconfig.app.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "paths": { "solid-js": ["./compat.js"] } }, "include": ["src"] }"#,
+                ),
+                compat,
+            ],
+        ),
+        (
+            "jsconfig",
+            vec![
+                (
+                    "jsconfig.json",
+                    r#"{ "compilerOptions": { "paths": { "solid-js": ["./compat.js"] } } }"#,
+                ),
+                compat,
+            ],
+        ),
+        (
+            "another package installed under the name",
+            vec![(
+                "node_modules/solid-js/package.json",
+                r#"{ "name": "solid-compat", "version": "1.0.0", "type": "module", "exports": { ".": "./dist/solid.js" } }"#,
+            )],
+        ),
+    ] {
+        let mut all = vec![("src/main.jsx", EFFECT)];
+        all.extend(files);
+        let dir = effect_project("effect-alias-sibling", "", &all);
+        for mode in modes {
+            assert_eq!(effect_reports(&dir, mode), silent, "{name} {mode:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A workspace: the package whose config redirects is silent, its sibling reported; a
+    // config that only aliases the project's own sources changes nothing.
+    let dir = effect_project(
+        "effect-alias-workspace",
+        "",
+        &[
+            ("apps/compat/src/main.jsx", EFFECT),
+            ("apps/compat/compat.js", compat.1),
+            (
+                "apps/compat/tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true, "paths": { "solid-js": ["./compat.js"] } } }"#,
+            ),
+            ("apps/web/src/main.jsx", EFFECT),
+            (
+                "apps/web/tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true, "baseUrl": ".", "paths": { "@/*": ["./src/*"], "~/*": ["./src/*"] } } }"#,
+            ),
+        ],
+    );
+    for mode in modes {
+        assert_eq!(
+            effect_reports(&dir, mode),
+            ["apps/web/src/main.jsx:3:1"],
+            "{mode:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--watch` follows the redirect: a `tsconfig.json` edit that adds or removes the alias
+/// rechecks the files whose Solid specifiers it moves.
+#[test]
+fn watch_follows_a_redirected_solid() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let paths = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "paths": { "solid-js": ["./compat.js"] } } }"#;
+    let plain = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false } }"#;
+    let dir = effect_project(
+        "effect-alias-watch",
+        "",
+        &[
+            ("src/main.jsx", EFFECT),
+            ("compat.js", "export function createEffect() {}\n"),
+            ("tsconfig.json", plain),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    watch.started("no-single-arg-create-effect");
+    pause();
+    std::fs::write(dir.join("tsconfig.json"), paths).unwrap();
+    watch.until("src/main.jsx: no problems");
+    pause();
+    std::fs::write(dir.join("tsconfig.json"), plain).unwrap();
+    let seen = watch.until("no-single-arg-create-effect");
+    assert!(
+        seen.iter().any(|line| line.contains("src/main.jsx")),
+        "{seen:#?}"
+    );
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+// no-single-arg-create-effect:end

@@ -168,7 +168,10 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         lazy: true,
         ..ResolveOptions::from_config(&resolve)
     };
-    (config.checks(), resolve, problems)
+    let checks = config
+        .checks()
+        .resolved_with(resolve.platform, resolve.conditions.as_deref());
+    (checks, resolve, problems)
 }
 
 #[cfg(test)]
@@ -210,6 +213,80 @@ mod tests {
         let (_, options, problems) = configure(&[], &bad);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(options.enabled);
+    }
+
+    /// The build the project's modules run in (`solid/no-single-arg-create-effect`'s premise)
+    /// follows the merged `resolve` settings: the platform with the listed conditions
+    /// (opus-pr23-r2 B2: Node resolves with `node` whatever is listed).
+    #[test]
+    fn the_build_follows_the_resolve_settings() {
+        use solid_semantic::host::{Build, Unbuilt};
+        let root = std::env::temp_dir().join(format!("solid-lsp-build-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // The root's `solid-check.json` (`render`, and `resolve` when `file` has one), then the
+        // editor's `resolve` settings over it.
+        let build = |file: Value, settings: Value| {
+            std::fs::write(root.join(CONFIG_FILE), file.to_string()).unwrap();
+            let settings = Settings::from_json(&settings);
+            let roots = [root.to_string_lossy().into_owned()];
+            let (checks, _, problems) = configure(&roots, &settings);
+            assert!(problems.is_empty(), "{problems:?}");
+            checks.render.module_build()
+        };
+        let none = || serde_json::json!({});
+        let no_server = || serde_json::json!({ "render": { "serverRender": false } });
+        let resolving =
+            |resolve: Value| build(no_server(), serde_json::json!({ "resolve": resolve }));
+        assert_eq!(build(none(), none()), Err(Unbuilt::Unstated));
+        assert_eq!(build(no_server(), none()), Ok(Build::Client));
+        assert_eq!(
+            resolving(serde_json::json!({ "platform": "node" })),
+            Ok(Build::Server)
+        );
+        assert_eq!(
+            resolving(serde_json::json!({ "platform": "node", "conditions": ["development"] })),
+            Ok(Build::Server)
+        );
+        assert_eq!(
+            resolving(serde_json::json!({ "conditions": ["development"] })),
+            Ok(Build::Client)
+        );
+        assert_eq!(
+            resolving(serde_json::json!({ "conditions": ["node"] })),
+            Err(Unbuilt::Conditions)
+        );
+        // The file's own `resolve` (the review's reproducer), and the editor's over it.
+        let file = || {
+            serde_json::json!({
+                "render": { "serverRender": false },
+                "resolve": { "platform": "node", "conditions": ["development"] }
+            })
+        };
+        assert_eq!(build(file(), none()), Ok(Build::Server));
+        assert_eq!(
+            build(
+                file(),
+                serde_json::json!({ "resolve": { "platform": "browser", "conditions": ["browser"] } })
+            ),
+            Ok(Build::Client)
+        );
+        assert_eq!(
+            build(
+                serde_json::json!({ "render": { "serverRender": true } }),
+                none()
+            ),
+            Err(Unbuilt::ServerRender)
+        );
+        assert_eq!(
+            build(
+                serde_json::json!({
+                    "render": { "serverRender": false, "generate": { "dynamic": ["div"] } }
+                }),
+                none()
+            ),
+            Err(Unbuilt::Universal)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

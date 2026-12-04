@@ -14,29 +14,16 @@ use solid_project::{
     normalize_path,
 };
 
+use solid_semantic::calls::{Redirected, SolidPackage};
+
 use crate::js_config;
 use crate::manifest::rewrite_manifest;
 use crate::programs::Programs;
 
-/// What the project runs on: decides the default `exports` conditions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Platform {
-    /// `solid`, `browser`, `import`, `module`, `default` (and the `browser` field).
-    #[default]
-    Browser,
-    /// `solid`, `node`, `import`, `module`, `default`.
-    Node,
-}
-
-impl Platform {
-    pub fn parse(name: &str) -> Option<Platform> {
-        match name {
-            "browser" => Some(Platform::Browser),
-            "node" | "ssr" | "server" => Some(Platform::Node),
-            _ => None,
-        }
-    }
-}
+/// What the project runs on: decides the default `exports` conditions here, and with the
+/// listed conditions the build that runs the project's modules
+/// (`solid_semantic::host::Build::of_resolution`), where the type is defined.
+pub use solid_semantic::host::Platform;
 
 /// How [`NodeResolver`] resolves.
 ///
@@ -265,9 +252,32 @@ pub struct NodeResolver {
     /// The runtime link fact's memo ([`Resolver::runtime_export`], [`crate::runtime`]): what
     /// was read from `node_modules`, until the caches are dropped.
     runtime: Mutex<crate::runtime::Linker>,
-    /// Per (importer's directory, specifier): whether a `paths` pattern or a `baseUrl` of a
-    /// config above the importer may redirect it ([`NodeResolver::path_mapped`]).
+    /// Per directory: the configs whose path mapping may apply to its files
+    /// ([`NodeResolver::configs_above`]), a directory with no config of its own sharing its
+    /// parent's.
+    above: Mutex<FxHashMap<PathBuf, Arc<Above>>>,
+    /// Per (config, specifier): whether the config's `paths` or `baseUrl` may redirect the
+    /// specifier ([`NodeResolver::path_mapped`]).
     mapped: Mutex<FxHashMap<(PathBuf, String), bool>>,
+    /// Per directory: [`Resolver::solid_redirects`]'s answer for its files, until the caches
+    /// are dropped.
+    solid: Mutex<FxHashMap<String, Redirected>>,
+    /// Per directory: the Solid specifiers this resolver does not find in that package's
+    /// installed copy ([`NodeResolver::solid_elsewhere`]), a directory with no `node_modules`
+    /// and no `package.json` sharing its parent's.
+    solid_installs: Mutex<FxHashMap<PathBuf, Redirected>>,
+}
+
+/// The configs whose path mapping may apply to a directory's files
+/// ([`NodeResolver::configs_above`]).
+#[derive(Default)]
+struct Above {
+    /// Every `tsconfig.json` and `jsconfig.json` at or above the directory and every config
+    /// one of them references, each once.
+    configs: Vec<Arc<TsConfig>>,
+    /// One of them does not load, or there are more than are read: any specifier may be
+    /// mapped.
+    unknown: bool,
 }
 
 /// How long a live host's answers trust the last check of what it cannot hear (configs in
@@ -351,7 +361,10 @@ impl NodeResolver {
             programs_generation: Arc::default(),
             refresh_window: REFRESH_WINDOW,
             runtime: Mutex::default(),
+            above: Mutex::default(),
             mapped: Mutex::default(),
+            solid: Mutex::default(),
+            solid_installs: Mutex::default(),
         }
     }
 
@@ -735,75 +748,165 @@ impl NodeResolver {
     /// `baseUrl` it names something under, in any `tsconfig.json` or `jsconfig.json` at or above
     /// the directory or in a config one of those references (which config a plugin reads is
     /// its own rule). A config that does not load counts.
+    ///
+    /// Cost: the configs are listed once per directory ([`NodeResolver::configs_above`]) and
+    /// each (config, specifier) is decided once; a question is then a lookup per config.
     fn path_mapped(
         &self,
         oxc: &ResolverGeneric<WorkspaceFs>,
         directory: &Path,
         specifier: &str,
     ) -> bool {
-        /// How many referenced configs are read before the answer is "may".
-        const MAX_CONFIGS: usize = 256;
-        let key = (directory.to_owned(), specifier.to_owned());
+        if self.too_deep(directory) {
+            return true;
+        }
+        let above = self.configs_above(oxc, directory);
+        above.unknown
+            || above
+                .configs
+                .iter()
+                .any(|config| self.config_maps(config, specifier))
+    }
+
+    /// Whether `config`'s own `paths` or `baseUrl` (what it extends included, as loaded) may
+    /// redirect `specifier`: decided once per config and specifier.
+    fn config_maps(&self, config: &TsConfig, specifier: &str) -> bool {
+        // A config that maps nothing at all is the common one: no key, no lookup.
+        if config.compiler_options.paths.is_none() && config.compiler_options.base_url.is_none() {
+            return false;
+        }
+        let key = (config.path().to_owned(), specifier.to_owned());
         if let Some(&known) = lock(&self.mapped).get(&key) {
             return known;
         }
-        let maps = |config: &TsConfig| {
-            matches_paths(config, specifier)
-                || config
-                    .compiler_options
-                    .base_url
-                    .as_ref()
-                    .is_some_and(|base| {
-                        let target = base.join(specifier);
-                        target.exists()
-                            || self.relative.extensions.iter().any(|extension| {
-                                let mut file = target.clone().into_os_string();
-                                file.push(extension);
-                                Path::new(&file).is_file()
-                            })
-                    })
-        };
-        let mut mapped = self.too_deep(directory);
-        let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
-        let mut queue: Vec<PathBuf> = Vec::new();
-        if !mapped {
-            for ancestor in directory.ancestors() {
-                for name in ["tsconfig.json", "jsconfig.json"] {
-                    let config = ancestor.join(name);
-                    if config.is_file() {
-                        queue.push(config);
-                    }
-                }
-            }
-        }
-        while let Some(path) = queue.pop() {
-            if mapped {
-                break;
-            }
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            if seen.len() > MAX_CONFIGS {
-                mapped = true;
-                break;
-            }
-            match oxc.resolve_tsconfig(&path) {
-                Ok(config) => {
-                    mapped = maps(&config);
-                    for reference in &config.references {
-                        let target = &reference.path;
-                        queue.push(if target.is_dir() {
-                            target.join("tsconfig.json")
-                        } else {
-                            target.clone()
-                        });
-                    }
-                }
-                Err(_) => mapped = true,
-            }
-        }
+        let mapped = matches_paths(config, specifier)
+            || config
+                .compiler_options
+                .base_url
+                .as_ref()
+                .is_some_and(|base| {
+                    let target = base.join(specifier);
+                    target.exists()
+                        || self.relative.extensions.iter().any(|extension| {
+                            let mut file = target.clone().into_os_string();
+                            file.push(extension);
+                            Path::new(&file).is_file()
+                        })
+                });
         lock(&self.mapped).insert(key, mapped);
         mapped
+    }
+
+    /// The configs whose path mapping may apply to the files of `directory`
+    /// ([`NodeResolver::path_mapped`]): its own `tsconfig.json` and `jsconfig.json` with what
+    /// they reference, then its parent's list. Listed once per directory, walked up
+    /// iteratively to the nearest one known; a directory with no config of its own shares its
+    /// parent's list, so a tree of n directories costs two probes each.
+    fn configs_above(&self, oxc: &ResolverGeneric<WorkspaceFs>, directory: &Path) -> Arc<Above> {
+        /// How many configs are read before the answer is "may".
+        const MAX_CONFIGS: usize = 256;
+        let mut unknown: Vec<&Path> = Vec::new();
+        let mut above: Arc<Above> = Arc::default();
+        for ancestor in directory.ancestors() {
+            if let Some(known) = lock(&self.above).get(ancestor) {
+                above = Arc::clone(known);
+                break;
+            }
+            unknown.push(ancestor);
+        }
+        for ancestor in unknown.into_iter().rev() {
+            let mut queue: Vec<PathBuf> = ["tsconfig.json", "jsconfig.json"]
+                .iter()
+                .map(|name| ancestor.join(name))
+                .filter(|config| config.is_file())
+                .collect();
+            if !queue.is_empty() {
+                let mut own = Above {
+                    configs: above.configs.clone(),
+                    unknown: above.unknown,
+                };
+                let mut seen: FxHashSet<PathBuf> = own
+                    .configs
+                    .iter()
+                    .map(|config| config.path().to_owned())
+                    .collect();
+                while let Some(path) = queue.pop() {
+                    if own.unknown {
+                        break;
+                    }
+                    if !seen.insert(path.clone()) {
+                        continue;
+                    }
+                    if seen.len() > MAX_CONFIGS {
+                        own.unknown = true;
+                        break;
+                    }
+                    match oxc.resolve_tsconfig(&path) {
+                        Ok(config) => {
+                            for reference in &config.references {
+                                // As written: relative to the config that names it.
+                                let target = path.parent().map_or_else(
+                                    || reference.path.clone(),
+                                    |at| at.join(&reference.path),
+                                );
+                                queue.push(if target.is_dir() {
+                                    target.join("tsconfig.json")
+                                } else {
+                                    target
+                                });
+                            }
+                            own.configs.push(config);
+                        }
+                        Err(_) => own.unknown = true,
+                    }
+                }
+                above = Arc::new(own);
+            }
+            lock(&self.above).insert(ancestor.to_owned(), Arc::clone(&above));
+        }
+        above
+    }
+
+    /// The Solid specifiers that, written in a file of `directory`, this resolver finds
+    /// somewhere else than that package's installed copy ([`installed_as`], under a manifest
+    /// of that name): a workspace package's sources, a linked directory's real path, another
+    /// package installed under the name, a `browser` field's replacement. A specifier that
+    /// resolves to nothing is not one. Node's lookup from a directory with no `node_modules`
+    /// and no `package.json` of its own is its parent's, so only the others are resolved:
+    /// walked up iteratively to the nearest directory known, two probes per directory.
+    fn solid_elsewhere(&self, oxc: &ResolverGeneric<WorkspaceFs>, directory: &Path) -> Redirected {
+        let mut unknown: Vec<&Path> = Vec::new();
+        let mut elsewhere = Redirected::NONE;
+        for ancestor in directory.ancestors() {
+            if let Some(&known) = lock(&self.solid_installs).get(ancestor) {
+                elsewhere = known;
+                break;
+            }
+            unknown.push(ancestor);
+        }
+        for ancestor in unknown.into_iter().rev() {
+            if ancestor.join("node_modules").is_dir() || ancestor.join("package.json").is_file() {
+                elsewhere = Redirected::NONE;
+                for package in SolidPackage::ALL {
+                    let specifier = package.specifier();
+                    let found = self.resolve_on_disk(oxc, ancestor, specifier, None);
+                    let moved = match &found.outcome {
+                        Outcome::Found(path) => {
+                            !(installed_as(path, specifier)
+                                && found.package.as_deref() == Some(specifier))
+                        }
+                        // Not installed, or nothing a module loader reads: the premise stands.
+                        Outcome::External => false,
+                        Outcome::Unresolved => true,
+                    };
+                    if moved {
+                        elsewhere = elsewhere.with(package);
+                    }
+                }
+            }
+            lock(&self.solid_installs).insert(ancestor.to_owned(), elsewhere);
+        }
+        elsewhere
     }
 
     /// The first file on disk `RelativeResolver` would accept for a relative or absolute
@@ -921,6 +1024,26 @@ impl NodeResolver {
         ))
     }
 
+    /// `oxc_resolver`'s answer for `specifier` written in `importer` (a file of `directory`,
+    /// under `config`), resolved once per memo key: same directory, same config, same
+    /// specifier, the same answer and the same probes.
+    fn memo(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        importer: &str,
+        directory: &Path,
+        specifier: &str,
+        config: Option<&TsConfig>,
+    ) -> Option<Arc<Memo>> {
+        let key = self.memo_key(oxc, importer, specifier, config)?;
+        let memo = lock(&self.memo).get(&key).cloned();
+        Some(memo.unwrap_or_else(|| {
+            let memo = Arc::new(self.resolve_on_disk(oxc, directory, specifier, config));
+            lock(&self.memo).insert(key, Arc::clone(&memo));
+            memo
+        }))
+    }
+
     /// Whether `specifier`, written in `importer`, is deferred ([`ResolveOptions::lazy`]).
     fn deferred(&self, importer: &str, specifier: &str) -> bool {
         self.options.lazy
@@ -1035,6 +1158,7 @@ impl NodeResolver {
                 }
             }
         }
+        let mut package = None;
         let outcome = match result {
             Ok(resolution) => {
                 if let Some(manifest) = resolution.package_json() {
@@ -1045,6 +1169,9 @@ impl NodeResolver {
                         }
                     }
                 }
+                package = resolution
+                    .package_json()
+                    .and_then(|manifest| manifest.name().map(str::to_owned));
                 Outcome::Found(normalize_path(&resolution.path().to_string_lossy()))
             }
             Err(ResolveError::Builtin { .. } | ResolveError::Ignored(_)) => Outcome::External,
@@ -1061,7 +1188,11 @@ impl NodeResolver {
         };
         probes.sort_unstable();
         probes.dedup();
-        Memo { probes, outcome }
+        Memo {
+            probes,
+            outcome,
+            package,
+        }
     }
 
     fn clear(&self) {
@@ -1079,7 +1210,10 @@ impl NodeResolver {
         lock(&self.tsconfigs).clear();
         lock(&self.configs).clear();
         *lock(&self.runtime) = crate::runtime::Linker::default();
+        lock(&self.above).clear();
         lock(&self.mapped).clear();
+        lock(&self.solid).clear();
+        lock(&self.solid_installs).clear();
         // A JSON file edited, created or removed: the host's walk may no longer list them all.
         lock(&self.workspace).walked = None;
         self.drop_programs();
@@ -1128,16 +1262,9 @@ impl NodeResolver {
         } else {
             self.config_for(oxc, importer, files)
         };
-        // Same directory, same config, same specifier: the same answer and the same probes.
-        let Some(key) = self.memo_key(oxc, importer, specifier, config.as_deref()) else {
+        let Some(memo) = self.memo(oxc, importer, directory, specifier, config.as_deref()) else {
             return Resolution::External;
         };
-        let memo = lock(&self.memo).get(&key).cloned();
-        let memo = memo.unwrap_or_else(|| {
-            let memo = Arc::new(self.resolve_on_disk(oxc, directory, specifier, config.as_deref()));
-            lock(&self.memo).insert(key, Arc::clone(&memo));
-            memo
-        });
         for path in &memo.probes {
             files.exists(path);
         }
@@ -1339,6 +1466,35 @@ impl Resolver for NodeResolver {
         lock(&self.runtime).export(importer, specifier, name)
     }
 
+    /// Per Solid specifier written in `importer`: sent elsewhere when a path mapping may
+    /// redirect it in a build that applies one ([`NodeResolver::path_mapped`]: a `paths`
+    /// pattern or a `baseUrl` of any config at or above the file, whichever config this
+    /// resolver reads for it), or when this resolver finds it somewhere else than that
+    /// package's installed copy ([`NodeResolver::solid_elsewhere`]). One answer per directory,
+    /// then a lookup per file; a new directory costs its own probes and its parent's answer.
+    fn solid_redirects(&self, importer: &str) -> Redirected {
+        let Some(oxc) = &self.oxc else {
+            return Redirected::NONE;
+        };
+        let Some((directory, _)) = importer.rsplit_once('/').filter(|(directory, _)| {
+            Path::new(directory).is_absolute() && !in_node_modules(importer)
+        }) else {
+            return Redirected::NONE;
+        };
+        if let Some(&known) = lock(&self.solid).get(directory) {
+            return known;
+        }
+        let at = Path::new(directory);
+        let mut redirected = self.solid_elsewhere(oxc, at);
+        for package in SolidPackage::ALL {
+            if self.path_mapped(oxc, at, package.specifier()) {
+                redirected = redirected.with(package);
+            }
+        }
+        lock(&self.solid).insert(directory.to_owned(), redirected);
+        redirected
+    }
+
     fn program_root(&self, path: &str) -> bool {
         if let Some(&root) = lock(&self.roots).get(path) {
             return root;
@@ -1385,6 +1541,18 @@ struct Memo {
     /// The paths outside `node_modules` it depended on, reported to every import it answers.
     probes: Vec<String>,
     outcome: Outcome,
+    /// The `name` of the `package.json` a found file lies under.
+    package: Option<String>,
+}
+
+/// Whether `path` (normalized, real) is a file of the package `name` as installed: under a
+/// `node_modules/<name>/` directory, with no `node_modules` below it (a dependency nested in
+/// the package is another package).
+fn installed_as(path: &str, name: &str) -> bool {
+    path.rsplit_once("/node_modules/").is_some_and(|(_, rest)| {
+        rest.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 enum Outcome {
