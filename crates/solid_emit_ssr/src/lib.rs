@@ -528,8 +528,9 @@ pub struct Layout<'p> {
 
 pub struct SsrEmitter<'o> {
     pub options: &'o SsrOptions<'o>,
-    /// When collecting: each template `validate` refuses, the layout going on past it.
-    invalid: Option<std::cell::RefCell<Vec<Diagnostic>>>,
+    /// When collecting: each template `validate` refuses, with the markup it read, the layout
+    /// going on past it.
+    invalid: Option<std::cell::RefCell<Vec<(Diagnostic, String)>>>,
 }
 
 impl<'o> SsrEmitter<'o> {
@@ -552,17 +553,30 @@ impl<'o> SsrEmitter<'o> {
     /// What a collecting emitter's layouts found: the compile error for each template a browser
     /// would parse differently, in layout order (the compile reports the first).
     pub fn invalid_templates(&self) -> Vec<Diagnostic> {
+        self.invalid_markup()
+            .into_iter()
+            .map(|(error, _)| error)
+            .collect()
+    }
+
+    /// [`SsrEmitter::invalid_templates`], each with the markup `validate` read
+    /// (`solid_html::validate::markup_error`'s `markup`).
+    pub fn invalid_markup(&self) -> Vec<(Diagnostic, String)> {
         self.invalid
             .as_ref()
             .map(|invalid| invalid.borrow_mut().drain(..).collect())
             .unwrap_or_default()
     }
 
-    /// Records `error` when collecting; else it is the module's refusal.
-    pub(crate) fn invalid_template(&self, error: Diagnostic) -> Result<(), Refusal> {
+    /// Records `error` on `markup` when collecting; else it is the module's refusal.
+    pub(crate) fn invalid_template(
+        &self,
+        error: Diagnostic,
+        markup: String,
+    ) -> Result<(), Refusal> {
         match &self.invalid {
             Some(invalid) => {
-                invalid.borrow_mut().push(error);
+                invalid.borrow_mut().push((error, markup));
                 Ok(())
             }
             None => Err(Refusal::Error(error)),

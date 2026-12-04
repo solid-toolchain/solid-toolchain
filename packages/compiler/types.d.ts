@@ -301,6 +301,7 @@ export type CheckRuleId =
   | "solid/self-closing-comp"
   | "solid/style-prop"
   | "solid/valid-use-server"
+  | "solid/validate-jsx-nesting"
   // rule-list:check-rule-ids end
   | (string & {});
 

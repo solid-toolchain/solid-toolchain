@@ -3,15 +3,21 @@
 //!
 //! Template validity needs the template markup, which only the emitters' layout builds, so this
 //! sits above them; the verdicts the plans decide alone (removed attributes, option values) are
-//! `solid_plan::effective`'s, which the rules read in check-only hosts too.
+//! `solid_plan::effective`'s, which the rules read in check-only hosts too. [`layout`] lends the
+//! same layout to the rules (`solid_check::CheckCx::invalid_templates`), on their own plans.
 
 use oxc_allocator::Allocator;
+use solid_check::{InvalidTemplate, LayoutRefused};
 use solid_emit_dom::{DomEmitter, Refusal as DomRefusal};
 use solid_emit_ssr::{Refusal as SsrRefusal, SsrEmitter};
 use solid_kernel::location::LineIndex;
 use solid_kernel::{Diagnostic, Imports, Names};
+use solid_plan::Plans;
+use solid_plan::effective::Mode;
+use solid_semantic::{AnalysisOptions, Facts};
+use solid_syntax::Module;
 
-use crate::{Generate, Session, TransformOptions, analyze_transform};
+use crate::{DomOptions, Generate, Session, SsrOptions, TransformOptions, analyze_transform};
 
 /// Every template of `source` the output mode of `options` would refuse as markup a browser
 /// parses differently (`solid/invalid-markup`), in the order the compile meets them: the
@@ -80,5 +86,96 @@ pub fn invalid_templates(
                 Err(SsrRefusal::Unsupported(unsupported)) => Err(unsupported.diagnostic()),
             }
         }
+    }
+}
+
+/// `solid_check`'s [`solid_check::Layout`]: the templates `mode`'s `validate` refuses on
+/// `plans`, each with the markup it read and what the parser made of it, as
+/// [`invalid_templates`] finds them with `validate` on and the analysis options' runtime
+/// choices (`wrap_conditionals`, `memo_wrapper`); no other output option changes a template's
+/// validated markup (tags, text, placeholders). `Err` where the layout refuses the module
+/// otherwise; universal output lays out no HTML template (empty).
+pub fn layout(
+    module: &Module<'_>,
+    facts: &Facts,
+    plans: &Plans,
+    options: &AnalysisOptions<'_>,
+    mode: Mode,
+) -> Result<Vec<InvalidTemplate>, LayoutRefused> {
+    let source = module.source();
+    // Names only name the emitted code's identifiers, never a template's markup.
+    let is_taken = |_: &str| false;
+    let mut names = Names::new(&is_taken);
+    let mut imports = Imports::default();
+    let lines = LineIndex::default();
+    let extents = facts.jsx().extents();
+    let module_name = options.lower_show.unwrap_or("@solidjs/web");
+    let memo_wrapper = options.memo_wrapper.then_some("memo");
+    let hydratable = mode.hydratable();
+    let refused = |span: solid_kernel::Span, markup: &str| {
+        let invalid = solid_html::validate::is_invalid_markup(markup)?;
+        Some(InvalidTemplate {
+            span,
+            html: invalid.html,
+            browser: invalid.browser,
+        })
+    };
+    match mode {
+        Mode::Dom | Mode::DomHydratable => {
+            let dom = DomOptions {
+                module_name,
+                hydratable,
+                context_to_custom_elements: true,
+                omit_quotes: true,
+                omit_attribute_spacing: true,
+                inline_styles: true,
+                omit_nested_closing_tags: false,
+                omit_last_closing_tag: true,
+                validate: true,
+                wrap_conditionals: options.wrap_conditionals,
+                effect_wrapper: Some("effect"),
+                dev: false,
+                delegate_events: true,
+                delegated_events: &[],
+                memo_wrapper,
+                binding_names: false,
+                location_base: None,
+                component_names: false,
+            };
+            let emitter = DomEmitter::new(&dom);
+            let layout = emitter
+                .lay_out_roots(plans, extents, &mut names, &mut imports, source, &lines)
+                .map_err(|_| LayoutRefused)?;
+            Ok(layout
+                .templates
+                .iter()
+                .filter_map(|template| refused(template.span, &template.closed))
+                .collect())
+        }
+        Mode::Ssr | Mode::SsrHydratable => {
+            let ssr = SsrOptions {
+                module_name,
+                hydratable,
+                validate: true,
+                wrap_conditionals: options.wrap_conditionals,
+                memo_wrapper,
+                component_names: false,
+                location_base: None,
+                hoist_props: true,
+                dev: false,
+            };
+            let emitter = SsrEmitter::collecting(&ssr);
+            let laid_out = emitter.layout(plans, extents, &mut names, &mut imports, source, &lines);
+            let found = emitter.invalid_markup();
+            // As [`invalid_templates`]: a refusal after a refused template ends the collection.
+            if laid_out.is_err() && found.is_empty() {
+                return Err(LayoutRefused);
+            }
+            Ok(found
+                .iter()
+                .filter_map(|(error, markup)| refused(error.span, markup))
+                .collect())
+        }
+        Mode::Universal => Ok(Vec::new()),
     }
 }

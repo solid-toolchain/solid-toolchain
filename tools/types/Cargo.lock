@@ -1724,6 +1724,7 @@ dependencies = [
  "solid_check",
  "solid_emit_dom",
  "solid_emit_ssr",
+ "solid_html",
  "solid_kernel",
  "solid_passes",
  "solid_plan",
@@ -1940,6 +1941,7 @@ dependencies = [
  "oxc_str 0.161.0",
  "oxc_syntax 0.161.0",
  "rustc-hash",
+ "solid_html",
  "solid_kernel",
  "solid_syntax",
 ]

@@ -400,10 +400,11 @@ fn one_parse_equals_the_separate_entry_points() {
         collect(&std::path::Path::new(root).join(dir), &mut inputs);
     }
     assert!(inputs.len() > 500, "{} inputs", inputs.len());
-    // A DOM compile's mode, as `check` (a compile) knows its own.
+    // A DOM compile's mode (not hydratable), as `check` (a compile) knows its own.
     let checks = Checks {
         render: solid_semantic::host::RenderConfig {
             generate: solid_semantic::host::Known::Known(solid_semantic::host::OutputMode::Dom),
+            hydratable: solid_semantic::host::Known::Known(false),
             ..Checks::default().render
         },
         ..Checks::default()
@@ -1681,3 +1682,35 @@ fn removed_api_jsx_by_the_render_config() {
     assert!(shown(Known::Known(OutputMode::Dom), "/src/view.tsx").is_empty());
 }
 // removed-api:end
+
+// validate-jsx-nesting: begin
+/// `solid/validate-jsx-nesting` in the store (the CLI's and the language server's host): with
+/// `generate` unknown, a template is reported only when every web mode refuses it, so a
+/// `<textarea>`'s two holes (refused by the DOM only) are silent until the project says it
+/// builds for the DOM.
+#[test]
+fn validate_jsx_nesting_in_every_mode_the_project_may_build() {
+    use solid_semantic::host::{Known, OutputMode};
+    let source = "export const A = () => <p><div /></p>;\nexport const B = (p: { a: string; b: string }) => <textarea>{p.a}{p.b}</textarea>;\n";
+    let rule = solid_compile::check::rule("solid/validate-jsx-nesting").unwrap();
+    let run = |generate: Known<OutputMode>| {
+        let mut checks = Checks {
+            rules: vec![solid_compile::RuleSetting::new(
+                rule,
+                solid_kernel::Severity::Error,
+            )],
+            ..Checks::default()
+        };
+        checks.render.generate = generate;
+        let mut project = Project::with_checks(NoChecking, checks);
+        project.update_many([("/src/a.tsx", source)]);
+        local(&project, "/src/a.tsx", "solid/validate-jsx-nesting")
+    };
+    assert_eq!(run(Known::Unknown), ["<p><div /></p>"]);
+    assert_eq!(
+        run(Known::Known(OutputMode::Dom)),
+        ["<p><div /></p>", "<textarea>{p.a}{p.b}</textarea>"]
+    );
+    assert!(run(Known::Known(OutputMode::Universal)).is_empty());
+}
+// validate-jsx-nesting: end

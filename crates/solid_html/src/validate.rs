@@ -133,6 +133,331 @@ fn reparse(html: String) -> Option<InvalidMarkup> {
     None
 }
 
+// Elements that close an open `<p>` (WHATWG "in body": "address, article, …", `hr`).
+const CLOSES_P: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "details",
+    "dialog",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hgroup",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "search",
+    "section",
+    "summary",
+    "ul",
+];
+const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+// Inserted and popped at once; written without an end tag.
+const VOID: &[&str] = &[
+    "area", "br", "embed", "img", "input", "param", "source", "track", "wbr",
+];
+// "Any other start tag", and the formatting elements, which properly nested end tags
+// close like any other.
+const PLAIN: &[&str] = &[
+    "abbr", "audio", "b", "bdi", "bdo", "canvas", "cite", "code", "data", "del", "dfn", "em", "i",
+    "ins", "kbd", "label", "mark", "meter", "output", "picture", "progress", "q", "s", "samp",
+    "slot", "small", "span", "strong", "sub", "sup", "time", "u", "var", "video",
+];
+// Start tags that leave SVG content for HTML (the "breakout" list, and `font`), and
+// SVG's HTML integration points.
+const LEAVES_SVG: &[&str] = &[
+    "b",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "font",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "listing",
+    "menu",
+    "meta",
+    "nobr",
+    "ol",
+    "p",
+    "pre",
+    "ruby",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "strike",
+    "sub",
+    "sup",
+    "table",
+    "tt",
+    "u",
+    "ul",
+    "var",
+    "foreignobject",
+    "desc",
+    "title",
+    "math",
+];
+
+fn is(name: &str, list: &[&str]) -> bool {
+    list.iter().any(|item| name.eq_ignore_ascii_case(item))
+}
+
+/// How many open elements of each kind the start tags below ask about, counted as elements
+/// open and close (a scan of the open elements per start tag made markup nested n deep
+/// Θ(n²)).
+#[derive(Default)]
+struct Kinds {
+    p: usize,
+    headings: usize,
+    li: usize,
+    dd_dt: usize,
+    form: usize,
+    a: usize,
+    button: usize,
+}
+
+impl Kinds {
+    fn of(&mut self, name: &str) -> Option<&mut usize> {
+        if name.eq_ignore_ascii_case("p") {
+            Some(&mut self.p)
+        } else if is(name, HEADINGS) {
+            Some(&mut self.headings)
+        } else if name.eq_ignore_ascii_case("li") {
+            Some(&mut self.li)
+        } else if is(name, &["dd", "dt"]) {
+            Some(&mut self.dd_dt)
+        } else if name.eq_ignore_ascii_case("form") {
+            Some(&mut self.form)
+        } else if name.eq_ignore_ascii_case("a") {
+            Some(&mut self.a)
+        } else if name.eq_ignore_ascii_case("button") {
+            Some(&mut self.button)
+        } else {
+            None
+        }
+    }
+
+    /// [`Kinds::of`] for a tag as written in lower case ([`Nesting`]'s, which settles no
+    /// other).
+    fn exact(&mut self, tag: &str) -> Option<&mut usize> {
+        match tag.as_bytes() {
+            b"p" => Some(&mut self.p),
+            b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" => Some(&mut self.headings),
+            b"li" => Some(&mut self.li),
+            b"dd" | b"dt" => Some(&mut self.dd_dt),
+            b"form" => Some(&mut self.form),
+            b"a" => Some(&mut self.a),
+            b"button" => Some(&mut self.button),
+            _ => None,
+        }
+    }
+
+    fn push<'h>(&mut self, open: &mut Vec<&'h str>, name: &'h str) {
+        if let Some(count) = self.of(name) {
+            *count += 1;
+        }
+        open.push(name);
+    }
+}
+
+/// The raw text elements [`Nesting`] reads: the parser keeps their content as one text node
+/// (`<noscript>` with scripting on, as the validator parses and serializes), which serializes
+/// back as written unless it holds the element's own end tag.
+const RAW_TEXT: [&str; 3] = ["noscript", "script", "style"];
+
+/// Whether `tag`, nested in an `<svg>`'s template, stays SVG content: not a tag that leaves it
+/// (`LEAVES_SVG`, any case), not an HTML void name as the emitters spell it, not a `<script>` or
+/// `<style>` (`tests::svg_keeps_is_the_lists`).
+fn svg_keeps(tag: &str) -> bool {
+    // The common SVG elements first, settled at once: a match on strings tries its arms in
+    // order.
+    match tag.as_bytes() {
+        b"path" | b"g" | b"circle" | b"rect" | b"line" | b"polyline" | b"polygon" | b"ellipse"
+        | b"defs" | b"use" | b"stop" | b"text" | b"tspan" | b"symbol" | b"mask" | b"filter" => true,
+        // `LEAVES_SVG` as written in lower case, `script`, `style`, the void names.
+        b"b" | b"big" | b"blockquote" | b"body" | b"br" | b"center" | b"code" | b"dd" | b"div"
+        | b"dl" | b"dt" | b"em" | b"embed" | b"font" | b"h1" | b"h2" | b"h3" | b"h4" | b"h5"
+        | b"h6" | b"head" | b"hr" | b"i" | b"img" | b"li" | b"listing" | b"menu" | b"meta"
+        | b"nobr" | b"ol" | b"p" | b"pre" | b"ruby" | b"s" | b"small" | b"span" | b"strong"
+        | b"strike" | b"sub" | b"sup" | b"table" | b"tt" | b"u" | b"ul" | b"var"
+        | b"foreignobject" | b"desc" | b"title" | b"math" | b"script" | b"style" | b"area"
+        | b"base" | b"col" | b"input" | b"link" | b"param" | b"source" | b"track" | b"wbr" => false,
+        // Any other spelling (`foreignObject`, `clipPath`): the lists, case-insensitively.
+        _ => !(is(tag, LEAVES_SVG) || is(tag, &["script", "style"])),
+    }
+}
+
+/// What an open element's children are parsed as, in [`Nesting`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// HTML "in body".
+    Html,
+    /// Foreign content under `<svg>`.
+    Svg,
+    /// The text of a raw text element ([`RAW_TEXT`]'s index).
+    Raw(u8),
+}
+
+/// Tells, over a JSX tree's native elements (each [`Nesting::enter`]ed, then its subtree, then
+/// [`Nesting::leave`]), whether a template built from them may be one the parser rebuilds:
+/// `false` from [`Nesting::may_restructure`] means every template of the tree round-trips, so
+/// [`is_invalid_markup`] refuses none.
+///
+/// What it settles, for an element in the same template as its parent and for one that roots a
+/// template of its own (read in HTML context, never in a wrapper):
+///
+/// - **HTML:** the tags of [`round_trips`]' lists, each where it neither closes nor nests under
+///   an open ancestor of its kind (`<div>` under `<p>`, `<a>` under `<a>`, `<li>` under `<li>`,
+///   ...), a void element only without children; `pre` and `listing` as the other blocks that
+///   close a `<p>` (the markup's text is `#text` or a space, never the line feed the parser
+///   drops after their start tag);
+/// - **SVG:** `<svg>`, whose nested elements are foreign content up to its end tag, unless one
+///   is a tag that leaves it (`LEAVES_SVG`), an HTML void name as the emitters spell it (they
+///   write no end tag, and the parser's foreign element keeps one), a `<script>` or `<style>` (laid out as roots of their
+///   own) or has an `xmlns`;
+/// - **raw text:** `<noscript>`, `<script>`, `<style>`, whose nested elements are text, unless
+///   one has the same name (its end tag ends the text).
+///
+/// Every other tag (tables, `select`, `textarea`, document shells, MathML, a custom element
+/// spelled otherwise), any `xmlns` outside SVG, and an element nested otherwise (under a
+/// fragment, a component) in SVG: may restructure. A template's open elements are among the
+/// JSX ancestors of each of its elements, and each answer only grows with them.
+#[derive(Default)]
+pub struct Nesting {
+    kinds: Kinds,
+    found: bool,
+    /// Each open element whose children are not HTML "in body" (an `<svg>`, a raw text
+    /// element, an element nested in either): its depth in the walk and what its children are
+    /// parsed as, innermost last. An element at one more than the last one's depth is its JSX
+    /// child.
+    open: Vec<(usize, Context)>,
+}
+
+impl Nesting {
+    /// A native element `tag` opens at `depth` in the walk: one more than the open element
+    /// entered last when it is that element's JSX child (in its template; the walk enters no
+    /// node between the two), any other depth when it roots a template of its own. `children`
+    /// when it has any, `xmlns` whether it has that attribute (asked only of a tag that would
+    /// pass).
+    pub fn enter(&mut self, tag: &str, depth: usize, children: bool, xmlns: impl FnOnce() -> bool) {
+        // The answer stays once found: nothing after it is read.
+        if self.found {
+            return;
+        }
+        let context = match self.open.last() {
+            Some(&(parent, context)) if parent + 1 == depth => context,
+            _ => Context::Html,
+        };
+        let (kept, inner) = match context {
+            Context::Raw(raw) => (
+                !tag.eq_ignore_ascii_case(RAW_TEXT[usize::from(raw)]),
+                context,
+            ),
+            Context::Svg => (svg_keeps(tag) && !xmlns(), context),
+            Context::Html => self.html(tag, children, xmlns),
+        };
+        self.found |= !kept;
+        if let Some(count) = self.kinds.exact(tag) {
+            *count += 1;
+        }
+        if inner != Context::Html {
+            self.open.push((depth, inner));
+        }
+    }
+
+    /// Whether `tag` is kept where it opens in HTML context, and what its children are parsed
+    /// as.
+    fn html(&self, tag: &str, children: bool, xmlns: impl FnOnce() -> bool) -> (bool, Context) {
+        let kinds = &self.kinds;
+        let p_open = kinds.p > 0;
+        // One match on the tag as written (a tag with an upper-case letter is none of these,
+        // so it is not settled); every HTML tag listed is HTML's alone, never SVG's or
+        // MathML's (`xml_wrapper`: tested).
+        // The most frequent tags first: a match on strings tries its arms in order.
+        let kept = match tag.as_bytes() {
+            b"div" => !p_open,
+            b"span" => true,
+            b"p" => !p_open,
+            b"a" => kinds.a == 0,
+            b"button" => kinds.button == 0,
+            b"li" => !p_open && kinds.li == 0,
+            b"input" | b"img" | b"br" => !children,
+            // The namespace root: `xmlns` changes nothing in its markup.
+            b"svg" => return (true, Context::Svg),
+            b"noscript" => return (!xmlns(), Context::Raw(0)),
+            b"script" => return (!xmlns(), Context::Raw(1)),
+            b"style" => return (!xmlns(), Context::Raw(2)),
+            b"area" | b"embed" | b"param" | b"source" | b"track" | b"wbr" => !children,
+            b"hr" => !children && !p_open,
+            b"address" | b"article" | b"aside" | b"blockquote" | b"details" | b"dialog" | b"dl"
+            | b"fieldset" | b"figcaption" | b"figure" | b"footer" | b"header" | b"hgroup"
+            | b"listing" | b"main" | b"menu" | b"nav" | b"ol" | b"pre" | b"search" | b"section"
+            | b"summary" | b"ul" => !p_open,
+            b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" => !p_open && kinds.headings == 0,
+            b"dd" | b"dt" => !p_open && kinds.dd_dt == 0,
+            b"form" => !p_open && kinds.form == 0,
+            b"abbr" | b"audio" | b"b" | b"bdi" | b"bdo" | b"canvas" | b"cite" | b"code"
+            | b"data" | b"del" | b"dfn" | b"em" | b"i" | b"ins" | b"kbd" | b"label" | b"mark"
+            | b"meter" | b"output" | b"picture" | b"progress" | b"q" | b"s" | b"samp" | b"slot"
+            | b"small" | b"strong" | b"sub" | b"sup" | b"time" | b"u" | b"var" | b"video" => true,
+            // A custom element: any other start tag.
+            _ => {
+                tag.contains('-')
+                    && tag.starts_with(|c: char| c.is_ascii_lowercase())
+                    && tag
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            }
+        } && !xmlns();
+        (kept, Context::Html)
+    }
+
+    /// The native element `tag` [`Nesting::enter`]ed last at `depth` and still open closes.
+    pub fn leave(&mut self, tag: &str, depth: usize) {
+        if self.found {
+            return;
+        }
+        if let Some(count) = self.kinds.exact(tag) {
+            *count = count.saturating_sub(1);
+        }
+        if self.open.last().is_some_and(|&(open, _)| open == depth) {
+            self.open.pop();
+        }
+    }
+
+    /// Whether a template of the elements seen may be one the parser rebuilds.
+    pub fn may_restructure(&self) -> bool {
+        self.found
+    }
+}
+
 /// Whether parsing `html` as a `<body>`'s `innerHTML` certainly gives back `html` itself, so
 /// [`is_invalid_markup`] needs no parse. `html` is the normalized markup: tags without
 /// attributes, `#text` and ` ` for text, and the three placeholder comments.
@@ -143,143 +468,6 @@ fn reparse(html: String) -> Option<InvalidMarkup> {
 /// unexpected answers `false`, and the parse decides. `tests::fast_path_agrees_with_the_parser`
 /// checks the claim against html5ever.
 fn round_trips(html: &str) -> bool {
-    // Elements that close an open `<p>` (WHATWG "in body": "address, article, …", `hr`).
-    const CLOSES_P: &[&str] = &[
-        "address",
-        "article",
-        "aside",
-        "blockquote",
-        "details",
-        "dialog",
-        "div",
-        "dl",
-        "fieldset",
-        "figcaption",
-        "figure",
-        "footer",
-        "header",
-        "hgroup",
-        "main",
-        "menu",
-        "nav",
-        "ol",
-        "p",
-        "search",
-        "section",
-        "summary",
-        "ul",
-    ];
-    const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
-    // Inserted and popped at once; written without an end tag.
-    const VOID: &[&str] = &[
-        "area", "br", "embed", "img", "input", "param", "source", "track", "wbr",
-    ];
-    // "Any other start tag", and the formatting elements, which properly nested end tags
-    // close like any other.
-    const PLAIN: &[&str] = &[
-        "abbr", "audio", "b", "bdi", "bdo", "canvas", "cite", "code", "data", "del", "dfn", "em",
-        "i", "ins", "kbd", "label", "mark", "meter", "output", "picture", "progress", "q", "s",
-        "samp", "slot", "small", "span", "strong", "sub", "sup", "time", "u", "var", "video",
-    ];
-    // Start tags that leave SVG content for HTML (the "breakout" list, and `font`), and
-    // SVG's HTML integration points.
-    const LEAVES_SVG: &[&str] = &[
-        "b",
-        "big",
-        "blockquote",
-        "body",
-        "br",
-        "center",
-        "code",
-        "dd",
-        "div",
-        "dl",
-        "dt",
-        "em",
-        "embed",
-        "font",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "head",
-        "hr",
-        "i",
-        "img",
-        "li",
-        "listing",
-        "menu",
-        "meta",
-        "nobr",
-        "ol",
-        "p",
-        "pre",
-        "ruby",
-        "s",
-        "small",
-        "span",
-        "strong",
-        "strike",
-        "sub",
-        "sup",
-        "table",
-        "tt",
-        "u",
-        "ul",
-        "var",
-        "foreignobject",
-        "desc",
-        "title",
-        "math",
-    ];
-    fn is(name: &str, list: &[&str]) -> bool {
-        list.iter().any(|item| name.eq_ignore_ascii_case(item))
-    }
-
-    /// How many open elements of each kind the start tags below ask about, counted as elements
-    /// open and close (a scan of the open elements per start tag made markup nested n deep
-    /// Θ(n²)).
-    #[derive(Default)]
-    struct Kinds {
-        p: usize,
-        headings: usize,
-        li: usize,
-        dd_dt: usize,
-        form: usize,
-        a: usize,
-        button: usize,
-    }
-    impl Kinds {
-        fn of(&mut self, name: &str) -> Option<&mut usize> {
-            if name.eq_ignore_ascii_case("p") {
-                Some(&mut self.p)
-            } else if is(name, HEADINGS) {
-                Some(&mut self.headings)
-            } else if name.eq_ignore_ascii_case("li") {
-                Some(&mut self.li)
-            } else if is(name, &["dd", "dt"]) {
-                Some(&mut self.dd_dt)
-            } else if name.eq_ignore_ascii_case("form") {
-                Some(&mut self.form)
-            } else if name.eq_ignore_ascii_case("a") {
-                Some(&mut self.a)
-            } else if name.eq_ignore_ascii_case("button") {
-                Some(&mut self.button)
-            } else {
-                None
-            }
-        }
-
-        fn push<'h>(&mut self, open: &mut Vec<&'h str>, name: &'h str) {
-            if let Some(count) = self.of(name) {
-                *count += 1;
-            }
-            open.push(name);
-        }
-    }
-
     let bytes = html.as_bytes();
     // The open elements (names as written), how many of them are SVG, and how many of each
     // kind.
@@ -751,5 +939,223 @@ mod tests {
         }
         // The fast path must decide a real share, or this checks nothing.
         assert!(claimed > cases / 20, "{claimed} of {cases}");
+    }
+    /// `svg_keeps`'s match is `LEAVES_SVG`, `script`, `style` and the void names.
+    #[test]
+    fn svg_keeps_is_the_lists() {
+        let refused = |tag: &str| {
+            super::is(tag, super::LEAVES_SVG)
+                || super::is(tag, &["script", "style"])
+                || crate::is_void_element(tag)
+        };
+        let mut tags: Vec<String> = super::LEAVES_SVG
+            .iter()
+            .chain(super::VOID)
+            .chain(&[
+                "base",
+                "col",
+                "link",
+                "meta",
+                "script",
+                "style",
+                "foreignObject",
+            ])
+            .chain(&[
+                "path", "g", "circle", "rect", "line", "polyline", "polygon", "ellipse",
+            ])
+            .chain(&[
+                "defs", "use", "stop", "text", "tspan", "symbol", "mask", "filter",
+            ])
+            .chain(&["clipPath", "linearGradient", "a", "image", "feBlend", "x-y"])
+            .map(|tag| (*tag).to_owned())
+            .collect();
+        tags.extend(tags.clone().iter().map(|tag| tag.to_ascii_uppercase()));
+        for tag in &tags {
+            assert_eq!(super::svg_keeps(tag), !refused(tag), "{tag}");
+        }
+    }
+
+    /// `Nesting::enter`'s match holds exactly the tags of `round_trips`' lists, none of them an
+    /// SVG or MathML element (a template rooted at one is parsed in a wrapper).
+    #[test]
+    fn nesting_reads_the_fast_paths_tags() {
+        for tag in super::CLOSES_P
+            .iter()
+            .chain(super::HEADINGS)
+            .chain(super::VOID)
+            .chain(super::PLAIN)
+            .chain(&["hr", "li", "dd", "dt", "form", "a", "button"])
+        {
+            assert_eq!(crate::xml_wrapper(tag, None), None, "{tag}");
+            let mut nesting = super::Nesting::default();
+            nesting.enter(tag, 0, false, || false);
+            assert!(!nesting.may_restructure(), "{tag}");
+        }
+        for tag in [
+            "path", "table", "select", "textarea", "title", "html", "Div", "x:y",
+        ] {
+            let mut nesting = super::Nesting::default();
+            nesting.enter(tag, 0, false, || false);
+            assert!(nesting.may_restructure(), "{tag}");
+        }
+    }
+
+    /// `Nesting` over a tree's elements as JSX writes them (every element closed, its children
+    /// between), the tree printed as a template's validated markup is: where it says nothing
+    /// may restructure, the parser keeps the markup.
+    #[test]
+    fn nesting_is_a_superset_of_what_the_parser_rebuilds() {
+        const TAGS: &[&str] = &[
+            "div",
+            "span",
+            "p",
+            "ul",
+            "ol",
+            "li",
+            "dl",
+            "dd",
+            "dt",
+            "a",
+            "b",
+            "i",
+            "em",
+            "button",
+            "form",
+            "h1",
+            "h2",
+            "h3",
+            "section",
+            "label",
+            "input",
+            "br",
+            "hr",
+            "img",
+            "svg",
+            "path",
+            "g",
+            "table",
+            "tr",
+            "td",
+            "select",
+            "option",
+            "textarea",
+            "title",
+            "my-el",
+            "nav",
+            "header",
+            "summary",
+            "details",
+            "small",
+            "code",
+            "pre",
+            "main",
+            "article",
+            "address",
+            "blockquote",
+            "video",
+            "source",
+            "wbr",
+            "q",
+            "time",
+            "listing",
+            "noscript",
+            "script",
+            "style",
+            "g",
+            "rect",
+            "circle",
+            "text",
+            "defs",
+            "clipPath",
+            "foreignObject",
+            "desc",
+            "font",
+            "math",
+            "base",
+            "link",
+            "meta",
+            "col",
+        ];
+        const VOID: &[&str] = &[
+            "area", "br", "embed", "img", "input", "param", "source", "track", "wbr", "hr", "base",
+            "link", "meta", "col",
+        ];
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self, n: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+        }
+        /// A child at depth `at`: text, a placeholder, an element of the template, or one
+        /// rooting a template of its own (an insert's), whose markup goes to `templates`.
+        fn tree(
+            rng: &mut Rng,
+            depth: usize,
+            at: usize,
+            nesting: &mut super::Nesting,
+            out: &mut String,
+            templates: &mut Vec<String>,
+        ) {
+            match rng.next(9) {
+                0 => out.push_str("#text"),
+                1 => out.push_str(["<!>", "<!$>", "<!/>"][rng.next(3)]),
+                2 if depth > 0 => {
+                    let mut root = String::new();
+                    // Two levels down: an insert's expression lies between.
+                    tree(rng, depth - 1, at + 1, nesting, &mut root, templates);
+                    templates.push(root);
+                    out.push_str("<!>");
+                }
+                _ => {
+                    let tag = TAGS[rng.next(TAGS.len())];
+                    let void = VOID.contains(&tag);
+                    let children = if depth == 0 || (void && rng.next(8) != 0) {
+                        0
+                    } else {
+                        rng.next(4)
+                    };
+                    nesting.enter(tag, at, children > 0, || false);
+                    out.push_str(&format!("<{tag}>"));
+                    for _ in 0..children {
+                        tree(rng, depth - 1, at + 1, nesting, out, templates);
+                    }
+                    if !void || children > 0 {
+                        out.push_str(&format!("</{tag}>"));
+                    }
+                    nesting.leave(tag, at);
+                }
+            }
+        }
+        let (mut claimed, mut cases) = (0, 0);
+        for seed in [
+            0x2545_F491_4F6C_DD1D,
+            0x9E37_79B9_7F4A_7C15,
+            0xD1B5_4A32_D192_ED03,
+        ] {
+            let mut rng = Rng(seed);
+            for _ in 0..40_000 {
+                let mut nesting = super::Nesting::default();
+                let mut templates = Vec::new();
+                let mut html = String::new();
+                tree(&mut rng, 5, 0, &mut nesting, &mut html, &mut templates);
+                templates.push(html);
+                cases += 1;
+                if !nesting.may_restructure() {
+                    claimed += 1;
+                    for html in &templates {
+                        if let Some(invalid) = super::is_invalid_markup(html) {
+                            panic!(
+                                "Nesting keeps {html:?} (of {templates:?}), but the parser gives {:?}",
+                                invalid.browser
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(claimed > cases / 10, "{claimed} of {cases}");
     }
 }

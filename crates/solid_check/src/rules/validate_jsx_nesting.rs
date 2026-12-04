@@ -1,0 +1,145 @@
+//! `solid/validate-jsx-nesting`: a template the HTML parser does not keep as written
+//! (eslint-plugin-solid 0.20.1's rule of the same name: `<p><div/></p>`, `<a>` in `<a>`,
+//! `<tr>` straight in `<table>`).
+//!
+//! The compiler already decides it: each web output mode's `validate` re-parses every template's
+//! markup and refuses one the parser rebuilds (`solid/invalid-markup`). This rule renames that
+//! verdict (FACTS.md V) and decides nothing of its own:
+//!
+//! - **One owner** ([`CheckCx::host_compiles`]): a compile reports its own error, so the rule is
+//!   silent in a transform; in a check-only host (`check`, the CLI, the language server) it is
+//!   the only report.
+//! - **The verdict** ([`CheckCx::invalid_templates`]): the templates the mode's layout refuses,
+//!   on the module's render plans, from the compiler's own layout and validator. In every mode
+//!   the host may compile with: its `generate` (both the DOM and the server when unknown: a web
+//!   project, client or server-only), each `hydratable` setting it may have; a template is
+//!   reported only when every one of them refuses it (a hydratable client keeps some document
+//!   shells the plain DOM refuses; the server writes a `<textarea>`'s holes as text where the
+//!   DOM puts markers). Silent for universal and dynamic output, whose renderer lays the
+//!   elements out.
+//! - **Solid's JSX** (`Calls::solid_jsx`, the host's attestation): no `@jsx…` pragma, no
+//!   redirected `@solidjs/web`; asked only of a module with a refused template.
+//! - **A build renders it** ([`CheckCx::reach`], FACTS.md M): only where the template root may
+//!   run in the build of one of those modes ([`Run::possible`](solid_semantic::modes::Run::possible)
+//!   is `Some(true)`); unknown is silent.
+//!
+//! The message states the validator's finding: the markup the parser reads (tags without
+//! attributes, `#text` for text, the mode's placeholder comments) and what it makes of it.
+//!
+//! Not reported: a template holding a tag whose parse an attribute decides, which the validator
+//! strips (`annotation-xml`'s `encoding`, an `input`'s `type="hidden"` in a table): the parser
+//! may keep it as written. An element inserted where the server's parser moves it (`<p>{c && <div/>}</p>`:
+//! each template is valid), nesting through components, and what the compiler's validator
+//! does not read (attributes that change parsing, `<font color>` in SVG).
+//!
+//! Cost: a module whose native elements' nesting certainly round-trips
+//! (`JsxFacts::may_restructure`, a bit of the JSX facts' walk: HTML nesting, SVG content and
+//! raw text within the template that holds them, `solid_html::validate::Nesting`) returns at
+//! once; otherwise one layout per mode asked, on the plans the render facts build once per
+//! module (the first mode's alone where it refuses nothing, as nearly every module), then, only
+//! with a refused template, the call graph and the mode facts (each once per module) and hash
+//! lookups.
+
+use rustc_hash::FxHashSet;
+use solid_plan::effective::Mode;
+use solid_semantic::host::OutputMode;
+use solid_semantic::modes::Reach;
+
+use crate::{Check, CheckCx};
+
+pub struct ValidateJsxNesting;
+
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&ValidateJsxNesting, crate::Presets::all(2));
+
+impl Check for ValidateJsxNesting {
+    fn rule(&self) -> &'static str {
+        "solid/validate-jsx-nesting"
+    }
+
+    fn description(&self) -> &'static str {
+        "Disallow JSX nesting the HTML parser does not keep as written (the compiler's template validation)."
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        // A module whose every template round-trips by its tags alone (nearly every one) is
+        // never planned for this rule.
+        if cx.host_compiles() || !cx.facts.jsx().may_restructure() {
+            return;
+        }
+        let modes = modes(cx);
+        let Some((&first, rest)) = modes.split_first() else {
+            return;
+        };
+        let Ok(refused) = cx.invalid_templates(first) else {
+            return;
+        };
+        // Solid's transform compiles the JSX: no `@jsx…` pragma, no redirected `@solidjs/web`
+        // (another runtime builds no HTML template).
+        if refused.is_empty() || !cx.calls().solid_jsx() {
+            return;
+        }
+        // Refused in every other mode too: the same template root.
+        let mut others: Vec<FxHashSet<_>> = Vec::with_capacity(rest.len());
+        for &mode in rest {
+            let Ok(templates) = cx.invalid_templates(mode) else {
+                return;
+            };
+            others.push(templates.iter().map(|template| template.span).collect());
+        }
+        let renders = |mode: Mode, reach: Reach| match mode {
+            Mode::Ssr | Mode::SsrHydratable => reach.server.possible() == Some(true),
+            _ => reach.client.possible() == Some(true),
+        };
+        for template in refused {
+            if !others.iter().all(|spans| spans.contains(&template.span))
+                || attribute_decided(&template.html)
+            {
+                continue;
+            }
+            let reach = cx.reach(template.span);
+            if !modes.iter().any(|&mode| renders(mode, reach)) {
+                continue;
+            }
+            let message = format!(
+                "The HTML parser does not keep this template as written: it reads `{}` as `{}`",
+                template.html, template.browser
+            );
+            cx.report(template.span, message, Vec::new());
+        }
+    }
+}
+
+/// The modes the host may compile the module with (see the module documentation); none for
+/// a renderer of its own.
+fn modes(cx: &CheckCx<'_, '_>) -> Vec<Mode> {
+    let config = cx.render_config();
+    let families: &[(Mode, Mode)] = match config.generate.known() {
+        Some(OutputMode::Dom) => &[(Mode::Dom, Mode::DomHydratable)],
+        Some(OutputMode::Ssr) => &[(Mode::Ssr, Mode::SsrHydratable)],
+        None => &[
+            (Mode::Dom, Mode::DomHydratable),
+            (Mode::Ssr, Mode::SsrHydratable),
+        ],
+        Some(OutputMode::Universal | OutputMode::Dynamic(_)) => return Vec::new(),
+    };
+    let hydratable = config.hydratable.known().copied();
+    let mut modes = Vec::with_capacity(4);
+    for &(plain, hydrating) in families {
+        if hydratable != Some(true) {
+            modes.push(plain);
+        }
+        if hydratable != Some(false) {
+            modes.push(hydrating);
+        }
+    }
+    modes
+}
+
+/// Whether the markup holds a tag whose parse an attribute decides, which the validator strips:
+/// `annotation-xml` is an HTML integration point by its `encoding`, and an `input` in a table
+/// is kept in place, not foster-parented, by `type="hidden"`. The parser may keep such a
+/// template as written, so the rule does not say it does not.
+fn attribute_decided(html: &str) -> bool {
+    html.contains("<annotation-xml") || html.contains("<input")
+}

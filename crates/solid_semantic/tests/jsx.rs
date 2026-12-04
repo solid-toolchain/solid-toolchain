@@ -120,3 +120,57 @@ fn the_static_marker_is_the_first_comment_before_the_expression() {
     assert!(!marked("<a>{f()}</a>", "f()"));
     assert!(!marked("/*@static*/ x; <a>{f()}</a>", "f()"));
 }
+
+fn may_restructure(source: &str) -> bool {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    analyze(&module, Needs::JSX, &AnalysisOptions::default())
+        .jsx()
+        .may_restructure()
+}
+
+/// The pre-filter of the template validation (`solid/validate-jsx-nesting`): SVG content and
+/// raw text are read only within the template that holds their `<svg>` or raw text element; an
+/// element rooting a template of its own (an insert's, a component's child, a fragment's) is
+/// read as a root, in HTML.
+#[test]
+fn may_restructure_reads_svg_and_raw_text_within_their_template() {
+    for kept in [
+        "<div><p>a</p><span /></div>",
+        "<svg viewBox=\"0 0 1 1\" xmlns=\"http://www.w3.org/2000/svg\"><g><path d=\"M0\" /><circle /></g></svg>",
+        "<p><svg><rect /></svg></p>",
+        "<svg><a><text>t</text></a>{x() && <span />}</svg>",
+        "<noscript><style>{css}</style></noscript>",
+        "<style>{css}</style>",
+        "<script>{code}</script>",
+        "<div><pre>{json}</pre></div>",
+        "<div>{x() && <svg><path /></svg>}</div>",
+    ] {
+        assert!(!may_restructure(&format!("const a = {kept};")), "{kept}");
+    }
+    for refused in [
+        "<p><div /></p>",
+        "<p><pre /></p>",
+        "<svg>{x() && <path />}</svg>",
+        "<svg><Group><path /></Group></svg>",
+        "<svg><><path /></></svg>",
+        "<svg><div /></svg>",
+        "<svg><foreignObject /></svg>",
+        "<svg><title>t</title></svg>",
+        "<svg><input /></svg>",
+        "<svg><style>{css}</style></svg>",
+        "<svg><g xmlns=\"http://www.w3.org/1999/xhtml\" /></svg>",
+        "<style><style /></style>",
+        "<noscript><noscript /></noscript>",
+        "<style>{x() && <p><div /></p>}</style>",
+        "<path />",
+        "<table><tr /></table>",
+        "<textarea>{a}{b}</textarea>",
+    ] {
+        assert!(
+            may_restructure(&format!("const a = {refused};")),
+            "{refused}"
+        );
+    }
+}

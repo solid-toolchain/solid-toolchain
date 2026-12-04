@@ -22,6 +22,7 @@ rustc-hash.workspace = true
 solid_check.workspace = true
 solid_emit_dom.workspace = true
 solid_emit_ssr.workspace = true
+solid_html.workspace = true
 solid_kernel.workspace = true
 solid_passes.workspace = true
 solid_plan.workspace = true

@@ -251,7 +251,7 @@ impl<'a, 'o> Session<'a, 'o> {
             Some(slot) if slot.scoped => &slot.facts.scoping,
             _ => self.scoping.as_ref().expect("filled"),
         };
-        let checks = self.checks.get_or_insert_with(Box::default);
+        let checks = self.checks.get_or_insert_with(shared);
         (&self.module, scoping, checks)
     }
 
@@ -348,7 +348,7 @@ impl<'a, 'o> Session<'a, 'o> {
             plans.as_ref(),
             options,
             rules,
-            checks.get_or_insert_with(Box::default),
+            checks.get_or_insert_with(shared),
         );
         solid_check::types::resolve_unknown(&mut found, &pending);
         for diagnostic in found {
@@ -387,7 +387,7 @@ impl<'a, 'o> Session<'a, 'o> {
             plans.as_ref(),
             options,
             rules,
-            checks.get_or_insert_with(Box::default),
+            checks.get_or_insert_with(shared),
         );
         for diagnostic in checked.diagnostics {
             diagnostics.push(diagnostic);
@@ -526,4 +526,10 @@ fn assert_unchanged(before: &oxc_ast::ast::Program<'_>, module: &Module<'_>, wha
         oxc_span::ContentEq::content_eq(before, &module.program),
         "{what} changed the tree"
     );
+}
+
+/// A generation's lint facts slots, with the emitters' layout lent to the template verdicts
+/// (`solid_check::CheckCx::invalid_templates`).
+fn shared() -> Box<solid_check::Shared> {
+    Box::new(solid_check::Shared::with_layout(crate::verdicts::layout))
 }

@@ -1,0 +1,4 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/misnested-children@module	292 1832746 -9 2996	292 1830211 -9 2999	292 1903906 -9 3001	145 1796616 -8 3224	145 1797267 -8 3241	852 2056549 -9 7819	487 3362924 -17 4919

@@ -448,3 +448,110 @@ fn removed_api_is_the_removed_attribute_error() {
     assert!(refused > 0, "{refused}");
 }
 // removed-api:end
+
+// validate-jsx-nesting: begin
+/// `solid/validate-jsx-nesting` is the compile's template validation (`invalid_templates`, every
+/// template the mode's `validate` refuses) under the rule's id, in a check-only host: on every
+/// JSX input, in each web mode the host names (`generate` and `hydratable` known), each report
+/// is a refused template, at its root, with the markup the compile's error quotes and what the
+/// parser makes of it. The refused templates it leaves out are the ones an attribute may keep
+/// (`annotation-xml`, `input`), the ones under a `@jsx…` pragma (`Calls::solid_jsx`) and the
+/// ones no build is proven to render (mode reachability), which these inputs do not hold: every
+/// other one is reported.
+#[test]
+fn validate_jsx_nesting_is_the_template_validation() {
+    use solidjs_compiler::Generate;
+    let rules = vec![CheckRule::new(
+        "solid/validate-jsx-nesting",
+        Severity::Warning,
+    )];
+    let quoted = |message: &str, label: &str| {
+        let mut lines = message.lines();
+        lines.find(|line| *line == label)?;
+        lines.next().map(|line| line.trim_start().to_owned())
+    };
+    let (mut reported, mut left, mut failures) = (0usize, 0usize, Vec::new());
+    for input in inputs() {
+        for (generate, hydratable) in [
+            (Generate::Dom, false),
+            (Generate::Dom, true),
+            (Generate::Ssr, false),
+            (Generate::Ssr, true),
+        ] {
+            let options = CompileOptions {
+                generate,
+                hydratable,
+                ..compile_options(&input)
+            };
+            let Ok(verdicts) = solidjs_compiler::invalid_templates(&input.source, &options) else {
+                continue;
+            };
+            let Ok(diagnostics) = check(
+                &input.source,
+                &CheckOptions {
+                    compile: options.clone(),
+                    rules: Some(rules.clone()),
+                },
+            ) else {
+                continue;
+            };
+            let mode = format!("{} {generate:?} hydratable={hydratable}", input.key());
+            for diagnostic in &diagnostics {
+                let Some(verdict) = verdicts
+                    .iter()
+                    .find(|verdict| verdict.start == diagnostic.start)
+                else {
+                    failures.push(format!(
+                        "{mode}: no refused template at {}",
+                        diagnostic.start
+                    ));
+                    continue;
+                };
+                let (Some(html), Some(browser)) = (
+                    quoted(&verdict.message, "User HTML:"),
+                    quoted(&verdict.message, "Browser HTML:"),
+                ) else {
+                    failures.push(format!("{mode}: unquoted verdict {}", verdict.message));
+                    continue;
+                };
+                if !diagnostic
+                    .message
+                    .ends_with(&format!("it reads `{html}` as `{browser}`"))
+                {
+                    failures.push(format!(
+                        "{mode}: {} against {}",
+                        diagnostic.message, verdict.message
+                    ));
+                }
+                reported += 1;
+            }
+            // Every other refused template is reported but under a `@jsx…` pragma: on these
+            // inputs no build is unproven to render one, and the JSX facts' pre-filter
+            // (`may_restructure`) skips none.
+            for verdict in &verdicts {
+                if diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.start == verdict.start)
+                {
+                    continue;
+                }
+                left += 1;
+                let html = quoted(&verdict.message, "User HTML:").unwrap_or_default();
+                // `Calls::solid_jsx` reads any `@jsx…` pragma as another runtime's JSX, even
+                // `@jsxImportSource @solidjs/web` (a documented miss).
+                if !(html.contains("<annotation-xml")
+                    || html.contains("<input")
+                    || input.source.contains("@jsx"))
+                {
+                    failures.push(format!("{mode}: not reported: {}", verdict.message));
+                }
+            }
+        }
+    }
+    eprintln!(
+        "validate-jsx-nesting: {reported} reports, each a refused template; {left} refused templates left out"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(reported > 10, "{reported}");
+}
+// validate-jsx-nesting: end
