@@ -495,6 +495,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`self-closing-comp`](../rules/self-closing-comp.md)
 - [`style-prop`](../rules/style-prop.md): rebuilt on the writers, keys and printed-text facts; fixes held to Solid 2.0.4
 - [`valid-use-server`](../rules/valid-use-server.md): the server-function pass's own facts, narrowed, report only
+- [`validate-jsx-nesting`](../rules/validate-jsx-nesting.md): the compile's template validation, renamed, in check-only hosts
 <!-- rule-list:rule-pages end -->
 
 ## Caveats

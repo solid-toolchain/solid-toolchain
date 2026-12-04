@@ -787,6 +787,14 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`server::misplaced_directives`), not in server-only code. Only where the host's pass runs
   (`serverDirective`). No fix (moving a directive moves code between client and server), no
   near misses or templates (intent is not a fact), no client wrappers.
+- `solid/validate-jsx-nesting`: the compiler's template verdict renamed (FACTS.md V). The
+  templates each web mode's `validate` refuses (`CheckCx::invalid_templates`: the emitters'
+  layout, `solid_compile::verdicts::layout`, lent through `Shared::with_layout`, on the render
+  facts' plans), reported only in a check-only host (`CheckCx::host_compiles`), where every
+  mode the host may build refuses it, Solid compiles the JSX (`Calls::solid_jsx`) and a build
+  may render it (`CheckCx::reach`); not where an attribute may keep it. A tag-level pre-filter
+  in the JSX facts (`JsxFacts::may_restructure`: HTML nesting, SVG content and raw text, each
+  within its template) skips a module whose templates certainly round-trip. No fix (`docs/rules/validate-jsx-nesting.md`).
 <!-- rule-list:architecture-rules end -->
 
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX

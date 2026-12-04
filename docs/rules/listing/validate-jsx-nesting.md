@@ -20,8 +20,8 @@
   facts' plans), reported only in a check-only host (`CheckCx::host_compiles`), where every
   mode the host may build refuses it, Solid compiles the JSX (`Calls::solid_jsx`) and a build
   may render it (`CheckCx::reach`); not where an attribute may keep it. A tag-level pre-filter
-  in the JSX facts (`JsxFacts::may_restructure`) skips a module whose templates certainly
-  round-trip. No fix (`docs/rules/validate-jsx-nesting.md`).
+  in the JSX facts (`JsxFacts::may_restructure`: HTML nesting, SVG content and raw text, each
+  within its template) skips a module whose templates certainly round-trip. No fix (`docs/rules/validate-jsx-nesting.md`).
 
 ## lint-design-status
 

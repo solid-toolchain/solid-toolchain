@@ -33,11 +33,12 @@
 //! does not read (attributes that change parsing, `<font color>` in SVG).
 //!
 //! Cost: a module whose native elements' nesting certainly round-trips
-//! (`JsxFacts::may_restructure`, a bit of the JSX facts' walk) returns at once; otherwise one
-//! layout per mode asked, on the plans
-//! the render facts build once per module (the first mode's alone where it refuses nothing, as
-//! nearly every module), then, only with a refused template, the call graph and the mode facts
-//! (each once per module) and hash lookups.
+//! (`JsxFacts::may_restructure`, a bit of the JSX facts' walk: HTML nesting, SVG content and
+//! raw text within the template that holds them, `solid_html::validate::Nesting`) returns at
+//! once; otherwise one layout per mode asked, on the plans the render facts build once per
+//! module (the first mode's alone where it refuses nothing, as nearly every module), then, only
+//! with a refused template, the call graph and the mode facts (each once per module) and hash
+//! lookups.
 
 use rustc_hash::FxHashSet;
 use solid_plan::effective::Mode;

@@ -391,6 +391,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/self-closing-comp`
 - `solid/style-prop`
 - `solid/valid-use-server`
+- `solid/validate-jsx-nesting`
 <!-- rule-list:compiler-rule-ids end -->
 
 The configuration takes eslint-plugin-solid's presets, rule ids and levels, as `solid-check.json`

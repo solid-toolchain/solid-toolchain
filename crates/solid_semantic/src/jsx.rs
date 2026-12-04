@@ -142,6 +142,7 @@ pub(crate) fn analyze(
         stack: Vec::new(),
         jsx_depth: 0,
         nesting: solid_html::validate::Nesting::default(),
+        xmlns: module.source().contains("xmlns"),
         facts: JsxFacts::default(),
         unadjusted: FxHashMap::default(),
     };
@@ -252,6 +253,8 @@ struct Collector<'m, 'a> {
     jsx_depth: u32,
     /// The native elements' nesting, for [`JsxFacts::may_restructure`].
     nesting: solid_html::validate::Nesting,
+    /// Whether the source spells `xmlns` anywhere: otherwise no element has the attribute.
+    xmlns: bool,
     facts: JsxFacts,
     /// Answers before the namespace rule, for the nodes it changed.
     unadjusted: FxHashMap<NodeId, Bits>,
@@ -268,12 +271,16 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     && let Some(tag) = native_tag(element)
                 {
                     let xmlns = || {
-                        element.opening_element.attributes.iter().any(|attribute| {
-                            matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                        self.xmlns
+                            && element.opening_element.attributes.iter().any(|attribute| {
+                                matches!(attribute, JSXAttributeItem::Attribute(attribute)
                                 if attribute.is_identifier("xmlns"))
-                        })
+                            })
                     };
-                    self.nesting.enter(tag, !element.children.is_empty(), xmlns);
+                    // The open nodes' count: an element's JSX child enters one deeper (a
+                    // child has no node of its own).
+                    self.nesting
+                        .enter(tag, self.stack.len(), !element.children.is_empty(), xmlns);
                 }
             }
             AstKind::JSXFragment(_) => self.jsx_depth += 1,
@@ -358,7 +365,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             && !self.nesting.may_restructure()
             && let Some(tag) = native_tag(element)
         {
-            self.nesting.leave(tag);
+            // Popped above: the depth it was entered at.
+            self.nesting.leave(tag, self.stack.len());
         }
         if matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_)) {
             self.jsx_depth -= 1;
