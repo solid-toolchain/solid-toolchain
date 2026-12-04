@@ -5,13 +5,15 @@ const RULE: &str = "solid/reactivity";
 
 #[test]
 fn prop_read_once() {
-    let source = "function Greeting(props) {\n  const name = props.user.name;\n  return <h1 title={name}>Hello {name}</h1>;\n}";
+    let source = "export function Greeting(props) {\n  const name = props.name;\n  return <h1 title={name}>Hello {name}</h1>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["name", "name"]);
     assert!(
-        diagnostics[0]
-            .message
-            .contains("`name` holds `props.user.name`")
+        diagnostics[0].message.contains(
+            "`name` holds `props.name`, the prop's value when the component ran: this JSX shows it once and never updates. Read `props.name` here, where the compiler tracks it (or name it `initialName` if a snapshot is meant)"
+        ),
+        "{}",
+        diagnostics[0].message
     );
     let fixed = diagnostics
         .iter()
@@ -21,7 +23,7 @@ fn prop_read_once() {
         });
     assert_eq!(
         fixed,
-        "function Greeting(props) {\n  const name = props.user.name;\n  return <h1 title={props.user.name}>Hello {props.user.name}</h1>;\n}"
+        "export function Greeting(props) {\n  const name = props.name;\n  return <h1 title={props.name}>Hello {props.name}</h1>;\n}"
     );
     assert_none(RULE, &fixed);
 }
@@ -30,8 +32,8 @@ fn prop_read_once() {
 fn signal_and_memo_read_once() {
     let source = "import { createSignal, createMemo } from 'solid-js';\nfunction Counter() {\n  const [count, setCount] = createSignal(0);\n  const double = createMemo(() => count() * 2);\n  const value = count();\n  const twice = double();\n  return <button onClick={() => setCount(value + 1)}>{value} {twice}</button>;\n}";
     let diagnostics = check(RULE, source);
-    // The handler's read is not a JSX position the compiler tracks.
-    assert_eq!(spans(source, &diagnostics), ["value", "twice"]);
+    // The handler runs later: a stale capture there too.
+    assert_eq!(spans(source, &diagnostics), ["value", "value", "twice"]);
     assert!(diagnostics[0].message.contains("the signal's value"));
     let fixed = diagnostics
         .iter()
@@ -40,7 +42,7 @@ fn signal_and_memo_read_once() {
             diagnostic.suggestions[0].apply(&code)
         });
     assert!(
-        fixed.contains("setCount(value + 1)}>{count()} {double()}</button>"),
+        fixed.contains("setCount(count() + 1)}>{count()} {double()}</button>"),
         "{fixed}"
     );
     assert_none(RULE, &fixed);
@@ -48,7 +50,7 @@ fn signal_and_memo_read_once() {
 
 #[test]
 fn component_props_and_shorthand() {
-    let source = "function Card(props) {\n  const color = props.color;\n  return <Box tone={color} style={{ color }} />;\n}";
+    let source = "export function Card(props) {\n  const color = props.color;\n  return <Box tone={color} style={{ color }} />;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["color", "color"]);
     let fixed = diagnostics
@@ -59,13 +61,13 @@ fn component_props_and_shorthand() {
         });
     assert_eq!(
         fixed,
-        "function Card(props) {\n  const color = props.color;\n  return <Box tone={props.color} style={{ color: props.color }} />;\n}"
+        "export function Card(props) {\n  const color = props.color;\n  return <Box tone={props.color} style={{ color: props.color }} />;\n}"
     );
 }
 
 #[test]
 fn shadowed_root_no_fix() {
-    let source = "function A(props) {\n  const label = props.label;\n  return <For each={props.rows}>{(props) => <i>{label}</i>}</For>;\n}";
+    let source = "export function A(props) {\n  const label = props.label;\n  return <For each={props.rows}>{(props) => <i>{label}</i>}</For>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].suggestions.is_empty());
@@ -75,76 +77,82 @@ fn shadowed_root_no_fix() {
 fn not_reported() {
     for source in [
         // Read where the compiler tracks it.
-        "function A(props) { return <i title={props.title}>{props.label}</i>; }",
+        "export function A(props) { return <i title={props.title}>{props.label}</i>; }",
         // Snapshots on purpose: the names, `children`.
-        "function A(props) { const initialCount = props.count; return <i>{initialCount}</i>; }",
-        "function A(props) { const start = props.initialCount; return <i>{start}</i>; }",
-        "function A(props) { const staticLabel = props.label; return <i>{staticLabel}</i>; }",
-        "function A(props) { const c = props.children; return <div>{c}</div>; }",
+        "export function A(props) { const initialCount = props.count; return <i>{initialCount}</i>; }",
+        "export function A(props) { const start = props.initialCount; return <i>{start}</i>; }",
+        "export function A(props) { const staticLabel = props.label; return <i>{staticLabel}</i>; }",
+        "export function A(props) { const c = props.children; return <div>{c}</div>; }",
         // A static marker: the author asked for one read.
-        "function A(props) { const label = props.label; return <i>{/*@static*/ label}</i>; }",
-        // Inside a function there (read when it runs), handlers, refs, spreads.
-        "function A(props) { const label = props.label; return <i onClick={() => log(label)} ref={label}>{() => label}</i>; }",
-        "function A(props) { const rest = props.rest; return <i {...rest} />; }",
+        "export function A(props) { const label = props.label; return <i>{/*@static*/ label}</i>; }",
+        // A ref, a spread (stale captures in handlers and function children: `stale_captures`).
+        "export function A(props) { const label = props.label; return <i ref={label} />; }",
+        "export function A(props) { const rest = props.rest; return <i {...rest} />; }",
         // Not a read: a call on props, a computed member, `let`, a non-props parameter.
-        "function A(props) { const v = props.get(); return <i>{v}</i>; }",
-        "function A(props) { const v = props[key]; return <i>{v}</i>; }",
-        "function A(props) { let v = props.v; return <i>{v}</i>; }",
-        "function A({ v: w }) { const v = w.x; return <i>{v}</i>; }",
-        "function A(props, other) { const v = props.v; return <i>{v}</i>; }",
+        "export function A(props) { const v = props.get(); return <i>{v}</i>; }",
+        "export function A(props) { const v = props[key]; return <i>{v}</i>; }",
+        "export function A(props) { let v = props.v; return <i>{v}</i>; }",
+        "export function A({ v: w }) { const v = w.x; return <i>{v}</i>; }",
+        "export function A(props, other) { const v = props.v; return <i>{v}</i>; }",
         // A reassigned props parameter.
-        "function A(props) { props = merge(props); const v = props.v; return <i>{v}</i>; }",
+        "export function A(props) { props = merge(props); const v = props.v; return <i>{v}</i>; }",
         // A call of something not known to be a signal getter, or of a local one.
-        "function A(props) { const v = compute(); return <i>{v}</i>; }",
+        "export function A(props) { const v = compute(); return <i>{v}</i>; }",
         "import { createSignal } from './signals';\nfunction A() { const [s] = createSignal(0); const v = s(); return <i>{v}</i>; }",
         // Read through: the captured value may be a store or props object.
-        "function A(props) { const location = props.location; return <a class={location.query.show}>{location.path}</a>; }",
-        "function A(props) { const node = props.node; return <i>{node.kind}{node.items[0]}{node.format()}</i>; }",
-        "function A(props) { const node = props.node; return <i>{node?.kind}{node!.kind}</i>; }",
+        "export function A(props) { const location = props.location; return <a class={location.query.show}>{location.path}</a>; }",
+        "export function A(props) { const node = props.node; return <i>{node.kind}{node.items[0]}{node.format()}</i>; }",
+        "export function A(props) { const node = props.node; return <i>{node?.kind}{node!.kind}</i>; }",
         // Not in a component, or not at its top level.
         "const v = props.v; const a = <i>{v}</i>;",
-        "function A(props) { if (x) { const v = props.v; return <i>{v}</i>; } return null; }",
+        "export function A(props) { if (x) { const v = props.v; return <i>{v}</i>; } return null; }",
     ] {
         assert_none(RULE, source);
     }
 }
 
+/// `source` with every fix offered applied (a report without a fix stays): what is left to
+/// report has no fix.
 fn fixed_all(source: &str) -> String {
     let diagnostics = check(RULE, source);
     let fixed = diagnostics
         .iter()
         .rev()
         .fold(source.to_owned(), |code, diagnostic| {
-            diagnostic.suggestions[0].apply(&code)
+            diagnostic
+                .suggestions
+                .first()
+                .map_or(code.clone(), |fix| fix.apply(&code))
         });
-    assert_none(RULE, &fixed);
+    for left in check(RULE, &fixed) {
+        assert!(left.suggestions.is_empty(), "{fixed}: {}", left.message);
+    }
     fixed
 }
 
+/// A change to a source is not a change to every value read from it: a member of a value (the
+/// object read may stay the same while the prop or the signal is replaced, and its own members
+/// are read live), a destructured accessor value, an array pattern (it iterates, which no
+/// index read repeats).
 #[test]
-fn signal_members_and_destructured_signal_values() {
-    let source = "import { createSignal, createMemo } from 'solid-js';\nfunction Profile() {\n  const [user] = createSignal({ name: 'a', tags: [] });\n  const pair = createMemo(() => [1, 2]);\n  const name = user().name;\n  const { tags, 'e-mail': mail } = user();\n  const [left, right] = pair();\n  return <p title={name} data-mail={mail}>{tags.length}{left}{right}{{ left }.left}</p>;\n}";
-    let diagnostics = check(RULE, source);
-    // `tags.length` reads through `tags`: the value may be reactive itself.
-    assert_eq!(
-        spans(source, &diagnostics),
-        ["name", "mail", "left", "right", "left"]
-    );
-    assert!(
-        diagnostics[0]
-            .message
-            .contains("`name` holds `user().name`, the signal's value")
-    );
-    let fixed = fixed_all(source);
-    assert!(
-        fixed.contains("<p title={user().name} data-mail={user()[\"e-mail\"]}>{tags.length}{pair()[0]}{pair()[1]}{{ left: pair()[0] }.left}</p>"),
-        "{fixed}"
-    );
+fn members_of_a_value_not_reported() {
+    for source in [
+        "export function Greeting(props) { const name = props.user.name; return <h1 title={name}>{name}</h1>; }",
+        "export function Root(props) { const location = props.routerState.location; const params = props.routerState.params; return <Outlet params={params} location={location} />; }",
+        "import { createMemo, untrack } from 'solid-js';\nexport function Root(props) { const location = props.routerState.location; const data = createMemo(() => props.preload && untrack(() => props.preload({ location }))); return <i>{data()}</i>; }",
+        "import { createSignal } from 'solid-js';\nfunction Profile() { const [user, setUser] = createSignal({ name: 'a' }); const name = user().name; return <p title={name} onClick={() => setUser({ name: 'b' })}>{name}</p>; }",
+        "import { createSignal } from 'solid-js';\nfunction Profile() { const [user, setUser] = createSignal({ name: 'a' }); const { name, 'e-mail': mail } = user(); return <p title={name} onClick={() => setUser({ name: 'b' })}>{mail}</p>; }",
+        "import { createSignal } from 'solid-js';\nfunction List() { const [items, setItems] = createSignal(new Set(['a'])); const [first] = items(); return <p onClick={() => setItems(new Set(['b']))}>{first}</p>; }",
+        "import { createSignal, createMemo } from 'solid-js';\nfunction Pair() { const [n, setN] = createSignal(0); const pair = createMemo(() => [n(), 2]); const [left, right] = pair(); return <p onClick={() => setN(1)}>{left}{right}</p>; }",
+        "import { createStore } from 'solid-js';\nconst [state, setState] = createStore({ list: ['a'] });\nexport const add = () => setState((d) => { d.list = ['b']; });\nfunction A() { const [first] = state.list; return <i>{first}</i>; }",
+    ] {
+        assert_none(RULE, source);
+    }
 }
 
 #[test]
 fn store_reads() {
-    let source = "import { createStore } from 'solid-js/store';\nconst [state] = createStore({ user: { name: 'a' }, count: 0 });\nfunction Card() {\n  const name = state.user.name;\n  const { count } = state;\n  const user = state.user;\n  return <p title={name}>{count}{user.name}</p>;\n}";
+    let source = "import { createStore } from 'solid-js';\nconst [state, setState] = createStore({ user: { name: 'a' }, count: 0 });\nexport const bump = () => setState('count', 1);\nfunction Card() {\n  const name = state.user.name;\n  const { count } = state;\n  const user = state.user;\n  return <p title={name}>{count}{user.name}</p>;\n}";
     let diagnostics = check(RULE, source);
     // `user.name` reads through: a store's member stays reactive however reached.
     assert_eq!(spans(source, &diagnostics), ["name", "count"]);
@@ -154,10 +162,27 @@ fn store_reads() {
 
 #[test]
 fn props_derived_by_solid() {
-    let source = "import { merge, splitProps } from 'solid-js';\nconst Component = (_props) => {\n  const props = merge({ value: 'default' }, _props);\n  const [local] = splitProps(_props, ['size']);\n  const value = props.value;\n  const size = local.size;\n  return <div class={size}>{value}</div>;\n};";
+    let source = "import { merge, omit } from 'solid-js';\nconst Component = (_props) => {\n  const props = merge({ value: 'default' }, _props);\n  const rest = omit(_props, 'size');\n  const value = props.value;\n  const kind = rest.kind;\n  return <div class={kind}>{value}</div>;\n};";
     let diagnostics = check(RULE, source);
-    assert_eq!(spans(source, &diagnostics), ["size", "value"]);
-    assert!(fixed_all(source).contains("<div class={local.size}>{props.value}</div>"));
+    assert_eq!(spans(source, &diagnostics), ["kind", "value"]);
+    assert!(fixed_all(source).contains("<div class={rest.kind}>{props.value}</div>"));
+    // A key `omit` removes, a key a later argument of `merge` defines: never the prop's value.
+    // A `merge` with an argument the facts do not read derives nothing.
+    for source in [
+        "import { omit } from 'solid-js';\nexport function A(p) { const q = omit(p, 'n'); const hidden = q.n; return <button onClick={() => log(hidden)}>{hidden}</button>; }",
+        "import { merge } from 'solid-js';\nexport function A(p) { const q = merge(p, { n: 'FIXED' }); const hidden = q.n; return <button onClick={() => log(hidden)}>{hidden}</button>; }",
+        "import { merge } from 'solid-js';\nexport function A(p) { const q = merge(p, { get n() { return 1; } }); const hidden = q.n; return <i>{hidden}</i>; }",
+        "import { merge } from 'solid-js';\nexport function A(p) { const q = merge(p, defaults); const v = q.n; return <i>{v}</i>; }",
+        "import { merge } from 'solid-js';\nexport function A(p) { const q = merge(p, { ...defaults }); const v = q.n; return <i>{v}</i>; }",
+        "import { omit } from 'solid-js';\nexport function A(p) { const q = omit(p, key); const v = q.n; return <i>{v}</i>; }",
+        // Solid 1's spellings are not Solid 2.0.4's exports.
+        "import { splitProps } from 'solid-js';\nexport function A(p) { const [local] = splitProps(p, ['n']); const v = local.n; return <i>{v}</i>; }",
+        "import { mergeProps } from 'solid-js';\nexport function A(p) { const q = mergeProps({ n: 1 }, p); const v = q.n; return <i>{v}</i>; }",
+        // A computation that reads only a hidden key is not shown to run again.
+        "import { omit, createMemo, untrack } from 'solid-js';\nexport function A(p) { const q = omit(p, 'n'); const id = p.id; const m = createMemo(() => q.n && untrack(() => id)); return <i>{m()}</i>; }",
+    ] {
+        assert_none(RULE, source);
+    }
 }
 
 #[test]
@@ -167,9 +192,9 @@ fn new_sources_not_reported() {
         "import { createStore } from './store';\nconst [state] = createStore({});\nfunction A() { const v = state.v; return <i>{v}</i>; }",
         "import { createSignal } from 'solid-js';\nfunction A() { let [s] = createSignal(0); s = () => 1; const v = s(); return <i>{v}</i>; }",
         // A store or a props object kept whole and read through.
-        "import { createStore } from 'solid-js/store';\nconst [state] = createStore({ a: { b: 1 } });\nfunction A() { const a = state.a; return <i>{a.b}</i>; }",
+        "import { createStore } from 'solid-js';\nconst [state] = createStore({ a: { b: 1 } });\nfunction A() { const a = state.a; return <i>{a.b}</i>; }",
         // The props object destructured, or a prop's value: `solid/no-destructure`'s.
-        "function A(props) { const { a } = props; const { b } = props.v; return <i>{a}{b}</i>; }",
+        "export function A(props) { const { a } = props; const { b } = props.v; return <i>{a}{b}</i>; }",
         // A default, a nested pattern, a rest: not one read.
         "import { createSignal } from 'solid-js';\nfunction A() { const [u] = createSignal({}); const { a = 1, b: { c }, ...rest } = u(); return <i>{a}{c}{rest}</i>; }",
         // Snapshot names, a call with arguments, an optional chain.
@@ -182,44 +207,54 @@ fn new_sources_not_reported() {
     }
 }
 
+/// A computed value is reported, and never inlined: its other leaves and its operators'
+/// conversions would run again (review of PR #4, blocker 2).
 #[test]
 fn computed_once_from_reads() {
-    let source = "const SIZES = { md: 2 };\nfunction Button(props) {\n  const size = props.size ?? 'md';\n  const label = `${props.kind}: ${props.label}`;\n  const scale = SIZES.md * props.zoom;\n  return <button class={size} data-scale={scale} style={{ size }}>{label}</button>;\n}";
+    let source = "export const SIZES = { md: 2 };\nfunction Button(props) {\n  const size = props.size ?? 'md';\n  const label = `${props.kind}: ${props.label}`;\n  const scale = SIZES.md * props.zoom;\n  return <button class={size} data-scale={scale} style={{ size }}>{label}</button>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(
         spans(source, &diagnostics),
         ["size", "scale", "size", "label"]
     );
     assert!(
-        diagnostics[0]
-            .message
-            .contains("computed from the prop's value")
+        diagnostics[0].message.contains(
+            "`size` holds `props.size ?? 'md'`, computed from the prop's value when the component ran: this JSX shows it once and never updates. Compute it here from the current value, or in a memo (or name it `initialSize` if a snapshot is meant)"
+        ),
+        "{}",
+        diagnostics[0].message
     );
-    let fixed = fixed_all(source);
-    assert!(
-        fixed.contains("<button class={(props.size ?? 'md')} data-scale={(SIZES.md * props.zoom)} style={{ size: (props.size ?? 'md') }}>{(`${props.kind}: ${props.label}`)}</button>"),
-        "{fixed}"
-    );
-    // A name the expression reads, shadowed at the use: no fix.
-    let source = "const unit = 'px';\nfunction A(props) {\n  const width = props.width + unit;\n  return <For each={props.rows}>{(unit) => <i style={width}>{unit}</i>}</For>;\n}";
-    let diagnostics = check(RULE, source);
-    assert_eq!(spans(source, &diagnostics), ["width"]);
-    assert!(diagnostics[0].suggestions.is_empty());
+    for diagnostic in &diagnostics {
+        assert!(diagnostic.suggestions.is_empty(), "{}", diagnostic.message);
+    }
+    // A getter, a short-circuit, an imported function, a conversion: none is run again.
+    for source in [
+        "let sequence = 0;\nconst data = { get next() { return ++sequence; } };\nexport function Probe(p) { const v = p.n + data.next; return <p>{v}:{sequence}</p>; }",
+        "const data = { get n() { return 1; } };\nexport function Probe(p) { const v = p.enabled && data.n; return <button onClick={() => log(v)} />; }",
+        "import { next } from './hook.jsx';\nexport function Probe(p) { const v = p.n + next(); return <p>{v}</p>; }",
+        "export function Probe(p) { const v = `${p.n}`; return <p>{v}</p>; }",
+        "export function Probe(p) { const v = -p.n; return <p>{v}</p>; }",
+        "export function Probe(p) { const v = !p.n; return <button onClick={() => log(v)} />; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
 }
 
 #[test]
 fn computed_not_reported() {
     for source in [
         // A call, a new object or array, a function: inlined, it would not be the same value.
-        "function A(props) { const id = makeId(props.prefix); return <i id={id} />; }",
-        "function A(props) { const style = { color: props.color }; return <i style={style} />; }",
-        "function A(props) { const list = [props.a, props.b]; return <i>{list}</i>; }",
-        "function A(props) { const items = props.items.filter((item) => item.on); return <i>{items}</i>; }",
-        "function A(props) { const key = props.map[props.id]; return <i>{key}</i>; }",
+        "export function A(props) { const id = makeId(props.prefix); return <i id={id} />; }",
+        "export function A(props) { const style = { color: props.color }; return <i style={style} />; }",
+        "export function A(props) { const list = [props.a, props.b]; return <i>{list}</i>; }",
+        "export function A(props) { const items = props.items.filter((item) => item.on); return <i>{items}</i>; }",
+        "export function A(props) { const key = props.map[props.id]; return <i>{key}</i>; }",
         // A snapshot read, a name written later, nothing reactive read.
-        "function A(props) { const n = props.initialCount + 1; return <i>{n}</i>; }",
-        "function A(props) { let step = 1; step = 2; const n = props.count + step; return <i>{n}</i>; }",
-        "const BASE = 2; function A(props) { const n = BASE * 2; return <i>{n}</i>; }",
+        "export function A(props) { const n = props.initialCount + 1; return <i>{n}</i>; }",
+        "export function A(props) { let step = 1; step = 2; const n = props.count + step; return <i>{n}</i>; }",
+        "export const BASE = 2; function A(props) { const n = BASE * 2; return <i>{n}</i>; }",
         // The props object or an accessor itself, uncalled.
         "import { createSignal } from 'solid-js';\nfunction A(props) { const [s] = createSignal(0); const t = props || s; return <i>{t}</i>; }",
     ] {
@@ -235,6 +270,12 @@ fn a_signal_without_its_setter_not_reported() {
         "import { createSignal } from 'solid-js';\nfunction A() { const [mode] = createSignal('dark'); const m = mode(); return <i>{m}</i>; }",
         "import { createOptimistic } from 'solid-js';\nfunction A() { const [n] = createOptimistic(1); const doubled = n() * 2; return <i>{doubled}</i>; }",
         "import { createSignal } from 'solid-js';\nconst [flag] = createSignal();\nfunction A() { const f = flag(); return <i>{f}</i>; }",
+        // A setter bound but never used: nothing writes the signal (`Calls::changes`).
+        "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode, setMode] = createSignal(props.initial); const m = mode(); return <i>{m}</i>; }",
+        "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode] = createSignal(props.initial); const m = mode(); return <i>{m}</i>; }",
+        // A store nothing writes, a memo over nothing that changes.
+        "import { createStore } from 'solid-js';\nconst [state] = createStore({ a: 1 });\nfunction A() { const a = state.a; return <i>{a}</i>; }",
+        "import { createMemo } from 'solid-js';\nfunction A() { const pair = createMemo(() => [1, 2]); const [first] = pair(); return <i>{first}</i>; }",
     ] {
         assert_none("solid/reactivity", source);
     }
@@ -242,7 +283,6 @@ fn a_signal_without_its_setter_not_reported() {
         // A setter, a derived signal (a function), a value that is no literal.
         "import { createSignal } from 'solid-js';\nfunction A() { const [mode, setMode] = createSignal('dark'); const m = mode(); return <i onClick={() => setMode('light')}>{m}</i>; }",
         "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode] = createSignal(() => props.mode); const m = mode(); return <i>{m}</i>; }",
-        "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode] = createSignal(props.initial); const m = mode(); return <i>{m}</i>; }",
         "import { createMemo } from 'solid-js';\nfunction A(props) { const mode = createMemo(() => props.mode); const m = mode(); return <i>{m}</i>; }",
     ] {
         assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
@@ -260,9 +300,9 @@ fn called_in_a_re_evaluated_child_is_not_a_component() {
         "solid/components-return-once",
     ];
     for source in [
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
-        "const Row = ({ v }) => <i>{v}</i>;\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
-        "function Row(props) { if (!props.on) return null; return <i />; }\nfunction App() { return <ul>{on() && Row({ on: on() })}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
+        "export {};\nconst Row = ({ v }) => <i>{v}</i>;\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
+        "export {};\nfunction Row(props) { if (!props.on) return null; return <i />; }\nfunction App() { return <ul>{on() && Row({ on: on() })}</ul>; }",
     ] {
         for rule in rules {
             assert_none(rule, source);
@@ -271,14 +311,391 @@ fn called_in_a_re_evaluated_child_is_not_a_component() {
     // Rendered as a tag, passed on, exported, called in setup code, in an attribute or in a
     // callback: a component.
     for source in [
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
         "export function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}</ul>; }",
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: 1 }); return <ul>{row}</ul>; }",
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: 1 })} />; }",
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: 1 }))}</ul>; }",
-        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: 1 })}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: 1 }); return <ul>{row}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: 1 })} />; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: 1 }))}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: 1 })}</ul>; }",
     ] {
         assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
     }
+}
+
+/// Each stale capture reported in `source`, as `(text, the closure's kind)` from the message.
+fn stale(source: &str) -> Vec<(String, &'static str)> {
+    let diagnostics = check(RULE, source);
+    let kinds = [
+        ("this event handler runs later", "handler"),
+        (
+            "this function child re-runs only on what it tracks",
+            "inserted",
+        ),
+        ("this function child runs again later", "inserted again"),
+        (
+            "this computation re-runs only on what it tracks",
+            "computation",
+        ),
+        ("this computation runs again later", "computation again"),
+        ("this effect runs again later", "effect"),
+        ("this cleanup runs later", "cleanup"),
+        ("this timer callback runs later", "timer"),
+        ("this observer callback runs later", "observer"),
+        ("this JSX shows it once", "jsx"),
+    ];
+    let found = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text =
+                source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned();
+            let kind = kinds
+                .iter()
+                .find(|(phrase, _)| diagnostic.message.contains(phrase))
+                .map(|(_, kind)| *kind)
+                .unwrap_or_else(|| panic!("{}", diagnostic.message));
+            (text, kind)
+        })
+        .collect();
+    fixed_all(source);
+    found
+}
+
+/// The texts reported in `source` with a fix, and without one.
+fn fixable(source: &str) -> (Vec<&str>, Vec<&str>) {
+    let (mut with, mut without) = (Vec::new(), Vec::new());
+    for diagnostic in check(RULE, source) {
+        let text = &source[diagnostic.span.start as usize..diagnostic.span.end as usize];
+        if diagnostic.suggestions.is_empty() {
+            without.push(text);
+        } else {
+            with.push(text);
+        }
+    }
+    (with, without)
+}
+
+fn pairs(list: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
+    list.iter()
+        .map(|(text, kind)| ((*text).to_owned(), *kind))
+        .collect()
+}
+
+#[test]
+fn stale_captures() {
+    // A prop read once, used in a handler: fixed to read the prop there.
+    let source = "export function A(props) {\n  const id = props.id;\n  return <button onClick={() => select(id)}>x</button>;\n}";
+    assert_eq!(stale(source), pairs(&[("id", "handler")]));
+    let found = check(RULE, source);
+    assert!(
+        found[0].message.contains(
+            "`id` holds `props.id`, the prop's value when the component ran: this event handler runs later and reads that value, not the current one. Read `props.id` here (or name it `initialId` if a snapshot is meant)"
+        ),
+        "{}",
+        found[0].message
+    );
+    assert_eq!(
+        found[0].suggestions[0].apply(source),
+        source.replace("select(id)", "select(props.id)")
+    );
+
+    // Each kind of code that runs later, or re-runs only on what it tracks.
+    for (source, want) in [
+        (
+            "export function A(props) { const id = props.id; const onClick = () => select(id); return <button onClick={onClick} />; }",
+            "handler",
+        ),
+        (
+            "export function A(props) { const id = props.id; function onClick() { select(id); } return <button onClick={onClick} />; }",
+            "handler",
+        ),
+        (
+            "export function A(props) { const id = props.id; const send = () => post(id); return <button onClick={() => send()} />; }",
+            "handler",
+        ),
+        (
+            "export function A(props) { const id = props.id; return <my-element onClick={() => select(id)} />; }",
+            "handler",
+        ),
+        (
+            "export function A(props) { const id = props.id; return <p>{() => id}</p>; }",
+            "inserted",
+        ),
+        (
+            "import { createMemo } from 'solid-js';\nexport function A(props) { const id = props.id; const label = createMemo(() => `#${id}`); return <i>{label()}</i>; }",
+            "computation",
+        ),
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => id, (value) => log(value)); return <i />; }",
+            "computation",
+        ),
+        (
+            "import { createSignal } from 'solid-js';\nexport function A(props) { const id = props.id; const [draft] = createSignal(() => `#${id}`); return <i>{draft()}</i>; }",
+            "computation",
+        ),
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => props.page, (page) => load(page, id)); return <i />; }",
+            "effect",
+        ),
+        (
+            "import { onCleanup } from 'solid-js';\nexport function A(props) { const id = props.id; onCleanup(() => release(id)); return <i />; }",
+            "cleanup",
+        ),
+        (
+            "export function A(props) { const id = props.id; setInterval(() => poll(id), 1000); return <i />; }",
+            "timer",
+        ),
+        (
+            "export function A(props) { const id = props.id; const observer = new ResizeObserver(() => resize(id)); return <i />; }",
+            "observer",
+        ),
+        (
+            "import { onSettled } from 'solid-js';\nexport function A(props) { const id = props.id; onSettled(() => { const timer = setTimeout(() => poll(id)); }); return <i />; }",
+            "timer",
+        ),
+        (
+            "import { createMemo, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; const data = createMemo(() => props.load && untrack(() => props.load(id))); return <i>{data()}</i>; }",
+            "computation again",
+        ),
+        (
+            "export function A(props) { const id = props.id; return <p>{() => props.on && (() => id)()}</p>; }",
+            "inserted again",
+        ),
+    ] {
+        assert_eq!(stale(source), pairs(&[("id", want)]), "{source}");
+    }
+}
+
+#[test]
+fn stale_capture_sources_and_fixes() {
+    // A signal, a store, a computed value, a destructured store member, a shorthand.
+    let source = "import { createSignal, createStore } from 'solid-js';\nexport function A() {\n  const [count, setCount] = createSignal(0);\n  const [state, setState] = createStore({ user: { name: '' } });\n  const value = count();\n  const doubled = count() * 2;\n  const name = state.user.name;\n  const { size } = state;\n  return <button onClick={() => { send({ value, doubled, name, size }); setCount(1); setState((draft) => { draft.user.name = 'a'; draft.size = 1; }); }} />;\n}";
+    assert_eq!(
+        stale(source),
+        pairs(&[
+            ("value", "handler"),
+            ("doubled", "handler"),
+            ("name", "handler"),
+            ("size", "handler"),
+        ])
+    );
+    assert!(
+        fixed_all(source)
+            .contains("send({ value: count(), doubled, name: state.user.name, size: state.size })"),
+        "{}",
+        fixed_all(source)
+    );
+    // A memo over a prop changes when the prop does (its function re-runs).
+    let source = "import { createMemo } from 'solid-js';\nexport function A(props) { const double = createMemo(() => props.n * 2); const twice = double(); return <button onClick={() => log(twice)} />; }";
+    assert_eq!(stale(source), pairs(&[("twice", "handler")]));
+    // A root shadowed at the use: reported, no fix.
+    let source = "export function A(props) { const id = props.id; return <button onClick={(props) => select(id)} />; }";
+    let found = check(RULE, source);
+    assert_eq!(spans(source, &found), ["id"]);
+    assert!(found[0].suggestions.is_empty());
+}
+
+#[test]
+fn stale_captures_not_reported() {
+    for source in [
+        // Read at the use already.
+        "export function A(props) { return <button onClick={() => select(props.id)} />; }",
+        // Run now, or once as the component settles.
+        "import { untrack, onSettled } from 'solid-js';\nexport function A(props) { const id = props.id; untrack(() => log(id)); onSettled(() => log(id)); (() => log(id))(); return <i ref={(el) => el.setAttribute('data-id', id)} />; }",
+        // Untracked in a computation that tracks nothing else: it runs once.
+        "import { createMemo, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; const data = createMemo(() => untrack(() => load(id))); return <p>{data()}{() => untrack(() => id)}</p>; }",
+        // An effect whose compute re-runs on nothing the facts show: it runs once.
+        "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => 0, () => log(id)); createEffect(() => compute(), () => log(id)); return <i />; }",
+        // Not known to run later: another function or component, a promise, a microtask, a
+        // stored or unused function, an array method.
+        "export function A(props) { const id = props.id; helper(() => id); promise.then(() => log(id)); queueMicrotask(() => log(id)); const later = () => id; return <Child onSelect={() => select(id)}>{() => id}</Child>; }",
+        "export function A(props) { const id = props.id; return <button onClick={() => props.items.forEach((item) => link(item, id))} />; }",
+        "export function A(props) { const id = props.id; return <button onClick={() => helper(() => id)} />; }",
+        // A local `setTimeout`.
+        "export function A(props) { const id = props.id; const setTimeout = (f) => f(); setTimeout(() => log(id)); return <i />; }",
+        // A function called only in the body, a binding written later.
+        "export function A(props) { const id = props.id; const read = () => id; const now = read(); let handler = () => log(id); handler = () => {}; return <button onClick={handler}>{now}</button>; }",
+        // A handler also called in the body: not only a listener.
+        "export function A(props) { const id = props.id; const onClick = () => log(id); onClick(); return <button onClick={onClick} />; }",
+        // A cleanup of a root that may be disposed at once.
+        "import { createRoot, onCleanup } from 'solid-js';\nexport function A(props) { const id = props.id; createRoot((dispose) => { onCleanup(() => log(id)); dispose(); }); return <i />; }",
+        // Read through: a store or props object stays reactive however reached.
+        "export function A(props) { const user = props.user; return <button onClick={() => save(user.name, user.get())} />; }",
+        // Snapshots on purpose, `children`, a signal nothing can write, a `let`.
+        "import { createSignal } from 'solid-js';\nexport function A(props) { const initialId = props.id; const c = props.children; const [mode] = createSignal('dark'); const m = mode(); let id = props.id; return <button onClick={() => log(initialId, c, m, id)} />; }",
+        // Not a component.
+        "export function useThing(props) { const id = props.id; return () => id; }",
+        // A classic script (no `import`, no `export`): the facts decide nothing there.
+        "function A(props) { const id = props.id; return <button onClick={() => select(id)}>{id}</button>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A universal renderer's element: not the DOM output's handler.
+    let source =
+        "export function A(props) { const id = props.id; return <box onClick={() => log(id)} />; }";
+    assert!(check_with(RULE, source, true).is_empty());
+}
+
+/// A fix is offered only where the read is a plain read in every phase the function runs in
+/// (review of PR #4, blocker 1): Solid 2.0.4's development build warns on any read of a source
+/// in an effect's callback, and throws on a pending one.
+#[test]
+fn no_fix_where_a_read_is_not_a_plain_read() {
+    for (source, with, without) in [
+        // An effect's callback.
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => props.page, (page) => load(page, id)); return <i />; }",
+            vec![],
+            vec!["id"],
+        ),
+        (
+            "import { createRenderEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createRenderEffect(() => props.page, (page) => load(page, id)); return <i />; }",
+            vec![],
+            vec!["id"],
+        ),
+        // `untrack` and an IIFE there, a helper it calls.
+        (
+            "import { createEffect, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => props.page, () => { untrack(() => log(id)); (() => log(id))(); }); return <i />; }",
+            vec![],
+            vec!["id", "id"],
+        ),
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); createEffect(() => props.page, () => send()); return <i />; }",
+            vec![],
+            vec!["id"],
+        ),
+        // A helper a handler and an effect both call, in either order; one the setup calls too.
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); createEffect(() => props.page, () => send()); return <button onClick={() => send()} />; }",
+            vec![],
+            vec!["id"],
+        ),
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); const el = <button onClick={() => send()} />; createEffect(() => props.page, () => send()); return el; }",
+            vec![],
+            vec!["id"],
+        ),
+        (
+            "export function A(props) { const id = props.id; const send = () => post(id); send(); return <button onClick={() => send()} />; }",
+            vec![],
+            vec!["id"],
+        ),
+        // A handler, a timer or a cleanup created in an effect's callback is its own phase.
+        (
+            "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => props.page, () => { setTimeout(() => log(id)); }); return <i />; }",
+            vec!["id"],
+            vec![],
+        ),
+        // Plain reads: a handler, its helper, a timer, a cleanup, a compute function, its
+        // `untrack`, a function child.
+        (
+            "import { createMemo, onCleanup, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); setTimeout(() => log(id)); onCleanup(() => log(id)); const m = createMemo(() => props.on && untrack(() => id)); const n = createMemo(() => id); return <button onClick={() => send()}>{() => id}{m()}{n()}</button>; }",
+            vec!["id", "id", "id", "id", "id", "id"],
+            vec![],
+        ),
+    ] {
+        assert_eq!(fixable(source), (with, without), "{source}");
+    }
+    let source = "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => props.page, (page) => load(page, id)); return <i />; }";
+    let found = check(RULE, source);
+    assert!(
+        found[0].message.contains(
+            "this effect runs again later and reads that value, not the current one. Read `props.id` where it is tracked (JSX, a memo, an effect's compute function) and pass the value here (or name it `initialId` if a snapshot is meant)"
+        ),
+        "{}",
+        found[0].message
+    );
+}
+
+/// A use marked static is the author's decision, in JSX and in every function written there
+/// (review of PR #4, blocker 4).
+#[test]
+fn marked_static_not_reported() {
+    for source in [
+        "export function Probe(p) { const v = p.n; return <p>{() => <i>{/*@static*/ v}</i>}</p>; }",
+        "export function Probe(p) { const v = p.n; return <p>{() => <i title={/*@static*/ v} />}</p>; }",
+        "export function Probe(p) { const v = p.n; return <p>{/*@static*/ () => v}</p>; }",
+        "export function Probe(p) { const v = p.n; return <p title={/*@static*/ v}>{/*@static*/ v}</p>; }",
+        "export function Probe(p) { const v = p.n; return <button onClick={() => render(<i>{/*@static*/ v}</i>)} />; }",
+        "import { createMemo } from 'solid-js';\nexport function Probe(p) { const v = p.n; const m = createMemo(() => <i>{/*@static*/ v}</i>); return <p>{m()}</p>; }",
+        "export function Probe(p) { const v = p.n; return <Box {.../*@static*/ { v }} />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // The marker covers its own expression only.
+    let source = "export function Probe(p) { const v = p.n; return <p>{() => <i title={v}>{/*@static*/ v}</i>}</p>; }";
+    assert_eq!(spans(source, &check(RULE, source)), ["v"]);
+}
+
+/// A use that no single expression replaces: a tag (two references), a callee, `new`, a
+/// template's tag.
+#[test]
+fn uses_no_read_replaces_not_reported() {
+    for source in [
+        "export function A(props) { const Icon = props.icon; return <p>{() => <Icon></Icon>}</p>; }",
+        "export function A(props) { const Icon = props.icon; return <p>{() => <Icon.Small />}</p>; }",
+        "export function A(props) { const make = props.make; return <button onClick={() => new make()} />; }",
+        "export function A(props) { const tag = props.tag; return <button onClick={() => tag`x`} />; }",
+        "export function A(props) { const run = props.run; return <button onClick={() => (run)()} />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// A value the module does not show changed (review of PR #4, blocker 5): a store's path
+/// nothing writes, an object kept while its members change, a memo that re-runs and returns
+/// the same value, a read after an `await`.
+#[test]
+fn unchanged_values_not_reported() {
+    for source in [
+        "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe() { const fixed = table.fixed; return <button onClick={() => log(fixed)}>{fixed}</button>; }",
+        "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe() { const { fixed } = table; return <button onClick={() => log(fixed)}>{fixed}</button>; }",
+        "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ user: { name: 'a' } });\nexport const write = () => setTable((d) => { d.user.name = 'b'; });\nexport function Probe() { const user = table.user; return <button onClick={() => log(user)} />; }",
+        "import { createStore, createMemo, untrack } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe(p) { const id = p.id; const m = createMemo(() => table.fixed && untrack(() => id)); return <i>{m()}</i>; }",
+        "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(() => { s(); return 'FIXED'; }); const same = m(); return <button onClick={() => log(same)}>{same}</button>; }",
+        "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(async () => { await 0; return s(); }); const late = m(); return <button onClick={() => log(late)} />; }",
+        "import { createSignal, createStore } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const [made] = createStore((d) => { d.n = s(); }, { n: '' }); const n = made.n; const { n: m } = made; return <i>{n}{m}</i>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // The same shapes at a path the module writes.
+    for source in [
+        "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe() { const n = table.n; return <i>{n}</i>; }",
+        "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ user: { name: 'a' } });\nexport const write = () => setTable((d) => { d.user = { name: 'b' }; });\nexport function Probe() { const name = table.user.name; return <i>{name}</i>; }",
+        "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(() => { const text = 'x'; return s() + text; }); const fresh = m(); return <i>{fresh}</i>; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+/// A cleanup, a computation or an effect whose owner the module does not show to outlive the
+/// code that created it never runs later for the facts (review of PR #4, blocker 6).
+#[test]
+fn owners_disposed_at_once_not_reported() {
+    for source in [
+        "import { createRoot, onCleanup } from 'solid-js';\nexport function Probe(p) { const v = p.n; function register() { onCleanup(() => log(v)); } createRoot((dispose) => { register(); dispose(); }); return <p />; }",
+        "import { createRoot, onCleanup } from 'solid-js';\nexport function Probe(p) { const v = p.n; const register = () => { const inner = () => onCleanup(() => log(v)); inner(); }; createRoot((dispose) => { register(); dispose(); }); return <p />; }",
+        "import { createRoot, onCleanup } from 'solid-js';\nexport function Probe(p) { const v = p.n; createRoot((dispose) => { (() => onCleanup(() => log(v)))(); dispose(); }); return <p />; }",
+        "import { runWithOwner, onCleanup } from 'solid-js';\nexport function Probe(p) { const v = p.n; runWithOwner(p.owner, () => { onCleanup(() => log(v)); }); return <p />; }",
+        "import { createRoot, createMemo, createEffect, untrack } from 'solid-js';\nexport function Probe(p) { const v = p.n; createRoot((dispose) => { createMemo(() => v); createMemo(() => p.on && untrack(() => v)); createEffect(() => p.on, () => log(v)); dispose(); }); return <p />; }",
+        "import { createRoot } from 'solid-js';\nexport function Probe(p) { const v = p.n; let el; createRoot((dispose) => { el = <p>{() => v}</p>; dispose(); }); return el; }",
+        // Passed on: whoever runs it owns what it registers.
+        "import { onCleanup } from 'solid-js';\nexport function Probe(p) { const v = p.n; run(() => onCleanup(() => log(v))); return <p />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // Under the component's own owner, however reached.
+    for source in [
+        "import { onCleanup } from 'solid-js';\nexport function Probe(p) { const v = p.n; function register() { onCleanup(() => log(v)); } register(); return <p />; }",
+        "import { onCleanup, untrack } from 'solid-js';\nexport function Probe(p) { const v = p.n; untrack(() => onCleanup(() => log(v))); return <p />; }",
+        "import { onCleanup, createMemo } from 'solid-js';\nexport function Probe(p) { const v = p.n; const m = createMemo(() => { onCleanup(() => log(v)); return 1; }); return <p>{m()}</p>; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn stale_captures_not_in_server_code() {
+    let source = "\"use server\";\nexport function A(props) { const id = props.id; return <button onClick={() => select(id)} />; }";
+    assert_none(RULE, source);
 }

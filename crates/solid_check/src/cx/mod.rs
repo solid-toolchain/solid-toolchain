@@ -16,6 +16,7 @@ mod prototypes;
 mod render;
 mod server;
 mod show;
+mod snapshots;
 mod styles;
 mod types;
 mod values;
@@ -50,4 +51,5 @@ pub struct Shared {
     host: host::Cells,
     prototypes: prototypes::Cells,
     written: written::Cells,
+    snapshots: snapshots::Cells,
 }

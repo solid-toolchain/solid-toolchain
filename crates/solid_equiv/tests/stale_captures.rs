@@ -1,0 +1,1248 @@
+//! `solid/reactivity`'s stale captures (`solid_semantic::snapshots`) against Solid 2.0.4: every
+//! kind of code the rule reports a capture in, and the important ones it leaves alone, each with
+//! every source the fact proves (a prop, a prop through `merge`, a signal, a store's member, a
+//! memo, a value computed from a signal), run by this compiler.
+//!
+//! Each probe is a component `Probe` that reads its source once (`const id = …`) and uses `id` in
+//! one kind of code; `App` renders `<Probe p={s()} />`. The module writes the sources once, from
+//! a timer, after the first render settles (`"OLD"` becomes `"NEW"`); every probe's later code
+//! runs after that write (a click, a timer of 5 ms, the disposal, an effect or a memo that runs
+//! again). What `id` holds when that code runs shows in the DOM or in `log("read " + …)`. An
+//! observer's callback is not probed: the harness stubs the host's observers, which never call
+//! back (`solid_check/tests/reactivity.rs` holds the rule's answer).
+//!
+//! - **Reported, with a fix**: the rule reports `id` at its use, of the kind the probe names, and
+//!   its fix (the first suggestion) reads the source there. The capture is stale and the fix is
+//!   fresh: `NEW` never shows in the original's runs, and shows in the fixed one's (the fresh
+//!   client, the hydrating client); the first render is the same (the DOM at mount, the server's
+//!   markup, plain and hydratable, and what hydration reuses of it); and the fixed program logs
+//!   no error and no console output the original does not (the development build's
+//!   `STRICT_READ_UNTRACKED` warnings and `PENDING_ASYNC_UNTRACKED_READ` errors included).
+//! - **Reported, without a fix**: the capture is stale as above against the read written at the
+//!   use by hand, and the rule offers nothing: a computed value (inlining it would evaluate more
+//!   than the read), a use in an effect's callback (the development build warns on any read of
+//!   a source there, and throws on a pending one).
+//! - **Silent**: the rule reports nothing, and the source read at the use by hand (`R`) runs the
+//!   same as the capture: no difference anywhere (the code runs before the write, or never
+//!   again).
+//!
+//! [`EXTRAS`] are the reproducers of the review of PR #4 (`sol-pr4`) and their sibling shapes,
+//! one by one: each says what the rule must answer and what the two programs (the capture, and
+//! the rule's fix or the read written by hand) must show.
+//!
+//! Every case runs through the equivalence harness (DOM, SSR, hydratable SSR, hydration:
+//! `runner/run.cjs`) twice: against the production build, and against the development build
+//! (`solid_equiv::Build::Development`, this compiler's `dev` output). The development build
+//! also runs through `runner/dev_writes.cjs` (the fresh client: the module's `after()` writes
+//! the sources and flushes synchronously, then clicks what `Probe` rendered; the disposal and
+//! the host's timers follow), with the same verdicts.
+//!
+//! Needs Node and `pnpm install`, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use oxc_allocator::Allocator;
+use solid_diff::{Input, InputKind};
+use solid_equiv::{Backend, Build, CaseInput, CaseResult, Config, Mode, run_in, runner_dir};
+use solid_kernel::{Diagnostic, Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
+
+/// A source the capture reads: what it declares first, and the read.
+struct Source {
+    name: &'static str,
+    declare: &'static str,
+    read: &'static str,
+    /// The rule offers the read as its fix: one proven source's read. A computed value is
+    /// reported and never inlined.
+    fix: bool,
+}
+
+const SOURCES: &[Source] = &[
+    Source {
+        name: "prop",
+        declare: "",
+        read: "props.p",
+        fix: true,
+    },
+    Source {
+        name: "merged",
+        declare: "const merged = merge({ q: 1 }, props);",
+        read: "merged.p",
+        fix: true,
+    },
+    Source {
+        name: "signal",
+        declare: "",
+        read: "s()",
+        fix: true,
+    },
+    Source {
+        name: "store",
+        declare: "",
+        read: "st.v",
+        fix: true,
+    },
+    Source {
+        name: "memo",
+        declare: "",
+        read: "mm()",
+        fix: true,
+    },
+    Source {
+        name: "derived",
+        declare: "",
+        read: "`#${s()}`",
+        fix: false,
+    },
+];
+
+/// What the rule must say about a probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expect {
+    /// Reported, its message naming this kind; with its fix or without one.
+    Reported(&'static str, bool),
+    Silent,
+}
+
+/// A probe: the kind of code, `Probe`'s body after the capture (it reads `id`), the verdict.
+struct Probe {
+    name: &'static str,
+    body: &'static str,
+    expect: Expect,
+}
+
+const fn reported(name: &'static str, phrase: &'static str, body: &'static str) -> Probe {
+    Probe {
+        name,
+        body,
+        expect: Expect::Reported(phrase, true),
+    }
+}
+
+/// Reported, and never fixed: the use is in a phase where a read is not a plain read.
+const fn unfixed(name: &'static str, phrase: &'static str, body: &'static str) -> Probe {
+    Probe {
+        name,
+        body,
+        expect: Expect::Reported(phrase, false),
+    }
+}
+
+const fn silent(name: &'static str, body: &'static str) -> Probe {
+    Probe {
+        name,
+        body,
+        expect: Expect::Silent,
+    }
+}
+
+const PROBES: &[Probe] = &[
+    reported(
+        "handler",
+        "this event handler runs later",
+        r#"return <button onClick={() => log("read " + id)}>x</button>;"#,
+    ),
+    reported(
+        "bound handler",
+        "this event handler runs later",
+        r#"const onClick = () => log("read " + id);
+  return <button onClick={onClick}>x</button>;"#,
+    ),
+    reported(
+        "handler's helper",
+        "this event handler runs later",
+        r#"const send = () => log("read " + id);
+  return <button onClick={() => send()}>x</button>;"#,
+    ),
+    reported(
+        "timer",
+        "this timer callback runs later",
+        r#"setTimeout(() => log("read " + id), 5);
+  return <i />;"#,
+    ),
+    reported(
+        "timer in onSettled",
+        "this timer callback runs later",
+        r#"onSettled(() => { setTimeout(() => log("read " + id), 5); });
+  return <i />;"#,
+    ),
+    reported(
+        "cleanup",
+        "this cleanup runs later",
+        r#"onCleanup(() => log("read " + id));
+  return <i />;"#,
+    ),
+    unfixed(
+        "effect",
+        "this effect runs again later",
+        r#"createEffect(() => s(), () => { log("read " + id); });
+  return <i />;"#,
+    ),
+    reported(
+        "untracked in a memo that re-runs",
+        "this computation runs again later",
+        r#"const m = createMemo(() => s() && untrack(() => (log("read " + id), 1)));
+  return <i>{m()}</i>;"#,
+    ),
+    reported(
+        "memo",
+        "this computation re-runs only on what it tracks",
+        r#"const m = createMemo(() => "m:" + id);
+  return <i>{m()}</i>;"#,
+    ),
+    reported(
+        "derived signal",
+        "this computation re-runs only on what it tracks",
+        r#"const [d] = createSignal(() => "d:" + id);
+  return <i>{d()}</i>;"#,
+    ),
+    reported(
+        "function child",
+        "this function child re-runs only on what it tracks",
+        r#"return <p>{() => "p:" + id}</p>;"#,
+    ),
+    reported(
+        "jsx",
+        "this JSX shows it once",
+        r#"return <i title={id}>{id}</i>;"#,
+    ),
+    silent(
+        "untrack in the body",
+        r#"untrack(() => log("read " + id));
+  return <i />;"#,
+    ),
+    silent(
+        "iife",
+        r#"(() => log("read " + id))();
+  return <i />;"#,
+    ),
+    silent(
+        "microtask",
+        r#"queueMicrotask(() => log("read " + id));
+  return <i />;"#,
+    ),
+    silent(
+        "effect whose compute never re-runs",
+        r#"createEffect(() => 0, () => { log("read " + id); });
+  return <i />;"#,
+    ),
+    silent(
+        "onSettled",
+        r#"onSettled(() => log("read " + id));
+  return <i />;"#,
+    ),
+    silent(
+        "cleanup of a root disposed at once",
+        r#"createRoot((dispose) => { onCleanup(() => log("read " + id)); dispose(); });
+  return <i />;"#,
+    ),
+    silent("ref", r#"return <i ref={() => log("read " + id)} />;"#),
+    silent(
+        "untracked in a memo that never re-runs",
+        r#"const m = createMemo(() => untrack(() => (log("read " + id), 1)));
+  return <i>{m()}</i>;"#,
+    ),
+];
+
+/// What a silent probe reads where the capture would never change: a signal nothing writes.
+const UNCHANGING: Source = Source {
+    name: "unchanging",
+    declare: "",
+    read: "k()",
+    fix: true,
+};
+
+const PRELUDE: &str = r#"import { createSignal, createMemo, createEffect, createRenderEffect, createStore, createRoot, runWithOwner, onCleanup, onSettled, untrack, merge, omit } from "solid-js";
+import { log } from "solid-equiv";
+const [s, setS] = createSignal("OLD");
+const [st, setSt] = createStore({ v: "OLD" });
+const [k] = createSignal("K");
+const mm = createMemo(() => s() + "!");
+"#;
+
+/// The default `App`.
+const APP: &str = "<Probe p={s()} />";
+
+/// A whole module: `declare` at the top level (with the sources' other writes in `writes`),
+/// `Probe` with `body`, and `App` rendering `app`. The module writes every source once, from a
+/// timer, after the first render settles.
+fn whole(declare: &str, writes: &str, body: &str, app: &str) -> String {
+    format!(
+        "{PRELUDE}{declare}\nconst write = () => {{ setS(\"NEW\"); setSt((d) => {{ d.v = \"NEW\"; }}); {writes} }};\n{WRITE_LATER}\nfunction Probe(props) {{\n  {body}\n}}\nexport const App = () => {app};\n"
+    )
+}
+
+/// The module: the probe's component with the capture, its uses written `written` (`id`, or
+/// the source read at the use, as the fix writes it).
+fn module(source: &Source, probe: &Probe, written: &str) -> String {
+    let body = probe.body.replace("id", written);
+    whole(
+        "",
+        "",
+        &format!(
+            "{}\n  const id = {};\n  {body}",
+            source.declare, source.read
+        ),
+        APP,
+    )
+}
+
+/// The production harness: one write of every source, after the first render settles.
+const WRITE_LATER: &str = "setTimeout(() => write());";
+
+/// The read inlined where the probe uses `id`, parenthesized when it is computed.
+fn inlined(source: &Source) -> String {
+    if source.read.starts_with('`') {
+        format!("({})", source.read)
+    } else {
+        source.read.to_owned()
+    }
+}
+
+/// What the rule must answer on one of [`EXTRAS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    /// Nothing reported.
+    Silent,
+    /// Every use reported with this phrase and a fix; the fixed program is side B.
+    Fixed(&'static str),
+    /// Every use reported with this phrase and no fix; the read written by hand is side B.
+    Unfixed(&'static str),
+}
+
+/// What the two programs of one of [`EXTRAS`] must show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runs {
+    /// The same everywhere: nothing to report, and nothing a read at the use would change.
+    Same,
+    /// A is stale and B is fresh, with the same first render and no new error or console
+    /// output: the report is right, and so is the fix when B is the rule's.
+    StaleFresh,
+    /// The same first render, and no error or console output in B that A does not have: the
+    /// fix is safe where freshness is not observable (a source pending when the code runs).
+    Clean,
+    /// B's first render differs: why no fix is offered.
+    FirstRender,
+    /// B runs differently somewhere: no read at the use is the same program.
+    Differs,
+    /// The development build logs this diagnostic for B and not for A (an error or a warning):
+    /// why no fix is offered. Production says nothing of it.
+    Development(&'static str),
+}
+
+/// A reproducer: `Probe`'s body with the capture, its uses written `ID`.
+struct Extra {
+    name: &'static str,
+    /// Top-level declarations.
+    declare: &'static str,
+    /// Statements the module's one write also runs.
+    writes: &'static str,
+    /// `Probe`'s body: the capture (`const id = …`) and its uses, written `ID`.
+    body: &'static str,
+    /// The read written by hand at the uses, for side B when the rule offers no fix.
+    read: &'static str,
+    app: &'static str,
+    rule: Rule,
+    runs: Runs,
+}
+
+const ASYNC: &str = "const am = createMemo(async () => s(), { loadingValue: \"PENDING\" });";
+const ASYNC_APP: &str = "<Probe p={am()} />";
+const GETTER: &str = "let sequence = 0;\nconst data = { get next() { return ++sequence; } };";
+
+/// The review's reproducers (blockers 1 to 6 of `sol-pr4`) and their sibling shapes.
+const EXTRAS: &[Extra] = &[
+    // Blocker 1: a read in an effect's callback. The development build throws on a pending
+    // source and warns on any; the rule reports the capture and offers no fix there.
+    Extra {
+        name: "1 a pending prop read in an effect's callback",
+        declare: ASYNC,
+        writes: "",
+        body: r#"const id = props.p;
+  createEffect(() => s(), () => { log("read " + ID); });
+  return <i />;"#,
+        read: "props.p",
+        app: ASYNC_APP,
+        rule: Rule::Unfixed("this effect runs again later"),
+        runs: Runs::Development("PENDING_ASYNC_UNTRACKED_READ"),
+    },
+    Extra {
+        name: "1 a signal read in an effect's callback",
+        declare: "",
+        writes: "",
+        body: r#"const id = s();
+  createEffect(() => s(), () => { log("read " + ID); });
+  return <i />;"#,
+        read: "s()",
+        app: APP,
+        rule: Rule::Unfixed("this effect runs again later"),
+        runs: Runs::Development("STRICT_READ_UNTRACKED"),
+    },
+    Extra {
+        name: "1 a render effect's callback",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  createRenderEffect(() => s(), () => { log("read " + ID); });
+  return <i />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Unfixed("this effect runs again later"),
+        runs: Runs::Development("STRICT_READ_UNTRACKED"),
+    },
+    Extra {
+        name: "1 a helper an effect and a handler both call",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  const send = () => log("read " + ID);
+  createEffect(() => s(), () => { send(); });
+  return <button onClick={() => send()}>x</button>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Unfixed("reads that value, not the current one"),
+        runs: Runs::Development("STRICT_READ_UNTRACKED"),
+    },
+    Extra {
+        name: "1 a helper the setup and a handler both call",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  const send = () => log("read " + ID);
+  send();
+  return <button onClick={() => send()}>x</button>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Unfixed("this event handler runs later"),
+        runs: Runs::Development("STRICT_READ_UNTRACKED"),
+    },
+    Extra {
+        name: "1 a pending prop under untrack in an effect's callback",
+        declare: ASYNC,
+        writes: "",
+        body: r#"const id = props.p;
+  createEffect(() => s(), () => { untrack(() => log("read " + ID)); });
+  return <i />;"#,
+        read: "props.p",
+        app: ASYNC_APP,
+        rule: Rule::Unfixed("this effect runs again later"),
+        runs: Runs::Differs,
+    },
+    // The phases where the fix is offered, with a source that is pending when they run.
+    Extra {
+        name: "1 a pending prop in a handler",
+        declare: ASYNC,
+        writes: "",
+        body: r#"const id = props.p;
+  return <button onClick={() => log("read " + ID)}>x</button>;"#,
+        read: "props.p",
+        app: ASYNC_APP,
+        rule: Rule::Fixed("this event handler runs later"),
+        runs: Runs::Clean,
+    },
+    Extra {
+        name: "1 a pending prop in a timer and a cleanup",
+        declare: ASYNC,
+        writes: "",
+        body: r#"const id = props.p;
+  setTimeout(() => log("read " + ID), 5);
+  onCleanup(() => log("read " + ID));
+  return <i />;"#,
+        read: "props.p",
+        app: ASYNC_APP,
+        rule: Rule::Fixed("runs later"),
+        runs: Runs::Clean,
+    },
+    Extra {
+        name: "1 a handler after an await",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  return <button onClick={async () => { await null; log("read " + ID); }}>x</button>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Fixed("this event handler runs later"),
+        runs: Runs::StaleFresh,
+    },
+    Extra {
+        name: "1 a timer set in an effect's callback",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  createEffect(() => 0, () => { setTimeout(() => log("read " + ID), 5); });
+  return <i />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Fixed("this timer callback runs later"),
+        runs: Runs::StaleFresh,
+    },
+    // Blocker 2: a computed value is never inlined.
+    Extra {
+        name: "2 a getter beside the read",
+        declare: GETTER,
+        writes: "",
+        body: r#"const id = props.p + data.next;
+  return <p>{ID}:{sequence}</p>;"#,
+        read: "(props.p + data.next)",
+        app: APP,
+        rule: Rule::Unfixed("this JSX shows it once"),
+        runs: Runs::FirstRender,
+    },
+    Extra {
+        name: "2 a getter on a branch",
+        declare: GETTER,
+        writes: "",
+        body: r#"const id = props.p && data.next;
+  return <button onClick={() => log("read " + ID + ":" + sequence)}>x</button>;"#,
+        read: "(props.p && data.next)",
+        app: APP,
+        rule: Rule::Unfixed("this event handler runs later"),
+        runs: Runs::Differs,
+    },
+    Extra {
+        name: "2 a conversion that runs code",
+        declare: "let sequence = 0;\nconst unit = { toString() { return String(++sequence); } };",
+        writes: "",
+        body: r#"const id = `${props.p}${unit}`;
+  return <p>{ID}:{sequence}</p>;"#,
+        read: "(`${props.p}${unit}`)",
+        app: APP,
+        rule: Rule::Unfixed("this JSX shows it once"),
+        runs: Runs::FirstRender,
+    },
+    // Blocker 3: an array pattern iterates.
+    Extra {
+        name: "3 a set destructured",
+        declare: "const [items, setItems] = createSignal(new Set([\"OLD\"]));",
+        writes: "setItems(new Set([\"NEW\"]));",
+        body: r#"const [id] = items();
+  return <p>{ID}</p>;"#,
+        read: "items()[0]",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Differs,
+    },
+    // Blocker 4: `/*@static*/` is the author's decision.
+    Extra {
+        name: "4 marked static in a function child",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  return <p>{() => <i>{/*@static*/ ID}</i>}</p>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Differs,
+    },
+    Extra {
+        name: "4 marked static in the JSX",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  return <p title={/*@static*/ ID}>{/*@static*/ ID}</p>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    // Blocker 5: a change to a source is not a change to every value read from it.
+    Extra {
+        name: "5 a key omit removes",
+        declare: "",
+        writes: "",
+        body: r#"const q = omit(props, "p");
+  const id = q.p;
+  return <button onClick={() => log("read " + ID)}>{ID}</button>;"#,
+        read: "q.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "5 a key merge shadows",
+        declare: "",
+        writes: "",
+        body: r#"const q = merge(props, { p: "FIXED" });
+  const id = q.p;
+  return <button onClick={() => log("read " + ID)}>{ID}</button>;"#,
+        read: "q.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "5 a store key nothing writes",
+        declare: "const [table, setTable] = createStore({ n: \"OLD\", fixed: \"FIXED\" });",
+        writes: "setTable((d) => { d.n = \"NEW\"; });",
+        body: r#"const id = table.fixed;
+  const { fixed } = table;
+  return <button onClick={() => log("read " + ID + fixed)}>{ID}</button>;"#,
+        read: "table.fixed",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "5 a store's object kept while its member changes",
+        declare: "const [table, setTable] = createStore({ user: { name: \"OLD\" } });\nconst show = (user) => user.name;",
+        writes: "setTable((d) => { d.user.name = \"NEW\"; });",
+        body: r#"const id = table.user;
+  return <button onClick={() => log("read " + show(ID))}>{show(ID)}</button>;"#,
+        read: "table.user",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "5 a memo that re-runs and returns the same value",
+        declare: "",
+        writes: "",
+        body: r#"const m = createMemo(() => { s(); return "FIXED"; });
+  const id = m();
+  return <button onClick={() => log("read " + ID)}>{ID}</button>;"#,
+        read: "m()",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "5 a stable object with live members, read from a prop",
+        declare: "const routerState = { location: { get path() { return s(); } }, params: { get id() { return s(); } } };\nconst show = (value) => value.path ?? value.id;",
+        writes: "",
+        body: r#"const id = props.routerState.location;
+  const params = props.routerState.params;
+  const data = createMemo(() => s() && untrack(() => (log("read " + show(ID) + show(params)), 1)));
+  return <i data-path={show(ID)}>{data()}</i>;"#,
+        read: "props.routerState.location",
+        app: "<Probe p={s()} routerState={routerState} />",
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    // Blocker 6: an owner the module does not show to outlive its code.
+    Extra {
+        name: "6 a cleanup registered by a helper in a root disposed at once",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  function register() { onCleanup(() => log("read " + ID)); }
+  createRoot((dispose) => { register(); dispose(); });
+  return <i />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "6 a memo and an effect in a root disposed at once",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  createRoot((dispose) => {
+    const m = createMemo(() => "m:" + ID);
+    const n = createMemo(() => s() && untrack(() => "n:" + ID));
+    log("read " + m() + n());
+    dispose();
+  });
+  return <i />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "6 a cleanup under no owner",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  runWithOwner(null, () => { onCleanup(() => log("read " + ID)); });
+  return <i />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Extra {
+        name: "6 a cleanup registered by a helper under the component",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  function register() { onCleanup(() => log("read " + ID)); }
+  register();
+  return <i />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Fixed("this cleanup runs later"),
+        runs: Runs::StaleFresh,
+    },
+    // Fix forms.
+    Extra {
+        name: "a store's member destructured, a shorthand",
+        declare: "",
+        writes: "",
+        body: r#"const { v: id } = st;
+  return <button onClick={() => log("read " + JSON.stringify({ ID }))}>x</button>;"#,
+        read: "st.v",
+        app: APP,
+        rule: Rule::Fixed("this event handler runs later"),
+        runs: Runs::StaleFresh,
+    },
+];
+
+fn rule(source: &str) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule("solid/reactivity").unwrap();
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Error)],
+    )
+}
+
+fn input(name: &str, source: &str) -> Input {
+    Input {
+        path: format!("stale-captures/{name}.jsx").into(),
+        filename: format!("{name}.jsx"),
+        source: source.to_owned(),
+        kind: InputKind::Jsx,
+    }
+}
+
+/// `source` (side A) against `other` (side B), as one case.
+fn pair(name: &str, source: &str, other: &str) -> CaseInput {
+    let mut case = CaseInput::single(input(name, source));
+    case.variants = Some([[None, None], [Some(input(name, other)), None]]);
+    case
+}
+
+/// Every entry of the runs whose name starts with `run`.
+fn entries<'l>(logs: &'l serde_json::Value, run: &str) -> Vec<&'l str> {
+    logs.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| name.starts_with(run))
+        .flat_map(|(_, lines)| lines.as_array().into_iter().flatten())
+        .filter_map(|line| line.as_str())
+        .collect()
+}
+
+/// The first entry starting with `prefix` of the runs whose name starts with `run`.
+fn first<'l>(logs: &'l serde_json::Value, run: &str, prefix: &str) -> Option<&'l str> {
+    entries(logs, run)
+        .into_iter()
+        .find_map(|line| line.strip_prefix(prefix))
+}
+
+/// One case: what the rule must say, what the runs must show, the two programs.
+struct Case {
+    name: String,
+    rule: Rule,
+    runs: Runs,
+    original: String,
+    /// Side B: the read written at the use by hand (replaced by the rule's fix when it has one).
+    other: String,
+}
+
+/// The matrix (each source with each probe, the unchanging source with every probe), then
+/// [`EXTRAS`].
+fn cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for probe in PROBES {
+        for source in SOURCES.iter().chain([&UNCHANGING]) {
+            let (rule, runs) = match probe.expect {
+                // The unchanging source is never reported.
+                _ if source.name == UNCHANGING.name => (Rule::Silent, Runs::Same),
+                Expect::Silent => (Rule::Silent, Runs::Same),
+                Expect::Reported(phrase, fix) if fix && source.fix => {
+                    (Rule::Fixed(phrase), Runs::StaleFresh)
+                }
+                Expect::Reported(phrase, _) => (Rule::Unfixed(phrase), Runs::StaleFresh),
+            };
+            cases.push(Case {
+                name: format!("{} / {}", probe.name, source.name),
+                rule,
+                runs,
+                original: module(source, probe, "id"),
+                other: module(source, probe, &inlined(source)),
+            });
+        }
+    }
+    for extra in EXTRAS {
+        let module = |written: &str| {
+            whole(
+                extra.declare,
+                extra.writes,
+                &extra.body.replace("ID", written),
+                extra.app,
+            )
+        };
+        cases.push(Case {
+            name: extra.name.to_owned(),
+            rule: extra.rule,
+            runs: extra.runs,
+            original: module("id"),
+            other: module(extra.read),
+        });
+    }
+    cases
+}
+
+/// The rule's verdict on a case, and side B: the source with every fix applied, or the read
+/// written by hand where the rule offers none.
+fn checked(case: &Case, failures: &mut Vec<String>) -> String {
+    let name = &case.name;
+    let found = rule(&case.original);
+    let messages = || {
+        found
+            .iter()
+            .map(|diagnostic| &diagnostic.message)
+            .collect::<Vec<_>>()
+    };
+    match case.rule {
+        Rule::Silent => {
+            if !found.is_empty() {
+                failures.push(format!(
+                    "{name}: silent expected, reported {:?}",
+                    messages()
+                ));
+            }
+            case.other.clone()
+        }
+        Rule::Fixed(phrase) | Rule::Unfixed(phrase) => {
+            if found.is_empty()
+                || !found
+                    .iter()
+                    .all(|diagnostic| diagnostic.message.contains(phrase))
+            {
+                failures.push(format!(
+                    "{name}: `{phrase}` expected, reported {:?}",
+                    messages()
+                ));
+            }
+            let fixes = found
+                .iter()
+                .filter(|diagnostic| !diagnostic.suggestions.is_empty())
+                .count();
+            if matches!(case.rule, Rule::Unfixed(_)) {
+                if fixes != 0 {
+                    failures.push(format!("{name}: no fix expected, {fixes} offered"));
+                }
+                return case.other.clone();
+            }
+            if fixes != found.len() {
+                failures.push(format!(
+                    "{name}: a fix expected on each of {} reports, {fixes} offered",
+                    found.len()
+                ));
+            }
+            found
+                .iter()
+                .rev()
+                .fold(case.original.clone(), |code, diagnostic| {
+                    diagnostic
+                        .suggestions
+                        .first()
+                        .map_or(code.clone(), |fix| fix.apply(&code))
+                })
+        }
+    }
+}
+
+/// The harness's runs of every case against `build` of Solid's runtime, compiled by `backend`.
+fn agree(build: Build, backend: &str) {
+    let ours = Backend::parse(backend).unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 8,
+        save_a: None,
+        normalize_keys: false,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let mut failures = Vec::new();
+    let cases = cases();
+    let mut inputs = Vec::new();
+    for case in &cases {
+        let other = checked(case, &mut failures);
+        // In the matrix, the rule's fix is exactly the read at the use.
+        if matches!(case.rule, Rule::Fixed(_)) && case.name.contains(" / ") && other != case.other {
+            failures.push(format!(
+                "{}: the fix is not the read at the use\n{other}\nexpected\n{}",
+                case.name, case.other
+            ));
+        }
+        inputs.push(pair(
+            &format!("case-{}", inputs.len()),
+            &case.original,
+            &other,
+        ));
+    }
+    let results = run_in(&inputs, &config, build);
+    let mut counts = [0usize; 3];
+    for (case, result) in cases.iter().zip(&results) {
+        verdict(case, build, result, &mut failures);
+        counts[match case.rule {
+            Rule::Fixed(_) => 0,
+            Rule::Unfixed(_) => 1,
+            Rule::Silent => 2,
+        }] += 1;
+    }
+    eprintln!(
+        "stale captures ({build:?}): {} reported with a fix, {} reported without, {} silent",
+        counts[0], counts[1], counts[2]
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn stale_captures_agree_with_the_production_build() {
+    agree(Build::Production, "ours");
+}
+
+/// The same cases against the development build, in every mode of the harness: the DOM, both
+/// server outputs and hydration.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn stale_captures_agree_with_the_development_build_in_every_mode() {
+    agree(Build::Development, "ours+dev=true");
+}
+
+/// The runs of one case against what it must show.
+fn verdict(case: &Case, build: Build, result: &CaseResult, failures: &mut Vec<String>) {
+    let name = &case.name;
+    if result.crashed() {
+        failures.push(format!("{name}: crashed: {:?}", result.crash));
+        return;
+    }
+    let Some(logs) = result.logs.as_ref() else {
+        failures.push(format!("{name}: no logs"));
+        return;
+    };
+    let shows_new = |run: &str| entries(logs, run).iter().any(|line| line.contains("NEW"));
+    // Errors and console output: what a program must not gain.
+    let noise = |run: &str| {
+        let mut lines: Vec<String> = entries(logs, run)
+            .into_iter()
+            .filter(|line| line.starts_with("error ") || line.starts_with("console "))
+            .map(|line| line.replace("NEW", "*").replace("OLD", "*"))
+            .collect();
+        lines.sort();
+        lines
+    };
+    let sides = [
+        ("client a:", "client b:"),
+        ("server a:", "server b:"),
+        ("hydrate a:", "hydrate b:"),
+    ];
+    // B has no error and no console output A does not have (as multisets).
+    let clean = |failures: &mut Vec<String>| {
+        for (a, b) in sides {
+            let mut left = noise(a);
+            for line in noise(b) {
+                match left.iter().position(|other| *other == line) {
+                    Some(at) => {
+                        left.swap_remove(at);
+                    }
+                    None => failures.push(format!("{name} ({b}): new output: {line}")),
+                }
+            }
+        }
+    };
+    let same_first_render = |failures: &mut Vec<String>| {
+        for (run, prefix) in [
+            ("client", "dom mount: "),
+            ("server", "html "),
+            ("hydrate", "hydration "),
+        ] {
+            let a = first(logs, &format!("{run} a:"), prefix);
+            let b = first(logs, &format!("{run} b:"), prefix);
+            if a != b {
+                failures.push(format!(
+                    "{name}: the first render differs ({run}): {a:?} / {b:?}"
+                ));
+            }
+        }
+    };
+    match case.runs {
+        Runs::Same => {
+            // The development build warns on a read written by hand in the component's setup
+            // or in an effect's callback (`STRICT_READ_UNTRACKED`): one more reason the rule
+            // says nothing there, and no difference in what the program does.
+            let differences: Vec<_> = result
+                .differences
+                .iter()
+                .filter(|difference| {
+                    !(build == Build::Development
+                        && difference.category == "console"
+                        && difference.a == "(end)"
+                        && difference.b.contains("STRICT_READ_UNTRACKED"))
+                })
+                .collect();
+            if !differences.is_empty() {
+                failures.push(format!(
+                    "{name}: the read at the use runs differently: {differences:?}"
+                ));
+            }
+        }
+        Runs::StaleFresh => {
+            // Stale: the capture never shows the write; fresh: the read at the use does.
+            for (original, fixed) in [
+                ("client a:dom", "client b:dom"),
+                ("hydrate a:domH", "hydrate b:domH"),
+            ] {
+                if shows_new(original) || !shows_new(fixed) {
+                    failures.push(format!(
+                        "{name}: {original} shows NEW: {}, {fixed}: {}\n{:?}\n{:?}",
+                        shows_new(original),
+                        shows_new(fixed),
+                        entries(logs, original),
+                        entries(logs, fixed)
+                    ));
+                }
+            }
+            // The rule's fix is the same program but for the read.
+            if matches!(case.rule, Rule::Fixed(_)) {
+                same_first_render(failures);
+                clean(failures);
+            }
+        }
+        Runs::Clean => {
+            same_first_render(failures);
+            clean(failures);
+        }
+        Runs::FirstRender => {
+            let differs = [
+                ("client", "dom mount: "),
+                ("server", "html "),
+                ("hydrate", "hydration "),
+            ]
+            .iter()
+            .any(|(run, prefix)| {
+                first(logs, &format!("{run} a:"), prefix)
+                    != first(logs, &format!("{run} b:"), prefix)
+            });
+            if !differs {
+                failures.push(format!("{name}: the first render is the same"));
+            }
+        }
+        Runs::Differs => {
+            if result.differences.is_empty() {
+                failures.push(format!("{name}: the read at the use runs the same"));
+            }
+        }
+        Runs::Development(code) => {
+            if build == Build::Development {
+                let count = |side: &str| {
+                    entries(logs, side)
+                        .iter()
+                        .filter(|line| line.contains(code))
+                        .count()
+                };
+                if count("client b:dom") <= count("client a:dom") {
+                    failures.push(format!(
+                        "{name}: the development build does not log {code} for the read at the use\n{:?}\n{:?}",
+                        entries(logs, "client a:dom"),
+                        entries(logs, "client b:dom")
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The development build's fresh client with a synchronous flush: the same cases, the write in
+/// `after()`.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn stale_captures_agree_with_the_development_build() {
+    let mut failures = Vec::new();
+    let cases = cases();
+    let mut modules = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let other = checked(case, &mut failures);
+        modules.push((format!("{index}a"), dev(&case.original)));
+        modules.push((format!("{index}b"), dev(&other)));
+    }
+    let ran = run_dev(&modules);
+    for (index, case) in cases.iter().enumerate() {
+        let name = &case.name;
+        let (a, b) = (&ran[2 * index], &ran[2 * index + 1]);
+        let new = |ran: &DevRun| ran.trace.iter().any(|line| line.contains("NEW"));
+        // B has no error and no warning A does not have.
+        let clean = |failures: &mut Vec<String>| {
+            let mut left: Vec<&String> = a.errors.iter().chain(&a.warnings).collect();
+            for line in b.errors.iter().chain(&b.warnings) {
+                match left.iter().position(|other| *other == line) {
+                    Some(at) => {
+                        left.swap_remove(at);
+                    }
+                    None => failures.push(format!("{name}: new output: {line}")),
+                }
+            }
+        };
+        if !a.errors.is_empty() {
+            failures.push(format!("{name} (original): {:?}", a.errors));
+        }
+        // The runner flushes synchronously after `after()` (a `flush()` the module does not
+        // show), in the task that rendered: a microtask queued in the body runs after that
+        // write and reads it. Only a synchronous flush makes it stale (in the production
+        // harness, whose write comes from a later task, the capture and the read agree), so the
+        // rule is silent on it; here the difference is the expected one.
+        if name.starts_with("microtask /") && !name.ends_with("/ unchanging") {
+            if !new(b) || new(a) {
+                failures.push(format!(
+                    "{name}: a microtask after a synchronous flush: the capture should read the old value, the read the new one\n{:?}\n{:?}",
+                    a.trace, b.trace
+                ));
+            }
+            continue;
+        }
+        match case.runs {
+            Runs::Same => {
+                if a.trace != b.trace {
+                    failures.push(format!(
+                        "{name}: the read at the use runs differently\n{:?}\n{:?}",
+                        a.trace, b.trace
+                    ));
+                }
+            }
+            Runs::StaleFresh => {
+                if new(a) || !new(b) {
+                    failures.push(format!(
+                        "{name}: the original shows NEW: {}, the read: {}\n{:?}\n{:?}",
+                        new(a),
+                        new(b),
+                        a.trace,
+                        b.trace
+                    ));
+                }
+                if matches!(case.rule, Rule::Fixed(_)) {
+                    clean(&mut failures);
+                }
+            }
+            Runs::Clean => clean(&mut failures),
+            // The first render and the harness's differences are the harness's to show.
+            Runs::FirstRender | Runs::Differs => {}
+            // With this runner's synchronous flush a pending source may have settled when
+            // the code runs: the diagnostic is the named one, or the strict read's warning.
+            Runs::Development(code) => {
+                let count = |ran: &DevRun| {
+                    ran.errors
+                        .iter()
+                        .chain(&ran.warnings)
+                        .filter(|line| {
+                            line.contains(code) || line.contains("STRICT_READ_UNTRACKED")
+                        })
+                        .count()
+                };
+                if count(b) <= count(a) {
+                    failures.push(format!(
+                        "{name}: the development build does not log {code} for the read at the use\n{:?} {:?}\n{:?} {:?}",
+                        a.errors, a.warnings, b.errors, b.warnings
+                    ));
+                }
+            }
+        }
+    }
+    eprintln!("stale captures (development): {} cases", cases.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A probe module for the development runner: `log` traces (`__t`), the write in `after()`,
+/// then the handler's event on what `App` rendered, and what the rendered tree shows traced
+/// before and after the write. The runner renders under `createRoot`, with no container Solid
+/// delegates `click` from: the handlers listen to `scroll` there (bound on the element itself),
+/// as `pure_writes.rs`'s do.
+fn dev(module: &str) -> String {
+    let module = module
+        .replace("onClick={", "onScroll={")
+        .replace(
+            "import { log } from \"solid-equiv\";\n",
+            "const log = (text) => { __t(text); };\n",
+        )
+        .replace(&format!("{WRITE_LATER}\n"), "");
+    let at = module.find("export const App = () => ").expect("an App");
+    let (head, app) = module.split_at(at);
+    let app = app
+        .trim_end()
+        .trim_start_matches("export const App = () => ")
+        .trim_end_matches(';');
+    let module = format!(
+        "{head}let shown;\nexport const App = () => (shown = {app});\nconst __show = (phase) => {{ const node = shown; if (node instanceof Node) __t(phase + \" \" + node.outerHTML); }};\nexport const after = () => {{ __show(\"before\"); write(); flush(); __show(\"after\"); if (shown instanceof Node) shown.dispatchEvent(new Event(\"scroll\")); }};\n"
+    );
+    module.replace("import { createSignal,", "import { flush, createSignal,")
+}
+
+struct DevRun {
+    trace: Vec<String>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+}
+
+/// The development build's runs (`runner/dev_writes.cjs`), one per module.
+fn run_dev(cases: &[(String, String)]) -> Vec<DevRun> {
+    let backend = Backend::parse("ours+dev=true").unwrap();
+    let input: Vec<serde_json::Value> = cases
+        .iter()
+        .map(|(key, source)| {
+            let probe = backend
+                .compile(key, "probe.jsx", source, Mode::Dom)
+                .unwrap_or_else(|error| panic!("{key}: {error}"));
+            serde_json::json!({ "key": key, "probe": probe })
+        })
+        .collect();
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("dev_writes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
+        value[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_owned())
+            .collect()
+    };
+    results
+        .iter()
+        .map(|result| DevRun {
+            trace: strings(result, "trace"),
+            errors: strings(result, "errors"),
+            warnings: strings(result, "warnings"),
+        })
+        .collect()
+}

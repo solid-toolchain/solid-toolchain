@@ -1068,6 +1068,71 @@ static CONSTRUCTS: &[Construct] = &[
         "/* {} */ helper();",
         "a ".repeat(n / 2)
     )),
+    // Stale captures (`solid/reactivity`, `solid_semantic::snapshots`): values read once from
+    // a signal the module writes, read later by timers, handlers, cleanups, effects and
+    // re-running memos. In a component's body they are snapshots; elsewhere the fact still
+    // walks them. Many captures, each read by its own closure.
+    construct!("stale-captures", Siblings, Statements, |n| format!(
+        "setS(1);\n{}",
+        items(n, "\n", |i| format!(
+            "const c{i} = s() + {i};\nsetTimeout(() => helper(c{i}));"
+        ))
+    )),
+    // One capture, many closures of every kind that runs later.
+    construct!("stale-closures", Siblings, Statements, |n| format!(
+        "setS(1);\nconst id = s();\n{}",
+        items(n, "\n", |i| format!(
+            "setTimeout(() => helper(id, {i}));\ncreateMemo(() => s() > {i} && helper(id));\ncreateEffect(() => s(), () => helper(id));\nconst e{i} = <button onClick={{() => helper(id)}}>{{() => id}}</button>;"
+        ))
+    )),
+    // A handler's helper calling the next, n deep: the callers' pass.
+    construct!("stale-helper-chain", Siblings, Statements, |n| format!(
+        "setS(1);\nconst id = s();\nconst f0 = () => helper(id);\n{}\nconst e = <button onClick={{() => f{}()}} />;",
+        items(n, "\n", |i| format!("const f{} = () => f{i}();", i + 1)),
+        n
+    )),
+    // Closures nested n deep in a timer.
+    construct!("stale-nested-closures", Nesting, Statements, |n| format!(
+        "setS(1);\nconst id = s();\nsetTimeout(() => {}helper(id){});",
+        "(() => ".repeat(n),
+        ")()".repeat(n)
+    )),
+    // One capture derived from n reads.
+    construct!("stale-derived-chain", Siblings, Statements, |n| format!(
+        "setS(1);\nconst sum = {};\nsetTimeout(() => helper(sum));",
+        items(n, " + ", |i| format!("(s() * {i})"))
+    )),
+    // Memos over memos over a signal, read once at the end: the re-runs' fixed point.
+    construct!("stale-memo-chain", Siblings, Statements, |n| format!(
+        "setS(1);\nconst m0 = createMemo(() => s());\n{}\nconst v = m{}();\nsetTimeout(() => helper(v));",
+        items(n, "\n", |i| format!(
+            "const m{} = createMemo(() => m{i}() + 1);",
+            i + 1
+        )),
+        n
+    )),
+    // Many captures computed from one shared binding, read by one handler (review of PR #4,
+    // blocker 7): whether the binding is written is asked once, not once per read.
+    construct!("stale-shared-reads", References, Statements, |n| format!(
+        "const table = {{ offset: 0 }};\nfunction Shared(p) {{\n{}\nreturn <button onClick={{() => helper([{}])}} />;\n}}",
+        items(n, "\n", |i| format!("const v{i} = p.n + table.offset;")),
+        items(n, ", ", |i| format!("v{i}"))
+    )),
+    // Components nested in components, each with a capture its handler reads: one use index
+    // and one timing for the module, not one walk per enclosing component. n / 4 levels, so
+    // every size stays under the facts' depth gate (a `Nesting` shape is past it); no name of
+    // an outer scope is read, so the scopes' own resolution of free names (pinned for the
+    // nested callbacks) is not what the shape measures.
+    construct!("stale-nested-components", Siblings, Statements, |n| {
+        let depth = n / 4;
+        format!(
+            "{}{}",
+            items(depth, "\n", |i| format!(
+                "function C{i}(p) {{ const v = p.n;"
+            )),
+            "\nreturn <button onClick={() => v} />; }".repeat(depth)
+        )
+    }),
     // Closed data and the evaluation fact (FACTS2 D, E): many const objects, each read in a
     // guard `solid/components-return-once` asks the fact about.
     construct!("constant-guards", Siblings, Statements, |n| items(

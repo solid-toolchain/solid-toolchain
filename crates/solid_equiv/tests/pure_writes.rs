@@ -659,6 +659,7 @@ const TIMING: &str = r#"import { createRoot, createSignal, createMemo, createEff
 __enter("module");
 const [n, setN] = createSignal(0);
 let button;
+let boundButton;
 let demandLazy;
 const App = () => {
   __enter("App");
@@ -696,13 +697,16 @@ const App = () => {
   setTimeout(() => timed());
   const handled = () => __t("handled");
   button = <button onScroll={() => { __t("handler"); handled(); }} />;
+  const bound = () => __t("bound");
+  boundButton = <button onScroll={bound} />;
+  const inserted = <p>{() => (__t("inserted"), n())}</p>;
   const Row = () => { __t("row"); return null; };
-  const out = [button, <Row />];
+  const out = [button, <Row />, boundButton, inserted];
   __leave("App");
   return out;
 };
 const late = () => __t("late");
-export const after = () => { late(); button.dispatchEvent(new Event("scroll")); demandLazy(); };
+export const after = () => { late(); button.dispatchEvent(new Event("scroll")); boundButton.dispatchEvent(new Event("scroll")); setN(1); demandLazy(); };
 let disposeRoot;
 createRoot((d) => {
   disposeRoot = d;
@@ -736,8 +740,10 @@ const TIMED: &[(&str, &str, &str)] = &[
     ("render half", "App", "RenderEffect"),
     ("cleanup", "App", "Cleanup"),
     ("timer", "App", "Timer"),
-    ("microtask", "App", "Timer"),
+    ("microtask", "App", "Microtask"),
     ("handler", "App", "Handler"),
+    ("bound", "App", "Handler"),
+    ("inserted", "App", "Inserted"),
     ("row", "App", "Render"),
 ];
 
@@ -793,7 +799,7 @@ fn when_functions_run_agrees_with_the_development_build() {
                     "{key}: `Now`, but it ran as {runs:?} (holder {holder})"
                 ));
             }
-            When::Scheduled(Scheduled::Timer)
+            When::Scheduled(Scheduled::Timer | Scheduled::Microtask)
                 if runs.is_empty() || runs.iter().any(|run| run.1 != [""]) =>
             {
                 failures.push(format!("{key}: a timer, but it ran as {runs:?}"));
@@ -835,6 +841,9 @@ fn when_functions_run_agrees_with_the_development_build() {
         ("effect half", "flush", false),
         ("cleanup", "dispose", false),
         ("handler", "after", false),
+        ("bound", "after", false),
+        ("inserted", "setup", true),
+        ("inserted", "after", false),
         ("timer", "timers", false),
     ] {
         if !during(key, phase, holder) {

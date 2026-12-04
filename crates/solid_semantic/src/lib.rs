@@ -27,6 +27,7 @@ pub mod origins;
 pub mod pragmas;
 // no-unused-signal: begin
 pub mod signal_tuples;
+pub mod snapshots;
 // no-unused-signal: end
 pub mod refresh;
 // no-unassigned-vars:begin

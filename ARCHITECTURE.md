@@ -696,20 +696,34 @@ every one tested reported and not reported, every fix applied and re-checked):
   the white space around them. Report only: the string form rewrites the whole attribute and wipes classes code
   outside the element adds, the array form keeps them; no fact proves which one the page sees.
 <!-- prefer-structured-class:end -->
-- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made
-  once, used as a whole value in a tracked JSX position (not in a function there, an event
-  handler, a `ref`, a spread, or under `/*@static*/`): a prop read (`props.a.b`, on the props or
-  Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a.b` on a store from Solid's
-  store primitives, or a member destructured from one), a signal or memo read (`count()`,
-  `user().name`, or destructured: `const { name } = user()`, `const [a] = pair()`; Solid's
-  `createSignal`, `createMemo`, `createOptimistic`, `createDeferred`, `createResource`; not a
-  signal nothing can write, `Origins::constant_accessor`), or a value computed from such reads with operators, literals and constants only (`props.size ??
-  "md"`, `count() * 2`); fixed by reading the source there (inlined in parentheses when
-  computed) when every name it reads is the same binding at the use. Not reported:
-  `initial*`/`default*`/`static[A-Z]*` names, `props.children`, `let`, a computation with a
-  call, an object or a function (inlined, it would not be the same value), and uses that read
-  through the value (`node.kind`: it may be a store or a props object, reactive however
-  reached).
+- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a value read
+  once (`solid_semantic::snapshots::Captures`), at a path the module shows can change: a prop
+  (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise, a component's
+  props may change; not a key `omit` removes or a later argument of `merge` defines), a
+  signal's call whose setter is used, a store's member chain at a path the module writes
+  (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
+  its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value
+  computed from such reads with operators, literals and constants only (`props.size ?? "md"`,
+  `count() * 2`). Reported where it is stale: used as a whole value in a tracked JSX position
+  (not in a function there, an event handler, a `ref`, a spread), in the own code of a
+  computation (a compute function, a derived signal's function, a native element's function
+  child: `Settled::tracking`), or in code that runs after the body (`Timing::after`: a native
+  event handler and the helpers it calls, a timer, an observer, `onCleanup`, an effect half or
+  the untracked code of a computation that re-runs, with what they hold). Fixed by reading the
+  source there, only where that is the same program but for the read: the value is one proven
+  source's read (`Inline::Exact`; a computed value is reported and never inlined), every name
+  it reads is the same binding at the use, and the use is in no function that may run where a
+  read is not a plain read (`Timing::strict`: an effect's callback, a helper the setup or an
+  effect also calls). Not reported: `initial*`/`default*`/`static[A-Z]*` names,
+  `props.children`, `let`, a computation with a call, an object or a function, a member of a
+  value (`props.user.name`, `user().name`, `const { name } = user()`: the object may stay the
+  same while the source is replaced, `Unproven::Field`), an array pattern, a store path nothing
+  writes, a memo that returns the same value, uses that read through the value (`node.kind`),
+  a JSX tag, a use inside an expression marked `/*@static*/` (at any depth), a cleanup or a
+  computation under an owner the module does not show to outlive it (`Timing::detached`:
+  a `createRoot` callback and what it calls), code whose timing the facts do not show (a
+  callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
+  module that may be a classic script.
 <!-- self-closing-comp:begin -->
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,
   "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so

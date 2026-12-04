@@ -23,6 +23,8 @@ fn functions_only_server_code_calls() {
     assert_none("solid/prefer-for", source);
     let exported = source.replace("function markup", "export function markup");
     assert_eq!(check("solid/prefer-for", &exported).len(), 1);
-    let client = format!("{source}\nconst view = <Comment comment={{x}} />;");
+    // A module (a file without `import` or `export` may be a classic script, where the facts
+    // decide nothing).
+    let client = format!("export {{}};\n{source}\nconst view = <Comment comment={{x}} />;");
     assert_eq!(check("solid/reactivity", &client).len(), 1);
 }

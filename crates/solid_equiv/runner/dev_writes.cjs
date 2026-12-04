@@ -14,7 +14,8 @@
 //          `+tracked` when a computation observes the read (`getObserver()`),
 //   trace  `key@phase|holders` for each `__t(key)` (a function that ran), `holders` the
 //          functions then between their `__enter(name)` and `__leave(name)`, joined by `,`,
-//   errors what threw or was logged as an error.
+//   errors what threw or was logged as an error,
+//   warnings the codes of the diagnostics the build warned with (`STRICT_READ_UNTRACKED`).
 //
 // Each case: the module renders itself (`createRoot((d) => { dispose = d; return <App />; })`,
 // as the merge gates of #10 ran it: `gate-pr10.md` … `gate6-pr10.md`) or exports `App`, which is
@@ -125,7 +126,7 @@ async function bundle(probe) {
 }
 
 async function run(testCase) {
-  const out = { key: testCase.key, hits: [], oks: [], reads: [], trace: [], errors: [] };
+  const out = { key: testCase.key, hits: [], oks: [], reads: [], trace: [], errors: [], warnings: [] };
   let code;
   try {
     code = await bundle(testCase.probe);
@@ -139,6 +140,10 @@ async function run(testCase) {
   window.__w = (key) => out.hits.push(key);
   window.__ok = (key) => out.oks.push(key);
   window.console.error = (...args) => out.errors.push("console.error: " + args.map(String).join(" "));
+  window.console.warn = (...args) => {
+    const code = /^\[([A-Z_]+)\]/.exec(String(args[0]));
+    out.warnings.push(code ? code[1] : String(args[0]).slice(0, 80));
+  };
   window.addEventListener("error", (event) => out.errors.push("uncaught: " + (event.message || event.error)));
   try {
     window.eval(code);

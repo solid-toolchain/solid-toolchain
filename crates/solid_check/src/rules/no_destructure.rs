@@ -50,7 +50,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::evaluation::static_chain;
 
-use super::tracked::{TrackedUses, read_beyond_once};
+use super::tracked::read_beyond_once;
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
@@ -233,17 +233,30 @@ impl<'a> Scan<'_, '_, 'a> {
                 }
             }
         }
-        // The first use of each pattern's locals in tracked JSX.
-        let mut used: FxHashMap<usize, SymbolId> = FxHashMap::default();
-        let mut uses = TrackedUses::new(
-            self.cx,
-            |symbol| locals.contains_key(&symbol),
-            |symbol, _, _| {
-                used.entry(locals[&symbol]).or_insert(symbol);
-            },
-        );
-        component.visit(&mut uses);
+        // The first use of each pattern's locals in tracked JSX (the use index's answer).
         let scoping = &self.cx.facts.scoping;
+        let placements = self.cx.placements();
+        let mut first: FxHashMap<usize, (u32, SymbolId)> = FxHashMap::default();
+        for (&symbol, &index) in &locals {
+            for &reference in scoping.get_resolved_reference_ids(symbol) {
+                solid_kernel::work::tick();
+                let Some(placement) = placements.of(reference) else {
+                    continue;
+                };
+                if !placement.tracked || placement.marked {
+                    continue;
+                }
+                let start = placement.span.start;
+                let entry = first.entry(index).or_insert((start, symbol));
+                if start < entry.0 {
+                    *entry = (start, symbol);
+                }
+            }
+        }
+        let used: FxHashMap<usize, SymbolId> = first
+            .into_iter()
+            .map(|(index, (_, symbol))| (index, symbol))
+            .collect();
         for (index, member) in members.iter().enumerate() {
             let Some(&local) = used.get(&index) else {
                 continue;

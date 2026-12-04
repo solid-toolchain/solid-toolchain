@@ -325,9 +325,11 @@ That is 184 valid and 141 invalid cases for the five shared rules, plus `no-acce
   Here it is `no-destructure`'s.
 - **Invalid, reported**: `no-destructure` 41 of 42, all of `components-return-once` (10)
   and `prefer-for` (8); `no-react-specific-props` 8 of 10; `no-accessor-as-prop` 2 of 4 (as
-  `no-accessor-as-prop`); `reactivity` 3 of 71, two of them through `no-destructure`. A third
-  becomes reported once its `createSignal` comes from Solid rather than "my-solid-renderer"
-  and its setter is destructured (as written it has none: nothing can write the signal).
+  `no-accessor-as-prop`); `reactivity` 4 of 71, two of them through `no-destructure`, and a
+  prop read once then read in a memo's function (#5). Another becomes reported once its
+  `createSignal` comes from Solid rather than "my-solid-renderer" and its setter is used (as
+  written nothing writes the signal); the stale captures in event handlers (#62, #64–#66) read
+  signals nothing writes, and are reported once one is written.
 - **Invalid, not reported on purpose** (each listed in the test with its reason):
   - `no-react-specific-props` on a component (2): its props are its own.
   - `no-destructure`'s `({})` (1): it binds nothing, so nothing is read once (since a runtime
