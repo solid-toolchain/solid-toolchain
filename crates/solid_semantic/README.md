@@ -283,7 +283,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `const` object of constants only this component's tags spread) and no
   namespaced attribute. `HandedOn::find(program, scoping)` (opus-pr151 B1), one walk on first
   use: the bindings with a reference that may hand the object on (anything but a member read
-  that is no method's receiver, an object pattern's initializer, a JSX spread) and the bindings
+  that is no method's receiver, an object pattern's initializer, a JSX spread at a component
+  tag that also passes an attribute or a child the transform keeps: else the component may get
+  the object itself) and the bindings
   a declarator's initializer hands one on to, for `solid_check`'s `CheckCx::props_unwritten`. One walk of the module, skipped when no
   function qualifies; answers are lookups. `solid_check` exposes it as
   `CheckCx::prop_constancy`.

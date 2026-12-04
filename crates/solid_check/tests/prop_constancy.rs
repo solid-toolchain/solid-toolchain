@@ -237,14 +237,31 @@ fn props_handed_on_keep_the_report() {
             "const get = () => props;",
             "{get().text}",
         ),
-        // The lone spread of a component tag without children: the compiler passes the object
-        // itself as `Kid2`'s props (`createComponent(Kid2, props)`), which `Kid2` writes.
+        // A spread at a component tag with no attribute nor kept child: the compiler passes the
+        // object itself as `Kid2`'s props (`createComponent(Kid2, props)`), which `Kid2` writes.
         ("a child's lone spread", "", "<Kid2 {...props} />"),
         (
             "a child's lone spread, parenthesized",
             "",
             "<Kid2 {...(props)} />",
         ),
+        // Children the transform drops (`createComponent(Kid2, props)` all the same), and a
+        // second spread that may be `undefined`: Solid's `merge` returns its one truthy source
+        // as it is (opus-pr159 B1). A `ref` alone, whose target the transform may drop.
+        ("a newline child", "", "<Kid2 {...props}>\n</Kid2>"),
+        ("a comment child", "", "<Kid2 {...props}>{/* c */}</Kid2>"),
+        ("an empty container child", "", "<Kid2 {...props}>{}</Kid2>"),
+        (
+            "a second spread that may be empty",
+            "const none = undefined;",
+            "<Kid2 {...props} {...none} />",
+        ),
+        (
+            "a second spread first",
+            "const none = undefined;",
+            "<Kid2 {...none} {...props} />",
+        ),
+        ("a ref alone", "let r;", "<Kid2 {...props} ref={r} />"),
     ] {
         let source = component(body, jsx).replace(
             "function Kid(k)",
@@ -264,6 +281,12 @@ fn props_handed_on_keep_the_report() {
             "<Kid {...props} p={{}} />",
         ),
         ("a spread with children", "", "<Kid {...props}>x</Kid>"),
+        ("a spread with a kept space", "", "<Kid {...props}> </Kid>"),
+        (
+            "a spread with a valueless attribute",
+            "",
+            "<Kid {...props} on />",
+        ),
         ("an object pattern", "const { other } = props;", "{other}"),
         (
             "merge, omit, an alias",

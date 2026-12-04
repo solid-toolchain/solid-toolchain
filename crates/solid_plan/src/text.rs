@@ -1,54 +1,7 @@
 //! JSX text and attribute strings as the transform reads them.
 
-/// Babel's `trimWhitespace`: drop `\r`; in multiline text drop each continuation line's
-/// indentation and every all-whitespace line, then join the lines with spaces (the first line
-/// keeps its leading and the last its trailing whitespace); finally collapse whitespace runs to
-/// one space.
-pub fn trim_jsx_text(value: &str) -> String {
-    let text = if value.contains('\r') {
-        std::borrow::Cow::Owned(value.replace('\r', ""))
-    } else {
-        std::borrow::Cow::Borrowed(value)
-    };
-    // Collapsing is a scan with one bit of state, so the kept lines are collapsed as they are
-    // joined, with no joined copy.
-    let mut collapsed = String::with_capacity(text.len());
-    let mut in_whitespace = false;
-    let mut collapse = |part: &str| {
-        for character in part.chars() {
-            if character.is_whitespace() {
-                if !in_whitespace {
-                    collapsed.push(' ');
-                    in_whitespace = true;
-                }
-            } else {
-                collapsed.push(character);
-                in_whitespace = false;
-            }
-        }
-    };
-    if text.contains('\n') {
-        let mut joined = false;
-        for (index, line) in text.split('\n').enumerate() {
-            let line = if index > 0 {
-                line.trim_start_matches(char::is_whitespace)
-            } else {
-                line
-            };
-            if line.chars().all(char::is_whitespace) {
-                continue;
-            }
-            if joined {
-                collapse(" ");
-            }
-            collapse(line);
-            joined = true;
-        }
-    } else {
-        collapse(&text);
-    }
-    collapsed
-}
+/// Babel's `trimWhitespace` (`solid_semantic::jsx::trim_jsx_text`, where the facts read it too).
+pub use solid_semantic::jsx::trim_jsx_text;
 
 /// Full HTML entity decoding (named, numeric and the semicolon-less legacy forms).
 pub fn decode_html_entities(value: &str) -> String {

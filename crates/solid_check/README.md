@@ -199,7 +199,8 @@ what guarantees a check is read-only.
   children) or nothing, with no spread (but of an object literal of plain data at static keys,
   or of a `const` object of constants only this component's tags spread)
   and no namespaced attribute; and the component's props objects never written nor handed on
-  (`CheckCx::props_unwritten`: member reads, object patterns, JSX spreads, `merge`/`omit` and
+  (`CheckCx::props_unwritten`: member reads, object patterns, JSX spreads beside an attribute
+  or a kept child (a component may get a spread object itself otherwise), `merge`/`omit` and
   aliases only; no `arguments`). `merge`/`omit` of the props are followed (`Captures::props_constant`: a merged key
   is constant when the literal default and every site's value are). Built once per module,
   never before a rule is about to report on the props premise (`CheckCx::renders_alone`, a

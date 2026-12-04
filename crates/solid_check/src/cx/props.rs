@@ -19,7 +19,9 @@
 //! ([`CheckCx::props_unwritten`], opus-pr151 B1): no member written (`Calls::uses`'
 //! `Member { write: true }`, at any key and depth), and no reference that may hand the object
 //! on (`solid_semantic::prop_constancy::HandedOn`: anything but a member read that is not a
-//! method's receiver, an object pattern's initializer, a JSX spread, or the initializer of
+//! method's receiver, an object pattern's initializer, a JSX spread at a tag that also passes
+//! an attribute or a kept child (else the component may get the object itself:
+//! `createComponent(D, props)`, or `merge`'s one truthy source), or the initializer of
 //! another of its props objects); and, for a `function`, its code never reads its `arguments`
 //! (`arguments[0]` is the props object: `solid_semantic::origins::reads_arguments`' rule).
 
@@ -42,6 +44,8 @@ pub(crate) struct Cells {
     /// [`CheckCx::props_unwritten`]'s answers, by function: each asked once.
     unwritten: RefCell<FxHashMap<FnId, bool>>,
     /// [`CheckCx::parameter_member_constant`]'s unwritten test, by function: each asked once.
+    /// Keyed by the function though computed from the parameter: `Calls::tracked` gives `Props`
+    /// to a function's first parameter only, so one function has one such parameter.
     parameter: RefCell<FxHashMap<FnId, bool>>,
     /// The scopes of the `function`s whose code reads their `arguments`, found once.
     arguments: OnceCell<FxHashSet<ScopeId>>,

@@ -908,6 +908,13 @@ fn data_literal(
     let mut keys = Vec::with_capacity(object.properties.len());
     for property in &object.properties {
         solid_kernel::work::tick();
+        // Getters, setters and methods are another variant in oxc
+        // (`ObjectPropertyKind::MethodProperty`), so an `ObjectProperty` is always a data
+        // property: no test of its kind is needed, and none could be made. The evaluation
+        // fact answers `Settled::Constant` for any function value, so a getter taken for a
+        // data property would read as a constant: `getters_and_methods_are_another_variant`
+        // (tests/prop_constancy.rs) pins the parser's split. `literal_spread` and the
+        // member-holder walk rely on it too.
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return None;
         };
@@ -1047,9 +1054,10 @@ impl<'a> Visit<'a> for Tags<'_> {
 ///
 /// A props object used only these ways is never written through code the component does not
 /// show: a member read reads (never a method's receiver: `props.f()` hands `this` on), an object
-/// pattern reads, a JSX spread is read by `mergeProps` (but the lone spread of a component tag
-/// without children, `<D {...props} />`, which the compiler passes as `D`'s props object itself:
-/// an escape), and a binding it flows into is the
+/// pattern reads, a JSX spread is read by `mergeProps` (but a spread at a component tag that
+/// passes no attribute and no child the transform keeps: the component may get the object
+/// itself, `createComponent(D, props)`, or `merge`'s one truthy source, `mergeProps(props,
+/// none)`; an escape), and a binding it flows into is the
 /// asker's to check (Solid's `merge`/`omit` results and aliases are props objects of their own;
 /// any other binding is a hand-off). Any other use (an argument, `Object.assign(props, …)`,
 /// `[props]`, `q = props`, `p={props}`, a returned or stored value, a member as an assignment,
@@ -1229,17 +1237,35 @@ impl<'a> Visit<'a> for Handing<'_> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        // A component tag whose only attribute is a spread, with no children
-        // (`<D {...props} />`): the compiler passes that object itself as the component's props
-        // (`createComponent(D, props)`; `D(props)` on the server), which the component may write.
-        // Any other spread goes through `mergeProps`, whose result ignores a write.
-        if !matches!(element.opening_element.name, JSXElementName::Identifier(_))
-            && element.children.is_empty()
-            && let [JSXAttributeItem::SpreadAttribute(spread)] =
-                element.opening_element.attributes.as_slice()
-            && let Expression::Identifier(identifier) = unwrapped(&spread.argument)
+        // A component tag's props argument is the transform's: its spreads and one object
+        // literal of its attributes and kept children, as they are when there is one source,
+        // through `mergeProps` otherwise (`solid_emit_dom`'s and `solid_emit_ssr`'s
+        // `build_component`). Solid 2.0.4's `merge` returns its one truthy source as it is
+        // ("a single non-function source is returned as is"), and a spread may be `undefined`
+        // at run time. So unless the tag also passes that object literal, a source that is
+        // always an object (an attribute other than `ref`, whose target the transform may
+        // drop; a child the transform keeps, `crate::jsx::component_child_kept`), any spread of
+        // a binding may be the component's props object itself, which it may write: an escape.
+        // A tag with that literal gets a `merge` view, which ignores writes.
+        let opening = &element.opening_element;
+        if crate::jsx::is_component_tag(&opening.name)
+            && !opening.attributes.iter().any(|attribute| {
+                matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                    if !attribute.is_identifier("ref"))
+            })
+            && !element
+                .children
+                .iter()
+                .any(crate::jsx::component_child_kept)
         {
-            self.escape(identifier);
+            for attribute in &opening.attributes {
+                solid_kernel::work::tick();
+                if let JSXAttributeItem::SpreadAttribute(spread) = attribute
+                    && let Expression::Identifier(identifier) = unwrapped(&spread.argument)
+                {
+                    self.escape(identifier);
+                }
+            }
         }
         walk::walk_jsx_element(self, element);
     }

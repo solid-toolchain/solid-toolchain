@@ -953,3 +953,44 @@ fn calls_rows_member_tags_and_spreads_cost_linear_work() {
         |(source, n)| ask_marked(source, 1, *n),
     );
 }
+
+/// The parser puts getters, setters and methods in their own variant
+/// (`ObjectPropertyKind::MethodProperty`), never in `ObjectProperty`: the fact's object literal
+/// checks (`data_literal`, `literal_spread`, the member-tag holders) take every
+/// `ObjectProperty` for a data property on that ground alone (opus-pr159 S2).
+#[test]
+fn getters_and_methods_are_another_variant() {
+    use oxc_ast::ast::{Expression, ObjectPropertyKind, Statement};
+    let allocator = Allocator::default();
+    let document = Document::new(
+        "x = { get a() { return 1; }, set a(v) {}, m() {}, async n() {}, *g() {}, d: 1, f: () => 1, s };",
+        "test.tsx",
+    );
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let Statement::ExpressionStatement(statement) = &module.program.body[0] else {
+        panic!("an expression statement");
+    };
+    let Expression::AssignmentExpression(assignment) = &statement.expression else {
+        panic!("an assignment");
+    };
+    let Expression::ObjectExpression(object) = &assignment.right else {
+        panic!("an object literal");
+    };
+    let data: Vec<bool> = object
+        .properties
+        .iter()
+        .map(|property| matches!(property, ObjectPropertyKind::ObjectProperty(_)))
+        .collect();
+    assert_eq!(data, [false, false, false, false, false, true, true, true]);
+    // And the fact's answer for each in a spread literal or a call's argument.
+    for accessor in ["get t() { return v; }", "set t(x) {}", "t() { return v; }"] {
+        let spread = format!(
+            "let v = 1;\nfunction C(props) {{ /*C*/ return <b>{{props.t}}</b>; }}\nexport const App = () => <C {{...{{ {accessor} }}}} />;"
+        );
+        assert!(!prop(&spread, "t").is_constant(), "{accessor}");
+        let call = format!(
+            "let v = 1;\nfunction C(props) {{ /*C*/ return <b>{{props.t}}</b>; }}\nexport const App = () => <>{{C({{ {accessor} }})}}</>;"
+        );
+        assert!(!prop(&call, "t").is_constant(), "{accessor}");
+    }
+}

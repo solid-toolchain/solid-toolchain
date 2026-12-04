@@ -554,6 +554,68 @@ pub fn is_event_name(name: &str) -> bool {
     bytes.len() > 2 && bytes[0] == b'o' && bytes[1] == b'n' && bytes[2].is_ascii_uppercase()
 }
 
+/// Babel's `trimWhitespace`: drop `\r`; in multiline text drop each continuation line's
+/// indentation and every all-whitespace line, then join the lines with spaces (the first line
+/// keeps its leading and the last its trailing whitespace); finally collapse whitespace runs to
+/// one space.
+pub fn trim_jsx_text(value: &str) -> String {
+    let text = if value.contains('\r') {
+        std::borrow::Cow::Owned(value.replace('\r', ""))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    };
+    // Collapsing is a scan with one bit of state, so the kept lines are collapsed as they are
+    // joined, with no joined copy.
+    let mut collapsed = String::with_capacity(text.len());
+    let mut in_whitespace = false;
+    let mut collapse = |part: &str| {
+        for character in part.chars() {
+            if character.is_whitespace() {
+                if !in_whitespace {
+                    collapsed.push(' ');
+                    in_whitespace = true;
+                }
+            } else {
+                collapsed.push(character);
+                in_whitespace = false;
+            }
+        }
+    };
+    if text.contains('\n') {
+        let mut joined = false;
+        for (index, line) in text.split('\n').enumerate() {
+            let line = if index > 0 {
+                line.trim_start_matches(char::is_whitespace)
+            } else {
+                line
+            };
+            if line.chars().all(char::is_whitespace) {
+                continue;
+            }
+            if joined {
+                collapse(" ");
+            }
+            collapse(line);
+            joined = true;
+        }
+    } else {
+        collapse(&text);
+    }
+    collapsed
+}
+
+/// Whether the transform keeps `child` among a component's `children` (`solid_plan`'s
+/// component children, Babel's `filterChildren` with its `trimWhitespace`): an element, a
+/// fragment, a spread child, an expression container with an expression, or text that trimming
+/// leaves non-empty. A whitespace-only run with a line break, `{}` and `{/* … */}` are dropped.
+pub fn component_child_kept(child: &JSXChild<'_>) -> bool {
+    match child {
+        JSXChild::Text(text) => !trim_jsx_text(&text.value).is_empty(),
+        JSXChild::ExpressionContainer(container) => container.expression.as_expression().is_some(),
+        JSXChild::Element(_) | JSXChild::Fragment(_) | JSXChild::Spread(_) => true,
+    }
+}
+
 /// Whether the compiler renders a tag as a component (Babel's `isComponent`, which the render
 /// plans follow): a capitalized, `_` or `$` initial, a member expression or `this`.
 #[inline]
