@@ -8,26 +8,27 @@ fn early_return() {
     let source = "function Profile(props) {\n  if (!props.user) return <p>Loading</p>;\n  return <h1>{props.user.name}</h1>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["return <p>Loading</p>;"]);
-    // A guard right before the final return: see `a_guard_before_the_final_return`.
-    assert_eq!(diagnostics[0].suggestions.len(), 2);
+    // A guard right before the final return: see `a_guard_before_the_final_return`. Its final
+    // return reads `props.user`, which the condition narrows: the fragment alone (#124).
+    assert_eq!(diagnostics[0].suggestions.len(), 1);
 }
 
 #[test]
 fn ternary_to_show_or_fragment() {
-    let source = "function Profile(props) {\n  return props.user ? <h1>{props.user.name}</h1> : <p>Loading</p>;\n}";
+    let source = "function Profile(props) {\n  return props.ready ? <h1>{props.name}</h1> : <p>Loading</p>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(
         spans(source, &diagnostics),
-        ["props.user ? <h1>{props.user.name}</h1> : <p>Loading</p>"]
+        ["props.ready ? <h1>{props.name}</h1> : <p>Loading</p>"]
     );
     assert_eq!(diagnostics[0].suggestions.len(), 2);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nfunction Profile(props) {\n  return <Show when={props.user} fallback={<p>Loading</p>}><h1>{props.user.name}</h1></Show>;\n}"
+        "import { Show } from \"solid-js\";\nfunction Profile(props) {\n  return <Show when={props.ready} fallback={<p>Loading</p>}><h1>{props.name}</h1></Show>;\n}"
     );
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
-        "function Profile(props) {\n  return <>{props.user ? <h1>{props.user.name}</h1> : <p>Loading</p>}</>;\n}"
+        "function Profile(props) {\n  return <>{props.ready ? <h1>{props.name}</h1> : <p>Loading</p>}</>;\n}"
     );
 }
 
@@ -199,8 +200,120 @@ fn a_guard_before_the_final_return() {
             "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><i /></Show>; }",
         ),
         (
-            "function A(props) { if ((x = props.v)) return <i>{x}</i>; return <b />; }",
-            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={(x = props.v)} fallback={<b />}><i>{x}</i></Show>; }",
+            "function A(props) { if ((x = props.v)) return <i />; return <b />; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={(x = props.v)} fallback={<b />}><i /></Show>; }",
+        ),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(fixed_by(RULE, source, &diagnostics[0], 0), show, "{source}");
+    }
+}
+
+/// #124: a `<Show>`'s or `<Match>`'s child is typed outside the condition, so a branch that
+/// reads what the condition narrows would lose the narrowing (`tsc --strict`: TS2604, TS18048,
+/// TS2349, TS2339, TS18046 on these). The fragment keeps the conditional, which narrows.
+#[test]
+fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
+    for (source, fragment) in [
+        // An identifier (the issue's `RootComp`), in a guard.
+        (
+            "function A(props) { const RootComp = props.root; if (RootComp) return <RootComp />; return null; }",
+            "function A(props) { const RootComp = props.root; return <>{RootComp ? <RootComp /> : null}</>; }",
+        ),
+        // A member chain, read as a tag and as a value.
+        (
+            "function A(props) { return props.icon ? <props.icon size={2} /> : <span />; }",
+            "function A(props) { return <>{props.icon ? <props.icon size={2} /> : <span />}</>; }",
+        ),
+        (
+            "function A(props) { return props.a.b ? <i>{props.a.b.c}</i> : null; }",
+            "function A(props) { return <>{props.a.b ? <i>{props.a.b.c}</i> : null}</>; }",
+        ),
+        // `!== undefined`, in a guard.
+        (
+            "function A(props) { if (props.user !== undefined) return <h1>{props.user.name}</h1>; return <p />; }",
+            "function A(props) { return <>{props.user !== undefined ? <h1>{props.user.name}</h1> : <p />}</>; }",
+        ),
+        // `typeof … === \"function\"`, the fallback narrowed too.
+        (
+            "function A(props) { return typeof props.render === \"function\" ? <div>{props.render()}</div> : <i>{props.render.length}</i>; }",
+            "function A(props) { return <>{typeof props.render === \"function\" ? <div>{props.render()}</div> : <i>{props.render.length}</i>}</>; }",
+        ),
+        // `&&`.
+        (
+            "function A(props) { return props.item && <b>{props.item.title}</b>; }",
+            "function A(props) { return <>{props.item && <b>{props.item.title}</b>}</>; }",
+        ),
+        // `instanceof`, a type guard's argument, `in`.
+        (
+            "function A(props) { const e = props.error; return e instanceof Error ? <i>{e.message}</i> : <b />; }",
+            "function A(props) { const e = props.error; return <>{e instanceof Error ? <i>{e.message}</i> : <b />}</>; }",
+        ),
+        (
+            "function A(props) { return isUser(props.who) ? <i>{props.who.name}</i> : <b />; }",
+            "function A(props) { return <>{isUser(props.who) ? <i>{props.who.name}</i> : <b />}</>; }",
+        ),
+        (
+            "function A(props) { const r = props.r; return \"error\" in r ? <i>{r.error}</i> : <b />; }",
+            "function A(props) { const r = props.r; return <>{\"error\" in r ? <i>{r.error}</i> : <b />}</>; }",
+        ),
+        // A discriminant narrows its object: by truthiness (not on the props), by a comparison
+        // with a literal (on the props too).
+        (
+            "function A(props) { const r = props.result; return r.ok ? <b>{r.value}</b> : <i>{r.error}</i>; }",
+            "function A(props) { const r = props.result; return <>{r.ok ? <b>{r.value}</b> : <i>{r.error}</i>}</>; }",
+        ),
+        (
+            "function A(props) { return props.kind === \"a\" ? <b>{props.a}</b> : <i>{props.b}</i>; }",
+            "function A(props) { return <>{props.kind === \"a\" ? <b>{props.a}</b> : <i>{props.b}</i>}</>; }",
+        ),
+        // A branch reading what holds the narrowed member, or reading it in a callback.
+        (
+            "function A(props) { return props.user ? <Card {...props} /> : null; }",
+            "function A(props) { return <>{props.user ? <Card {...props} /> : null}</>; }",
+        ),
+        (
+            "function A(props) { return props.user ? <i onClick={() => save(props.user.id)} /> : null; }",
+            "function A(props) { return <>{props.user ? <i onClick={() => save(props.user.id)} /> : null}</>; }",
+        ),
+        // A chain: no `<Switch>`.
+        (
+            "function A(props) { return props.a ? <i>{props.a.x}</i> : props.b ? <b>{props.b.y}</b> : null; }",
+            "function A(props) { return <>{props.a ? <i>{props.a.x}</i> : props.b ? <b>{props.b.y}</b> : null}</>; }",
+        ),
+    ] {
+        let diagnostics = check(RULE, source);
+        let fixes: Vec<_> = diagnostics[0]
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.message.as_str())
+            .collect();
+        assert_eq!(fixes.len(), 1, "{source}: {fixes:?}");
+        assert_eq!(
+            fixed_by(RULE, source, &diagnostics[0], 0),
+            fragment,
+            "{source}"
+        );
+    }
+    // Still `<Show>`: the branches read nothing the condition narrows (a props member's
+    // truthiness narrows the member, not the props; a call's result is never narrowed; `x !==
+    // undefined` narrows `x`, not `undefined`; `s.a.on` may narrow `s.a`, not `s`).
+    for (source, show) in [
+        (
+            "function A(props) { return props.open && <dialog>{props.children}</dialog>; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }",
+        ),
+        (
+            "function A(props) { return !props.post() ? <p /> : <h2>{props.post().title}</h2>; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={!props.post()} fallback={<h2>{props.post().title}</h2>}><p /></Show>; }",
+        ),
+        (
+            "function A(props) { const v = props.v; return v !== undefined ? <i>{props.w}</i> : <b>{undefined}</b>; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { const v = props.v; return <Show when={v !== undefined} fallback={<b>{undefined}</b>}><i>{props.w}</i></Show>; }",
+        ),
+        (
+            "function A(props) { const s = props.s; return s.a.on ? <i>{s.b}</i> : null; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { const s = props.s; return <Show when={s.a.on}><i>{s.b}</i></Show>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);
