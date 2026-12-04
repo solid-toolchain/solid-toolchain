@@ -1279,6 +1279,10 @@ fn a_list_in_children_inserted_in_place_renders_the_same_through_for() {
     for component in [
         "import { Other as Box } from \"./ui\";",
         "function Box(props) { return <div title={String(props.children)} />; }",
+        // #135 B1: through `arguments[0]`, alone or beside the in-place read.
+        "function Box(props) { return <div title={String(arguments[0].children)} />; }",
+        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }",
+        "const Box = function (props) { const [p] = arguments; return <div title={String(p.children)} />; };",
     ] {
         let source = f3_module(component);
         let case = case_of(&source);

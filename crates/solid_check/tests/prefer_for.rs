@@ -310,6 +310,8 @@ fn inside_a_component_that_inserts_in_place_fix() {
         "function Outer(props) { return <Inner>{props.children}</Inner>; }\nexport function A() { return <Outer>{rows.map((row) => <li>{row}</li>)}</Outer>; }\nfunction Inner(props) { return <main>{props.children}</main>; }",
         // A fragment or a built-in's children on the way to the native parent.
         "import { Show } from 'solid-js';\nfunction Box(props) { return <><Show when={props.on}><div>{props.children}</div></Show></>; }\nexport function A() { return <Box on>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // A nested `function` has `arguments` of its own; a local named `arguments` is no alias.
+        "function Box(props) { function log() { return arguments.length; } return <div onClick={log}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
         "function Box(props: { children: any }) { return <div>{props.children as any}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
     ] {
         assert_eq!(fixed(source), 1, "{source}");
@@ -343,6 +345,14 @@ fn inside_a_component_that_inserts_in_place_fix() {
         "function Card(props) { return <div title={props.header}>{props.children}</div>; }\nexport function A() { return <Card header={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
         // Inside a proven component, but also inside one that is not.
         "function Box(props) { return <div>{props.children}</div>; }\nexport function A() { return <Card><Box>{rows.map((row) => <li>{row}</li>)}</Box></Card>; }",
+        // #135 B1: `arguments[0]` is the props object, read another way (also through an
+        // arrow inside, an alias, a destructuring, a `function` expression bound to a `const`).
+        "function Box(props) { return <div title={String(arguments[0].children)} />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const p = arguments[0]; return <div title={String(p.children)}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const [p] = arguments; return <div title={String(p.children)} />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "const Box = function (props) { return <div title={String(arguments[0].children)} />; };\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const f = () => arguments[0].children; return <div title={String(f())}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
         // A cycle.
         "function P(props) { return <Q>{props.children}</Q>; }\nfunction Q(props) { return <P>{props.children}</P>; }\nexport function A() { return <P>{rows.map((row) => <li>{row}</li>)}</P>; }",
     ] {

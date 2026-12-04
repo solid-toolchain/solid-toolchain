@@ -22,14 +22,22 @@
 //! - The tag names `C`'s binding and the call graph holds the function it is bound to
 //!   ([`solid_semantic::Calls::bound`]: a declaration or a plain `const`, through plain
 //!   aliases; nothing in an opaque module: a classic script, `eval`, `with`), under Solid's JSX
-//!   transform ([`solid_semantic::Calls::solid_jsx`]); not `async` and no generator. The tag has no spread attribute (a spread merges the props object).
+//!   transform ([`solid_semantic::Calls::solid_jsx`]); not `async` and no generator. The tag
+//!   has no spread attribute (a spread merges the props object).
 //! - The function has one parameter, a plain identifier (no pattern: destructuring reads every
 //!   getter it names when the component runs; no default, no rest), and every use of it is a
 //!   static member read (`props.title`): never passed, spread, aliased, written, read at a
-//!   computed key or as a tag.
+//!   computed key or as a tag. Nor reached another way: a `function` whose code reads
+//!   `arguments` (`arguments[0]` is the props object; arrows inside it share it, nested
+//!   `function`s have their own: `solid_semantic::origins::reads_arguments`' rule, #135 B1) is
+//!   not proven.
 //! - `props.key` is read at most once, and that read is the whole expression of a JSX child
 //!   (`<div>{props.children}</div>`, parentheses and TypeScript wrappers aside) whose parent is
-//!   a native element, written in the function's own code (no nested function), in JSX the
+//!   a native element, or that sits in the children or an attribute of a component proven for
+//!   that prop, possibly through in-place built-ins' children
+//!   (`<Inner><Show when={…}>{props.children}</Show></Inner>`: equal to inlining the read into
+//!   `Inner`'s own in-place slot; at the root, `<div><Show>{props.children}</Show></div>` is
+//!   not proven), written in the function's own code (no nested function), in JSX the
 //!   function returns (an arrow's expression body, or a `return` statement of its body's own
 //!   statements) through native elements, fragments, the children of the in-place built-ins,
 //!   and the props of components this rule proves for that prop, transitively (at most
@@ -150,6 +158,9 @@ struct Frame {
     roots: Vec<oxc_span::Span>,
     /// [`Find::context`]'s length at entry.
     base: usize,
+    /// The record of the function whose `arguments` this one's code reads: its own for a
+    /// `function`, the enclosing one's for an arrow (arrows have none of their own).
+    arguments: Option<usize>,
 }
 
 struct Find<'s, 'c, 'a> {
@@ -374,6 +385,7 @@ impl<'a> Find<'_, '_, 'a> {
         &mut self,
         params: &FormalParameters<'a>,
         deferred: bool,
+        arrow: bool,
         span: oxc_span::Span,
     ) -> Frame {
         let record = match (params.items.as_slice(), &params.rest) {
@@ -398,6 +410,11 @@ impl<'a> Find<'_, '_, 'a> {
             record,
             roots: Vec::new(),
             base: self.context.len(),
+            arguments: if arrow {
+                self.frames.last().and_then(|frame| frame.arguments)
+            } else {
+                record
+            },
         }
     }
 
@@ -413,6 +430,8 @@ impl<'a> Find<'_, '_, 'a> {
 
     /// The regions no proof covers, outermost, in source order.
     fn unproven(self) -> Vec<Span> {
+        // By start: should two functions ever start at one offset, the later one wins and the
+        // proof checks the whole span (`record.span != info.span`), so a collision is unproven.
         let mut by_span: FxHashMap<u32, usize> = FxHashMap::default();
         for (at, record) in self.records.iter().enumerate() {
             by_span.insert(record.span.start, at);
@@ -517,6 +536,7 @@ impl<'a> Visit<'a> for Find<'_, '_, 'a> {
         let mut frame = self.function(
             &function.params,
             function.r#async || function.generator,
+            false,
             function.span,
         );
         if frame.record.is_some()
@@ -530,7 +550,7 @@ impl<'a> Visit<'a> for Find<'_, '_, 'a> {
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        let mut frame = self.function(&arrow.params, arrow.r#async, arrow.span);
+        let mut frame = self.function(&arrow.params, arrow.r#async, true, arrow.span);
         if frame.record.is_some() {
             frame.roots = match &arrow.body {
                 ArrowFunctionBody::FunctionBody(body) => returned(&body.statements),
@@ -574,6 +594,15 @@ impl<'a> Visit<'a> for Find<'_, '_, 'a> {
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         if let Some(record) = self.record_of(identifier) {
+            self.records[record].broken = true;
+        } else if identifier.name == "arguments"
+            && let Some(reference) = identifier.reference_id.get()
+            && self.scoping.get_reference(reference).symbol_id().is_none()
+            && let Some(record) = self.frames.last().and_then(|frame| frame.arguments)
+        {
+            // `arguments[0]` is the props object: another way to read it
+            // (`solid_semantic::origins::reads_arguments`' rule: the nearest `function`'s,
+            // through arrows), one frame lookup per reference.
             self.records[record].broken = true;
         }
     }

@@ -91,8 +91,9 @@ const STRUCTURED: &[&str] = &[
 
 const VOID: &[&str] = &["input", "img", "br", "circle"];
 
-/// `Box` and `Peek` are declared in the module half the time (#118: `Box` inserts its children
-/// in place, `Peek` reads them without inserting them), and stubs otherwise.
+/// `Box`, `Peek`, `BoxArgs` and `PeekArgs` are declared in the module half the time (#118:
+/// `Box` inserts its children in place, `Peek` reads them without inserting them; #135 B1: the
+/// `Args` twins read them through `arguments[0]` too), and stubs otherwise.
 const COMPONENTS: &[&str] = &[
     "Comp",
     "Other",
@@ -101,6 +102,8 @@ const COMPONENTS: &[&str] = &[
     "Comp",
     "Box",
     "Peek",
+    "BoxArgs",
+    "PeekArgs",
 ];
 
 const WORDS: &[&str] = &[
@@ -205,7 +208,7 @@ impl Gen<'_> {
         }
         if self.rng.one_in(2) {
             self.out.push_str(
-                "function Box(props) { return <div class=\"box\">{props.children}</div>; }\nfunction Peek(props) { return <div title={String(props.children)} />; }\n",
+                "function Box(props) { return <div class=\"box\">{props.children}</div>; }\nfunction Peek(props) { return <div title={String(props.children)} />; }\nfunction BoxArgs(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\nfunction PeekArgs(props) { const p = arguments[0]; return <div title={String(p.children)} />; }\n",
             );
         }
         let statements = 1 + self.rng.below(4);
