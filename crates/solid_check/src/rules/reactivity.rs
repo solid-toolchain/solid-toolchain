@@ -95,6 +95,15 @@
 //! running the module's code: a call, or a member read that may be a getter; or, when it runs
 //! an import's or a global's code, by the source having escaped the module). No fix. See the submodule's documentation.
 //!
+//! # Writes
+//!
+//! A fourth kind (`writes`): a member of a rendered component's props object (the parameter,
+//! `merge`/`omit` of it, an alias) assigned or updated, the object itself the target's object.
+//! Solid 2.0.4 never sees it: a prop passed as an expression is a getter without a setter (the
+//! write throws in strict code), a `merge`/`omit` result ignores it, and a write that lands
+//! notifies nothing. Only where TypeScript accepts the write (`report_where_accepted`). No fix.
+//! See the submodule's documentation.
+//!
 //! # Expected function
 //!
 //! A second message kind: a value passed where Solid takes a function. Reported when the call
@@ -134,6 +143,8 @@ use super::member_access;
 
 #[path = "reactivity/after_await.rs"]
 mod after_await;
+#[path = "reactivity/writes.rs"]
+mod writes;
 use crate::model::{Import, is_solid_module};
 use crate::types::{Ask, Question, TypeScope};
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
@@ -173,6 +184,7 @@ impl Check for Reactivity {
         if !component.has_block() {
             return;
         }
+        writes::writes(cx, component);
         for group in scan(cx, component) {
             if group.asked.is_empty() {
                 for (span, message, suggestion) in group.found {
