@@ -45,7 +45,7 @@ import {
 } from './ssr/index.js';
 import { envPlugin } from './env.js';
 import { askRender, renderOption, resolveHooks } from './lint-render.js';
-import { SolidIdentity } from './solid-identity.js';
+import { SolidIdentity, type ImportKind } from './solid-identity.js';
 import {
   detectLocationSupport,
   getJsxSourceNamesOptions,
@@ -1948,16 +1948,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     const file = cleanModuleId(id);
     const kept = await solidIdentity.kept(
       // As Vite resolves the module's own imports (`solid-identity.ts`): its full id (query
-      // included) as importer; no options in dev (import analysis passes none), an import's
+      // included) as importer; no options in dev (import analysis passes none), each import's
       // `kind` in a build (rolldown's).
-      (specifier, importer) =>
-        isBuild
-          ? ctx.resolve(specifier, importer, { kind: 'import-statement' })
-          : ctx.resolve(specifier, importer),
+      (specifier, importer, kind) =>
+        isBuild ? ctx.resolve(specifier, importer, { kind }) : ctx.resolve(specifier, importer),
       ctx.environment,
       id,
       source,
       mayHoldJsx(file, source),
+      isBuild,
     );
     if (!kept) return compile(lintRender);
     const error = result.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
@@ -1989,8 +1988,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   function storeIdentity(
     context: () =>
       | {
-          resolve: (specifier: string, importer: string) => Promise<any>;
+          resolve: (specifier: string, importer: string, kind: ImportKind) => Promise<any>;
           environment: any;
+          /** Whether `resolve` passes the import's `kind` (a build). */
+          byKind: boolean;
         }
       | undefined,
   ): ((id: string, text: string) => Promise<boolean>) | undefined {
@@ -2004,6 +2005,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         id,
         text,
         mayHoldJsx(cleanModuleId(id), text),
+        asked.byKind,
       );
     };
   }
@@ -2238,6 +2240,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
             resolve: (specifier: string, importer: string) =>
               environment.pluginContainer.resolveId(specifier, importer),
             environment,
+            byKind: false,
           }
         );
       }),
@@ -2269,9 +2272,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       identity: storeIdentity(
         () =>
           buildContext && {
-            resolve: (specifier: string, importer: string) =>
-              buildContext!.resolve(specifier, importer, { kind: 'import-statement' }),
+            resolve: (specifier: string, importer: string, kind: ImportKind) =>
+              buildContext!.resolve(specifier, importer, { kind }),
             environment: buildContext.environment,
+            byKind: true,
           },
       ),
     };
@@ -2984,7 +2988,9 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     // A config edit (a tsconfig.json, jsconfig.json or a file one extends) may change which
     // JavaScript modules TypeScript checks (`checkJs`). Any path goes to the compiler, which answers whether it can change the coverage (a JSON
     // write that says nothing, as a build's, does not); directories through `configureServer`.
-    async watchChange(file) {
+    async watchChange(file, change) {
+      // A deleted module's asks go with it (one created again at that path asks anew).
+      if (change?.event === 'delete') solidIdentity?.drop(file);
       // What Vite's resolver answers for Solid's specifiers may change with a manifest, a
       // tsconfig (`vite-tsconfig-paths`) or a lockfile (a reinstall).
       if (/(^|[\\/])(package\.json|[tj]sconfig[^\\/]*\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?)$/.test(file)) {

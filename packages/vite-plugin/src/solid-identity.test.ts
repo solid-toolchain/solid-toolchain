@@ -5,6 +5,7 @@
 // anywhere else, or under Vitest (whose `vi.mock` replaces modules after resolution), silent.
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -69,6 +70,11 @@ import { View } from './view';
 import { memo } from './counter';
 export const render = () => renderToString(() => <View />) + memo();
 `,
+  // A module that also imports Solid dynamically (rolldown asks that as a \`dynamic-import\`).
+  'src/later.tsx': `import { createMemo } from 'solid-js';
+export const memo = createMemo(() => 1, { lazy: false });
+export const later = () => import('solid-js');
+`,
   'src/main.tsx': `import { render } from '@solidjs/web';
 import { View } from './view';
 import { memo } from './counter';
@@ -130,7 +136,10 @@ async function dev(plugins: Plugin[], extra: object = {}) {
   return identity(warnings);
 }
 
-async function buildApp(plugins: Plugin[]) {
+async function buildApp(
+  plugins: Plugin[],
+  inputs = { client: 'src/main.tsx', ssr: 'src/entry-server.tsx' },
+) {
   const { logger, warnings } = capture();
   const builder = await createBuilder({
     configFile: false,
@@ -143,14 +152,14 @@ async function buildApp(plugins: Plugin[]) {
         build: {
           write: false,
           minify: false,
-          rollupOptions: { input: path.join(project.root, 'src/main.tsx') },
+          rollupOptions: { input: path.join(project.root, inputs.client) },
         },
       },
       ssr: {
         build: {
           write: false,
           minify: false,
-          rollupOptions: { input: path.join(project.root, 'src/entry-server.tsx') },
+          rollupOptions: { input: path.join(project.root, inputs.ssr) },
         },
       },
     },
@@ -253,6 +262,29 @@ describe('Solid identity under other plugins’ resolveId hooks (#86)', () => {
     expect(await dev([tsconfigPaths({ root: project.root }), internal])).toEqual([
       'counter.tsx solid/no-restated-default-options',
     ]);
+  });
+
+  // #128: rolldown resolves a dynamic \`import('solid-js')\` with \`kind: 'dynamic-import'\`; a
+  // hook may answer by it. The ask passes each kind the module may import Solid by.
+  it('a build asks a dynamic import as one: a hook keyed on the kind is heard', async () => {
+    const dynamic: Plugin = {
+      name: 'dynamic-solid',
+      enforce: 'pre',
+      resolveId(source, importer, options) {
+        if (
+          source === 'solid-js' &&
+          options.kind === 'dynamic-import' &&
+          importer?.endsWith('later.tsx')
+        ) {
+          return path.join(project.root, 'src/solid-wrapper.ts');
+        }
+        return null;
+      },
+    };
+    const inputs = { client: 'src/later.tsx', ssr: 'src/later.tsx' };
+    const later = ['later.tsx solid/no-restated-default-options'];
+    expect(await buildApp([tsconfigPaths({ root: project.root })], inputs)).toEqual(later);
+    expect(await buildApp([tsconfigPaths({ root: project.root }), dynamic], inputs)).toEqual([]);
   });
 
   it('under Vitest with vi.mock: silent', async () => {
@@ -461,6 +493,11 @@ export const View = () => {
   });
 });
 
+/** Node's own resolution of \`specifier\` from \`importer\`, as a resolved id. */
+const node = (specifier: string, importer: string) => ({
+  id: realpathSync(createRequire(importer.replace(/[?#].*$/, '')).resolve(specifier)),
+});
+
 describe('SolidIdentity', () => {
   it('lifts only the hooks’ entry, last, and only when a hook is there', () => {
     const hook = { name: 'paths', resolveId: () => null };
@@ -516,5 +553,107 @@ describe('SolidIdentity', () => {
     expect(
       await new SolidIdentity(false).kept(external, server, '/nowhere/src/a.ts', code, false),
     ).toBe(false);
+  });
+
+  // #128: Node loads a server's external from where the code runs: a build's output folder; in
+  // dev the module's own file, or the root for a deduplicated package (Vite's \`fetchModule\`).
+  it("looks for a server external's Solid where Node loads it from", async () => {
+    const code = `import { createSignal } from 'solid-js';`;
+    const external = async (s: string) => ({ id: s, external: true });
+    const nowhere = '/nowhere/src/a.ts';
+    const inPlugin = path.join(pluginRoot, 'src/index.ts');
+    const kept = (config: object, importer: string) =>
+      new SolidIdentity(false).kept(
+        external,
+        { name: 'ssr', config: { consumer: 'server', ...config } },
+        importer,
+        code,
+        false,
+      );
+    const build = (outDir: string) => ({ command: 'build', root: '/nowhere', build: { outDir } });
+    // A build: the output's folder, whatever the source's.
+    expect(await kept(build(path.join(pluginRoot, 'dist')), nowhere)).toBe(true);
+    expect(await kept(build('/nowhere/dist'), inPlugin)).toBe(false);
+    // Dev: the module's own file, or the root for a package in \`resolve.dedupe\`.
+    const serve = { command: 'serve', root: pluginRoot };
+    expect(await kept(serve, inPlugin)).toBe(true);
+    expect(await kept(serve, nowhere)).toBe(false);
+    expect(await kept({ ...serve, resolve: { dedupe: ['solid-js'] } }, nowhere)).toBe(true);
+  });
+
+  // #128: rolldown passes each import's \`kind\`; a build asks every kind the module may use.
+  it('asks each kind of import a build may resolve, and only a static one in dev', async () => {
+    const importer = path.join(pluginRoot, 'src/index.ts');
+    const asked: string[] = [];
+    const real = async (specifier: string, from: string, kind: string) => {
+      asked.push(`${specifier} ${kind}`);
+      return node(specifier, from);
+    };
+    const kinds = async (code: string, byKind: boolean) => {
+      asked.length = 0;
+      await new SolidIdentity(false).kept(real, undefined, importer, code, false, byKind);
+      return asked.filter((ask) => ask.startsWith('solid-js ')).sort();
+    };
+    const statik = `import { createSignal } from 'solid-js';`;
+    expect(await kinds(statik, true)).toEqual(['solid-js import-statement']);
+    expect(await kinds(`${statik}\nconst later = () => import('solid-js');`, true)).toEqual([
+      'solid-js dynamic-import',
+      'solid-js import-statement',
+    ]);
+    expect(await kinds(`${statik}\nconst cjs = require('solid-js');`, true)).toEqual([
+      'solid-js import-statement',
+      'solid-js require-call',
+    ]);
+    expect(await kinds(`${statik}\nconst later = () => import('solid-js');`, false)).toEqual([
+      'solid-js import-statement',
+    ]);
+    // A dynamic import sent elsewhere is not Solid's.
+    const dynamicElsewhere = async (specifier: string, i: string, kind: string) =>
+      kind === 'dynamic-import' ? { id: '/nowhere/solid.js' } : real(specifier, i, kind);
+    const later = `${statik}\nconst later = () => import('solid-js');`;
+    expect(
+      await new SolidIdentity(false).kept(
+        dynamicElsewhere,
+        undefined,
+        importer,
+        later,
+        false,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      await new SolidIdentity(false).kept(
+        dynamicElsewhere,
+        undefined,
+        importer,
+        statik,
+        false,
+        true,
+      ),
+    ).toBe(true);
+  });
+
+  // #128: a deleted module's answers are forgotten; others' are kept.
+  it("forgets a deleted module's answers", async () => {
+    const code = `import { createSignal } from 'solid-js';`;
+    let asks = 0;
+    const real = async (specifier: string, from: string) => {
+      asks++;
+      return node(specifier, from);
+    };
+    const identity = new SolidIdentity(false);
+    const a = path.join(pluginRoot, 'src/a.ts');
+    const b = path.join(pluginRoot, 'src/b.ts');
+    expect(await identity.kept(real, undefined, a, code, false)).toBe(true);
+    expect(await identity.kept(real, undefined, `${b}?worker_file`, code, false)).toBe(true);
+    const counted = asks;
+    await identity.kept(real, undefined, a, code, false);
+    await identity.kept(real, undefined, `${b}?worker_file`, code, false);
+    expect(asks).toBe(counted);
+    identity.drop(b);
+    await identity.kept(real, undefined, a, code, false);
+    expect(asks).toBe(counted);
+    await identity.kept(real, undefined, `${b}?worker_file`, code, false);
+    expect(asks).toBe(counted + 1);
   });
 });
