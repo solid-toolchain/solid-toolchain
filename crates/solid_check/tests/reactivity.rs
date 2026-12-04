@@ -66,6 +66,43 @@ fn component_props_and_shorthand() {
 }
 
 #[test]
+fn a_long_read_is_quoted_short_and_fixed_in_full() {
+    // Every use's message quotes the read: past 80 bytes, its start and `…` (opus-pr6 F1); the
+    // fix writes it in full.
+    let key = "aPropWhoseNameIsLongEnoughThatQuotingItInEveryMessageWouldOutgrowTheBoundByFar";
+    let source = format!(
+        "export function Card(props) {{\n  const value = props.{key};\n  return <p>{{value}}{{value}}</p>;\n}}"
+    );
+    let diagnostics = check(RULE, &source);
+    assert_eq!(spans(&source, &diagnostics), ["value", "value"]);
+    let read = format!("props.{key}");
+    let quoted = format!("`value` holds `{}…`,", &read[..79]);
+    for diagnostic in &diagnostics {
+        assert!(
+            diagnostic.message.starts_with(&quoted),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            !diagnostic.message.contains(&read),
+            "{}",
+            diagnostic.message
+        );
+    }
+    let fixed = diagnostics
+        .iter()
+        .rev()
+        .fold(source.clone(), |code, diagnostic| {
+            diagnostic.suggestions[0].apply(&code)
+        });
+    assert!(
+        fixed.contains(&format!("<p>{{{read}}}{{{read}}}</p>")),
+        "{fixed}"
+    );
+    assert_none(RULE, &fixed);
+}
+
+#[test]
 fn shadowed_root_no_fix() {
     let source = "export function A(props) {\n  const label = props.label;\n  return <For each={props.rows}>{(props) => <i>{label}</i>}</For>;\n}";
     let diagnostics = check(RULE, source);

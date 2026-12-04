@@ -806,15 +806,15 @@ fn the_coverage_answer_settles() {
     assert_eq!(checked.pending.len(), 1);
     let case = &checked.pending[0];
     assert!(
-        case.resolve(|_| Answer::No).is_some(),
+        !case.resolve(|_| Answer::No).is_empty(),
         "unchecked: reported"
     );
     assert!(
-        case.resolve(|_| Answer::Yes).is_none(),
+        case.resolve(|_| Answer::Yes).is_empty(),
         "checked: TypeScript's"
     );
     assert!(
-        case.resolve(|_| Answer::Unknown).is_none(),
+        case.resolve(|_| Answer::Unknown).is_empty(),
         "unknown: silent"
     );
 }

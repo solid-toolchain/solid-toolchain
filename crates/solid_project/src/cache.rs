@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 11;
+pub const FORMAT: u32 = 12;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -205,16 +205,6 @@ impl Writer {
         }
     }
 
-    fn optional(&mut self, diagnostic: Option<&Diagnostic>) {
-        match diagnostic {
-            None => self.u8(0),
-            Some(diagnostic) => {
-                self.u8(1);
-                self.diagnostic(diagnostic);
-            }
-        }
-    }
-
     fn pending(&mut self, pending: &[Pending]) {
         self.uint(pending.len() as u64);
         for case in pending {
@@ -223,9 +213,9 @@ impl Writer {
                 self.str(&question.ask.as_str());
                 self.span(question.span);
             }
-            self.optional(case.yes.as_ref());
-            self.optional(case.no.as_ref());
-            self.optional(case.unknown.as_ref());
+            self.diagnostics(&case.yes);
+            self.diagnostics(&case.no);
+            self.diagnostics(&case.unknown);
         }
     }
 }
@@ -312,14 +302,6 @@ impl<'b> Reader<'b> {
         (0..count).map(|_| self.diagnostic()).collect()
     }
 
-    fn optional(&mut self) -> Option<Option<Diagnostic>> {
-        match self.u8()? {
-            0 => Some(None),
-            1 => Some(Some(self.diagnostic()?)),
-            _ => None,
-        }
-    }
-
     fn pending(&mut self) -> Option<Vec<Pending>> {
         let count = self.len()?;
         let mut pending = Vec::with_capacity(count);
@@ -330,9 +312,9 @@ impl<'b> Reader<'b> {
                 .collect::<Option<Vec<_>>>()?;
             pending.push(Pending {
                 questions,
-                yes: self.optional()?,
-                no: self.optional()?,
-                unknown: self.optional()?,
+                yes: self.diagnostics()?,
+                no: self.diagnostics()?,
+                unknown: self.diagnostics()?,
             });
         }
         Some(pending)

@@ -447,12 +447,12 @@ pub(crate) fn process(
         // are resolved ([`resolved`]).
         for case in &mut pending {
             for outcome in [&mut case.yes, &mut case.no, &mut case.unknown] {
-                if let Some(diagnostic) = outcome.take() {
-                    *outcome = admit(vec![diagnostic]).pop();
+                if !outcome.is_empty() {
+                    *outcome = admit(std::mem::take(outcome));
                 }
             }
         }
-        pending.retain(|case| case.yes.is_some() || case.no.is_some() || case.unknown.is_some());
+        pending.retain(|case| !case.is_empty());
         uses.retain(|found| front.admits_span(found.span));
         Some(front.origin.generated_only().to_vec())
     } else {
@@ -754,13 +754,14 @@ pub(crate) fn resolved(
     if pending.is_empty() {
         return all;
     }
-    all.extend(pending.iter().filter_map(|case| {
+    all.extend(pending.iter().flat_map(|case| {
         case.resolve(|question| {
             answers
                 .and_then(|answers| answers.get(question))
                 .copied()
                 .unwrap_or(Answer::Unknown)
         })
+        .iter()
         .cloned()
     }));
     all.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));

@@ -333,19 +333,23 @@ impl Answer {
     }
 }
 
-/// A case a check reported pending type answers: the diagnostic for each outcome of its
+/// A case a check reported pending type answers: the diagnostics for each outcome of its
 /// questions taken together. `yes` when every answer is [`Answer::Yes`], `no` when any is
 /// [`Answer::No`], `unknown` otherwise (some unknown, none no). `unknown` is the rule's
 /// fast-facts result, what it reports with no type layer. A gate question ([`Ask::is_gate`])
 /// stands apart: unless every gate answers yes the case reports nothing (so its fast-facts
 /// result is nothing), and the outcome is that of the other questions (`yes` when there are
-/// none).
+/// none). An outcome usually holds one diagnostic or none; several diagnostics that hang on
+/// the same questions share one case ([`CheckCx::ask_shared`]), so the questions are asked,
+/// stored and settled once, not once per diagnostic.
+///
+/// [`CheckCx::ask_shared`]: crate::CheckCx::ask_shared
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub questions: Vec<Question>,
-    pub yes: Option<Diagnostic>,
-    pub no: Option<Diagnostic>,
-    pub unknown: Option<Diagnostic>,
+    pub yes: Vec<Diagnostic>,
+    pub no: Vec<Diagnostic>,
+    pub unknown: Vec<Diagnostic>,
 }
 
 impl Pending {
@@ -370,26 +374,35 @@ impl Pending {
         }
     }
 
-    /// The diagnostic to report under `answer` (see [`Pending`]).
-    pub fn resolve(&self, mut answer: impl FnMut(&Question) -> Answer) -> Option<&Diagnostic> {
+    /// The diagnostics to report under `answer` (see [`Pending`]).
+    pub fn resolve(&self, mut answer: impl FnMut(&Question) -> Answer) -> &[Diagnostic] {
         let gated = self
             .questions
             .iter()
             .filter(|question| question.ask.is_gate())
             .any(|question| answer(question) != Answer::Yes);
         if gated {
-            return None;
+            return &[];
         }
         match self.outcome(answer) {
-            Answer::Yes => self.yes.as_ref(),
-            Answer::No => self.no.as_ref(),
-            Answer::Unknown => self.unknown.as_ref(),
+            Answer::Yes => &self.yes,
+            Answer::No => &self.no,
+            Answer::Unknown => &self.unknown,
         }
     }
 
     /// The fast-facts result: every answer unknown.
-    pub fn unknown(&self) -> Option<&Diagnostic> {
+    pub fn unknown(&self) -> &[Diagnostic] {
+        // Nothing to report whatever the questions: none read.
+        if self.unknown.is_empty() {
+            return &[];
+        }
         self.resolve(|_| Answer::Unknown)
+    }
+
+    /// Whether no outcome reports anything.
+    pub fn is_empty(&self) -> bool {
+        self.yes.is_empty() && self.no.is_empty() && self.unknown.is_empty()
     }
 
     /// The case under the answers `known` gives where it knows one (the facts', the module
@@ -402,7 +415,7 @@ impl Pending {
         if answers.iter().all(Option::is_some) {
             return Settled::Decided(
                 self.resolve(|question| known(question).unwrap_or_default())
-                    .cloned(),
+                    .to_vec(),
             );
         }
         let questions = self.questions.iter().zip(&answers);
@@ -410,14 +423,14 @@ impl Pending {
         if questions.clone().any(|(question, answer)| {
             question.ask.is_gate() && answer.is_some_and(|a| a != Answer::Yes)
         }) {
-            return Settled::Decided(None);
+            return Settled::Decided(Vec::new());
         }
         let disproven = questions
             .clone()
             .any(|(question, answer)| !question.ask.is_gate() && *answer == Some(Answer::No));
         if disproven {
-            if self.no.is_none() {
-                return Settled::Decided(None);
+            if self.no.is_empty() {
+                return Settled::Decided(Vec::new());
             }
             // The outcome is `no`: only the unknown gates are left to decide whether it shows.
             let gates: Vec<Question> = questions
@@ -430,8 +443,8 @@ impl Pending {
             return Settled::Open(Pending {
                 questions: gates,
                 yes: self.no.clone(),
-                no: None,
-                unknown: None,
+                no: Vec::new(),
+                unknown: Vec::new(),
             });
         }
         // Known answers are yes or unknown here; a known unknown keeps the outcome from being
@@ -454,7 +467,8 @@ impl Pending {
         })
     }
 
-    /// Where the case is reported, for ordering: the first diagnostic it can report.
+    /// Where the case is reported, for ordering: the first diagnostic of its first outcome
+    /// that reports one.
     pub fn span(&self) -> Span {
         self.yes
             .iter()
@@ -483,14 +497,14 @@ pub struct ImportedToken {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settled {
     /// The known answers decide it: what it reports.
-    Decided(Option<Diagnostic>),
+    Decided(Vec<Diagnostic>),
     /// Still open: the case with only the questions left to ask.
     Open(Pending),
 }
 
 /// `pending` resolved with no type layer, merged into `diagnostics` in source order.
 pub fn resolve_unknown(diagnostics: &mut Vec<Diagnostic>, pending: &[Pending]) {
-    diagnostics.extend(pending.iter().filter_map(|case| case.unknown().cloned()));
+    diagnostics.extend(pending.iter().flat_map(|case| case.unknown()).cloned());
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
 }
 

@@ -104,6 +104,7 @@ use oxc_semantic::SymbolId;
 use oxc_span::GetSpan;
 use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
+use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Scheduled, SolidPrimitive};
 use solid_semantic::snapshots::{Inline, Read, Snapshot, Source};
@@ -147,24 +148,33 @@ impl Check for Reactivity {
         if !component.has_block() {
             return;
         }
-        let found = scan(cx, component);
-        for (span, message, suggestion, questions) in found {
-            if questions.is_empty() {
-                cx.report(span, message, suggestion.into_iter().collect());
-            } else {
-                // Read once only if every callee asked about is an accessor.
-                let diagnostic = cx.diagnostic(span, message, suggestion.into_iter().collect());
-                for asked in &questions {
-                    if let Some(import) = &asked.import {
-                        cx.imported_token(asked.span, import);
-                    }
+        for group in scan(cx, component) {
+            if group.asked.is_empty() {
+                for (span, message, suggestion) in group.found {
+                    cx.report(span, message, suggestion.into_iter().collect());
                 }
-                let questions = questions
-                    .into_iter()
-                    .map(|asked| Question::new(Ask::Accessor, asked.span))
-                    .collect();
-                cx.ask(questions, Some(diagnostic), None, None);
+                continue;
             }
+            // Read once only if every callee asked about is an accessor: one case for every
+            // use that hangs on the same callees, so each is asked once (opus-pr6 F1).
+            for asked in &group.asked {
+                if let Some(import) = &asked.import {
+                    cx.imported_token(asked.span, import);
+                }
+            }
+            let questions = group
+                .asked
+                .iter()
+                .map(|asked| Question::new(Ask::Accessor, asked.span))
+                .collect();
+            let diagnostics = group
+                .found
+                .into_iter()
+                .map(|(span, message, suggestion)| {
+                    cx.diagnostic(span, message, suggestion.into_iter().collect())
+                })
+                .collect();
+            cx.ask_shared(questions, diagnostics);
         }
     }
 }
@@ -234,7 +244,14 @@ fn provably_truthy(expression: &Expression<'_>) -> bool {
     }
 }
 
-type Found = Vec<(Span, String, Option<Suggestion>, Vec<Asked>)>;
+/// The stale uses whose snapshots share one list of candidates ([`Snapshot::candidates`]):
+/// one snapshot's uses, or the uses of every call of one derived function
+/// ([`Snapshot::through`]). The type questions are theirs together.
+struct Group {
+    /// What the candidates ask; empty when the snapshot needs no type answer.
+    asked: Vec<Asked>,
+    found: Vec<(Span, String, Option<Suggestion>)>,
+}
 
 /// A callee the type layer is asked to prove an accessor: its token, and the import it reads
 /// (the callee itself, or a namespace's member) when it is one, for the project host to decide
@@ -258,7 +275,7 @@ enum Stale {
 }
 
 /// The uses of the component's snapshots where they are stale.
-fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Found {
+fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let captures = cx.captures(component);
     if !captures.iter().any(|(_, snapshot)| !snapshot.intended) {
         return Vec::new();
@@ -329,29 +346,70 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Found {
             strict: timing.strict(id),
         })
     };
-    let mut found = Vec::new();
+    // The uses that ask nothing first, then a group per shared list of candidates, keyed by
+    // the derived function a call reads through, or else by the snapshot.
+    let mut groups = vec![Group {
+        asked: Vec::new(),
+        found: Vec::new(),
+    }];
+    let mut index: FxHashMap<SymbolId, usize> = FxHashMap::default();
     for (symbol, span, shorthand, scope, top) in uses {
         let snapshot = captures.snapshot(symbol).expect("wanted");
         if !holds(snapshot) {
             continue;
         }
         let kind = if top { Some(Stale::Jsx) } else { stale(span) };
-        if let Some(kind) = kind {
-            found.push(report(cx, symbol, snapshot, scope, span, shorthand, kind));
-        }
+        let Some(kind) = kind else {
+            continue;
+        };
+        let found = report(cx, symbol, snapshot, scope, span, shorthand, kind);
+        let group = if snapshot.candidates.is_empty() {
+            0
+        } else {
+            *index
+                .entry(snapshot.through.unwrap_or(symbol))
+                .or_insert_with(|| {
+                    groups.push(Group {
+                        asked: asked(cx, snapshot),
+                        found: Vec::new(),
+                    });
+                    groups.len() - 1
+                })
+        };
+        groups[group].found.push(found);
     }
-    found
+    groups
 }
 
 /// The read a snapshot holds, as written (`props.name`, `count()`, `state.user.name`).
 fn read(cx: &CheckCx<'_, '_>, snapshot: &Snapshot) -> String {
-    let text = cx.module.program.source_text
-        [snapshot.read.start as usize..snapshot.read.end as usize]
-        .to_owned();
+    let text =
+        &cx.module.program.source_text[snapshot.read.start as usize..snapshot.read.end as usize];
     match &snapshot.member {
-        None => text,
+        None => text.to_owned(),
         Some(key) => format!("{text}{}", member_access(key)),
     }
+}
+
+/// The longest read a message quotes in full, in bytes.
+const QUOTED: usize = 80;
+
+/// The read as a message quotes it: in full up to [`QUOTED`] bytes, else its start and `…`.
+/// Every use's message quotes it, so a long initializer quoted in full would make the
+/// messages cost its length times its uses (opus-pr6 F1); a fix still writes it in full.
+fn quoted(cx: &CheckCx<'_, '_>, snapshot: &Snapshot) -> String {
+    let text =
+        &cx.module.program.source_text[snapshot.read.start as usize..snapshot.read.end as usize];
+    let member = snapshot.member.as_deref().map(member_access);
+    let length = text.len() + member.as_ref().map_or(0, String::len);
+    if length <= QUOTED {
+        return format!("{text}{}", member.unwrap_or_default());
+    }
+    let mut end = QUOTED - 1;
+    while !text.is_char_boundary(end.min(text.len())) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end.min(text.len())])
 }
 
 /// The type questions a snapshot's candidates ask.
@@ -392,11 +450,11 @@ fn report(
     span: Span,
     shorthand: bool,
     kind: Stale,
-) -> (Span, String, Option<Suggestion>, Vec<Asked>) {
+) -> (Span, String, Option<Suggestion>) {
     let scoping = &cx.facts.scoping;
     let name = scoping.symbol_name(symbol);
     let source_text = cx.module.program.source_text;
-    let read = read(cx, snapshot);
+    let read = quoted(cx, snapshot);
     let what = match snapshot.source {
         Source::Props => "the prop's value",
         Source::Store => "the store's value",
@@ -466,17 +524,18 @@ fn report(
         })
     };
     let suggestion = (snapshot.inline == Inline::Exact && !strict && same_root()).then(|| {
+        let full = self::read(cx, snapshot);
         let replacement = if shorthand {
-            format!("{name}: {read}")
+            format!("{name}: {full}")
         } else {
-            read.clone()
+            full
         };
         Suggestion::new(
             format!("{verb} `{read}` here"),
             vec![Edit::new(span, replacement)],
         )
     });
-    (span, message, suggestion, asked(cx, snapshot))
+    (span, message, suggestion)
 }
 
 fn capitalized(name: &str) -> String {

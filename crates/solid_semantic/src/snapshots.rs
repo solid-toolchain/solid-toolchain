@@ -207,12 +207,16 @@
 //! module each (the second only when a store's setter is bound). [`Settled`] is one pass over
 //! the module's sources' uses (to a fixed point through memos, each use visited once);
 //! [`Timing`] one pass over the module's functions, their sites and the props objects' uses,
-//! whatever the nesting of its components. Linear in the module.
+//! whatever the nesting of its components. A derived function's body is decided once
+//! ([`Snapshot::through`]); each call's snapshot holds one root (the callee) and shares the
+//! body's [`Snapshot::candidates`], so k calls of a body of n leaves cost n + k, not n × k.
+//! Linear in the module.
 
 pub mod placements;
 pub mod stores;
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use oxc_ast::ast::*;
 use oxc_semantic::Scoping;
@@ -359,8 +363,9 @@ pub enum Unproven {
     Iterated,
 }
 
-/// A `const` holding a value read once ([`Captures::snapshot`]).
-#[derive(Clone, Debug)]
+/// A `const` holding a value read once ([`Captures::snapshot`]). A copy is charged its roots
+/// to the work counter ([`Clone`]).
+#[derive(Debug)]
 pub struct Snapshot {
     /// The read as written: the initializer, without TypeScript's wrappers.
     pub read: Span,
@@ -375,8 +380,10 @@ pub struct Snapshot {
     /// The identifiers the read refers to (their spans) and their bindings (none: a global):
     /// each must mean the same where the read is inlined.
     pub roots: Vec<(Span, Option<SymbolId>)>,
-    /// The calls the type layer must prove accessors for the binding to be a snapshot.
-    pub candidates: Vec<Candidate>,
+    /// The calls the type layer must prove accessors for the binding to be a snapshot. Shared:
+    /// every call of one derived function holds its body's list ([`Snapshot::through`]), which
+    /// a rule asks about once for all of them.
+    pub candidates: Arc<[Candidate]>,
     /// Spelled as a snapshot on purpose (see the module documentation).
     pub intended: bool,
     /// The computed source (a memo, a derived signal) the read waits on: a snapshot only if
@@ -385,6 +392,28 @@ pub struct Snapshot {
     /// The read is a call of this derived function (see the module documentation): `read` is
     /// the call (`full()`), `roots` its callee, and the other fields are its body's.
     pub through: Option<SymbolId>,
+}
+
+/// Copying a snapshot copies its roots, as many as its read's leaves: one `memmove`, which
+/// the scaling gate's counters and allocations do not see, so its bytes are charged here (as a
+/// scan inside the standard library is charged per byte). A copy per derived function's call
+/// was calls × body (opus-pr6 B1); the `stale-derived-call-roots` shape fails on it.
+impl Clone for Snapshot {
+    fn clone(&self) -> Self {
+        solid_kernel::work::add(std::mem::size_of_val(&self.roots[..]));
+        Self {
+            read: self.read,
+            member: self.member.clone(),
+            source: self.source,
+            derived: self.derived,
+            inline: self.inline,
+            roots: self.roots.clone(),
+            candidates: Arc::clone(&self.candidates),
+            intended: self.intended,
+            pending: self.pending,
+            through: self.through,
+        }
+    }
 }
 
 /// A computation that runs again later ([`Timing::reruns`]).
@@ -1242,15 +1271,22 @@ impl Walk<'_> {
         };
         let intended =
             snapshot.intended || intended_name(&local.name) || intended_name(&callee.name);
+        // Field by field: the body's own `roots` (as many as its leaves) are not the call's,
+        // and copying them for every call would cost calls × body (opus-pr6 B1). The
+        // candidates are shared, not copied.
         self.found.push((
             symbol,
             Snapshot {
                 read: init.span(),
                 member: None,
+                source: snapshot.source,
+                derived: snapshot.derived,
+                inline: snapshot.inline,
                 roots: vec![(callee.span, Some(function))],
+                candidates: Arc::clone(&snapshot.candidates),
                 intended,
+                pending: snapshot.pending,
                 through: Some(function),
-                ..snapshot.clone()
             },
         ));
         true
@@ -1398,7 +1434,7 @@ impl Walk<'_> {
                         derived: false,
                         inline: Inline::Exact,
                         roots: vec![(root.span, Some(symbol))],
-                        candidates: Vec::new(),
+                        candidates: Arc::default(),
                         intended: intended_name(key) || intended_name(&local.name),
                         pending: None,
                         through: None,
@@ -1767,7 +1803,7 @@ impl Walk<'_> {
             derived,
             inline,
             roots,
-            candidates,
+            candidates: candidates.into(),
             intended,
             pending: memo.map(|(computed, _)| computed),
             through: None,

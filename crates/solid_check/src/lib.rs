@@ -389,12 +389,31 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }
         self.out.pending.push(Pending {
             questions,
-            yes,
-            no,
-            unknown,
+            yes: yes.into_iter().collect(),
+            no: no.into_iter().collect(),
+            unknown: unknown.into_iter().collect(),
         });
     }
     // no-invalid-server-capture: end
+
+    /// [`CheckCx::ask`] for several diagnostics reported only when every answer to the same
+    /// `questions` proves them (nothing on no or unknown): one case, so the questions are asked
+    /// once however many diagnostics hang on them. Nothing in server-only code.
+    pub fn ask_shared(&mut self, questions: Vec<Question>, mut yes: Vec<Diagnostic>) {
+        debug_assert!(self.types, "{} asks types without Needs::TYPES", self.rule);
+        debug_assert!(!questions.is_empty());
+        let server = self.server_code();
+        yes.retain(|diagnostic| !server.holds(diagnostic.span));
+        if yes.is_empty() {
+            return;
+        }
+        self.out.pending.push(Pending {
+            questions,
+            yes,
+            no: Vec::new(),
+            unknown: Vec::new(),
+        });
+    }
 }
 
 /// Runs `rules` on `module`, analyzed into `facts` (and `plans`) under `options`; their
