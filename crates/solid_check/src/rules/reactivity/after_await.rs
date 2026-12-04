@@ -37,10 +37,17 @@
 //!       getter (`{ get v() { return s(); } }`, a `merge`/`omit` props object's) may read any
 //!       signal, memo, store or prop.
 //!
-//!     An import's or a global's callee or object does not count: it reaches a source of this
-//!     module only if handed one, which names it (an import cycle aside: a known miss).
+//!     An import's or a global's callee or object does not count here;
+//!   - when it runs code the module does not see (a call of a global's or an import's, or of a
+//!     callee that is no name, or a member read of one), the source did not escape the module
+//!     ([`CheckCx::escaped`], `Calls::escaped_sources`: neither it nor a function whose code
+//!     reads it is passed, stored, returned, exported or handed to a component's props). Code
+//!     the module does not see reaches a source of it only through such an escape, or by being
+//!     handed it in the prefix, which names it. `await fetch(url)` with nothing escaped is
+//!     still reported.
 //!
-//!   Both are decided in the one walk of the prefix: a set of symbols and one flag.
+//!   The prefix is walked once (a set of symbols and two flags); the escaped sources are one
+//!   linear pass per module, asked only for a computation whose prefix runs foreign code.
 //!
 //! The message states only what is always true: this read, after an `await`, does not make
 //! the computation run again. No fix: moving a read before the `await` changes when it, and
@@ -123,6 +130,7 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
         cx,
         named: FxHashSet::default(),
         runs: false,
+        foreign: false,
         nodes: 0,
     };
     for statement in &statements[..=at] {
@@ -131,7 +139,7 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     if prefix.nodes > PREFIX || prefix.runs {
         return;
     }
-    let named = prefix.named;
+    let Prefix { named, foreign, .. } = prefix;
     // The reads after it.
     let mut reads = Reads {
         cx,
@@ -145,6 +153,7 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     for read in found {
         if named.contains(&read.root)
             || named.contains(&cx.calls().canonical(read.root))
+            || (foreign && cx.escaped(read.root))
             || !changes(cx, &read)
         {
             continue;
@@ -222,6 +231,9 @@ struct Prefix<'c, 'x, 'y> {
     named: FxHashSet<SymbolId>,
     /// It may run code of the module's: a call of it, or a member read that may be a getter.
     runs: bool,
+    /// It may run code the module does not see: a call of a global's or an import's (or of a
+    /// callee that is no name), or a member read of one (a getter).
+    foreign: bool,
     nodes: usize,
 }
 
@@ -264,9 +276,9 @@ impl Prefix<'_, '_, '_> {
             return;
         }
         let Some(symbol) = self.declared(callee) else {
-            // Unresolved, or not a name (`(await x)()`, `f()()`): an unresolved root is a
-            // global; any other callee is the value of an expression the walk still visits,
-            // whose calls count there. A function value written in place is visited too.
+            // A global's or an import's, or not a name (`(a || b)()`, `f()()`): code this
+            // module does not see may run, and read what the module handed out.
+            self.foreign = true;
             return;
         };
         let accessor = matches!(callee.without_parentheses(), Expression::Identifier(_))
@@ -310,10 +322,17 @@ impl<'a> Visit<'a> for Prefix<'_, '_, '_> {
         // The innermost member of a chain: its object is the root's own value.
         if !self.runs
             && let Expression::Identifier(_) = member.object().without_parentheses()
-            && let Some(symbol) = self.declared(member.object())
-            && self.cx.calls().tracked(symbol).is_none()
         {
-            self.runs = true;
+            match self.declared(member.object()) {
+                Some(symbol) => {
+                    if self.cx.calls().tracked(symbol).is_none() {
+                        self.runs = true;
+                    }
+                }
+                // A global's or an import's member: its getter is code this module does not
+                // see.
+                None => self.foreign = true,
+            }
         }
         walk::walk_member_expression(self, member);
     }

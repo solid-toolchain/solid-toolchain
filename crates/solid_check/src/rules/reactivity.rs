@@ -92,7 +92,8 @@
 //! `createMemo`, `createEffect` or `createRenderEffect`, a top-level statement after one that
 //! awaits whenever it completes, a proven source that the module shows can change, and no
 //! code before the `await` that may read the same source (by its name or an alias's, or by
-//! running the module's code: a call, or a member read that may be a getter). No fix. See the submodule's documentation.
+//! running the module's code: a call, or a member read that may be a getter; or, when it runs
+//! an import's or a global's code, by the source having escaped the module). No fix. See the submodule's documentation.
 //!
 //! # Expected function
 //!

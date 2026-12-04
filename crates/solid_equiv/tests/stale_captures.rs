@@ -1218,6 +1218,37 @@ const AFTER_AWAIT: &[Moved] = &[
         rule: Rule::Silent,
         runs: Runs::Same,
     },
+    // Code the module does not see runs before the `await` (facts-gaps L5): a getter the
+    // setup handed to it reads the prop there, so the memo runs again. Silent only because the
+    // prop escaped; the same call with nothing handed out is still reported. Through
+    // `globalThis` (a host global, real in the run): a free name would be a stub.
+    Moved {
+        declare: r#"globalThis.register = (f) => { globalThis.registered = f; };
+globalThis.load = async () => "/api/" + globalThis.registered();"#,
+        name: "after await: a foreign call runs a getter the setup handed out (silent)",
+        original: r#"globalThis.register(() => props.p);
+  const m = createMemo(async () => { const url = await globalThis.load(); return url + props.p; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"globalThis.register(() => props.p);
+  const m = createMemo(async () => { const v = props.p; const url = await globalThis.load(); return url + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#"globalThis.load = async () => "/api/";"#,
+        name: "after await: a foreign call before it, nothing handed out",
+        original: r#"const m = createMemo(async () => { const url = await globalThis.load(); return url + props.p; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const m = createMemo(async () => { const v = props.p; const url = await globalThis.load(); return url + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        runs: Runs::StaleFresh,
+    },
 ];
 
 fn rule(source: &str) -> Vec<Diagnostic> {

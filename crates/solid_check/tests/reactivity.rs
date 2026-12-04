@@ -1354,10 +1354,21 @@ fn reads_after_await_not_reported() {
         // A member of a binding the module declares: it may be a getter that reads any source.
         "const o = { get v() { return s(); } }; const m = createMemo(async () => { const a = o.v; await null; return a + s(); });",
         "const m = createMemo(async () => { const a = theme.x; await null; return props.p + st.v + mm(); });",
+        // Code the module does not see runs before the `await` (an import's call, a global's
+        // member), and the source escaped: what it was handed may read it there (L5).
+        "register(() => props.key); const m = createMemo(async () => { const url = await load(); return url + props.key; });",
+        "register(s); const m = createMemo(async () => { await load(); return s(); });",
+        "register(st); const m = createMemo(async () => { await api.load(); return st.v; });",
+        "const url = () => props.key; register(url); const m = createMemo(async () => { await load(); return props.key; });",
+        "register(() => readS()); const m = createMemo(async () => { await load(); return s(); });",
+        "register({ get v() { return mm(); } }); const m = createMemo(async () => { await load(); return mm(); });",
+        "const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
+        "const m = createMemo(async () => { await fetch(location.href); return s(); }); register(m, s);",
+        "const Child = (p) => { register(() => p.v); return <i />; }; const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
     ];
     for body in silent {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ untrack, merge }} from 'solid-js';\nconst readS = () => s();\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ untrack, merge }} from 'solid-js';\nimport {{ register, load, api }} from './api';\nconst readS = () => s();\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
     }
@@ -1375,6 +1386,30 @@ fn reads_after_await_not_reported() {
         (
             "const m = createMemo(async () => { await load(k()); return props.p; });",
             "props.p",
+        ),
+        // Nothing escaped: a native handler, an inserted child, a prop's value passed on hand out
+        // no reader, and the exported component that declares a signal declares a new one when
+        // run again.
+        (
+            "const el = <button onClick={() => log(s())} />; const m = createMemo(async () => { await load(); return s(); });",
+            "s()",
+        ),
+        (
+            "const el = <p>{() => s()}</p>; const m = createMemo(async () => { await load(); return s(); });",
+            "s()",
+        ),
+        (
+            "const [t, setT] = createSignal(1); log(t()); setT(2); const m = createMemo(async () => { await load(); return t(); });",
+            "t()",
+        ),
+        (
+            "fetch(props.url); const m = createMemo(async () => { await load(); return props.p; });",
+            "props.p",
+        ),
+        // Passed to a local component that keeps its props: the getter stays in the module.
+        (
+            "const Child = (p) => <i>{p.v}</i>; const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
+            "s()",
         ),
         (
             "const m = createMemo(async () => { await fetch(location.href + config.base); return s(); });",

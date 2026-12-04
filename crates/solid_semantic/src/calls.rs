@@ -1279,6 +1279,14 @@ pub struct Use {
     /// default or JSX, and after no `return`, `throw`, `break` or `continue` (as
     /// [`Site::certain`]). An exported binding's is `true` (the export is no evaluation).
     pub certain: bool,
+    /// Written inside the props or children of a component element that is not one of Solid's
+    /// own control flow ([`Site::props`]): the compiler wraps it in a getter the receiving
+    /// component may run wherever it reads it.
+    pub props: bool,
+    /// With [`Use::props`], the innermost such element's tag binding, when its tag is a plain
+    /// name the module resolves (`<Probe …>`); `None` otherwise (a member tag, a global, a
+    /// fragment's value).
+    pub receiver: Option<SymbolId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1471,6 +1479,8 @@ impl Calls {
             props_tags: Vec::new(),
             handler_uses: Vec::new(),
             opening_foreign: 0,
+            opening_receiver: None,
+            receiver: None,
             declared: Vec::new(),
             declarators: FxHashMap::default(),
             pure: FxHashSet::default(),
@@ -1705,6 +1715,135 @@ impl Calls {
     /// Constant time.
     pub fn runs(&self, id: FnId) -> Runs {
         self.runs[id.index()]
+    }
+
+    /// The reactive sources ([`Calls::tracked`], by their binding) that code outside this
+    /// module may read: the source, or a function whose code reads it, leaves the module. One
+    /// pass over the functions, the sites and the uses: linear. Empty in an opaque module (no
+    /// source is tracked there).
+    ///
+    /// - **Handed out**, a function code outside the module may run, under its caller's
+    ///   listener: one that escapes ([`FnInfo::escape`]) but not only by Solid's role
+    ///   ([`Escape::Exposed`]: a computation's own function tracks for itself), by being
+    ///   `async` alone ([`Escape::Deferred`]), or as a native element's event handler or
+    ///   inserted child (JSX, run by the DOM or a render effect of Solid's); one a site in a
+    ///   foreign component's props runs ([`Site::props`]); and every function those run through
+    ///   a synchronous site ([`Timing::Sync`]: a call; a computation's function, run under its
+    ///   own listener, is not followed).
+    /// - **Escaped**, a source: any use of it (or of a plain alias of it) in a handed-out
+    ///   function other than the one that declares it (run again, that one declares a new
+    ///   source: a component's props or own signal), but in a component's props, which the
+    ///   compiler's getter reads, not that function's run; in a foreign component's props
+    ///   ([`Use::props`]), unless the receiver is a function of the module's whose props
+    ///   parameter is a tracked one ([`Tracked::Props`]): then the source escapes when that
+    ///   parameter does (a fixpoint, linear: each parameter once); passed as an argument,
+    ///   exported, stored, returned, spread or otherwise used ([`UseKind::Other`]), given to
+    ///   JSX, aliased by a binding that is not plain, or written. A member's value passed on
+    ///   ([`UseKind::MemberEscape`], which also counts an operand) and an accessor's call pass
+    ///   a value, not the source: a prop's value is no reader of the props. A store's nested
+    ///   proxy passed on (`register(st.list)`) is not followed: a known miss.
+    pub fn escaped_sources(&self, scoping: &Scoping) -> FxHashSet<SymbolId> {
+        let mut escaped = FxHashSet::default();
+        if self.opaque || self.tracked.is_empty() {
+            return escaped;
+        }
+        let count = self.functions.len();
+        let mut handed = vec![false; count];
+        let mut queue: Vec<FnId> = Vec::new();
+        for (index, function) in self.functions.iter().enumerate() {
+            solid_kernel::work::tick();
+            let id = FnId(index as u32);
+            let escapes = match function.escape {
+                None | Some(Escape::Exposed | Escape::Deferred) => false,
+                Some(Escape::Jsx) => !matches!(
+                    self.runs[index].when,
+                    When::Scheduled(Scheduled::Handler | Scheduled::Inserted)
+                ),
+                Some(_) => true,
+            };
+            if escapes || self.sites(id).iter().any(|site| site.props) {
+                handed[index] = true;
+                queue.push(id);
+            }
+        }
+        while let Some(id) = queue.pop() {
+            solid_kernel::work::tick();
+            for site in self.sites_from(id) {
+                solid_kernel::work::tick();
+                if site.kind.timing() == Timing::Sync && !handed[site.to.index()] {
+                    handed[site.to.index()] = true;
+                    queue.push(site.to);
+                }
+            }
+        }
+        // The function each source is declared in, on first need.
+        let mut declared: FxHashMap<SymbolId, FnId> = FxHashMap::default();
+        // Each component's tracked props parameter, by function.
+        let mut parameters: FxHashMap<FnId, SymbolId> = FxHashMap::default();
+        for (&symbol, &tracked) in &self.tracked {
+            solid_kernel::work::tick();
+            if tracked == Tracked::Props {
+                parameters.insert(self.enclosing(scoping.symbol_span(symbol).start), symbol);
+            }
+        }
+        // The sources a props parameter's escape takes with it.
+        let mut follows: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+        for &(symbol, used) in &self.uses {
+            solid_kernel::work::tick();
+            let root = self.canonical(symbol);
+            if !self.tracked.contains_key(&root) {
+                continue;
+            }
+            let handed_out = handed[used.from.index()]
+                && *declared
+                    .entry(root)
+                    .or_insert_with(|| self.enclosing(scoping.symbol_span(root).start))
+                    != used.from;
+            // In a component's props: the receiver's props parameter, when the module has it.
+            let received = || {
+                used.receiver
+                    .and_then(|tag| self.bound(tag))
+                    .and_then(|function| parameters.get(&function).copied())
+            };
+            let out = match used.kind {
+                UseKind::Typeof => false,
+                // Read by the getter the compiler hands the receiver, not by `from`'s run.
+                _ if used.props => match received() {
+                    Some(parameter) if parameter != root => {
+                        follows.entry(parameter).or_default().push(root);
+                        false
+                    }
+                    Some(_) => false,
+                    None => true,
+                },
+                _ if handed_out => true,
+                UseKind::Argument { .. }
+                | UseKind::Export
+                | UseKind::Other
+                | UseKind::JsxAttribute
+                | UseKind::Tag { .. }
+                | UseKind::Write => true,
+                UseKind::Alias(alias) => self.canonical(alias) != root,
+                UseKind::Call { .. }
+                | UseKind::Member { .. }
+                | UseKind::MemberEscape
+                | UseKind::MethodCall => false,
+            };
+            if out {
+                escaped.insert(root);
+            }
+        }
+        let mut queue: Vec<SymbolId> = escaped.iter().copied().collect();
+        while let Some(parameter) = queue.pop() {
+            solid_kernel::work::tick();
+            for &source in follows.get(&parameter).map_or(&[][..], Vec::as_slice) {
+                solid_kernel::work::tick();
+                if escaped.insert(source) {
+                    queue.push(source);
+                }
+            }
+        }
+        escaped
     }
 
     /// Whether each function can run inside `contexts` (see the module documentation): two
@@ -1994,6 +2133,12 @@ struct Walk<'s> {
     /// 1 when the element whose opening element the walk enters next is a foreign component
     /// ([`Walk::foreign`]), computed once by `visit_jsx_element`.
     opening_foreign: u32,
+    /// The tag binding of the foreign component element whose opening element the walk enters
+    /// next, with [`Walk::opening_foreign`].
+    opening_receiver: Option<SymbolId>,
+    /// The tag binding of the innermost foreign component element the walk is in the props or
+    /// children of ([`Use::receiver`]).
+    receiver: Option<SymbolId>,
     declared: Vec<Declared>,
     declarators: FxHashMap<SymbolId, Declarator>,
     /// Member expressions whose value is only read where it ends.
@@ -2407,6 +2552,8 @@ impl Walk<'_> {
                 from: self.from(),
                 kind,
                 certain: self.flow.certain(),
+                props: self.flow.props > 0,
+                receiver: self.receiver.filter(|_| self.flow.props > 0),
             },
             link: call,
         });
@@ -2794,6 +2941,8 @@ impl Walk<'_> {
                     from: self.from(),
                     kind: UseKind::Export,
                     certain: true,
+                    props: false,
+                    receiver: None,
                 },
                 link: None,
             });
@@ -2849,6 +2998,8 @@ impl<'a> Visit<'a> for Walk<'_> {
                 from: self.from(),
                 kind,
                 certain: self.flow.certain(),
+                props: self.flow.props > 0,
+                receiver: self.receiver.filter(|_| self.flow.props > 0),
             },
             link: None,
         });
@@ -3242,9 +3393,21 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.flow.switch_children = false;
         self.flow.contained = false;
         self.flow.uncertain += 1;
+        let receiver = match name {
+            JSXElementName::IdentifierReference(identifier) if foreign == 1 => identifier
+                .reference_id
+                .get()
+                .and_then(|reference| self.scoping.get_reference(reference).symbol_id()),
+            _ => None,
+        };
         self.opening_foreign = foreign;
+        self.opening_receiver = receiver;
         self.visit_jsx_opening_element(&element.opening_element);
         self.flow.props += foreign;
+        let saved_receiver = self.receiver;
+        if foreign == 1 {
+            self.receiver = receiver;
+        }
         self.flow.switch_children = switch;
         // A native element's or trusted control flow's children: held by its `insert` or memo.
         self.flow.contained = foreign == 0;
@@ -3263,6 +3426,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.flow.switch_children = saved;
         self.flow.contained = saved_contained;
         self.flow.props -= foreign;
+        self.receiver = saved_receiver;
         if let Some(closing) = &element.closing_element {
             self.visit_jsx_closing_element(closing);
         }
@@ -3281,7 +3445,12 @@ impl<'a> Visit<'a> for Walk<'_> {
             );
             let extra = if expression { uncontained } else { 0 };
             self.flow.props += extra;
+            let saved_receiver = self.receiver;
+            if extra == 1 {
+                self.receiver = None;
+            }
             self.visit_jsx_child(child);
+            self.receiver = saved_receiver;
             self.flow.props -= extra;
         }
         self.flow.uncertain -= 1;
@@ -3411,7 +3580,12 @@ impl<'a> Visit<'a> for Walk<'_> {
         // An attribute's value is the component's to use (`<Dynamic component={X}>` included:
         // what it renders depends on Solid's internals, which a bundler may replace).
         let foreign = std::mem::take(&mut self.opening_foreign);
+        let receiver = std::mem::take(&mut self.opening_receiver);
         self.flow.props += foreign;
+        let saved_receiver = self.receiver;
+        if foreign == 1 {
+            self.receiver = receiver;
+        }
         // A native element (a lowercase identifier tag): its event attributes are listeners.
         let native = matches!(&element.name, JSXElementName::Identifier(_));
         for attribute in &element.attributes {
@@ -3446,6 +3620,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             );
         }
         walk::walk_jsx_opening_element(self, element);
+        self.receiver = saved_receiver;
         self.flow.props -= foreign;
     }
 

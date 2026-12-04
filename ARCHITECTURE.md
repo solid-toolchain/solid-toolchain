@@ -757,8 +757,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   name): it names the binding or a plain alias of it (`const q = props`, `const get = s`:
   `Calls::canonical`), or may run code the module declares: calls it (a derived function, a
   helper, a memo, a local object's method) or reads a member of a non-source binding it declares
-  (a getter, a `merge`/`omit` props object's); not an import's or a global's. Solid 2.0.4 tracks
-  an async function's reads only until it awaits. No fix.
+  (a getter, a `merge`/`omit` props object's); not an import's or a global's, unless the source
+  escaped the module (it, or a function that reads it, is passed, stored, returned, exported or
+  handed to a component's props: `Calls::escaped_sources`), when code the module does not see
+  may read it. Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
 - `solid/removed-api`: Solid 1.x APIs and forms that fail under Solid 2.0.4. An import of a 1.x
   name from `solid-js`/`@solidjs/web` that does not link (`Ask::MissingExport`, the runtime link
   fact), or from a 1.x subpath that loads nowhere (`Ask::MissingModule`, one report at the
