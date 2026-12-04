@@ -59,6 +59,15 @@
 //! (`{label}` becomes `{full()}`), and the fix is offered only when the body is one proven
 //! source's read (`Inline::Exact`): calling it again runs that read and nothing else.
 //!
+//! **Functions called in place** (an IIFE at the top level of the body, a `.tsrx` code block in
+//! setup, `const title = @{ … }`, which lowers to one): the function runs once, with the body,
+//! so its own top-level `const`s are snapshots like the body's, and so is a `const` holding
+//! `(() => expression)()`, which holds `expression` read once. They are reported, and fixed, as
+//! above, but never fixed at a use in JSX: JSX created there precedes the component's returned
+//! JSX, and a read written in it makes the element dynamic, which moves the hydration keys Solid
+//! 2.0.4's development client claims (a detached element). One written in JSX (`{@{ … }}`, `{(() => …)()}`), in a handler or any other closure,
+//! on a branch, runs again when that does: never followed.
+//!
 //! Destructuring the props object or a prop's value (`const { a } = props.inbox`) is
 //! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
 //! and it reports the pattern once rather than each use.
@@ -523,18 +532,24 @@ fn report(
             scoping.find_binding(scope, Ident::from(root)) == *binding
         })
     };
-    let suggestion = (snapshot.inline == Inline::Exact && !strict && same_root()).then(|| {
-        let full = self::read(cx, snapshot);
-        let replacement = if shorthand {
-            format!("{name}: {full}")
-        } else {
-            full
-        };
-        Suggestion::new(
-            format!("{verb} `{read}` here"),
-            vec![Edit::new(span, replacement)],
-        )
-    });
+    // Not in JSX a function called in place created (`Snapshot::in_place`): that JSX is
+    // created before the component's returned JSX, and a read written there makes the element
+    // dynamic, which changes the hydration keys Solid 2.0.4's development client claims (a
+    // detached element, `solid_equiv/tests/stale_captures.rs`).
+    let in_jsx = matches!(kind, Stale::Jsx) && snapshot.in_place;
+    let suggestion =
+        (snapshot.inline == Inline::Exact && !strict && !in_jsx && same_root()).then(|| {
+            let full = self::read(cx, snapshot);
+            let replacement = if shorthand {
+                format!("{name}: {full}")
+            } else {
+                full
+            };
+            Suggestion::new(
+                format!("{verb} `{read}` here"),
+                vec![Edit::new(span, replacement)],
+            )
+        });
     (span, message, suggestion)
 }
 

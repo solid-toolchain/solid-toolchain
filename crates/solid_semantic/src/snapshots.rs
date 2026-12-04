@@ -121,6 +121,19 @@
 //! function declared at the module's top level or elsewhere, a call with an argument, a call
 //! inside a larger initializer (`full() + "!"`), a destructuring (`const { a } = full()`).
 //!
+//! **Functions called in place** at the top level of the component's body: a call whose callee
+//! (through parentheses and TypeScript's wrappers) is an arrow with a block body or a
+//! `function` expression, neither `async` nor a generator, not an optional call, any
+//! parameters and arguments (an IIFE; a `.tsrx` code block in setup lowers to one), written as
+//! a declarator's initializer (any kind), an expression statement or the `return`'s value. It
+//! runs once, when that statement does, so its block's statements are read as the body's are:
+//! its top-level `const`s are snapshots on the same terms, and the functions it calls in place
+//! the same way are followed, through a worklist (nothing recurses). Not one written in JSX, in
+//! a closure, on a branch or in a larger expression: it runs when that does. And a top-level
+//! `const` whose initializer is `(() => expression)()` (an arrow with no parameter, not
+//! `async`, whose body is an expression, called with no argument) holds what `const x =
+//! expression` would: it evaluates `expression` once, and nothing else.
+//!
 //! [`Snapshot::intended`]: a snapshot spelled as one on purpose (eslint-plugin-solid's
 //! convention): the local, or the prop's key, named `initial*`, `default*` or `static[A-Z]*`,
 //! or `props.children` (resolved once on purpose, as `children()` does); for a derived
@@ -193,6 +206,8 @@
 //!   and the caller checks the anchor is inside its component ([`Settled::within`]).
 //! - [`Sources`] gained `written`, `stores` and `solid` (each kept by the host).
 //! - [`Snapshot::through`] is new (derived functions, above).
+//! - A [`Captures`] also holds the snapshots of the functions its component calls in place
+//!   (above): a snapshot's binding may be declared in such a block, not only in the body.
 //!
 //! # Cost
 //!
@@ -392,6 +407,10 @@ pub struct Snapshot {
     /// The read is a call of this derived function (see the module documentation): `read` is
     /// the call (`full()`), `roots` its callee, and the other fields are its body's.
     pub through: Option<SymbolId>,
+    /// Read in a function called in place (see the module documentation): declared in its
+    /// block, or the value `(() => expression)()` holds. Its JSX was created as the block ran,
+    /// before the component's returned JSX.
+    pub in_place: bool,
 }
 
 /// Copying a snapshot copies its roots, as many as its read's leaves: one `memmove`, which
@@ -412,6 +431,7 @@ impl Clone for Snapshot {
             intended: self.intended,
             pending: self.pending,
             through: self.through,
+            in_place: self.in_place,
         }
     }
 }
@@ -949,6 +969,42 @@ fn derived_body<'b, 'a>(init: &'b Expression<'a>) -> Option<&'b Expression<'a>> 
     arrow.get_expression()
 }
 
+/// A function called in place (`(() => { … })()`, `(function () { … })()`, a `.tsrx` code
+/// block in setup): its block's statements, which run once, when the call does. Not `async`
+/// (code after an `await` runs later), not a generator (its body runs on `next()`), not an
+/// optional call; any parameters and arguments.
+fn in_place<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b [Statement<'a>]> {
+    let Expression::CallExpression(call) = strip(expression) else {
+        return None;
+    };
+    if call.optional {
+        return None;
+    }
+    match strip(&call.callee) {
+        Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => Some(&body.statements),
+            _ => None,
+        },
+        Expression::FunctionExpression(function) if !function.r#async && !function.generator => {
+            function.body.as_ref().map(|body| &body.statements[..])
+        }
+        _ => None,
+    }
+}
+
+/// `(() => expression)()`: an arrow with no parameter, not `async`, whose body is an
+/// expression, called in place with no argument. It evaluates `expression` once, and nothing
+/// else.
+fn called_in_place<'b, 'a>(init: &'b Expression<'a>) -> Option<&'b Expression<'a>> {
+    let Expression::CallExpression(call) = init else {
+        return None;
+    };
+    if call.optional || !call.arguments.is_empty() {
+        return None;
+    }
+    derived_body(strip(&call.callee))
+}
+
 /// `expression` without parentheses and TypeScript's wrappers (none of them runs code).
 pub(crate) fn strip<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
     loop {
@@ -1194,25 +1250,58 @@ impl Walk<'_> {
         None
     }
 
-    /// The component's snapshots.
+    /// The component's snapshots, and those of the functions it calls in place at the top level
+    /// of its body (see the module documentation). A worklist of statement lists, in source
+    /// order: a block's statements are read where the call is, and nothing recurses.
     fn component<'b, 'a>(&mut self, statements: &'b [Statement<'a>]) {
         // The derived functions declared so far, by symbol: their bodies, and what a call of
         // each holds (decided on its first call, once).
         let mut bodies: FxHashMap<SymbolId, &'b Expression<'a>> = FxHashMap::default();
         let mut decided: FxHashMap<SymbolId, (Option<Snapshot>, Option<Unproven>)> =
             FxHashMap::default();
-        for statement in statements {
-            let Statement::VariableDeclaration(declaration) = statement else {
+        let mut lists: Vec<std::slice::Iter<'b, Statement<'a>>> = vec![statements.iter()];
+        while let Some(list) = lists.last_mut() {
+            let Some(statement) = list.next() else {
+                lists.pop();
                 continue;
             };
-            if declaration.kind != VariableDeclarationKind::Const {
-                continue;
-            }
+            solid_kernel::work::tick();
+            let declaration = match statement {
+                Statement::VariableDeclaration(declaration) => declaration,
+                Statement::ExpressionStatement(statement) => {
+                    if let Some(block) = in_place(&statement.expression) {
+                        lists.push(block.iter());
+                    }
+                    continue;
+                }
+                Statement::ReturnStatement(statement) => {
+                    if let Some(block) = statement.argument.as_ref().and_then(in_place) {
+                        lists.push(block.iter());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let constant = declaration.kind == VariableDeclarationKind::Const;
+            // A block called in place in an initializer runs once, there; after this
+            // statement's other declarators in the list, which only read their own scopes.
+            let mut blocks = Vec::new();
             for declarator in &declaration.declarations {
                 let Some(init) = &declarator.init else {
                     continue;
                 };
+                if let Some(block) = in_place(init) {
+                    blocks.push(block);
+                }
+                if !constant {
+                    continue;
+                }
+                // `(() => expression)()` holds what `expression` holds, read once, there.
                 let init = strip(init);
+                let called = called_in_place(init);
+                let in_place = called.is_some() || lists.len() > 1;
+                let init = called.unwrap_or(init);
+                let before = self.found.len();
                 if let BindingPattern::BindingIdentifier(local) = &declarator.id
                     && let Some(symbol) = local.symbol_id.get()
                 {
@@ -1220,12 +1309,17 @@ impl Walk<'_> {
                         bodies.insert(symbol, body);
                         continue;
                     }
-                    if self.through(local, symbol, init, &bodies, &mut decided) {
-                        continue;
+                    if !self.through(local, symbol, init, &bodies, &mut decided) {
+                        self.declarator(&declarator.id, init);
                     }
+                } else {
+                    self.declarator(&declarator.id, init);
                 }
-                self.declarator(&declarator.id, init);
+                for (_, snapshot) in &mut self.found[before..] {
+                    snapshot.in_place = in_place;
+                }
             }
+            lists.extend(blocks.into_iter().rev().map(<[Statement<'a>]>::iter));
         }
     }
 
@@ -1287,6 +1381,7 @@ impl Walk<'_> {
                 intended,
                 pending: snapshot.pending,
                 through: Some(function),
+                in_place: false,
             },
         ));
         true
@@ -1438,6 +1533,7 @@ impl Walk<'_> {
                         intended: intended_name(key) || intended_name(&local.name),
                         pending: None,
                         through: None,
+                        in_place: false,
                     },
                 )),
                 stores::Changes::Unknown(why) => {
@@ -1807,6 +1903,7 @@ impl Walk<'_> {
             intended,
             pending: memo.map(|(computed, _)| computed),
             through: None,
+            in_place: false,
         })
     }
 }

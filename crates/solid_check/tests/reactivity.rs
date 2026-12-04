@@ -949,3 +949,125 @@ fn derived_function_no_fix_where_shadowed_or_strict() {
         found[0].message
     );
 }
+
+/// A function called in place at the top level of a component's body (an IIFE; a `.tsrx` code
+/// block in setup lowers to one) runs once, with the body: its own top-level `const`s are read
+/// once, like the body's.
+#[test]
+fn called_in_place_consts_read_once() {
+    let source = "export function A(props) {\n  const title = (() => {\n    const label = props.name;\n    return <span>{label}</span>;\n  })();\n  return <h1>{title}</h1>;\n}";
+    assert_eq!(stale(source), pairs(&[("label", "jsx")]));
+    assert!(check(RULE, source)[0].message.contains(
+        "`label` holds `props.name`, the prop's value when the component ran: this JSX shows it once and never updates. Read `props.name` here, where the compiler tracks it"
+    ));
+    // No fix in JSX a block created: that element precedes the returned JSX, and a read there
+    // would move the development client's hydration keys.
+    assert_eq!(fixable(source), (vec![], vec!["label"]));
+    // A later use is fixed.
+    let source = "export function A(props) {\n  const title = (() => {\n    const label = props.name;\n    return <span onClick={() => send(label)} />;\n  })();\n  return <h1>{title}</h1>;\n}";
+    assert_eq!(
+        fixed_all(source),
+        source.replace("send(label)", "send(props.name)")
+    );
+    assert_none(RULE, &fixed_all(source));
+
+    for (body, expected) in [
+        // A `function` called in place; with a parameter and an argument.
+        (
+            "const t = (function () { const label = props.name; return <b>{label}</b>; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+        (
+            "const t = ((k) => { const label = props.name; return <b title={k}>{label}</b>; })(1);\n  return <p>{t}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+        // A block in a block; a statement; the component's `return`; a `let`'s initializer.
+        (
+            "const t = (() => { const inner = (() => { const label = props.name; return <i>{label}</i>; })(); return <b>{inner}</b>; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+        (
+            "(() => { const label = props.name; setTimeout(() => log(label), 10); })();\n  return <p />;",
+            pairs(&[("label", "timer")]),
+        ),
+        (
+            "const icon = <i />;\n  return (() => { const label = props.name; return <p>{label}{icon}</p>; })();",
+            pairs(&[("label", "jsx")]),
+        ),
+        (
+            "let t = (() => { const label = props.name; return <b>{label}</b>; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+        // Read later: a handler; a memo's compute.
+        (
+            "const t = (() => { const label = props.name; return <button onClick={() => select(label)} />; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "handler")]),
+        ),
+        (
+            "const [n, setN] = createSignal(0);\n  const t = (() => { const label = n() * 2; const m = createMemo(() => label + 1); return <b onClick={() => setN(1)}>{m()}</b>; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "computation")]),
+        ),
+        // A derived function inside the block.
+        (
+            "const t = (() => { const f = () => props.name; const label = f(); return <b>{label}</b>; })();\n  return <p>{t}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+    ] {
+        let source = format!(
+            "import {{ createSignal, createMemo }} from \"solid-js\";\nexport function A(props) {{\n  {body}\n}}"
+        );
+        assert_eq!(stale(&source), expected, "{source}");
+        fixed_all(&source);
+    }
+}
+
+/// A `const` holding what `(() => expression)()` returned holds `expression`, read once.
+#[test]
+fn called_in_place_value_read_once() {
+    let source = "export function A(props) {\n  const n = (() => props.n)();\n  return <p onClick={() => send(n)}>{n}</p>;\n}";
+    assert_eq!(stale(source), pairs(&[("n", "handler"), ("n", "jsx")]));
+    assert!(check(RULE, source)[1].message.contains(
+        "`n` holds `props.n`, the prop's value when the component ran: this JSX shows it once"
+    ));
+    assert_eq!(fixable(source), (vec!["n"], vec!["n"]));
+    assert_eq!(
+        fixed_all(source),
+        source.replace("send(n)", "send(props.n)")
+    );
+    // Computed: reported, no fix.
+    let source =
+        "export function A(props) {\n  const d = (() => props.n * 2)();\n  return <p>{d}</p>;\n}";
+    assert_eq!(fixable(source), (vec![], vec!["d"]));
+    assert!(check(RULE, source)[0].message.contains(
+        "`d` holds `props.n * 2`, computed from the prop's value when the component ran"
+    ));
+}
+
+/// Not run once with the body, or not read once: never reported.
+#[test]
+fn called_in_place_not_reported() {
+    for source in [
+        // Written in JSX: the compiler re-runs it when its reads change.
+        "export function A(props) { return <p>{(() => { const label = props.name; return <b>{label}</b>; })()}</p>; }",
+        "export function A(props) { return <p>{(() => props.n)()}</p>; }",
+        // Inside a handler, a memo, a conditional, a loop: runs when that does.
+        "export function A(props) { return <p onClick={() => (() => { const label = props.name; return <b>{label}</b>; })()} />; }",
+        "export function A(props) { const t = cond ? (() => { const label = props.name; return <b>{label}</b>; })() : null; return <p>{t}</p>; }",
+        "export function A(props) { if (c) { const t = (() => { const label = props.name; return <b>{label}</b>; })(); } return <p />; }",
+        // `async`, a generator, an optional call.
+        "export function A(props) { const t = (async () => { const label = props.name; return <b>{label}</b>; })(); return <p />; }",
+        "export function A(props) { const t = (function* () { const label = props.name; yield <b>{label}</b>; })(); return <p />; }",
+        "export function A(props) { const t = (() => { const label = props.name; return <b>{label}</b>; })?.(); return <p>{t}</p>; }",
+        // A value form with a parameter, an argument, a block body.
+        "export function A(props) { const n = ((k) => props.n)(); return <p>{n}</p>; }",
+        "export function A(props) { const n = (() => props.n)(1); return <p>{n}</p>; }",
+        "export function A(props) { const n = (() => { return props.n; })(); return <p>{n}</p>; }",
+        // Spelled as a snapshot; a member of a prop's value.
+        "export function A(props) { const t = (() => { const initialLabel = props.name; return <b>{initialLabel}</b>; })(); return <p>{t}</p>; }",
+        "export function A(props) { const t = (() => { const label = props.user.name; return <b>{label}</b>; })(); return <p>{t}</p>; }",
+        // A `merge` inside the block is no props object.
+        "import { merge } from 'solid-js';\nexport function A(props) { const t = (() => { const p = merge(props, {}); const label = p.name; return <b>{label}</b>; })(); return <p>{t}</p>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}

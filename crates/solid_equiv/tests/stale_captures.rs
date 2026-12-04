@@ -714,6 +714,143 @@ const EXTRAS: &[Extra] = &[
     },
 ];
 
+/// Functions called in place (an IIFE at the top level of `Probe`'s body; its value form): run
+/// once with the body, so their `const`s are captures like the body's. Reported in JSX without
+/// a fix: a read written in JSX created before the returned JSX makes that element dynamic,
+/// which moves the development client's hydration keys (it warns, and creates a detached
+/// element), so B is the read written by hand and `Runs::StaleFresh` alone is checked of it in
+/// that build. And the ones that run again (written in JSX, in a handler): silent, and the read
+/// at the use runs the same.
+const IN_PLACE: &[Extra] = &[
+    in_place(
+        "a block's const in its JSX",
+        r#"const t = (() => { const id = props.p; return <b>{ID}</b>; })();
+  return <i>{t}</i>;"#,
+        "props.p",
+        Rule::Unfixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block's const in its handler",
+        r#"const icon = <i />;
+  const t = (() => { const id = props.p; return <button onClick={() => log("read " + ID)}>{icon}</button>; })();
+  return t;"#,
+        "props.p",
+        Rule::Fixed("this event handler runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a function block's const in a timer",
+        r#"(function () { const id = s(); setTimeout(() => log("read " + ID), 5); })();
+  return <i />;"#,
+        "s()",
+        Rule::Fixed("this timer callback runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block's const in a memo",
+        r#"const t = (() => { const id = props.p; const m = createMemo(() => "m:" + ID); return <i>{m()}</i>; })();
+  return <p>{t}</p>;"#,
+        "props.p",
+        Rule::Fixed("this computation re-runs only on what it tracks"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block in a block, a store",
+        r#"const t = (() => { const u = (() => { const id = st.v; return <b>{ID}</b>; })(); return <i>{u}</i>; })();
+  return <p>{t}</p>;"#,
+        "st.v",
+        Rule::Unfixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a value called in place, a memo",
+        r#"const id = (() => mm())();
+  return <i title={ID}>{ID}</i>;"#,
+        "mm()",
+        Rule::Unfixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a value called in place, computed",
+        r#"const id = (() => "c:" + s())();
+  return <button onClick={() => log("read " + ID)}>x</button>;"#,
+        r#"("c:" + s())"#,
+        Rule::Unfixed("this event handler runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block in JSX",
+        r#"return <p>{(() => { const id = props.p; return <b>{ID}</b>; })()}</p>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+    in_place(
+        "a value called in place in JSX",
+        r#"return <p>{(() => { const id = (() => props.p)(); return ID; })()}</p>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+    in_place(
+        "a block in a handler",
+        r#"return <button onClick={() => (() => { const id = props.p; log("read " + ID); })()}>x</button>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+];
+
+const fn in_place(
+    name: &'static str,
+    body: &'static str,
+    read: &'static str,
+    rule: Rule,
+    runs: Runs,
+) -> Extra {
+    Extra {
+        name,
+        declare: "",
+        writes: "",
+        body,
+        read,
+        app: APP,
+        rule,
+        runs,
+    }
+}
+
+/// `.tsrx` code blocks (`Probe`'s body a TSRX component body, `@{ … }`): one in setup lowers to a
+/// function called in place there (stale; B is the read at the use, the rule's fix where it
+/// offers one, as `solid_project`'s `tests/tsrx.rs` asserts); one in JSX is re-run by its insert
+/// (silent: the same).
+const TSRX: &[Extra] = &[
+    in_place(
+        "a code block in setup",
+        r#"const t = @{ const id = props.p; <b>{ID}</b> };
+  <i>{t}</i>"#,
+        "props.p",
+        Rule::Unfixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a code block in setup, a timer",
+        r#"const t = @{ const id = s(); setTimeout(() => log("read " + ID), 5); <b /> };
+  <i>{t}</i>"#,
+        "s()",
+        Rule::Fixed("this timer callback runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a code block in JSX",
+        r#"<p>{@{ const id = props.p; <b>{ID}</b> }}</p>"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+];
+
 fn rule(source: &str) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
@@ -739,19 +876,24 @@ fn rule(source: &str) -> Vec<Diagnostic> {
     )
 }
 
-fn input(name: &str, source: &str) -> Input {
+fn input(name: &str, source: &str, tsrx: bool) -> Input {
+    let (extension, kind) = if tsrx {
+        ("tsrx", InputKind::Tsrx)
+    } else {
+        ("jsx", InputKind::Jsx)
+    };
     Input {
-        path: format!("stale-captures/{name}.jsx").into(),
-        filename: format!("{name}.jsx"),
+        path: format!("stale-captures/{name}.{extension}").into(),
+        filename: format!("{name}.{extension}"),
         source: source.to_owned(),
-        kind: InputKind::Jsx,
+        kind,
     }
 }
 
 /// `source` (side A) against `other` (side B), as one case.
-fn pair(name: &str, source: &str, other: &str) -> CaseInput {
-    let mut case = CaseInput::single(input(name, source));
-    case.variants = Some([[None, None], [Some(input(name, other)), None]]);
+fn pair(name: &str, source: &str, other: &str, tsrx: bool) -> CaseInput {
+    let mut case = CaseInput::single(input(name, source, tsrx));
+    case.variants = Some([[None, None], [Some(input(name, other, tsrx)), None]]);
     case
 }
 
@@ -776,6 +918,9 @@ fn first<'l>(logs: &'l serde_json::Value, run: &str, prefix: &str) -> Option<&'l
 /// One case: what the rule must say, what the runs must show, the two programs.
 struct Case {
     name: String,
+    /// A `.tsrx` module (`TSRX`): its rule verdict is `solid_project`'s `tests/tsrx.rs`, whose
+    /// fix is side B written here.
+    tsrx: bool,
     rule: Rule,
     runs: Runs,
     original: String,
@@ -800,6 +945,7 @@ fn cases() -> Vec<Case> {
             };
             cases.push(Case {
                 name: format!("{} / {}", probe.name, source.name),
+                tsrx: false,
                 rule,
                 runs,
                 original: module(source, probe, "id"),
@@ -807,17 +953,29 @@ fn cases() -> Vec<Case> {
             });
         }
     }
-    for extra in EXTRAS {
+    let tsrx = TSRX.iter().map(|extra| (extra, true));
+    for (extra, tsrx) in EXTRAS
+        .iter()
+        .chain(IN_PLACE)
+        .map(|extra| (extra, false))
+        .chain(tsrx)
+    {
         let module = |written: &str| {
-            whole(
+            let module = whole(
                 extra.declare,
                 extra.writes,
                 &extra.body.replace("ID", written),
                 extra.app,
-            )
+            );
+            if tsrx {
+                module.replacen("function Probe(props) {", "function Probe(props) @{", 1)
+            } else {
+                module
+            }
         };
         cases.push(Case {
             name: extra.name.to_owned(),
+            tsrx,
             rule: extra.rule,
             runs: extra.runs,
             original: module("id"),
@@ -831,6 +989,9 @@ fn cases() -> Vec<Case> {
 /// written by hand where the rule offers none.
 fn checked(case: &Case, failures: &mut Vec<String>) -> String {
     let name = &case.name;
+    if case.tsrx {
+        return case.other.clone();
+    }
     let found = rule(&case.original);
     let messages = || {
         found
@@ -917,6 +1078,7 @@ fn agree(build: Build, backend: &str) {
             &format!("case-{}", inputs.len()),
             &case.original,
             &other,
+            case.tsrx,
         ));
     }
     let results = run_in(&inputs, &config, build);
@@ -1103,8 +1265,8 @@ fn stale_captures_agree_with_the_development_build() {
     let mut modules = Vec::new();
     for (index, case) in cases.iter().enumerate() {
         let other = checked(case, &mut failures);
-        modules.push((format!("{index}a"), dev(&case.original)));
-        modules.push((format!("{index}b"), dev(&other)));
+        modules.push((format!("{index}a"), dev(&case.original), case.tsrx));
+        modules.push((format!("{index}b"), dev(&other), case.tsrx));
     }
     let ran = run_dev(&modules);
     for (index, case) in cases.iter().enumerate() {
@@ -1223,13 +1385,14 @@ struct DevRun {
 }
 
 /// The development build's runs (`runner/dev_writes.cjs`), one per module.
-fn run_dev(cases: &[(String, String)]) -> Vec<DevRun> {
+fn run_dev(cases: &[(String, String, bool)]) -> Vec<DevRun> {
     let backend = Backend::parse("ours+dev=true").unwrap();
     let input: Vec<serde_json::Value> = cases
         .iter()
-        .map(|(key, source)| {
+        .map(|(key, source, tsrx)| {
+            let file = if *tsrx { "probe.tsrx" } else { "probe.jsx" };
             let probe = backend
-                .compile(key, "probe.jsx", source, Mode::Dom)
+                .compile(key, file, source, Mode::Dom)
                 .unwrap_or_else(|error| panic!("{key}: {error}"));
             serde_json::json!({ "key": key, "probe": probe })
         })

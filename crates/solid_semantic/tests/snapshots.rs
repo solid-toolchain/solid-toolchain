@@ -816,3 +816,22 @@ fn derived_functions() {
         assert!(f.snapshot(name).is_none(), "{name}");
     }
 }
+
+#[test]
+fn called_in_place() {
+    let f = facts(
+        "export function A(props) {\n  const t = (() => {\n    const a = props.a;\n    const inner = (function () { const b = props.b; return b; })();\n    return a;\n  })();\n  (() => { const c = props.c; })();\n  const v = (() => props.v)();\n  const w = (() => props.w * 2)();\n  const later = cond ? (() => { const d = props.d; return d; })() : 0;\n  const lazy = async () => { const e = props.e; };\n  const g = (function* () { const h = props.h; })();\n  const argued = ((k) => props.k)(1);\n  return <i />;\n}",
+    );
+    for name in ["a", "b", "c", "v"] {
+        let snapshot = f.snapshot(name).expect(name);
+        assert_eq!(snapshot.source, Source::Props, "{name}");
+        assert_eq!(snapshot.inline, Inline::Exact, "{name}");
+    }
+    let w = f.snapshot("w").expect("w");
+    assert_eq!(w.inline, Inline::Unproven(Unsafe::Computed));
+    // Not run with the body (a branch, a function not called, a generator), or not the value
+    // form (an argument).
+    for name in ["d", "e", "h", "argued", "t", "inner"] {
+        assert!(f.snapshot(name).is_none(), "{name}");
+    }
+}

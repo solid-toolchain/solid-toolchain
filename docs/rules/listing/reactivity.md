@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/reactivity` | a top-level `const` of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`), used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
+| `solid/reactivity` | a top-level `const` of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`); also the top-level `const`s of a function the body calls in place at its top level (an IIFE, a `.tsrx` setup code block) and `const x = (() => expression)()`, used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
 
 ## check-readme-decisions
 
@@ -30,7 +30,9 @@
   (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
   its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value
   computed from such reads with operators, literals and constants only (`props.size ?? "md"`,
-  `count() * 2`). Reported where it is stale: used as a whole value in a tracked JSX position
+  `count() * 2`); the same for the top-level `const`s of a function the body calls in place at
+  its top level (an IIFE, a `.tsrx` code block in setup; not one in JSX or in a closure) and for
+  `const x = (() => expression)()`. Reported where it is stale: used as a whole value in a tracked JSX position
   (not in a function there, an event handler, a `ref`, a spread), in the own code of a
   computation (a compute function, a derived signal's function, a native element's function
   child: `Settled::tracking`), or in code that runs after the body (`Timing::after`: a native
