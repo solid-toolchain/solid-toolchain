@@ -244,7 +244,7 @@
 //!
 //! [`Calls::function_use`] goes further for the component list (`function_use`'s
 //! documentation): a render by `<Dynamic component>`, `createComponent` or a member tag of a
-//! followed `const` object, calls with fresh arguments, and rows (`.map`, `<For>`, `mapArray`).
+//! followed `const` object, and calls with primitive arguments only.
 //!
 //! # Bindings
 //!
@@ -1648,9 +1648,8 @@ impl Calls {
     }
 
     /// How the function at `node` (a `Function` or an `ArrowFunctionExpression`) is used:
-    /// rendered by a proven Solid render site, only called with fresh arguments, only handed
-    /// out as a row renderer, or escaping (see `function_use`'s documentation for what each
-    /// needs proven). Nothing is decided in an opaque module, nor for a node that is no
+    /// rendered by a proven Solid render site, only called with primitive arguments, or
+    /// escaping (see `function_use`'s documentation for what each needs proven). Nothing is decided in an opaque module, nor for a node that is no
     /// function of it. Constant time.
     pub fn function_use(&self, node: NodeId) -> FunctionUse {
         self.function(node)
@@ -2106,11 +2105,9 @@ struct CallRecord {
     /// ([`Scheduled::Microtask`]) or, with `new`, an observer ([`Scheduled::Observer`]): the
     /// host runs its first argument later, in that role.
     host: Option<Scheduled>,
-    /// Its arguments are fresh ([`function_use::fresh_arguments`]), asked only for a callee
-    /// that is an identifier or a one-level member of one.
-    fresh: bool,
-    /// The callee is a static member named `map`.
-    map: bool,
+    /// Its arguments are primitive ([`function_use::primitive_arguments`]), asked only for a
+    /// callee that is an identifier or a one-level member of one.
+    primitive: bool,
     /// The callee is `o.k`, `o` an identifier: `k`'s span.
     key: Option<Span>,
 }
@@ -2998,17 +2995,16 @@ impl Walk<'_> {
                 .as_expression()
                 .is_some_and(|argument| not_a_function(argument))
         });
-        let (fresh, map, key) = match strip(callee) {
-            Expression::Identifier(_) => (function_use::fresh_arguments(arguments), false, None),
+        let (primitive, key) = match strip(callee) {
+            Expression::Identifier(_) => (function_use::primitive_arguments(arguments), None),
             Expression::StaticMemberExpression(member) => {
                 let direct = matches!(strip(&member.object), Expression::Identifier(_));
                 (
-                    direct && function_use::fresh_arguments(arguments),
-                    !arguments.is_empty() && member.property.name == "map",
+                    direct && function_use::primitive_arguments(arguments),
                     direct.then_some(member.property.span),
                 )
             }
-            _ => (false, false, None),
+            _ => (false, None),
         };
         let null_first = arguments.first().is_some_and(|argument| {
             argument.as_expression().is_some_and(|argument| {
@@ -3046,8 +3042,7 @@ impl Walk<'_> {
                 }
                 _ => None,
             },
-            fresh,
-            map,
+            primitive,
             key,
         });
         for (position, argument) in arguments.iter().enumerate() {
@@ -3544,7 +3539,6 @@ impl<'a> Visit<'a> for Walk<'_> {
             .filter(|(_, resolved)| *resolved)
             .map(|(component, _)| component);
         self.recorder.opening = proven;
-        self.recorder.children(proven, &element.children);
         let component = match name {
             JSXElementName::IdentifierReference(identifier) => {
                 SolidComponent::named(&identifier.name)

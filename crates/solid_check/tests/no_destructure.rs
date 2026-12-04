@@ -303,42 +303,43 @@ fn called_directly_with_reactive_props_still_reports() {
     }
 }
 
-/// L1 (`facts-gaps.md`): a function every use of which is visible, and none a render, is no
-/// component: called directly with fresh arguments (an object literal of plain values: the
-/// call-site proof PR #36 asked for), or handed out as a row renderer (`.map`, a `<For>` child,
-/// `mapArray`), which receives an item, not props. Solid 2.0.4 renders each the same with and
-/// without the destructuring (`solid_equiv/tests/function_use.rs`).
+/// A parameter whose every value is a primitive written at the call: every use of the function
+/// is a direct call whose arguments are primitive literals or object literals of them, and the
+/// pattern binds each key directly (`FunctionUse::primitive_calls_only`). Each local holds what
+/// `props.key` would, a value nothing changes, so destructuring loses nothing (the call-site proof
+/// PR #36 asked for). Only this rule's parameter report reads it: the function stays a component
+/// for every other rule (opus-pr116 B2).
 #[test]
-fn functions_never_rendered_are_not_components() {
+fn parameters_called_with_primitives_only() {
     for source in [
         // A direct call, never a tag (reported with a fix before).
         "function Card({ title }) { return <h1>{title}</h1>; }\nexport const node = Card({ title: 'static' });",
+        "function Card({ title, n }) { return <h1>{title}{n}</h1>; }\nexport const a = Card({ title: 'a', n: 1 });\nexport const b = Card({ title: `b`, n: null });",
+        "const rows = { item: ({ label }) => <li>{label}</li> };\nexport const first = rows.item({ label: 'a' });",
+        // PR #36's handler call: a deliberate snapshot of a primitive.
         "function Toast({ msg }) { return <div>{msg}</div>; }\nexport function App() { return <button onClick={() => Toast({ msg: 'x' })}>x</button>; }",
-        // A `.map` callback.
-        "import { createSignal } from 'solid-js';\nfunction Row({ label }) { return <li>{label}</li>; }\nexport function List() { const [items] = createSignal([{ label: 'a' }]); return <ul>{items().map(Row)}</ul>; }",
-        // A `<For>` child under a PascalCase key (#109's `dynamic-tag.bench.tsx` shape).
-        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
-        "import { For } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
-        "import { Repeat } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { return <ul><Repeat count={3}>{Row}</Repeat></ul>; }",
-        "import { mapArray } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { const rows = mapArray(() => props.items, Row); return <ul>{rows()}</ul>; }",
-        // Rows and calls together.
-        "function Row({ label }) { return <li>{label}</li>; }\nexport const first = Row({ label: 'a' });\nexport function List(props) { return <ul>{props.items.map(Row)}</ul>; }",
     ] {
         assert_none(RULE, source);
     }
-    // Not every use visible, or a render: the shape rule, as before.
     for source in [
-        // Exported.
-        "export function Row({ label }) { return <li>{label}</li>; }\nexport function List(props) { return <ul>{props.items.map(Row)}</ul>; }",
-        // `<For>` not proven Solid's (a local component of that name).
-        "const For = (props) => props.children;\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
-        // The object is passed on whole: anything may render its members.
-        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nregister(forms);\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
-        // Unused: nothing shows how it is used.
-        "function Card({ title }) { return <h1>{title}</h1>; }",
-        // The TanStack column's `cell`: the object goes to another module, which renders it
-        // (`flexRender` calls `createComponent`): it escapes, and the shape rule keeps it.
+        // A value that is not a primitive literal (B2b, B2c), a nested pattern, a default.
+        "function Card({ title }) { return <h1>{title}</h1>; }\nexport function App() { const c = Card({ title: t() }); return <div>{c}</div>; }",
+        "import { createStore } from 'solid-js';\nconst [st] = createStore({ item: { label: 'a' } });\nfunction Card({ item: { label } }) { return <h1>{label}</h1>; }\nexport function App() { const c = Card({ item: st.item }); return <div>{c}</div>; }",
+        "function B({ p: { label } }) { return <li>{label}</li>; }\nexport function Mid(props) { const b = B({ p: props }); return <ul>{b}</ul>; }",
+        "function Card({ item: { label } }) { return <h1>{label}</h1>; }\nexport const c = Card({ item: 1 });",
+        "function Card({ title = t() }) { return <h1>{title}</h1>; }\nexport const c = Card({});",
+        // Rows (opus-pr116 B1): `.map` in JSX or in setup code, `<For>`, `mapArray`.
+        "import { createSignal } from 'solid-js';\nfunction Row({ label }) { return <li>{label}</li>; }\nexport function List() { const [items] = createSignal([{ label: 'a' }]); return <ul>{items().map(Row)}</ul>; }",
+        "function Row({ label }) { return <li>{label}</li>; }\nexport function App(props) { const rows = props.items.map(Row); return <ul>{rows}</ul>; }",
+        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
+        "import { mapArray } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { const rows = mapArray(() => props.items, Row); return <ul>{rows()}</ul>; }",
+        // Exported; called with a primitive and also passed on.
+        "export function Row({ label }) { return <li>{label}</li>; }\nexport const r = Row({ label: 'a' });",
+        "function Row({ label }) { return <li>{label}</li>; }\nexport const r = Row({ label: 'a' });\nexport const l = wrap(Row);",
+        // The TanStack column's `cell`: the object goes to another module, which renders it.
         "const helper = createColumnHelper();\nexport const columns = [helper.accessor('name', { cell: ({ getValue }) => <b>{getValue()}</b> })];",
+        // Unused.
+        "function Card({ title }) { return <h1>{title}</h1>; }",
     ] {
         assert_eq!(spans(source, &check(RULE, source)).len(), 1, "{source}");
     }

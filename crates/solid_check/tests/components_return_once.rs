@@ -320,22 +320,19 @@ fn lowercase_object_properties_are_not_components() {
     }
 }
 
-/// L1 and #109 (`solid_semantic::calls::FunctionUse`): how a function is used decides before its
-/// name. A row renderer (`.map`, a `<For>` child) or a function only called with fresh arguments
-/// runs per call, so its early return is evaluated each time; a lowercase key a member tag or a
-/// `<Dynamic component>` renders is a component, run once.
+/// #109 (`solid_semantic::calls::FunctionUse`): a lowercase key a member tag or a `<Dynamic
+/// component>` renders is a component, run once. Rows and calls keep the shape rule (opus-pr116
+/// B1e, B2a): a `<For>` row and a call in setup code run once, untracked, so their early return
+/// never re-evaluates.
 #[test]
-fn uses_decide_before_names() {
-    for source in [
-        "function Row(item) { if (!item.label) return null; return <li>{item.label}</li>; }\nexport function List(props) { return <ul>{props.items.map(Row)}</ul>; }",
-        "import { For } from 'solid-js';\nconst forms = { Compiled: (item) => { if (!item.label) return null; return <li>{item.label}</li>; } };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
-        "function Card(props) { if (!props.title) return null; return <h1>{props.title}</h1>; }\nexport const node = Card({ title: 'static' });",
-    ] {
-        assert_none(RULE, source);
-    }
+fn rendered_lowercase_keys_and_untracked_runs() {
     for source in [
         "const rows = { item: (props) => { if (!props.label) return null; return <li>{props.label}</li>; } };\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
         "import { Dynamic } from '@solidjs/web';\nconst icons = { close: (props) => { if (!props.size) return null; return <svg width={props.size} />; } };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+        // B1e: a `<For>` row.
+        "import { For } from 'solid-js';\nconst Row = (item) => { if (!item.ok) return <li>OLD</li>; return <li>{item.label}</li>; };\nexport const App = (props) => <ul><For each={props.items}>{Row}</For></ul>;",
+        // B2a: called once in setup code with a primitive argument.
+        "import { createSignal } from 'solid-js';\nconst [user, setUser] = createSignal('OLD');\nfunction Card({ title }) { if (user() === 'OLD') return <h1>OLD</h1>; return <h1>{title}</h1>; }\nexport function App() { const c = Card({ title: 'NEW' }); return <div>{c}</div>; }",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }

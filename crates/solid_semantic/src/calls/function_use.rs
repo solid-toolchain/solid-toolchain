@@ -1,12 +1,11 @@
 //! How each function of the module is used ([`Calls::function_use`]): rendered by Solid, only
-//! called, only handed out as a row renderer, or escaping where the module cannot follow it.
-//! The component list (`crate::components`) reads it on top of the shape rule.
+//! called with primitive arguments, or used any other way.
 //!
 //! Built in the call graph's own walk and linear pass: the walk records the few positions a
-//! use's kind ([`UseKind`]) does not tell apart (a call's arguments, a `.map` callee, a JSX
-//! child of `<For>`, a `component={…}` of `<Dynamic>`, a member tag, the object literal a
-//! `const` holds), and [`Derive`] classifies each recorded use of a binding that holds a
-//! function, or of a `const` object literal that holds functions under static keys, once.
+//! use's kind ([`UseKind`]) does not tell apart (a call's arguments, a `component={…}` of
+//! `<Dynamic>`, a member tag, the object literal a `const` holds), and [`Derive`] classifies each
+//! recorded use of a binding that holds a function, or of a `const` object literal that holds
+//! functions under static keys, once.
 //!
 //! # Proof obligations
 //!
@@ -16,17 +15,21 @@
 //!   whose object literal holds the function at the static key `k`, once, with every use of
 //!   `o` followed (nothing else can replace `o.k`); `component={…}` of a `Dynamic` imported from
 //!   `@solidjs/web` (the host resolves it: [`Calls::component`]); or argument 0 of a proven
-//!   `createComponent`. A rendered function is a component whatever its name or position.
-//! - **Not rendered** ([`FunctionUse::component`] answers `Some(false)`) needs **every** use
-//!   seen and none a render: each is a direct call whose arguments are fresh (an object literal
-//!   with no getter, setter, spread or `__proto__`, a primitive literal: [`fresh_arguments`]),
-//!   so a parameter read once reads what a later member read would; or a row: argument 0 of a
-//!   `.map` call (it receives the item, not props), a child of a proven `<For>`/`<Repeat>`
-//!   (Solid calls it per row), argument 1 of a proven `mapArray`. An export, a write, an alias,
-//!   any other argument, a member read that passes the function on, a call with any other
-//!   argument: the function escapes, and the shape rule decides as before. An unused
-//!   function, or one in an opaque module, is undecided too.
-//! - A cross-module export escapes: importers are not chased.
+//!   `createComponent`. A rendered function is a component whatever its name or position: the
+//!   component list adds it (`crate::components::Shape::decide`).
+//! - **Nothing removes a function from the component list.** Being only called, or only handed
+//!   out as a row (`.map`, `<For>`, `mapArray`), says nothing of *when* the function runs: a
+//!   `<For>` or `mapArray` row and a call in setup code run untracked, once, as a component
+//!   does, so an early return or a value read once is as stale (opus-pr116 B1, B2).
+//! - **Called with primitives only** ([`FunctionUse::primitive_calls_only`]) needs every use to
+//!   be a direct call (`f(…)`, `o.k(…)` of a followed object) whose every argument is a
+//!   primitive literal or an object literal of primitive literals ([`primitive_arguments`]):
+//!   its parameter then holds values nothing can change, so destructuring the parameter reads
+//!   what a later member read would. That proves nothing else (the function may read signals),
+//!   so only `solid/no-destructure`'s report on the parameter reads it.
+//! - Anything else escapes: an export, a write, an alias, an argument, a member read that
+//!   passes the function on, any other call. A cross-module export escapes: importers are not
+//!   chased.
 
 use oxc_ast::ast::*;
 use oxc_span::Span;
@@ -37,41 +40,32 @@ use rustc_hash::FxHashMap;
 use super::{FnId, UseKind};
 
 /// How a function is used ([`Calls::function_use`](super::Calls::function_use)). Each flag is
-/// one kind of use seen; [`FunctionUse::component`] is the decision the component list takes.
+/// one kind of use seen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FunctionUse {
     /// A proven Solid render site renders it (see the module documentation).
     pub rendered: bool,
-    /// Called directly with fresh arguments ([`fresh_arguments`]).
+    /// Called directly with primitive arguments ([`primitive_arguments`]).
     pub called: bool,
-    /// Handed out as a row renderer: `.map`'s callback, a proven `<For>`/`<Repeat>` child, a
-    /// proven `mapArray`'s mapping function.
-    pub row: bool,
     /// Used any other way (exported, stored, passed, written, aliased, called with other
     /// arguments), or its module is opaque: what runs it is not known here.
     pub escapes: bool,
 }
 
 impl FunctionUse {
-    /// Whether the function is a component by its uses: `Some(true)` when rendered (any other
-    /// use aside), `Some(false)` when every use is seen and is a call or a row, `None` when it
-    /// escapes or is unused (the shape rule decides).
-    pub fn component(self) -> Option<bool> {
-        if self.rendered {
-            Some(true)
-        } else if !self.escapes && (self.called || self.row) {
-            Some(false)
-        } else {
-            None
-        }
+    /// Every use is a direct call with primitive arguments, and there is one: its parameter
+    /// holds what was written at the call, which nothing changes. What `solid/no-destructure`
+    /// reads before it reports the parameter; no other answer follows from it.
+    pub fn primitive_calls_only(self) -> bool {
+        self.called && !self.rendered && !self.escapes
     }
 }
 
-/// Whether a call's arguments are fresh: no spread, and each an object literal of plain
-/// `key: value` properties or methods (no getter, setter, spread or `__proto__`: reading a
-/// member of it runs no code and finds what was written), or a primitive literal. A parameter
-/// destructured from such an object reads what a later member read would.
-pub(super) fn fresh_arguments(arguments: &[Argument<'_>]) -> bool {
+/// Whether a call's arguments are primitive: no spread, and each a primitive literal (a string,
+/// a number, a boolean, `null`, a big integer, a template without substitutions) or an object
+/// literal of `key: value` properties whose values are such literals (no getter, setter,
+/// method, spread, nested object, shorthand or `__proto__`).
+pub(super) fn primitive_arguments(arguments: &[Argument<'_>]) -> bool {
     arguments.iter().all(|argument| {
         let Some(argument) = argument.as_expression() else {
             return false;
@@ -80,23 +74,30 @@ pub(super) fn fresh_arguments(arguments: &[Argument<'_>]) -> bool {
             Expression::ObjectExpression(object) => {
                 object.properties.iter().all(|property| match property {
                     ObjectPropertyKind::ObjectProperty(property) => {
-                        static_key(&property.key).is_none_or(|key| key != "__proto__")
+                        !property.shorthand
+                            && static_key(&property.key).is_none_or(|key| key != "__proto__")
+                            && primitive_literal(&property.value)
                     }
-                    ObjectPropertyKind::MethodProperty(method) => {
-                        method.kind == ObjectMethodKind::Method
-                    }
-                    ObjectPropertyKind::SpreadProperty(_) => false,
+                    ObjectPropertyKind::MethodProperty(_)
+                    | ObjectPropertyKind::SpreadProperty(_) => false,
                 })
             }
-            Expression::StringLiteral(_)
-            | Expression::NumericLiteral(_)
-            | Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_)
-            | Expression::BigIntLiteral(_) => true,
-            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
-            _ => false,
+            argument => primitive_literal(argument),
         }
     })
+}
+
+/// A literal whose value is a primitive.
+fn primitive_literal(expression: &Expression<'_>) -> bool {
+    match super::strip(expression) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
 }
 
 /// A property key's name, when written statically (an identifier, or a string with no escape).
@@ -120,8 +121,6 @@ pub(super) struct JsxUse {
 enum JsxPosition {
     /// A member tag `<o.k />` (the compiler renders every member tag as a component).
     Tag,
-    /// A child of a proven `<For>` or `<Repeat>`: a row renderer.
-    Row,
     /// `component={…}` of a proven `<Dynamic>`: rendered.
     Dynamic,
 }
@@ -165,27 +164,6 @@ impl Recorder {
     fn jsx(&mut self, expression: &Expression<'_>, kind: JsxPosition) {
         if let Some((identifier, key)) = one_level(expression) {
             self.jsx.insert(identifier.span.start, JsxUse { key, kind });
-        }
-    }
-
-    /// The children of an element: rows when it is a proven `<For>` or `<Repeat>`.
-    pub(super) fn children(
-        &mut self,
-        component: Option<super::SolidComponent>,
-        children: &[JSXChild<'_>],
-    ) {
-        if !matches!(
-            component,
-            Some(super::SolidComponent::For | super::SolidComponent::Repeat)
-        ) {
-            return;
-        }
-        for child in children {
-            if let JSXChild::ExpressionContainer(container) = child
-                && let Some(expression) = container.expression.as_expression()
-            {
-                self.jsx(expression, JsxPosition::Row);
-            }
         }
     }
 
@@ -294,7 +272,6 @@ pub(super) struct Derive<'r> {
 enum Seen {
     Rendered,
     Called,
-    Row,
     Escapes,
 }
 
@@ -303,7 +280,6 @@ impl FunctionUse {
         match seen {
             Seen::Rendered => self.rendered = true,
             Seen::Called => self.called = true,
-            Seen::Row => self.row = true,
             Seen::Escapes => self.escapes = true,
         }
     }
@@ -333,15 +309,11 @@ impl<'r> Derive<'r> {
     ) {
         let seen = match kind {
             UseKind::Call { .. } => match call {
-                Some(call) if !call.construct && call.fresh => Seen::Called,
+                Some(call) if !call.construct && call.primitive => Seen::Called,
                 _ => Seen::Escapes,
             },
             UseKind::Argument { call: node, index } => match ((graph.primitive)(node), index) {
                 (Some(super::SolidPrimitive::CreateComponent), 0) => Seen::Rendered,
-                (Some(super::SolidPrimitive::MapArray), 1) => Seen::Row,
-                _ if index == 0 && call.is_some_and(|call| call.map && !call.construct) => {
-                    Seen::Row
-                }
                 _ => Seen::Escapes,
             },
             UseKind::Tag { .. } if rendered => Seen::Rendered,
@@ -350,10 +322,6 @@ impl<'r> Derive<'r> {
                     key: None,
                     kind: JsxPosition::Dynamic,
                 }) if kind == UseKind::JsxAttribute => Seen::Rendered,
-                Some(JsxUse {
-                    key: None,
-                    kind: JsxPosition::Row,
-                }) if kind == UseKind::Other => Seen::Row,
                 _ => Seen::Escapes,
             },
             // `typeof f` passes nothing on.
@@ -365,7 +333,8 @@ impl<'r> Derive<'r> {
 
     /// Whether `symbol` holds a recorded object literal.
     pub(super) fn is_object(&self, symbol: SymbolId) -> bool {
-        self.recorder.objects.contains_key(&symbol)
+        // Most modules record no object: no hash lookup per use then.
+        !self.recorder.objects.is_empty() && self.recorder.objects.contains_key(&symbol)
     }
 
     /// A use of a `const` holding a recorded object literal: a followed member use, or one that
@@ -383,7 +352,7 @@ impl<'r> Derive<'r> {
                 // A read whose value goes nowhere (a condition, `typeof`): passes nothing on.
                 UseKind::Member { write: false } | UseKind::Typeof => return,
                 UseKind::MethodCall => call.and_then(|call| {
-                    let seen = if !call.construct && call.fresh {
+                    let seen = if !call.construct && call.primitive {
                         Seen::Called
                     } else {
                         Seen::Escapes
@@ -395,7 +364,6 @@ impl<'r> Derive<'r> {
                         (Some(key), JsxPosition::Tag) if graph.solid_jsx => {
                             Some((key, Seen::Rendered))
                         }
-                        (Some(key), JsxPosition::Row) => Some((key, Seen::Row)),
                         (Some(key), JsxPosition::Dynamic) => Some((key, Seen::Rendered)),
                         _ => None,
                     }

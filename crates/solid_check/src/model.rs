@@ -16,9 +16,8 @@ pub use solid_semantic::server::ServerOnly;
 /// A function the rules treat as a component: one the facts layer finds component-shaped
 /// (`solid_semantic::components`, eslint-plugin-solid's rule: it holds JSX of
 /// its own, and it is not lowercase-named, a render prop, a callback of a non-PascalCase call,
-/// an IIFE, a method or a class field's value), its uses deciding first where the call graph
-/// sees them (`solid_semantic::calls::FunctionUse`: rendered by Solid, whatever its name; only
-/// called with fresh arguments or a row renderer, not one).
+/// an IIFE, a method or a class field's value), or a lowercase-named one a proven Solid render
+/// site renders (`solid_semantic::calls::FunctionUse::rendered`: `<rows.item />`).
 #[derive(Clone, Copy)]
 pub enum ComponentFn<'b, 'a> {
     Function(&'b Function<'a>),

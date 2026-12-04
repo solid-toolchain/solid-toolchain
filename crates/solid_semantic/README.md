@@ -66,12 +66,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   them; what they cannot settle goes to the module summaries (D8) and the type layer (D12).
   Two more decide what the rules look at: `components` (`ComponentShapes::find`: the
   component-shaped functions, eslint-plugin-solid's rule: JSX of their own, not lowercase-named,
-  render props, callbacks of a non-PascalCase call, IIFEs, methods or class fields; where the
-  call graph sees how a function is used, that decides first (`Calls::function_use`,
-  `Finder::leave_shape` and `Shape::decide` for a consumer that asks lazily (the rules' walk,
-  `Placements`, whose `Component::is_component` `Timing` asks), `Finder::leave_used`,
-  `ComponentShapes::find_used`: rendered by Solid, a component whatever
-  its name; every use a call with fresh arguments or a row, none; otherwise the shape rule); its
+  render props, callbacks of a non-PascalCase call, IIFEs, methods or class fields; a lowercase-named one a
+  proven Solid render site renders is one too (`Calls::function_use`, `Shape::decide`;
+  `Finder::leave_shape` for a consumer that asks lazily, the rules' walk and `Placements`, whose
+  `Component::is_component` `Timing` asks; `Finder::leave_used`, `ComponentShapes::find_used`);
+  its
   `Finder` decides on the events of a caller's walk, `Finder::reads` naming the nodes it needs,
   so the rules' shared walk and the facts API's table walk find them without walking again;
   the facts API exposes them as `component_shapes`) and `server::ServerOnly` (`find`: the code
@@ -120,14 +119,14 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   site and none is reached (a function used with `new`, a class, a generator or an `async`
   function escapes: never `No`). `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
   `Written` only for a tag naming the function's own binding (a function declaration or a
-  `const`) under Solid's JSX. `Calls::function_use` (`FunctionUse { rendered, called, row,
-  escapes }`, `calls/function_use.rs`, classified on the same walk and pass): rendered by a
-  proven Solid render site (that tag; `<o.k />` of a `const` object literal every use of which
-  is followed; `component={…}` of a proven `Dynamic`; a proven `createComponent`), called
-  directly with fresh arguments only, or handed out as a row (`.map`'s callback, a proven
-  `<For>`/`<Repeat>` child, a proven `mapArray`); anything else escapes. `component()` gives
-  the component list's answer: `Some(true)` rendered, `Some(false)` every use seen and none a
-  render, `None` otherwise. `Site::props`: a site written in the props or children of a
+  `const`) under Solid's JSX. `Calls::function_use` (`FunctionUse { rendered, called, escapes }`,
+  `calls/function_use.rs`, classified on the same walk and pass): rendered by a proven Solid
+  render site (that tag; `<o.k />` of a `const` object literal every use of which is followed;
+  `component={…}` of a proven `Dynamic`; a proven `createComponent`), called directly with
+  primitive arguments (literals, or object literals of them), or escaping. Rendered adds a
+  lowercase-named function to the component list; nothing removes one (a `<For>` row and a call
+  in setup code run untracked, as a component does). `primitive_calls_only` is
+  `no-destructure`'s alone. `Site::props`: a site written in the props or children of a
   component element other than Solid's `Show`/`Switch` and a `Match` element written directly among a
   trusted `Switch`'s children (not inside `{…}`) (the prop table `SolidComponent::reads`, `ReadIn::{Setup, OwnMemo, Eager, Lazy, PassedOn}` per component and prop, each cell held to Solid 2.0.4's development build by the phase of the read and whether a computation observes it; proven imports; `For` reads its props lazily but `keyed`, `Show` reads `keyed` once in its setup), and those only where a native element holds them
   (directly among its JSX children: the flow is a memo whose accessor could otherwise reach a

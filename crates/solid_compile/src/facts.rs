@@ -382,8 +382,8 @@ pub enum RefreshSignature {
 /// A function shaped like a component (1.1): what the lint rules treat as one
 /// (`solid_semantic::components::ComponentShapes`, eslint-plugin-solid's rule: it holds JSX of
 /// its own and is not lowercase-named, a render prop, a callback of a non-PascalCase call, an
-/// IIFE, a method or a class field's value; where the module shows how it is used, that decides
-/// first: `solid_semantic::calls::FunctionUse`). Not the refresh pass's [`ComponentFact`]s (top-level,
+/// IIFE, a method or a class field's value; a lowercase-named one a proven Solid render site
+/// renders is one: `solid_semantic::calls::FunctionUse::rendered`). Not the refresh pass's [`ComponentFact`]s (top-level,
 /// a capitalized binding name, at most one parameter, JSX or not): neither set holds the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

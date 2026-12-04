@@ -89,10 +89,10 @@ pub struct Component {
 }
 
 impl Component {
-    /// Whether it is a component: its uses first, then its shape
+    /// Whether it is a component: its shape, or a proven Solid render of it
     /// ([`crate::components::Shape::decide`]).
     pub fn is_component(&self, calls: &crate::calls::Calls) -> bool {
-        self.shape.decide(calls.function_use(self.node))
+        self.shape.decide(|| calls.function_use(self.node))
     }
 }
 

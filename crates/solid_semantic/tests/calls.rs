@@ -3451,7 +3451,8 @@ impl Facts {
 /// Which use each position is, and the component decision it gives.
 #[test]
 fn function_uses() {
-    let decided = |source: &str, marker: &str| facts(source).used(marker).component();
+    let rendered = |source: &str, marker: &str| facts(source).used(marker).rendered;
+    let primitive = |source: &str, marker: &str| facts(source).used(marker).primitive_calls_only();
     let solid = "import { For, Repeat, mapArray, createComponent } from 'solid-js';\nimport { Dynamic } from '@solidjs/web';\n";
     // Rendered: a tag naming its binding, a member tag of a followed object, `<Dynamic
     // component>`, `createComponent`.
@@ -3484,17 +3485,33 @@ fn function_uses() {
         let source = format!("{solid}{source}");
         if marker == "const row =" {
             // An alias's tag is not the binding's own: not proven.
-            assert_eq!(decided(&source, marker), None, "{source}");
+            assert!(!rendered(&source, marker), "{source}");
         } else {
-            assert_eq!(decided(&source, marker), Some(true), "{source}");
+            assert!(rendered(&source, marker), "{source}");
+            assert!(!primitive(&source, marker), "{source}");
         }
     }
-    // Every use seen, none a render: not a component.
+    // Every use a direct call with primitive arguments: what `no-destructure` reads.
     for (source, marker) in [
         (
-            "function Row(p) { return <i />; }\nRow({ a: 1, b: x(), m() {} });\nRow();\nRow('s', 2, null, `t`);",
+            "function Row(p) { return <i />; }\nRow({ a: 1, b: 'x', c: null });\nRow();\nRow('s', 2, null, `t`);",
             "Row",
         ),
+        (
+            "const rows = { item: (p) => <i /> };\nrows.item({ a: 1 });",
+            "item:",
+        ),
+        (
+            "function Row(p) { return <i />; }\nRow({ a: 1 });\ntypeof Row;",
+            "Row",
+        ),
+    ] {
+        let source = format!("{solid}{source}");
+        assert!(primitive(&source, marker), "{source}");
+        assert!(!rendered(&source, marker), "{source}");
+    }
+    // Rows prove nothing (opus-pr116 B1): a `<For>` or `mapArray` row runs once, untracked.
+    for (source, marker) in [
         (
             "function Row(p) { return <i />; }\nxs.map(Row);\nys().map(Row);",
             "Row",
@@ -3508,17 +3525,22 @@ fn function_uses() {
             "const forms = { Compiled: (p) => <i />, title: 'x' };\n<For each={xs}>{forms.Compiled}</For>;\nif (forms.title) go();",
             "Compiled:",
         ),
+        // Arguments that are not primitive (opus-pr116 B2): a call, a nested object, a variable,
+        // a method.
+        ("function Row(p) { return <i />; }\nRow({ a: x() });", "Row"),
         (
-            "const rows = { item: (p) => <i /> };\nrows.item({ a: 1 });",
-            "item:",
-        ),
-        (
-            "function Row(p) { return <i />; }\nRow({ a: 1 });\ntypeof Row;",
+            "function Row(p) { return <i />; }\nRow({ a: { b: 1 } });",
             "Row",
         ),
+        (
+            "function Row(p) { return <i />; }\nRow({ p: props });",
+            "Row",
+        ),
+        ("function Row(p) { return <i />; }\nRow({ m() {} });", "Row"),
     ] {
         let source = format!("{solid}{source}");
-        assert_eq!(decided(&source, marker), Some(false), "{source}");
+        assert!(!primitive(&source, marker), "{source}");
+        assert!(!rendered(&source, marker), "{source}");
     }
     // Undecided: the shape rule keeps deciding.
     for (source, marker) in [
@@ -3604,31 +3626,28 @@ fn function_uses() {
         ),
     ] {
         let source = format!("{solid}{source}");
-        assert_eq!(decided(&source, marker), None, "{source}");
+        assert!(!primitive(&source, marker), "{source}");
+        assert!(!rendered(&source, marker), "{source}");
     }
-    // An opaque module decides nothing; `Dynamic` from `solid-js` is `undefined`.
-    assert_eq!(
-        decided(
-            &format!("{solid}function Row(p) {{ return <i />; }}\n<Row />;\neval('');"),
-            "Row"
-        ),
-        None
-    );
-    assert_eq!(
-        decided(
-            "import { Dynamic } from 'solid-js';\nconst c = (p) => <i />;\n<Dynamic component={c} />;",
-            "c ="
-        ),
-        None
-    );
+    // An opaque module decides nothing, not even a tag (and calls nothing primitive-only);
+    // `Dynamic` from `solid-js` is `undefined`.
+    assert!(!primitive(
+        &format!("{solid}function Row(p) {{ return <i />; }}\nRow({{ a: 1 }});\neval('');"),
+        "Row"
+    ));
+    assert!(!rendered(
+        &format!("{solid}function Row(p) {{ return <i />; }}\n<Row />;\neval('');"),
+        "Row"
+    ));
+    assert!(!rendered(
+        "import { Dynamic } from 'solid-js';\nconst c = (p) => <i />;\n<Dynamic component={c} />;",
+        "c ="
+    ));
     // Under another JSX transform (a pragma), no tag is proven Solid's.
-    assert_eq!(
-        decided(
-            "/** @jsx h */\nconst rows = { item: (p) => <i /> };\n<rows.item />;",
-            "item:"
-        ),
-        None
-    );
+    assert!(!rendered(
+        "/** @jsx h */\nconst rows = { item: (p) => <i /> };\n<rows.item />;",
+        "item:"
+    ));
 }
 
 /// The use classification is linear: n functions under one object's keys, each rendered and

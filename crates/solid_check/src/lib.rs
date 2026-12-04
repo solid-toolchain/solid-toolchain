@@ -550,10 +550,10 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
         if rerendered.contains(component.node_id()) {
             return;
         }
-        // The checks run first, into the output, and the function's uses decide only when one
-        // of them said something (`Shape::decide`: the call graph is built then, not for every
-        // function with JSX): a function its uses show is no component keeps none of it, and
-        // one excluded by its name only keeps it only when its uses show a render.
+        // The checks run first, into the output. A candidate is a component; a function excluded
+        // by its name only keeps what they said only when a proven Solid render site renders it
+        // (`Shape::decide`), asked of the call graph only when they said something, so the call
+        // graph is built for a report, not for every lowercase function with JSX.
         let marks = (
             self.out.diagnostics.len(),
             self.out.pending.len(),
@@ -577,24 +577,27 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.out.pending.len(),
                 self.out.imported.len(),
             )
+            || shape == solid_semantic::components::Shape::Candidate
         {
             return;
         }
         let Some(setting) = self.components.first() else {
             return;
         };
-        let used = context(
+        let (module, facts, plans, options, shared) = (
             self.module,
             self.facts,
             self.plans,
             self.options,
             self.shared,
-            setting,
-            self.out,
-        )
-        .calls()
-        .function_use(component.node_id());
-        if !shape.decide(used) {
+        );
+        let out = &mut *self.out;
+        let component_shape = shape.decide(|| {
+            context(module, facts, plans, options, shared, setting, out)
+                .calls()
+                .function_use(component.node_id())
+        });
+        if !component_shape {
             self.out.diagnostics.truncate(marks.0);
             self.out.pending.truncate(marks.1);
             self.out.imported.truncate(marks.2);

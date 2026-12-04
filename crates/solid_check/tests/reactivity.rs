@@ -345,31 +345,18 @@ fn called_in_a_re_evaluated_child_is_not_a_component() {
             assert_none(rule, source);
         }
     }
-    // Rendered as a tag, passed on or exported: a component. Called in setup code, in an
-    // attribute or in a callback with an argument that is not fresh (a getter): the shape rule
-    // decides, and it is one.
+    // Rendered as a tag, passed on, exported, called in setup code, in an attribute or in a
+    // callback: a component.
     for source in [
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
         "export function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ get v() { return v(); } }); return <ul>{row}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ get v() { return v(); } })} />; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ get v() { return v(); } }))}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ get v() { return v(); } })}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App(props) { const row = Row(props); return <ul>{row}</ul>; }",
-    ] {
-        assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
-    }
-    // Only ever called, each time with fresh arguments (an object literal of plain values): its
-    // parameter holds what was written, which nothing can change, so it is no component
-    // (`solid_semantic::calls::FunctionUse`).
-    for source in [
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: 1 }); return <ul>{row}</ul>; }",
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: 1 })} />; }",
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: 1 }))}</ul>; }",
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: 1 })}</ul>; }",
     ] {
-        assert_none("solid/reactivity", source);
+        assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
     }
 }
 
@@ -1592,20 +1579,17 @@ fn writes_to_props_left_to_typescript_where_it_rejects_them() {
     assert!(diagnostics.is_empty());
 }
 
-/// L1 and #109 (`solid_semantic::calls::FunctionUse`): a row renderer's parameter is an item,
-/// not props (no props premise), while a lowercase key rendered as `<rows.item />` is a
-/// component whose props may change.
+/// #109 (`solid_semantic::calls::FunctionUse`): a lowercase key rendered as `<rows.item />`, or
+/// given to `<Dynamic component>`, is a component whose props may change. Rows and calls keep the
+/// shape rule (opus-pr116 B1): a `<For>` row runs once, untracked, so its snapshot of a store
+/// item is as stale as a component's.
 #[test]
-fn uses_decide_before_names() {
-    for source in [
-        "function Row(message) { const text = message.text; return <li>{text}</li>; }\nexport function List(props) { return <ul>{props.messages.map(Row)}</ul>; }",
-        "import { For } from 'solid-js';\nconst rows = { Row: (message) => { const text = message.text; return <li>{text}</li>; } };\nexport function List(props) { return <ul><For each={props.messages}>{rows.Row}</For></ul>; }",
-    ] {
-        assert_none(RULE, source);
-    }
+fn rendered_lowercase_keys_and_rows() {
     for source in [
         "const rows = { item: (props) => { const text = props.text; return <li>{text}</li>; } };\nexport function List(props) { return <ul><rows.item text={props.text} /></ul>; }",
         "import { Dynamic } from '@solidjs/web';\nconst icons = { close: (props) => { const size = props.size; return <svg width={size} />; } };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+        // B1f: a `<For>` row's snapshot.
+        "import { For } from 'solid-js';\nconst Row = (item) => { const label = item.label; return <li>{label}</li>; };\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }

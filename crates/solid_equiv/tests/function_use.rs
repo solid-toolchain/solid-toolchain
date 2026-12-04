@@ -8,12 +8,18 @@
 //! hydrating its own server's HTML. A timer the harness fires once the first render settles
 //! writes the sources (`"OLD"` becomes `"NEW"`).
 //!
-//! - **Not a component** (silent): a row renderer (`.map`'s callback, a `<For>` child, a
-//!   `mapArray` mapping) or a function only called with fresh arguments. The two sides do not
-//!   differ anywhere: what the parameter holds is what a later member read would find.
-//! - **A component** (reported): a lowercase key rendered as `<rows.item />` or given to
-//!   `<Dynamic component>`, with a prop that changes. The sides differ: the destructured value
-//!   stays `"OLD"`.
+//! - **Called with primitives only** (`no-destructure` silent): a function every use of which is
+//!   a direct call whose arguments are primitive literals or object literals of them. The two
+//!   sides do not differ anywhere: the parameter holds what a later member read would find.
+//! - **Rendered** (reported): a lowercase key rendered as `<rows.item />` or given to `<Dynamic
+//!   component>`, with a prop that changes. The sides differ: the destructured value stays
+//!   `"OLD"`.
+//! - **Rows and other calls** (reported, as by the name rule): a `<For>`/`mapArray` row and a
+//!   `.map` row in setup code over a store, a call with a store or props value, a call in setup
+//!   code that returns early on a signal, a local `map` that renders its argument: each is stale
+//!   (the probes of opus-pr116, `rev-*`). A `.map` row inside a JSX expression over a signal is
+//!   not stale (the whole map re-runs), yet the name rule still reports it: no use proves where
+//!   a row runs (L1, kept).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -34,6 +40,12 @@ struct Probe {
     destructured: &'static str,
     members: &'static str,
     reported: bool,
+    /// The two sides differ in the DOM: the destructured (or early-returning) side is stale.
+    /// Every reported probe is stale but the rows over a signal in JSX, which the name rule
+    /// still reports (L1: no use proves where a row runs, opus-pr116 B1).
+    stale: bool,
+    /// The rule asked; `RULE` when `None`.
+    rule: Option<&'static str>,
     /// Categories a silent probe's sides may differ in, with why (none but element reuse).
     allowed: &'static [&'static str],
 }
@@ -53,7 +65,9 @@ setTimeout(() => setItems([{ label: "NEW" }, { label: "two" }]));
 function Row(item) { return <li>{item.label}</li>; }
 export const App = () => <ul>{items().map(Row)}</ul>;
 "#,
-        reported: false,
+        reported: true,
+        stale: false,
+        rule: None,
         allowed: &[],
     },
     Probe {
@@ -70,7 +84,9 @@ setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
 function Row(item) { return <li>{item.label}</li>; }
 export const App = () => <ul>{st.items.map(Row)}</ul>;
 "#,
-        reported: false,
+        reported: true,
+        stale: false,
+        rule: None,
         // Destructured, the item's member is read in the `.map`'s own computation, which then
         // runs again on the store write and creates the rows anew; read in the row, only the
         // text updates. The DOM, the markup and every log are the same: only which elements
@@ -91,7 +107,9 @@ setTimeout(() => setItems([{ label: "NEW" }, { label: "two" }]));
 const forms = { Compiled: (item) => <li>{item.label}</li> };
 export const App = () => <ul><For each={items()}>{forms.Compiled}</For></ul>;
 "#,
-        reported: false,
+        reported: true,
+        stale: false,
+        rule: None,
         allowed: &[],
     },
     Probe {
@@ -100,15 +118,17 @@ export const App = () => <ul><For each={items()}>{forms.Compiled}</For></ul>;
 const [t, setT] = createSignal("OLD");
 setTimeout(() => setT("NEW"));
 function Card({ title, n }) { return <h1>{title} {n}</h1>; }
-export const App = () => <div>{Card({ title: "static", n: t() })}<button onClick={() => Card({ title: t(), n: 1 })}>{t()}</button></div>;
+export const App = () => <div>{Card({ title: "static", n: 1 })}<button onClick={() => Card({ title: "x", n: 2 })}>{t()}</button></div>;
 "#,
         members: r#"import { createSignal } from "solid-js";
 const [t, setT] = createSignal("OLD");
 setTimeout(() => setT("NEW"));
 function Card(props) { return <h1>{props.title} {props.n}</h1>; }
-export const App = () => <div>{Card({ title: "static", n: t() })}<button onClick={() => Card({ title: t(), n: 1 })}>{t()}</button></div>;
+export const App = () => <div>{Card({ title: "static", n: 1 })}<button onClick={() => Card({ title: "x", n: 2 })}>{t()}</button></div>;
 "#,
         reported: false,
+        stale: false,
+        rule: None,
         allowed: &[],
     },
     Probe {
@@ -126,6 +146,8 @@ const rows = { item: (props) => <li>{props.label}</li> };
 export const App = () => <ul><rows.item label={t()} /></ul>;
 "#,
         reported: true,
+        stale: true,
+        rule: None,
         allowed: &[],
     },
     Probe {
@@ -145,12 +167,170 @@ const icons = { close: (props) => <b>{props.label}</b> };
 export const App = () => <p><Dynamic component={icons.close} label={t()} /></p>;
 "#,
         reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-for-store",
+        destructured: r#"import { For, createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+const Row = ({ label }) => <li>{label}</li>;
+export const App = () => <ul><For each={st.items}>{Row}</For></ul>;
+"#,
+        members: r#"import { For, createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+const Row = (item) => <li>{item.label}</li>;
+export const App = () => <ul><For each={st.items}>{Row}</For></ul>;
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-for-store-key",
+        destructured: r#"import { For, createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+const forms = { Compiled: ({ label }) => <li>{label}</li> };
+export const App = () => <ul><For each={st.items}>{forms.Compiled}</For></ul>;
+"#,
+        members: r#"import { For, createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+const forms = { Compiled: (item) => <li>{item.label}</li> };
+export const App = () => <ul><For each={st.items}>{forms.Compiled}</For></ul>;
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-map-in-body-store",
+        destructured: r#"import { createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+function Row({ label }) { return <li>{label}</li>; }
+export function App() { const rows = st.items.map(Row); return <ul>{rows}</ul>; }
+"#,
+        members: r#"import { createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+function Row(item) { return <li>{item.label}</li>; }
+export function App() { const rows = st.items.map(Row); return <ul>{rows}</ul>; }
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-maparray-store",
+        destructured: r#"import { mapArray, createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+const Row = ({ label }) => <li>{label}</li>;
+export function App() { const rows = mapArray(() => st.items, Row); return <ul>{rows()}</ul>; }
+"#,
+        members: r#"import { mapArray, createStore } from "solid-js";
+const [st, setSt] = createStore({ items: [{ label: "OLD" }, { label: "two" }] });
+setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
+const Row = (item) => <li>{item.label}</li>;
+export function App() { const rows = mapArray(() => st.items, Row); return <ul>{rows()}</ul>; }
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-call-nested-store",
+        destructured: r#"import { createStore } from "solid-js";
+const [st, setSt] = createStore({ item: { label: "OLD" } });
+setTimeout(() => setSt((d) => { d.item.label = "NEW"; }));
+function Card({ item: { label } }) { return <h1>{label}</h1>; }
+export function App() { const c = Card({ item: st.item }); return <div>{c}</div>; }
+"#,
+        members: r#"import { createStore } from "solid-js";
+const [st, setSt] = createStore({ item: { label: "OLD" } });
+setTimeout(() => setSt((d) => { d.item.label = "NEW"; }));
+function Card(props) { return <h1>{props.item.label}</h1>; }
+export function App() { const c = Card({ item: st.item }); return <div>{c}</div>; }
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-call-early-return",
+        destructured: r#"import { createSignal } from "solid-js";
+const [user, setUser] = createSignal("OLD");
+setTimeout(() => setUser("NEW"));
+function Card({ title }) { if (user() === "OLD") return <h1>OLD</h1>; return <h1>{title}</h1>; }
+export function App() { const c = Card({ title: "NEW" }); return <div>{c}</div>; }
+"#,
+        members: r#"import { createSignal } from "solid-js";
+const [user, setUser] = createSignal("OLD");
+setTimeout(() => setUser("NEW"));
+function Card(props) { return <h1>{user() === "OLD" ? "OLD" : props.title}</h1>; }
+export function App() { const c = Card({ title: "NEW" }); return <div>{c}</div>; }
+"#,
+        reported: true,
+        stale: true,
+        rule: Some("solid/components-return-once"),
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-call-props-value",
+        destructured: r#"import { createSignal } from "solid-js";
+const [t, setT] = createSignal("OLD");
+setTimeout(() => setT("NEW"));
+function B({ p: { label } }) { return <li>{label}</li>; }
+function Mid(props) { const b = B({ p: props }); return <ul>{b}</ul>; }
+export const App = () => <Mid label={t()} />;
+"#,
+        members: r#"import { createSignal } from "solid-js";
+const [t, setT] = createSignal("OLD");
+setTimeout(() => setT("NEW"));
+function B(o) { return <li>{o.p.label}</li>; }
+function Mid(props) { const b = B({ p: props }); return <ul>{b}</ul>; }
+export const App = () => <Mid label={t()} />;
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    Probe {
+        name: "rev-custom-map",
+        destructured: r#"import { createSignal, createComponent } from "solid-js";
+const [t, setT] = createSignal("OLD");
+setTimeout(() => setT("NEW"));
+const A = ({ label }) => <li>{label}</li>;
+const lib = { map(f) { return createComponent(f, { get label() { return t(); } }); } };
+export const App = () => <ul>{lib.map(A)}</ul>;
+"#,
+        members: r#"import { createSignal, createComponent } from "solid-js";
+const [t, setT] = createSignal("OLD");
+setTimeout(() => setT("NEW"));
+const A = (props) => <li>{props.label}</li>;
+const lib = { map(f) { return createComponent(f, { get label() { return t(); } }); } };
+export const App = () => <ul>{lib.map(A)}</ul>;
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
         allowed: &[],
     },
 ];
 
-/// The rule on `source`, a TSX module compiled for the DOM, with no type layer.
-fn rule(source: &str) -> Vec<Diagnostic> {
+/// The rule `id` on `source`, a TSX module compiled for the DOM, with no type layer.
+fn rule(id: &str, source: &str) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     let render = RenderConfig {
@@ -165,7 +345,7 @@ fn rule(source: &str) -> Vec<Diagnostic> {
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-    let check = solid_check::rule(RULE).unwrap();
+    let check = solid_check::rule(id).unwrap();
     solid_check::run(
         &module,
         &facts,
@@ -193,7 +373,7 @@ fn pair(name: &str, source: &str, other: &str) -> CaseInput {
 fn the_component_list_agrees_with_the_runtime() {
     let mut failures = Vec::new();
     for probe in PROBES {
-        let found = rule(probe.destructured);
+        let found = rule(probe.rule.unwrap_or(RULE), probe.destructured);
         if found.is_empty() == probe.reported {
             failures.push(format!(
                 "{}: expected {}, got {found:#?}",
@@ -248,7 +428,7 @@ fn the_component_list_agrees_with_the_runtime() {
             .differences
             .iter()
             .filter(|difference| {
-                !probe.reported && !probe.allowed.contains(&difference.category.as_str())
+                !probe.stale && !probe.allowed.contains(&difference.category.as_str())
             })
             .collect();
         eprintln!(
@@ -260,11 +440,11 @@ fn the_component_list_agrees_with_the_runtime() {
                 .map(|difference| (&difference.scenario, &difference.category))
                 .collect::<Vec<_>>()
         );
-        if probe.reported != stale || !unexpected.is_empty() {
+        if probe.stale != stale || !unexpected.is_empty() {
             failures.push(format!(
                 "{}: expected {}, got {:#?}",
                 probe.name,
-                if probe.reported {
+                if probe.stale {
                     "a stale DOM"
                 } else {
                     "no difference"

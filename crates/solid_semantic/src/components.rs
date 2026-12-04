@@ -20,22 +20,13 @@
 //! the lint rules' shared walk, the facts API's table walk. [`ComponentShapes::find`] is the
 //! same finder in a walk of its own.
 //!
-//! **Uses decide first.** The shape rule guesses from names and positions. Where the call graph
-//! sees how a function is used ([`crate::calls::FunctionUse`], [`crate::calls::Calls::function_use`]), that
-//! decides instead ([`Finder::leave_used`], [`ComponentShapes::find_used`]):
-//!
-//! - rendered by a proven Solid render site (a tag naming its binding, `<o.k />` of a followed
-//!   `const` object, `component={…}` of a proven `Dynamic`, a proven `createComponent`): a
-//!   component, whatever its name or position (`const rows = { item: (props) => <li /> }`
-//!   rendered as `<rows.item />`);
-//! - every use seen and none a render (called directly with fresh arguments, or a row renderer
-//!   given to `.map`, a proven `<For>`/`<Repeat>`, a proven `mapArray`): not a component
-//!   (`function Row({ label })` used only as `items().map(Row)`);
-//! - anything else (exported, passed elsewhere, stored, unused, an opaque module): the shape
-//!   rule, unchanged.
-//!
-//! Removing a function needs every use visible (silence is the safe direction); adding one needs
-//! a proven render. Both still need JSX of the function's own.
+//! **Uses can add.** The shape rule guesses from names and positions. A function excluded by a
+//! lowercase name only ([`Shape::Named`]) is a component when the call graph proves a Solid render
+//! site renders it ([`crate::calls::FunctionUse::rendered`], [`Shape::decide`]): `const rows = {
+//! item: (props) => <li /> }` rendered as `<rows.item />`, a lowercase binding given to
+//! `<Dynamic component>` or `createComponent`. Uses never remove a candidate: being only called
+//! or only handed out as a row says nothing of when the function runs (a `<For>` row and a call
+//! in setup code run once, untracked, as a component does: opus-pr116 B1, B2).
 //!
 //! **Server-only code** is not excluded here: a component only a server function renders is
 //! still shaped like one. [`crate::server::ServerOnly`] says which code runs only on the server,
@@ -211,7 +202,7 @@ struct Frame {
 /// What the shape rule says of a function with JSX of its own ([`Finder::leave_shape`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
-    /// A candidate: a component, unless its uses show none renders it.
+    /// A candidate: a component.
     Candidate,
     /// Excluded by a lowercase name only (its declarator's or its own, or `key`: its object
     /// literal key's): a component only when its uses show a proven render. A lowercase binding's
@@ -235,17 +226,14 @@ impl Shape {
         }
     }
 
-    /// The component list's answer: the uses first ([`FunctionUse::component`]), then the shape.
-    ///
-    /// The proof obligations are [`FunctionUse`]'s: a function leaves the set only when every
-    /// use is seen and none renders it, and joins it only when a proven Solid render site
-    /// renders it. An undecided use keeps the shape rule.
-    pub fn decide(self, used: FunctionUse) -> bool {
+    /// The component list's answer: a candidate is one; a function excluded by its name only
+    /// is one when a proven Solid render site renders it (`used`, asked only then:
+    /// [`FunctionUse::rendered`]'s proof obligation); one excluded by its position never is.
+    pub fn decide(self, used: impl FnOnce() -> FunctionUse) -> bool {
         match self {
+            Shape::Candidate => true,
+            Shape::Named { .. } => used().rendered,
             Shape::Excluded => false,
-            Shape::Candidate | Shape::Named { .. } => {
-                used.component().unwrap_or(self == Shape::Candidate)
-            }
         }
     }
 }
@@ -404,7 +392,7 @@ impl Finder {
         used: impl FnOnce(NodeId) -> FunctionUse,
     ) -> bool {
         self.leave_shape(kind)
-            .is_some_and(|shape| shape.possible(true) && shape.decide(used(kind.node_id())))
+            .is_some_and(|shape| shape.possible(true) && shape.decide(|| used(kind.node_id())))
     }
 
     /// A node left, after its children: for a function with JSX of its own, what its shape
