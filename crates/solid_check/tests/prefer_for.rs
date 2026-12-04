@@ -292,3 +292,121 @@ fn a_typed_signal_array_is_reported_with_the_fix() {
         "import { createSignal, For } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul><For each={rows()}>{(row) => <li>{row}</li>}</For></ul>; }"
     );
 }
+
+/// #118: inside a component of this module that inserts the prop in place (read once, as a
+/// native element's JSX child, in the JSX it returns, nowhere else), `.map`'s rows and
+/// `<For>`'s are created in that insertion alike: the fix comes back.
+#[test]
+fn inside_a_component_that_inserts_in_place_fix() {
+    let fixed = |source: &str| arrays(source)[0].suggestions.len();
+    for source in [
+        "function Box(props) { return <div class={props.class}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "const Box = (props) => <section><h1>{props.title}</h1>{props.children}</section>;\nexport function A() { return <Box title=\"t\">x<ul>{rows.map((row) => <li>{row}</li>)}</ul></Box>; }",
+        // An attribute's prop, inserted in place.
+        "function Card(props) { return <div><header>{props.header}</header>{props.children}</div>; }\nexport function A() { return <Card header={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        // Never read: nothing is created either way.
+        "function Empty(props) { return <hr />; }\nexport function A() { return <Empty>{rows.map((row) => <li>{row}</li>)}</Empty>; }",
+        // Through another component proven in place, declared later.
+        "function Outer(props) { return <Inner>{props.children}</Inner>; }\nexport function A() { return <Outer>{rows.map((row) => <li>{row}</li>)}</Outer>; }\nfunction Inner(props) { return <main>{props.children}</main>; }",
+        // A fragment or a built-in's children on the way to the native parent.
+        "import { Show } from 'solid-js';\nfunction Box(props) { return <><Show when={props.on}><div>{props.children}</div></Show></>; }\nexport function A() { return <Box on>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props: { children: any }) { return <div>{props.children as any}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+    ] {
+        assert_eq!(fixed(source), 1, "{source}");
+    }
+    for source in [
+        // Read without inserting, or read elsewhere too.
+        "function Peek(props) { const c = props.children; return <div />; }\nexport function A() { return <Peek>{rows.map((row) => <li>{row}</li>)}</Peek>; }",
+        "function Box(props) { return <div>{props.children}{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { createEffect(() => props.children); return <div>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const c = children(() => props.children); return <div>{c()}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div>{props.on ? props.children : null}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div title={props.children} />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div onClick={() => props.children}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // The component returns its children (read when it runs), or a fragment holds them.
+        "function Box(props) { return props.children; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <>{props.children}</>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // JSX not returned.
+        "function Box(props) { const el = <div>{props.children}</div>; return <span />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // The props object escapes, is destructured, spread or written.
+        "function Box(props) { log(props); return <div>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box({ children }) { return <div>{children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div {...props}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { props.x = 1; return <div>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // Through a component not proven, or imported.
+        "function Outer(props) { return <Card>{props.children}</Card>; }\nexport function A() { return <Outer>{rows.map((row) => <li>{row}</li>)}</Outer>; }",
+        "import { Box } from './box';\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // The tag spreads, or the binding may hold another function.
+        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(p) { return <Box {...p}>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "let Box = (props) => <div>{props.children}</div>;\nBox = other;\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        // Proven for `children`, but the list is in another prop it reads elsewhere.
+        "function Card(props) { return <div title={props.header}>{props.children}</div>; }\nexport function A() { return <Card header={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        // Inside a proven component, but also inside one that is not.
+        "function Box(props) { return <div>{props.children}</div>; }\nexport function A() { return <Card><Box>{rows.map((row) => <li>{row}</li>)}</Box></Card>; }",
+        // A cycle.
+        "function P(props) { return <Q>{props.children}</Q>; }\nfunction Q(props) { return <P>{props.children}</P>; }\nexport function A() { return <P>{rows.map((row) => <li>{row}</li>)}</P>; }",
+    ] {
+        let diagnostics = arrays(source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}
+
+/// #118's cost: n components each proven and each rendered with a `.map` child, a chain of n
+/// components inserting their children as the next one's, one component reading n props, and
+/// one read under n nested proven components: one walk of the module, one memoized proof per
+/// prop (at most `MAX_HOPS` deep), a lookup per key read, a counted (not scanned) path per
+/// read, and a binary search per candidate. Linear work.
+#[test]
+fn proofs_cost_linear_work() {
+    let map = "{Array.from(xs).map((v) => <i>{v}</i>)}";
+    let components = |n: usize| {
+        let declared: String = (0..n)
+            .map(|i| format!("function B{i}(props) {{ return <div><b>{{props.t}}</b>{{props.children}}</div>; }}\n"))
+            .collect();
+        let used: String = (0..n)
+            .map(|i| format!("<B{i} t=\"{i}\">{map}</B{i}>"))
+            .collect();
+        format!("{declared}export const App = () => <div>{used}</div>;\n")
+    };
+    let chain = |n: usize| {
+        let declared: String = (0..n)
+            .map(|i| {
+                format!(
+                    "function C{}(props) {{ return <C{i}>{{props.children}}</C{i}>; }}\n",
+                    i + 1
+                )
+            })
+            .collect();
+        let used: String = (0..n).map(|i| format!("<C{i}>{map}</C{i}>")).collect();
+        format!(
+            "function C0(props) {{ return <div>{{props.children}}</div>; }}\n{declared}export const App = () => <div>{used}</div>;\n"
+        )
+    };
+    let props = |n: usize| {
+        let reads: String = (0..n).map(|i| format!("<b>{{props.p{i}}}</b>")).collect();
+        format!(
+            "function B(props) {{ return <div>{reads}{{props.children}}</div>; }}\nexport const App = () => <B>{map}</B>;\n"
+        )
+    };
+    let nested = |n: usize| {
+        format!(
+            "function C(props) {{ return <div>{{props.children}}</div>; }}\nfunction B(props) {{ return <div>{}{{props.children}}{}</div>; }}\nexport const App = () => <B>{map}</B>;\n",
+            "<C>".repeat(n),
+            "</C>".repeat(n)
+        )
+    };
+    let measure = |source: &String| check(RULE, source).len();
+    support::scaling::assert_linear("children in place: n components", 64, components, measure);
+    support::scaling::assert_linear("children in place: a chain of n", 64, chain, measure);
+    support::scaling::assert_linear("children in place: n props read", 64, props, measure);
+    support::scaling::assert_linear("children in place: n nested", 32, nested, measure);
+    // Each `.map` is reported, and fixed inside a proven component.
+    let source = components(3);
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 3);
+    assert!(
+        diagnostics.iter().all(|d| d.suggestions.len() == 1),
+        "{diagnostics:#?}"
+    );
+}

@@ -91,7 +91,17 @@ const STRUCTURED: &[&str] = &[
 
 const VOID: &[&str] = &["input", "img", "br", "circle"];
 
-const COMPONENTS: &[&str] = &["Comp", "Other", "props.as", "Ui.Button", "Comp"];
+/// `Box` and `Peek` are declared in the module half the time (#118: `Box` inserts its children
+/// in place, `Peek` reads them without inserting them), and stubs otherwise.
+const COMPONENTS: &[&str] = &[
+    "Comp",
+    "Other",
+    "props.as",
+    "Ui.Button",
+    "Comp",
+    "Box",
+    "Peek",
+];
 
 const WORDS: &[&str] = &[
     "hello",
@@ -192,6 +202,11 @@ impl Gen<'_> {
         );
         if self.rng.one_in(4) {
             self.out.push_str("const For = (p) => p.children;\n");
+        }
+        if self.rng.one_in(2) {
+            self.out.push_str(
+                "function Box(props) { return <div class=\"box\">{props.children}</div>; }\nfunction Peek(props) { return <div title={String(props.children)} />; }\n",
+            );
         }
         let statements = 1 + self.rng.below(4);
         for n in 0..statements {

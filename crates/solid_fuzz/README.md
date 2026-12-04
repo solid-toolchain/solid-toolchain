@@ -193,8 +193,11 @@ their reproductions stay in `fixes/` as inputs.
   insert. `.map` creates its rows when the children are read, `<For>` when its accessor is, so
   the module's later elements claim other hydration keys. Now there is no fix inside JSX a user
   component is handed (its children or an attribute's value, at any depth:
-  `CheckCx::in_component_props`); the runtime's in-place control flow (`<Show>`, `<Switch>`,
-  `<Match>`, `<For>`, `<Repeat>`) does not count.
+  `CheckCx::in_props_not_in_place`); the runtime's in-place control flow (`<Show>`, `<Switch>`,
+  `<Match>`, `<For>`, `<Repeat>`) does not count, nor (#118) a component of the module proven to
+  insert that prop in place (`<div>{props.children}</div>`, read nowhere else): the generator
+  declares one (`Box`) beside one that reads its children without inserting them (`Peek`), and
+  the gate passes the fixes offered in the first and sees none in the second.
 
 ## Tests
 

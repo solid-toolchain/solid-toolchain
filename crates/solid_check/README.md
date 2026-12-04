@@ -68,10 +68,15 @@ what guarantees a check is read-only.
   answer, never before: `no-write-in-pure-computation` asks last, of a write it would report
   (a write the client build never runs), and `no-invalid-server-capture` hands the slot to the
   pass's check, which asks at its first capture (the pass's dead-code proof).
-- `CheckCx::in_component_props(span)` (`cx/component_props.rs`): whether a span lies in JSX a
+- `CheckCx::in_props_not_in_place(span)` (`cx/component_props.rs`): whether a span lies in JSX a
   user component is handed (its children or an attribute's value, at any depth; the runtime's
-  in-place control flow, `<Show>`, `<Switch>`, `<Match>`, `<For>`, `<Repeat>`, does not count).
-  One walk on first use, outermost ranges, binary search. For `solid/prefer-for`'s fix (#61).
+  in-place control flow, `<Show>`, `<Switch>`, `<Match>`, `<For>`, `<Repeat>`, does not count),
+  unless the component is one of this module's proven to insert that prop in place (#118: one
+  plain parameter used only as `props.key` reads, the key read at most once, as a native
+  element's JSX child in the JSX the function returns, through native elements, fragments,
+  built-ins' children and other proven props, at most 8 components deep; no spread on the tag).
+  Local only (summaries do not carry it). One walk and the call graph on first use, a memoized
+  proof per prop, outermost ranges, binary search. For `solid/prefer-for`'s fix (#61, #118).
 - `CheckCx::show_lowering()` (`cx/show.rs`): the module's `<Show>` lowering as if `lowerShow`
   were on (its production default; `ShowFacts::as_if_lowered`, one walk per module on first
   use, or the analysis's own facts when the host lowers), so a rule asks

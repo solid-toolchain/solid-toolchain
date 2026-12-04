@@ -19,11 +19,14 @@
 //! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
 //! pattern, has a default or is written, or a `function` that reads `arguments`.
 //! Not inside JSX a user component is handed (its children or an attribute's value, at any
-//! depth: [`CheckCx::in_component_props`]): the component may read its children without
+//! depth: [`CheckCx::in_props_not_in_place`]): the component may read its children without
 //! inserting them, and during hydration `.map` creates its rows when the children are read,
 //! `<For>` when its accessor is, so the module's later elements claim other hydration keys (a
 //! later list's row then sets a `prop:` binding the original's hydration skips; Solid 2.0.4,
-//! the official compiler alike: crates/solid_fuzz README, F3).
+//! the official compiler alike: crates/solid_fuzz README, F3), and a component that reads the
+//! value sees the rows or the accessor. Unless the component is one of this module's proven to
+//! insert that prop in place (#118: `<div>{props.children}</div>`, read nowhere else): the
+//! getter is then read only inside the compiler's insertion, where both forms create their rows.
 //!
 //! Only over a receiver proven an array: `<For>` over anything else (a custom collection's own
 //! `.map`, an observable, a typed array) renders nothing, so the fix would break the page and
@@ -116,8 +119,10 @@ impl Check for PreferFor {
         let indexed = body.is_some();
         // Inside JSX a user component is handed, the rows may be created outside the document
         // during hydration: `.map` creates them when the children are read, `<For>` when its
-        // accessor is, so the module's later elements claim other hydration keys.
-        let in_place = !cx.in_component_props(call);
+        // accessor is, so the module's later elements claim other hydration keys. Not when the
+        // component is proven to insert that prop in place (#118). Asked last: one walk of the
+        // module, only once a fix is otherwise offered.
+        let in_place = !cx.in_props_not_in_place(call);
         let fix = in_place
             .then(|| cx.built_ins_for_fix(scope, &["For"]))
             .flatten()
