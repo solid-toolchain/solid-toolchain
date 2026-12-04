@@ -3,8 +3,9 @@
 // resolution (relative imports, aliases, barrels, virtual modules), recomputed for importers
 // when a dependency's exports change, through deletes, renames and restarts; `hmrFacts`; and
 // compile output unchanged by the store.
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   createBuilder,
@@ -14,6 +15,7 @@ import {
   type Plugin,
   type ViteDevServer,
 } from 'vite';
+import tsconfigPaths from 'vite-tsconfig-paths';
 import { describe, expect, it } from 'vitest';
 import { createProject } from '../test/fork-harness.js';
 import type { Diagnostic } from '@yumemi-thomas/solid-toolchain-compiler';
@@ -178,7 +180,11 @@ describe('the cross-module rule in dev', () => {
     } finally {
       project.dispose();
     }
-  });
+    // Eight dev servers. `virtualLevel` is another plugin's `resolveId` hook, so each server's
+    // first report asks Vite's resolver about Solid's identity (#122), which waits for the
+    // dependency optimizer's first run (about 0.3 s a server here; a running dev server has
+    // paid it already).
+  }, 15_000);
 
   it("a preset's cross-module error is logged in dev, not a failed transform", async () => {
     const project = createProject('solid-store-preset-', CROSS_MODULE_ONLY);
@@ -559,6 +565,212 @@ describe('the cross-module rule in builds', () => {
       await expect(buildApp(project.root, { checks: { [RULE]: 'error' } })).rejects.toThrow(
         /data-count/,
       );
+    } finally {
+      project.dispose();
+    }
+  });
+});
+
+// #122: the store's rule reads Solid's identity from specifiers alone (`createSignal` imported
+// from `solid-js` makes a signal). Under another plugin's `resolveId` hook it reports only where
+// Vite's resolver proved Solid's identity for every module a report rests on (the reporting
+// module; the module declaring an imported signal), as the module checks do (#120).
+describe("the cross-module rule under another plugin's resolveId hook", () => {
+  const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+  const IDENTITY_FILES: Record<string, string> = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        baseUrl: '.',
+        paths: { '~/*': ['src/*'] },
+        jsx: 'preserve',
+        jsxImportSource: 'solid-js',
+        module: 'esnext',
+        moduleResolution: 'bundler',
+      },
+      include: ['src'],
+    }),
+    'src/count.ts': SIGNAL,
+    'src/App.tsx': APP,
+    'src/Local.tsx': FILES['src/Local.tsx'],
+    // What a hook may send `solid-js` to: Solid's exports, with a `createSignal` whose first
+    // item is the value itself, no accessor (by path, so no hook applies to its own import).
+    'src/solid-wrapper.ts': `export * from ${JSON.stringify(
+      realpathSync(path.join(pluginRoot, 'node_modules/solid-js/dist/solid.dev.js')),
+    )};
+export const createSignal = <T,>(value: T) => [value, (_next: T) => {}] as const;
+`,
+    'src/main.tsx': `import { render } from '@solidjs/web';
+import { App } from '~/App';
+import { Local } from './Local';
+render(() => <><App /><Local /></>, document.body);
+`,
+  };
+
+  /** A hook sending `solid-js` to the wrapper, from the importers `only` takes (every one). */
+  const wrapSolid = (root: string, only: (importer: string) => boolean = () => true): Plugin => ({
+    name: 'test:wrap-solid',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (
+        source === 'solid-js' &&
+        importer &&
+        !importer.includes('solid-wrapper') &&
+        only(importer)
+      ) {
+        return path.join(root, 'src/solid-wrapper.ts');
+      }
+    },
+  });
+
+  async function devWith(
+    root: string,
+    plugins: Plugin[],
+    run: (server: ViteDevServer, warnings: string[], api: any) => Promise<void>,
+    extra: object = {},
+  ) {
+    const { logger, warnings } = capture();
+    const server = await createServer({
+      configFile: false,
+      customLogger: logger,
+      root,
+      cacheDir: path.join(root, '.vite'),
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      plugins: [...plugins, solidPlugin({ ssr: true, checks: true })],
+      ...extra,
+    });
+    const api = (server.config.plugins.find((plugin) => plugin.name === 'solid') as any).api
+      .project;
+    try {
+      await run(server, warnings, api);
+    } finally {
+      await server.close();
+    }
+  }
+
+  /** What the store reports with `plugins` in dev, by file (the warnings and the API agree). */
+  async function reported(root: string, plugins: Plugin[], extra: object = {}) {
+    let files: string[] = [];
+    await devWith(
+      root,
+      plugins,
+      async (server, warnings, api) => {
+        for (const url of ['/src/App.tsx', '/src/Local.tsx']) {
+          await client(server).transformRequest(url);
+        }
+        await api.settled();
+        files = flagged(warnings).sort();
+        expect(
+          [...api.all().keys()].map((id: string) => path.relative(root, id)).sort(),
+        ).toEqual(files);
+      },
+      extra,
+    );
+    return files;
+  }
+
+  it('is silent where a hook sends `solid-js` elsewhere, by the modules a report rests on', async () => {
+    const project = createProject('solid-store-identity-', IDENTITY_FILES);
+    const { root } = project;
+    try {
+      // No hook: Solid's by premise, as before.
+      expect(await reported(root, [])).toEqual(['src/App.tsx', 'src/Local.tsx']);
+      // Every module's `solid-js` is the wrapper's: no report rests on Solid's.
+      expect(await reported(root, [wrapSolid(root)])).toEqual([]);
+      // Only `count.ts`'s: `App.tsx`'s report rests on it (its signal is declared there).
+      expect(await reported(root, [wrapSolid(root, (i) => i.endsWith('/count.ts'))])).toEqual([
+        'src/Local.tsx',
+      ]);
+      // Only `Local.tsx`'s: `App.tsx` and `count.ts` keep Solid's.
+      expect(await reported(root, [wrapSolid(root, (i) => i.endsWith('/Local.tsx'))])).toEqual([
+        'src/App.tsx',
+      ]);
+    } finally {
+      project.dispose();
+    }
+  });
+
+  it('reports where the hook keeps Solid in place, never under Vitest', async () => {
+    const project = createProject('solid-store-identity-kept-', IDENTITY_FILES);
+    const { root } = project;
+    try {
+      // A hook that keeps Solid's packages in place (`vite-tsconfig-paths` resolves `~/App`).
+      expect(await reported(root, [tsconfigPaths()])).toEqual(['src/App.tsx', 'src/Local.tsx']);
+      // Under Vitest (`vi.mock` replaces modules after resolution), a hook proves nothing...
+      expect(await reported(root, [tsconfigPaths()], { mode: 'test' })).toEqual([]);
+      // ...and without one, Solid's by premise as before.
+      expect(await reported(root, [], { mode: 'test' })).toEqual([
+        'src/App.tsx',
+        'src/Local.tsx',
+      ]);
+    } finally {
+      project.dispose();
+    }
+  });
+
+  it('filters again once the identity answers are forgotten', async () => {
+    const project = createProject('solid-store-identity-forget-', IDENTITY_FILES);
+    const { root } = project;
+    let wrapped = true;
+    try {
+      await devWith(root, [wrapSolid(root, () => wrapped)], async (server, warnings, api) => {
+        await client(server).transformRequest('/src/App.tsx');
+        await api.settled();
+        expect(flagged(warnings)).toEqual([]);
+        // The hook now keeps `solid-js` in place; a tsconfig edit forgets what was asked.
+        wrapped = false;
+        await client(server).pluginContainer.watchChange(path.join(root, 'tsconfig.json'), {
+          event: 'update',
+        });
+        await api.settled();
+        expect(flagged(warnings)).toEqual(['src/App.tsx']);
+        // And back: the report goes.
+        wrapped = true;
+        await client(server).pluginContainer.watchChange(path.join(root, 'tsconfig.json'), {
+          event: 'update',
+        });
+        await api.settled();
+        expect(api.all().size).toBe(0);
+      });
+    } finally {
+      project.dispose();
+    }
+  });
+
+  it('in a build, as in dev', async () => {
+    const project = createProject('solid-store-identity-build-', IDENTITY_FILES);
+    const { root } = project;
+    const build = async (plugins: Plugin[]) => {
+      const { logger, warnings } = capture();
+      const builder = await createBuilder({
+        configFile: false,
+        customLogger: logger,
+        root,
+        cacheDir: path.join(root, '.vite'),
+        mode: 'production',
+        environments: {
+          client: {
+            build: {
+              write: false,
+              minify: false,
+              rollupOptions: { input: path.join(root, 'src/main.tsx') },
+            },
+          },
+        },
+        plugins: [...plugins, solidPlugin({ checks: true })],
+      });
+      await builder.buildApp();
+      return warnings
+        .filter((w) => w.includes(`(${RULE})`))
+        .map((w) => path.relative(root, /at (\S+):\d+:\d+/.exec(w)![1]))
+        .sort();
+    };
+    try {
+      expect(await build([tsconfigPaths()])).toEqual(['src/App.tsx', 'src/Local.tsx']);
+      expect(await build([tsconfigPaths(), wrapSolid(root)])).toEqual([]);
+      const countOnly = wrapSolid(root, (importer) => importer.endsWith('/count.ts'));
+      expect(await build([tsconfigPaths(), countOnly])).toEqual(['src/Local.tsx']);
     } finally {
       project.dispose();
     }

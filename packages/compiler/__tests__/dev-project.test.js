@@ -86,6 +86,23 @@ describe("createDevProject", () => {
     expect(stats).toMatchObject({ files: 2, observed: 1, loaded: 4 });
   });
 
+  it("says which modules each report's Solid identity rests on", async () => {
+    // #122: the importer's own (its JSX output; a signal it declares), and the module that
+    // declares an imported signal, through a re-export.
+    const project = compiler.createDevProject();
+    const BOTH =
+      `import { createSignal } from "solid-js";\nimport { count } from "./barrel";\n` +
+      `const [n] = createSignal(0);\nexport const App = () => <div data-count={count} data-n={n} />;\n`;
+    await project.transformAsync(BOTH, { ...DEV, filename: "/p/App.tsx" }, "/p/App.tsx");
+    await project.updateAsync("/p/barrel.ts", `export * from "./count";\n`);
+    await project.updateAsync("/p/count.ts", SIGNAL);
+    const [changed] = settle(project, { "./barrel": "/p/barrel.ts", "./count": "/p/count.ts" });
+    expect(changed.diagnostics.map((d) => BOTH.slice(d.start, d.end))).toEqual(["count", "n"]);
+    expect(changed.restsOn).toEqual([["/p/App.tsx", "/p/count.ts"], ["/p/App.tsx"]]);
+    expect(project.text("/p/count.ts")).toBe(SIGNAL);
+    expect(project.text("/p/missing.ts")).toBeNull();
+  });
+
   it("forgets Vite's answers on resolveAll and asks again", async () => {
     const project = compiler.createDevProject();
     await project.transformAsync(APP, { ...DEV, filename: "/p/App.tsx" }, "/p/App.tsx");
