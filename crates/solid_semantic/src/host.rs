@@ -154,6 +154,14 @@ pub enum Alias {
     /// An entry the host cannot describe (a `customResolver`, a `find` or a `replacement` of
     /// another kind): it may send any specifier anywhere.
     Opaque,
+    /// An entry the host cannot describe (another plugin's `resolveId` hook), of which the
+    /// host's own resolver, asked with that entry in place, showed that it keeps Solid's
+    /// packages where they are, for this module in the build that compiles it: each Solid
+    /// specifier the module may load resolves to that package's installed copy (Solid 2, by
+    /// its manifest), and so does every import inside Solid's packages, transitively. Solid's
+    /// identity stands; anything else may still go anywhere (a stylesheet import is not
+    /// closed data: [`crate::calls::Host::bundled`] stays off).
+    OpaqueSolidKept,
 }
 
 /// Why a regular expression's matches are not bounded ([`Alias::prefixes`]).
@@ -189,7 +197,7 @@ impl Alias {
         let (source, flags) = match self {
             Alias::Text { find, .. } => return Ok(vec![find.clone()]),
             Alias::Regex { source, flags } => (source, flags),
-            Alias::Opaque => return Err(Unbounded::NoLiteral),
+            Alias::Opaque | Alias::OpaqueSolidKept => return Err(Unbounded::NoLiteral),
         };
         if !flags.is_empty() {
             return Err(Unbounded::Flags);
@@ -269,7 +277,8 @@ pub struct RenderConfig {
     /// The bundler's import aliases, in order (the first that matches applies). Unknown when
     /// no bundler's configuration reached the checker (the command line): the host's premise
     /// then stands alone ([`crate::calls::Host::SOLID`]). A bundler host always knows them,
-    /// with [`Alias::Opaque`] for an entry it cannot describe.
+    /// with [`Alias::Opaque`] for an entry it cannot describe ([`Alias::OpaqueSolidKept`] when
+    /// its own resolver showed the entry keeps Solid's packages where they are).
     pub aliases: Known<Vec<Alias>>,
     /// A development build (`dev`), or production.
     pub dev: Known<bool>,

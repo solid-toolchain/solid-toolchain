@@ -12,9 +12,12 @@
  * `resolve.alias` list at all. A plugin's `resolveId` hook may redirect an import as such an
  * entry does, and the checker sees no hook: one more `{ opaque: true }` goes last when any
  * plugin but Vite's own (`vite:*`, `builtin:*`, `alias`: the list above) and this plugin's
- * (`solid`, `solid:*`: virtual modules only) has one.
+ * (`solid`, `solid:*`: virtual modules only) has one. Vite can run that hook, though: per
+ * module, when its resolver shows Solid's packages kept where they are (`solid-identity.ts`),
+ * the entry goes as `{ opaque: true, solidKept: true }` instead (`keptRender`).
  */
-export type LintAlias = { find: string | RegExp; replacement: string } | { opaque: true };
+export type LintAlias =
+  { find: string | RegExp; replacement: string } | { opaque: true; solidKept?: true };
 
 export function renderOption(
   options: { ssr?: unknown; start?: unknown },
@@ -50,10 +53,34 @@ export function renderOption(
     // A list Vite did not resolve (an object, a host calling with a raw config).
     render.aliases = [{ opaque: true }];
   }
-  if (config.plugins?.some((plugin) => plugin.resolveId != null && !known(plugin.name))) {
+  if (resolveHooks(config)) {
     render.aliases = [...(render.aliases ?? []), { opaque: true }];
   }
   return render;
+}
+
+/** Whether a plugin but Vite's own and this one's has a `resolveId` hook (see `LintAlias`). */
+export function resolveHooks(config: {
+  plugins?: readonly { name?: string; resolveId?: unknown }[];
+}): boolean {
+  return !!config.plugins?.some((plugin) => plugin.resolveId != null && !known(plugin.name));
+}
+
+/**
+ * `render` (`renderOption`'s, for `config`) with the hooks' entry, last, as one the host's
+ * resolver showed keeps Solid's packages where they are; `undefined` when there is no such
+ * entry to lift.
+ */
+export function keptRender(
+  render: ReturnType<typeof renderOption>,
+  config: { plugins?: readonly { name?: string; resolveId?: unknown }[] },
+): ReturnType<typeof renderOption> | undefined {
+  const last = render.aliases?.at(-1);
+  if (!resolveHooks(config) || !last || !('opaque' in last)) return undefined;
+  return {
+    ...render,
+    aliases: [...render.aliases!.slice(0, -1), { opaque: true, solidKept: true }],
+  };
 }
 
 /** Vite's own resolvers (`resolve.alias` is forwarded above) and this plugin's. */

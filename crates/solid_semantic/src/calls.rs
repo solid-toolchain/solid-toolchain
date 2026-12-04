@@ -621,6 +621,9 @@ impl Host {
                     described = false;
                     host = host.unproven(Unproven::OpaqueAlias);
                 }
+                // The host's resolver answered for Solid's packages with the entry in place
+                // (the premise the host attests); for anything else it may still apply.
+                Alias::OpaqueSolidKept => described = false,
             }
         }
         host.bundled(described)

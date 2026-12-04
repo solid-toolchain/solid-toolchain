@@ -302,13 +302,15 @@ pub struct RenderOption {
     /// The runtime server code runs on (`node`, `webworker`, ...).
     pub server_runtime: Option<String>,
     /// The bundler's import aliases, in order: a string `find` and its `replacement`, a regular
-    /// expression's `regex` (its source) and `flags`, or `opaque: true`.
+    /// expression's `regex` (its source) and `flags`, or `opaque: true` (with `solidKept: true`
+    /// when the host's resolver showed it keeps Solid's packages where they are).
     pub aliases: Option<Vec<AliasOption>>,
 }
 
 /// One `render.aliases` entry (validated in `index.js`): `{ find, replacement }` strings,
 /// `{ regex, flags }` (a `RegExp` `find`'s source and flags), or `{ opaque: true }` (an entry
-/// the host cannot describe: a custom resolver).
+/// the host cannot describe: a custom resolver), with `solidKept: true` when the host's own
+/// resolver showed it keeps Solid's packages where they are (`Alias::OpaqueSolidKept`).
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct AliasOption {
@@ -317,6 +319,7 @@ pub struct AliasOption {
     pub regex: Option<String>,
     pub flags: Option<String>,
     pub opaque: Option<bool>,
+    pub solid_kept: Option<bool>,
 }
 
 impl RenderOption {
@@ -347,6 +350,13 @@ impl RenderOption {
                             source,
                             flags: flags.unwrap_or_default(),
                         },
+                        AliasOption {
+                            opaque: Some(true),
+                            solid_kept: Some(true),
+                            find: None,
+                            regex: None,
+                            ..
+                        } => Alias::OpaqueSolidKept,
                         _ => Alias::Opaque,
                     })
                     .collect()

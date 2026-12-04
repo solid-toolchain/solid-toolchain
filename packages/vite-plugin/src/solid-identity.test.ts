@@ -1,0 +1,339 @@
+// #86: another plugin's `resolveId` hook used to leave every Solid identity unproven (an opaque
+// alias), so the identity rules were silent in most real projects. The plugin now asks Vite's
+// own resolver, with the hook in place, where each module's Solid imports go (and where Solid's
+// own imports go from there): kept on Solid's installed packages, the rules report; sent
+// anywhere else, or under Vitest (whose `vi.mock` replaces modules after resolution), silent.
+import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { stripVTControlCharacters } from 'node:util';
+import { createBuilder, createLogger, createServer, type Logger, type Plugin } from 'vite';
+import tsconfigPaths from 'vite-tsconfig-paths';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createProject } from '../test/fork-harness.js';
+import solidPlugin from './index.js';
+import { keptRender, renderOption } from './lint-render.js';
+import { installedSolidPackage, SolidIdentity, solidPackageOf } from './solid-identity.js';
+
+const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+
+// An identity rule: a restated default (`lazy: false` is `createMemo`'s) reports only where
+// `createMemo` is proven Solid's.
+const COUNTER = `import { createMemo, createSignal } from 'solid-js';
+import { label } from '~/label';
+export const memo = createMemo(() => label, { lazy: false });
+const [count, setCount] = createSignal(0);
+setCount(1);
+`;
+const IDENTITY_RULES = ['solid/no-restated-default-options'];
+
+const FILES: Record<string, string> = {
+  'tsconfig.json': JSON.stringify({
+    compilerOptions: {
+      baseUrl: '.',
+      paths: { '~/*': ['src/*'] },
+      jsx: 'preserve',
+      jsxImportSource: 'solid-js',
+      module: 'esnext',
+      moduleResolution: 'bundler',
+      strict: true,
+    },
+    include: ['src'],
+  }),
+  'src/label.ts': `export const label = 'count';\n`,
+  'src/counter.tsx': COUNTER,
+  'src/view.tsx': `import { createMemo } from 'solid-js';
+export const View = () => {
+  const doubled = createMemo(() => 2, { lazy: false });
+  return <p>{doubled()}</p>;
+};
+`,
+  // A wrapper `solid-js` may be aliased to: its own `createMemo` beside Solid's (by path, so no
+  // alias of `solid-js` applies to its own import).
+  'src/solid-wrapper.ts': `export * from ${JSON.stringify(
+    realpathSync(path.join(pluginRoot, 'node_modules/solid-js/dist/solid.dev.js')),
+  )};
+export const createMemo = (fn: () => unknown, _options?: object) => fn;
+`,
+  'src/entry-server.tsx': `import { renderToString } from '@solidjs/web';
+import { View } from './view';
+import { memo } from './counter';
+export const render = () => renderToString(() => <View />) + memo();
+`,
+  'src/main.tsx': `import { render } from '@solidjs/web';
+import { View } from './view';
+import { memo } from './counter';
+render(() => <View />, document.body);
+memo();
+`,
+};
+
+let project: ReturnType<typeof createProject>;
+beforeAll(() => {
+  project = createProject('solid-identity-', FILES);
+});
+afterAll(() => project.dispose());
+
+/** A logger keeping the warnings this plugin has Vite print, colors stripped. */
+function capture() {
+  const warnings: string[] = [];
+  const logger: Logger = createLogger('silent');
+  logger.warn = (message) => {
+    const text = stripVTControlCharacters(message);
+    if (text.includes('Plugin: solid\n') || text.startsWith('[plugin solid] ')) warnings.push(text);
+  };
+  logger.warnOnce = logger.warn;
+  return { logger, warnings };
+}
+
+/** The identity rules' reports, as `file rule` pairs. */
+const identity = (warnings: string[]) =>
+  warnings
+    .flatMap((warning) =>
+      IDENTITY_RULES.filter((rule) => warning.includes(`(${rule})`)).map(
+        (rule) => `${/src\/([\w.-]+)/.exec(warning)?.[1]} ${rule}`,
+      ),
+    )
+    .sort();
+
+async function dev(plugins: Plugin[], extra: object = {}) {
+  const { logger, warnings } = capture();
+  const server = await createServer({
+    configFile: false,
+    customLogger: logger,
+    root: project.root,
+    cacheDir: path.join(project.root, '.vite'),
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    plugins: [...plugins, solidPlugin({ ssr: true, checks: true })],
+    ...extra,
+  });
+  try {
+    for (const environment of ['client', 'ssr']) {
+      for (const file of ['/src/counter.tsx', '/src/view.tsx']) {
+        await server.environments[environment].transformRequest(file);
+      }
+    }
+  } finally {
+    await server.close();
+  }
+  return identity(warnings);
+}
+
+async function buildApp(plugins: Plugin[]) {
+  const { logger, warnings } = capture();
+  const builder = await createBuilder({
+    configFile: false,
+    customLogger: logger,
+    root: project.root,
+    cacheDir: path.join(project.root, '.vite'),
+    mode: 'production',
+    environments: {
+      client: {
+        build: {
+          write: false,
+          minify: false,
+          rollupOptions: { input: path.join(project.root, 'src/main.tsx') },
+        },
+      },
+      ssr: {
+        build: {
+          write: false,
+          minify: false,
+          rollupOptions: { input: path.join(project.root, 'src/entry-server.tsx') },
+        },
+      },
+    },
+    plugins: [...plugins, solidPlugin({ ssr: true, checks: true })],
+  });
+  await builder.buildApp();
+  return identity(warnings);
+}
+
+const REPORTED = [
+  'counter.tsx solid/no-restated-default-options',
+  'view.tsx solid/no-restated-default-options',
+];
+
+/** A SolidStart/vinxi-like router: virtual modules, and `solid-js` deduped to the root's. */
+function startLike(): Plugin[] {
+  return [
+    {
+      name: 'start-like:routes',
+      resolveId(source) {
+        if (source === '~start/routes') return '\0~start/routes';
+        return null;
+      },
+      load(id) {
+        if (id === '\0~start/routes') return 'export default [];';
+      },
+    },
+    {
+      name: 'start-like:dedupe',
+      enforce: 'pre',
+      async resolveId(source, importer, options) {
+        // Every import of Solid's packages, resolved from the root as the framework does.
+        if (/^(solid-js|@solidjs\/(web|signals))(\/|$)/.test(source)) {
+          return this.resolve(source, path.join(project.root, 'index.html'), {
+            ...options,
+            skipSelf: true,
+          });
+        }
+        return null;
+      },
+    },
+  ];
+}
+
+/** A hook that sends `solid-js` to the project's wrapper (the wrapper's own import excepted). */
+function wrapper(): Plugin {
+  return {
+    name: 'solid-wrapper',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (source === 'solid-js' && importer && !importer.endsWith('solid-wrapper.ts')) {
+        return path.join(project.root, 'src/solid-wrapper.ts');
+      }
+      return null;
+    },
+  };
+}
+
+describe('Solid identity under other plugins’ resolveId hooks (#86)', () => {
+  it('vite-tsconfig-paths: Vite resolves Solid to Solid, so the identity rules report', async () => {
+    expect(await dev([tsconfigPaths({ root: project.root })])).toEqual(
+      // Once per problem across the client and SSR environments.
+      REPORTED,
+    );
+    expect(await buildApp([tsconfigPaths({ root: project.root })])).toEqual(REPORTED);
+  });
+
+  it('a SolidStart-like resolveId that resolves Solid to the real packages: reports', async () => {
+    expect(await dev([tsconfigPaths({ root: project.root }), ...startLike()])).toEqual(REPORTED);
+    expect(await buildApp([tsconfigPaths({ root: project.root }), ...startLike()])).toEqual(
+      REPORTED,
+    );
+  });
+
+  it('solid-js sent to a local wrapper: silent', async () => {
+    // By a hook.
+    expect(await dev([tsconfigPaths({ root: project.root }), wrapper()])).toEqual([]);
+    expect(await buildApp([tsconfigPaths({ root: project.root }), wrapper()])).toEqual([]);
+    // By `resolve.alias` (read by the checker itself, as before), with a hook present.
+    const alias = [
+      { find: /^solid-js$/, replacement: path.join(project.root, 'src/solid-wrapper.ts') },
+    ];
+    expect(await dev([tsconfigPaths({ root: project.root })], { resolve: { alias } })).toEqual([]);
+  });
+
+  it("an import inside Solid's packages sent elsewhere: silent where it is loaded", async () => {
+    // `@solidjs/web` imports `solid-js/internal`; only that import is redirected. `view.tsx`
+    // (JSX: the output imports `@solidjs/web`) is silent; `counter.tsx` loads `solid-js` alone,
+    // whose own imports are kept: its `createMemo` is Solid's.
+    const internal: Plugin = {
+      name: 'redirect-internal',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        if (source === 'solid-js/internal' && importer?.includes('@solidjs/web')) {
+          return path.join(project.root, 'src/solid-wrapper.ts');
+        }
+        return null;
+      },
+    };
+    expect(await dev([tsconfigPaths({ root: project.root }), internal])).toEqual([
+      'counter.tsx solid/no-restated-default-options',
+    ]);
+  });
+
+  it('under Vitest with vi.mock: silent', async () => {
+    const run = promisify(execFile);
+    const vitest = path.join(pluginRoot, 'node_modules/vitest/vitest.mjs');
+    const fixture = createProject('solid-identity-vitest-', {
+      ...FILES,
+      'src/counter.test.tsx': `import { expect, it, vi } from 'vitest';
+vi.mock('solid-js', async (load) => ({
+  ...(await load<typeof import('solid-js')>()),
+  createMemo: (fn: () => unknown) => fn,
+}));
+import { memo } from './counter';
+it('memo', () => expect(memo()).toBe('count'));
+`,
+      'vitest.config.ts': `import { defineConfig } from 'vitest/config';
+import tsconfigPaths from 'vite-tsconfig-paths';
+import solid from ${JSON.stringify(path.join(pluginRoot, 'src/index.ts'))};
+export default defineConfig({
+  plugins: [tsconfigPaths(), solid({ checks: true })],
+  test: { include: ['src/**/*.test.tsx'] },
+});
+`,
+    });
+    try {
+      const { stdout, stderr } = await run(process.execPath, [vitest, 'run'], {
+        cwd: fixture.root,
+        env: { ...process.env, VITEST: undefined, NO_COLOR: '1', FORCE_COLOR: '0' },
+      });
+      const output = stripVTControlCharacters(stdout + stderr);
+      expect(output).toMatch(/1 passed/);
+      expect(IDENTITY_RULES.filter((rule) => output.includes(rule))).toEqual([]);
+    } finally {
+      fixture.dispose();
+    }
+  }, 60_000);
+});
+
+describe('SolidIdentity', () => {
+  it('lifts only the hooks’ entry, last, and only when a hook is there', () => {
+    const hook = { name: 'paths', resolveId: () => null };
+    const alias = [{ find: '~', replacement: '/src' }];
+    const config = { resolve: { alias }, plugins: [hook] };
+    expect(keptRender(renderOption({}, config), config)?.aliases).toEqual([
+      ...alias,
+      { opaque: true, solidKept: true },
+    ]);
+    // A custom resolver stays opaque; nothing to lift without a hook.
+    const custom = { resolve: { alias: [{ ...alias[0], customResolver: () => null }] } };
+    expect(keptRender(renderOption({}, custom), custom)).toBeUndefined();
+    expect(keptRender(renderOption({}, { resolve: { alias } }), { resolve: { alias } })).toBe(
+      undefined,
+    );
+  });
+
+  it('reads the package a specifier or an installed file is of', () => {
+    expect(solidPackageOf('solid-js/internal')).toBe('solid-js');
+    expect(solidPackageOf('@solidjs/web/storage')).toBe('@solidjs/web');
+    expect(solidPackageOf('solid-jsx')).toBeUndefined();
+    expect(
+      installedSolidPackage('/a/node_modules/.pnpm/x/node_modules/@solidjs/web/dist/web.js'),
+    ).toEqual({ name: '@solidjs/web', dir: '/a/node_modules/.pnpm/x/node_modules/@solidjs/web' });
+    // A dependency nested in the package is another package.
+    expect(installedSolidPackage('/a/node_modules/solid-js/node_modules/x/index.js')).toBe(
+      undefined,
+    );
+    expect(installedSolidPackage('/a/src/solid-js/index.js')).toBeUndefined();
+  });
+
+  it('proves nothing under a test runner, for a failed or external client resolution', async () => {
+    const real = (specifier: string) => ({
+      id: path.join(pluginRoot, 'node_modules', specifier, 'package.json'),
+    });
+    const code = `import { createSignal } from 'solid-js';`;
+    const importer = path.join(pluginRoot, 'src/index.ts');
+    expect(
+      await new SolidIdentity(true).kept(async (s) => real(s), undefined, importer, code, false),
+    ).toBe(false);
+    expect(
+      await new SolidIdentity(false).kept(async () => null, undefined, importer, code, false),
+    ).toBe(false);
+    const external = async (s: string) => ({ id: s, external: true });
+    const client = { name: 'client', config: { consumer: 'client' } };
+    const server = { name: 'ssr', config: { consumer: 'server' } };
+    expect(await new SolidIdentity(false).kept(external, client, importer, code, false)).toBe(
+      false,
+    );
+    // A server's external bare import is Node's: no hook of Vite's applies.
+    expect(await new SolidIdentity(false).kept(external, server, importer, code, false)).toBe(true);
+  });
+});

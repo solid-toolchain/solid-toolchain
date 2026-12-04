@@ -722,6 +722,8 @@ function validateRender(value) {
       // In order. A string `find` is kept; a RegExp one goes as its source and flags (the
       // checker reads what it can match off them); `{ opaque: true }`, or an entry with a
       // `customResolver`, is one the host cannot describe: it may send any import anywhere.
+      // `{ opaque: true, solidKept: true }` is one the host's own resolver showed keeps
+      // Solid's packages where they are (a plugin's `resolveId`, asked with it in place).
       if (
         !Array.isArray(field) ||
         !field.every(
@@ -736,8 +738,10 @@ function validateRender(value) {
           "@solidjs/compiler `render.aliases` must be an array of { find: string | RegExp, replacement: string } or { opaque: true }"
         );
       }
-      render.aliases = field.map(({ find, replacement, opaque, customResolver }) =>
-        opaque === true || customResolver != null
+      render.aliases = field.map(({ find, replacement, opaque, solidKept, customResolver }) =>
+        opaque === true && solidKept === true && find == null && customResolver == null
+          ? { opaque: true, solidKept: true }
+          : opaque === true || customResolver != null
           ? { opaque: true }
           : typeof find === "string"
             ? { find, replacement }

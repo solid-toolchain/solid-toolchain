@@ -44,7 +44,8 @@ import {
   type StartOptions,
 } from './ssr/index.js';
 import { envPlugin } from './env.js';
-import { renderOption } from './lint-render.js';
+import { keptRender, renderOption } from './lint-render.js';
+import { SolidIdentity } from './solid-identity.js';
 import {
   detectLocationSupport,
   getJsxSourceNamesOptions,
@@ -1815,6 +1816,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // The lint rules' view of the project (`renderOption`) and the workspace whose configs are
   // the TypeScript programs (`checkJsOption`), set in configResolved.
   let lintRender: ReturnType<typeof renderOption> = {};
+  // `lintRender` with the other plugins' `resolveId` entry lifted, for a module whose Solid
+  // imports Vite's own resolver shows kept on Solid's packages (`lintRenderFor`, #86).
+  let lintRenderKept: ReturnType<typeof renderOption> | undefined;
+  let solidIdentity: SolidIdentity | undefined;
   let lintConfigRoots: ConfigWorkspace | undefined;
   // Set in configResolved when a worker-targeted server build would carry
   // the plugin's `@solidjs/web/storage` import; emitted once from buildStart.
@@ -1902,6 +1907,33 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     const consumer = ctx.environment?.config?.consumer;
     if (consumer) return consumer === 'client';
     return !isSsrBuild;
+  }
+
+  /**
+   * The lint rules' view of the project for the module `id` (`source`), compiled in `ctx`'s
+   * environment: `lintRender`, with another plugin's `resolveId` entry lifted when Vite's own
+   * resolver, asked from this module in this environment with that hook in place, keeps
+   * Solid's packages where they are (`solid-identity.ts`, #86). Per module: a hook may answer
+   * by importer (`vite-tsconfig-paths`) and by environment.
+   */
+  async function lintRenderFor(
+    ctx: { resolve: (source: string, importer?: string) => Promise<any>; environment?: any },
+    id: string,
+    source: string,
+  ): Promise<ReturnType<typeof renderOption>> {
+    if (!lintRenderKept || !solidIdentity) return lintRender;
+    const file = cleanModuleId(id);
+    const kept = await solidIdentity.kept(
+      (specifier, importer) => ctx.resolve(specifier, importer),
+      ctx.environment,
+      file,
+      source,
+      // Whether the module may hold JSX (the output then imports `@solidjs/web`): never a
+      // TypeScript module (no JSX parses there), so asking cannot make Vite discover a
+      // dependency the module's own imports would not.
+      !/\.[mc]?ts$/.test(file) && source.includes('<'),
+    );
+    return kept ? lintRenderKept : lintRender;
   }
 
   /**
@@ -2749,6 +2781,12 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         );
       }
       lintRender = renderOption(options, config);
+      lintRenderKept = keptRender(lintRender, config);
+      // Vitest's `vi.mock` replaces modules after resolution (`solid-identity.ts`): its mode,
+      // or its plugins (a run with `--mode` of its own).
+      solidIdentity = new SolidIdentity(
+        isTestMode || config.plugins.some((plugin) => plugin.name?.startsWith('vitest')),
+      );
       // A dev server hears the file events under its root (`watchChange`). A watching build
       // (`build --watch`) is live too, but Rollup reports only its modules' files, never a
       // config's edit: it observes nothing, so what needs observing stays unknown rather than
@@ -3613,7 +3651,7 @@ export default manifest;`;
             ? {
                 checks: lint,
                 serverDirective,
-                render: lintRender,
+                render: await lintRenderFor(this, id, source),
                 ...checkJsOption(compiler, id, lintConfigRoots),
               }
             : {}),
@@ -3729,7 +3767,7 @@ export default manifest;`;
               ? {
                   checks: lint,
                   serverDirective,
-                  render: lintRender,
+                  render: await lintRenderFor(this, id, source),
                   ...checkJsOption(compiler, id, lintConfigRoots),
                 }
               : {}),
