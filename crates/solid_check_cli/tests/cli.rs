@@ -1682,6 +1682,92 @@ fn effect_reports(dir: &Path, args: &[&str]) -> Vec<String> {
     found
 }
 
+/// #158 (u1): the persistent cache's answer to "does TypeScript check `lib/effect.js`" follows
+/// the program inputs the walk does not load. `tsconfig.json` checks `src`; `lib/effect.js` is
+/// in no program, so the rule reports its call (`tsc` is clean) until a module under `src`
+/// imports it (`tsc` then reports TS2554 there: the rule must stay silent). Each importer is
+/// one the walk never loads: a `.mjs`, a gitignored `.js`, a gitignored declaration file. Every
+/// warm run prints what a cold one (`--no-cache`) prints: an importer added, edited (the
+/// `.mjs` first imports nothing) and removed, and a config edit that brings a script in.
+#[cfg(feature = "types")]
+#[test]
+fn single_arg_create_effect_cache_follows_untracked_importers() {
+    let dir = effect_project(
+        "effect-untracked",
+        "",
+        &[
+            ("package.json", r#"{ "name": "u1", "type": "module" }"#),
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true, "checkJs": true, "strict": true, "noEmit": true, "module": "esnext", "moduleResolution": "bundler", "target": "esnext" }, "include": ["src"] }"#,
+            ),
+            ("src/a.ts", "export const a = 1;\n"),
+            (
+                "lib/effect.js",
+                "import { createEffect } from 'solid-js';\nexport function setup() {\n  createEffect(() => {});\n}\n",
+            ),
+            (
+                "tools/run.mjs",
+                "import { setup } from '../lib/effect.js';\nsetup();\n",
+            ),
+            (".gitignore", "src/gen.js\nsrc/ambient.d.ts\n"),
+        ],
+    );
+    let reported = vec!["lib/effect.js:3:3".to_owned()];
+    let silent = Vec::<String>::new();
+    let importer = "import { setup } from '../lib/effect.js';\nsetup();\n";
+    // Whether a warm run asked TypeScript nothing (every answer from the cache).
+    let all_cached = || {
+        let (_, _, err) = run(&dir, &["--timings"]);
+        err.contains(" 0 questions asked")
+    };
+    let step = |name: &str, expected: &Vec<String>, kept: bool| {
+        assert_eq!(
+            &effect_reports(&dir, &["--no-cache"]),
+            expected,
+            "{name}: cold"
+        );
+        assert_eq!(&effect_reports(&dir, &[]), expected, "{name}: warm");
+        // Once more: what the previous run kept.
+        assert_eq!(&effect_reports(&dir, &[]), expected, "{name}: warm again");
+        // Kept unless a program holds a module the walk does not load (read as it is, never
+        // kept: its edit is not in the key).
+        assert_eq!(all_cached(), kept, "{name}: from the cache");
+    };
+    step("start", &reported, true);
+    // A `.mjs` importer: added importing nothing, then edited to import, then removed.
+    std::fs::write(dir.join("src/main.mjs"), "export {};\n").unwrap();
+    step("an .mjs importing nothing", &reported, false);
+    std::fs::write(dir.join("src/main.mjs"), importer).unwrap();
+    step("the .mjs edited to import", &silent, false);
+    std::fs::remove_file(dir.join("src/main.mjs")).unwrap();
+    step("the .mjs removed", &reported, true);
+    // A gitignored module.
+    std::fs::write(dir.join("src/gen.js"), importer).unwrap();
+    step("a gitignored importer", &silent, false);
+    std::fs::remove_file(dir.join("src/gen.js")).unwrap();
+    step("the gitignored importer removed", &reported, true);
+    // A gitignored declaration file: an import brings the module into the program too.
+    std::fs::write(dir.join("src/ambient.d.ts"), "export {};\n").unwrap();
+    step("a declaration file importing nothing", &reported, true);
+    std::fs::write(
+        dir.join("src/ambient.d.ts"),
+        "import '../lib/effect.js';\nexport {};\n",
+    )
+    .unwrap();
+    step("the declaration file edited to import", &silent, true);
+    std::fs::remove_file(dir.join("src/ambient.d.ts")).unwrap();
+    step("the declaration file removed", &reported, true);
+    // A config edit: `tools/run.mjs` (there from the start) is now in the program.
+    std::fs::write(
+        dir.join("tsconfig.json"),
+        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true, "strict": true, "noEmit": true, "module": "esnext", "moduleResolution": "bundler", "target": "esnext" }, "include": ["src", "tools"] }"#,
+    )
+    .unwrap();
+    step("a config taking the script in", &silent, false);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// opus-pr23-r2 B2 and its siblings: the build `solid-js`'s entry is picked by, from
 /// `--platform` and `--conditions` (or `resolve` in the configuration). Node resolves with
 /// `node` whatever conditions are listed, so `--platform node --conditions development` is

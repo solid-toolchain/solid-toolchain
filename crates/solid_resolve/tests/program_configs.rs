@@ -438,7 +438,7 @@ fn the_universe_is_read_only_when_asked() {
 /// chains), never timed.
 #[test]
 fn the_universe_scales_linearly() {
-    let layouts: [Layout; 4] = [
+    let layouts: [Layout; 6] = [
         ("configs sharing one package base", 250, |n| {
             let mut files: Vec<(String, String)> = (0..n)
                 .map(|at| {
@@ -488,6 +488,44 @@ fn the_universe_scales_linearly() {
                 })
                 .collect()
         }),
+        // #158: each config's `paths` targets checked against every base at once (a target
+        // against each `baseUrl` read was the square of the configs).
+        (
+            "configs each with a `baseUrl` and climbing `paths`",
+            250,
+            |n| {
+                (0..n)
+                .map(|at| {
+                    (
+                        format!("packages/p{at}/tsconfig.json"),
+                        format!(
+                            r#"{{ "compilerOptions": {{ "checkJs": true, "baseUrl": ".", "paths": {{ "@s{at}/*": ["../shared/s{at}/*"], "@t/*": ["./src/*"] }} }}, "include": ["src"] }}"#
+                        ),
+                    )
+                })
+                .collect()
+            },
+        ),
+        // #158: every other file of the search keyed by its path (a declaration file by its
+        // bytes too), once.
+        (
+            "modules and declaration files the host does not load",
+            250,
+            |n| {
+                let mut files = vec![(
+                "tsconfig.json".to_owned(),
+                r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["src"] }"#
+                    .to_owned(),
+            )];
+                files.extend((0..n).flat_map(|at| {
+                    [
+                        (format!("src/m{at}.mjs"), "export {};\n".to_owned()),
+                        (format!("types/t{at}.d.ts"), "export {};\n".to_owned()),
+                    ]
+                }));
+                files
+            },
+        ),
         ("a `references` chain's length", 250, |n| {
             (0..n)
                 .map(|at| {

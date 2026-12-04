@@ -155,6 +155,13 @@ pub(crate) struct Programs {
     /// Whether the search was complete (see the module documentation), whatever the files
     /// say.
     pub complete: bool,
+    /// Read with [`Programs::everything`]: whether [`Programs::digest`] holds every file a
+    /// program of the workspace can read but the host's files and `node_modules` (#158): the
+    /// walk saw every file of the search (no symbolic link out of it, every directory read),
+    /// every program config lies in it, and every directory a config's path options name
+    /// ([`Reach`]) does too, outside the cache directories. A file appearing anywhere a program
+    /// may take it then changes the digest.
+    pub listed: bool,
     /// Why the search could not be complete for want of a boundary ([`search_root`]): no
     /// repository holds the workspace, the repository lies inside another one, or the root is
     /// reached through a symbolic link; with what lifts it. What a host tells its user once
@@ -188,7 +195,9 @@ pub(crate) struct Programs {
     /// [`Programs::everything`].
     pub run_configs: Option<Vec<PathBuf>>,
     /// A hash of every file read (its path and its bytes), the search's completeness and
-    /// certainty: what the configs are, as read.
+    /// certainty: what the configs are, as read. With [`Programs::everything`], also of every
+    /// other file of the search: its path, and a declaration file's bytes
+    /// ([`WalkedFiles::sources`]); and of [`Programs::listed`].
     pub digest: u128,
     /// Whether some config the programs are read from (a `tsconfig*.json` or `jsconfig*.json`,
     /// or a file its chain reaches) sets `noCheck`: a program may then check no file it holds,
@@ -516,6 +525,61 @@ struct WalkedFiles {
     /// The `node_modules` directories met (never entered): with `everything`, every one under
     /// the roots outside another `node_modules`, `.git` and the cache directories.
     modules: Vec<PathBuf>,
+    /// With `everything`: every other file met, as a sum of one hash per file (in any order):
+    /// its path, and a declaration file's bytes ([`source_hash`]). What a TypeScript program
+    /// can take from the search besides the JSON files: an `include` glob's matches, a
+    /// resolution's candidates.
+    sources: u128,
+}
+
+/// A walker thread's share of [`WalkedFiles::sources`], added to the total when the thread is
+/// done with it.
+struct SourceSum {
+    sum: u128,
+    total: Arc<Mutex<u128>>,
+}
+
+impl SourceSum {
+    /// Adds a file's hash. A method: a closure calling it holds the whole sum, so its share
+    /// is added when the closure is dropped (a closure writing the field would hold that field
+    /// alone).
+    fn add(&mut self, hash: u128) {
+        self.sum = self.sum.wrapping_add(hash);
+    }
+}
+
+impl Drop for SourceSum {
+    fn drop(&mut self) {
+        let mut total = self.total.lock().expect("not poisoned");
+        *total = total.wrapping_add(self.sum);
+    }
+}
+
+/// Whether a file of this name is a declaration file (`.d.ts`, `.d.mts`, `.d.cts`, an
+/// arbitrary extension's `.d.<ext>.ts`), whatever its case: what a program reads of it is its
+/// text, which no host holds.
+pub(crate) fn is_declaration_name(name: &[u8]) -> bool {
+    ends_with_ignoring_case(name, b".ts")
+        && name
+            .windows(3)
+            .any(|window| window.eq_ignore_ascii_case(b".d."))
+}
+
+/// One file's share of [`WalkedFiles::sources`]: its path, and a declaration file's bytes; `None`
+/// when a declaration file cannot be read.
+fn source_hash(path: &Path) -> Option<u128> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if !path
+        .file_name()
+        .is_some_and(|name| is_declaration_name(name.as_encoded_bytes()))
+    {
+        return Some(xxhash_rust::xxh3::xxh3_128(bytes));
+    }
+    let text = std::fs::read(path).ok()?;
+    Some(xxhash_rust::xxh3::xxh3_128_with_seed(
+        bytes,
+        xxhash_rust::xxh3::xxh3_64(&text),
+    ))
 }
 
 /// Every `*.json` file under `roots` (less `skip`, `node_modules`, `.git` and cache
@@ -537,6 +601,7 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
     let skipped = Arc::clone(&caches);
     let modules = Arc::new(Mutex::new(Vec::new()));
     let met = Arc::clone(&modules);
+    let sources = Arc::new(Mutex::new(0u128));
     let skip = skip.map(Path::to_owned);
     builder
         .require_git(false)
@@ -575,7 +640,12 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
         )
         .build_parallel()
         .run(|| {
-            Box::new(|entry| {
+            let (found, linked, unreadable, caches) = (&found, &linked, &unreadable, &caches);
+            let mut sum = SourceSum {
+                sum: 0,
+                total: Arc::clone(&sources),
+            };
+            Box::new(move |entry| {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(error) => {
@@ -591,6 +661,17 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
                     return ignore::WalkState::Continue;
                 };
                 let json = is_json_name(entry.file_name());
+                // Any other file a program may take (an untracked module, a declaration file):
+                // its name, and a declaration's text, are part of what was read.
+                let source = everything
+                    && !json
+                    && (kind.is_file() || (kind.is_symlink() && entry.path().is_file()));
+                if source {
+                    match source_hash(entry.path()) {
+                        Some(hash) => sum.add(hash),
+                        None => unreadable.store(true, std::sync::atomic::Ordering::Relaxed),
+                    }
+                }
                 if kind.is_file() && json {
                     found.lock().expect("not poisoned").push(entry.into_path());
                 } else if kind.is_symlink() {
@@ -615,6 +696,7 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
         caches: std::mem::take(&mut *caches.lock().expect("not poisoned")),
         unreadable: unreadable.into_inner(),
         modules: std::mem::take(&mut *modules.lock().expect("not poisoned")),
+        sources: *sources.lock().expect("not poisoned"),
     }
 }
 
@@ -711,6 +793,27 @@ struct Scan {
     /// option that can change what it reports (`--strict`, any but the output and project
     /// options [`names_reporting_option`] leaves): a program no config describes.
     reporting_option: bool,
+    /// Where a program it describes (or a config extending it) may take files from ([`Reach`]):
+    /// read of a file that can be a program or a base.
+    reach: Reach,
+}
+
+/// The directories a config's path options name ([`reach_of`]): a program's files are taken
+/// there, and its imports looked up there. [`discover`] checks that they lie in the search
+/// ([`Programs::listed`]).
+#[derive(Default)]
+struct Reach {
+    /// The fixed directories (absolute, lexical, up to the first wildcard) of its `include` and
+    /// `files` entries and of its `baseUrl`, `rootDir`, `rootDirs` and `typeRoots`.
+    directories: Vec<PathBuf>,
+    /// Its `paths` mappings' targets, as written: relative to a `baseUrl` of the chain (or to
+    /// its own directory), which a file of the chain may set.
+    mapped: Vec<String>,
+    /// Its `baseUrl`, resolved.
+    base_url: Option<PathBuf>,
+    /// Some value could not be placed: the file did not parse, or a `${configDir}` template
+    /// climbs out of the directory it stands for.
+    unknown: bool,
 }
 
 impl Scan {
@@ -755,10 +858,124 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
     if bytes.starts_with(b"\xEF\xBB\xBF") {
         bytes.drain(..3);
     }
-    let Ok(mut text) = String::from_utf8(std::mem::take(bytes)) else {
-        return Scan::uncertain();
+    let Ok(text) = String::from_utf8(std::mem::take(bytes)) else {
+        // Not placed when it may be a program: a config's name, or a NUL (perhaps UTF-16,
+        // which TypeScript decodes by its BOM).
+        let named = is_config_like(path.file_name().unwrap_or_default().as_encoded_bytes());
+        return Scan {
+            reach: Reach {
+                unknown: named || bytes.contains(&0),
+                ..Reach::default()
+            },
+            ..Scan::uncertain()
+        };
     };
     let lower = text.to_ascii_lowercase();
+    scan_text(path, text, &lower)
+}
+
+/// The path options [`Reach`] reads, lower-cased.
+const PATH_OPTIONS: [&str; 6] = [
+    "include",
+    "files",
+    "baseurl",
+    "rootdir",
+    "typeroots",
+    "paths",
+];
+
+/// [`reach_of`] a file [`scan_text`] does not parse: parsed here (leniently: only the values
+/// are read). One that does not parse is not placed.
+fn reach_parsed(path: &Path, text: &str, named: bool) -> Reach {
+    let mut text = text.to_owned();
+    let parsed = if text.len() > MAX_PARSED || json_strip_comments::strip(&mut text).is_err() {
+        None
+    } else {
+        serde_json::from_str::<serde_json::Value>(&text).ok()
+    };
+    match parsed {
+        Some(serde_json::Value::Object(top)) => reach_of(path, &top, named),
+        _ => Reach {
+            unknown: true,
+            ..Reach::default()
+        },
+    }
+}
+
+/// Where the programs a file may describe take files from ([`Reach`]), from its parsed object:
+/// read of a file that can be a program or a base, by its name (`named`: a
+/// `tsconfig*`/`jsconfig*`) or its `compilerOptions` (not a `package.json`'s `files`).
+fn reach_of(path: &Path, top: &serde_json::Map<String, serde_json::Value>, named: bool) -> Reach {
+    if !named && field(top, "compilerOptions").is_empty() {
+        return Reach::default();
+    }
+    let directory = path.parent().unwrap_or(Path::new("/"));
+    let mut reach = Reach::default();
+    // A value's directory, or `None` when a `${configDir}` template climbs out of the config
+    // it stands for (that config is a program of the search, checked as one).
+    let place = |reach: &mut Reach, value: &str| {
+        let value = slashes(value);
+        if let Some(rest) = value.strip_prefix("${configDir}") {
+            if Path::new(rest)
+                .components()
+                .any(|component| component == Component::ParentDir)
+            {
+                reach.unknown = true;
+            }
+            return;
+        }
+        reach
+            .directories
+            .push(lexical(&directory.join(fixed_prefix(Path::new(&*value)))));
+    };
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        match value {
+            serde_json::Value::String(one) => vec![one.clone()],
+            serde_json::Value::Array(many) => many
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    for key in ["include", "files"] {
+        for value in field(top, key) {
+            for value in strings(value) {
+                place(&mut reach, &value);
+            }
+        }
+    }
+    for options in field(top, "compilerOptions") {
+        let Some(options) = options.as_object() else {
+            continue;
+        };
+        for key in ["baseUrl", "rootDir", "rootDirs", "typeRoots"] {
+            for value in field(options, key) {
+                for value in strings(value) {
+                    place(&mut reach, &value);
+                    if key == "baseUrl" && !value.starts_with("${configDir}") {
+                        reach.base_url = reach.directories.last().cloned();
+                    }
+                }
+            }
+        }
+        for paths in field(options, "paths") {
+            for targets in paths
+                .as_object()
+                .into_iter()
+                .flat_map(|paths| paths.values())
+            {
+                reach.mapped.extend(strings(targets));
+            }
+        }
+    }
+    reach
+}
+
+/// What a file says of the options and commands [`discover`] reads ([`scan_bytes`]), from its
+/// text and its text lower-cased.
+fn scan_text(path: &Path, mut text: String, lower: &str) -> Scan {
     // Option names are read whatever their ASCII case: TypeScript 7.0.2 rejects `"CheckJs"`
     // (TS5025) and ignores `"CompilerOptions"`, but a file naming one so only becomes unknown
     // where it could have been unchecked, never wrong, so the safe reading is kept. An escape
@@ -769,33 +986,47 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
     let escaped = text.contains('\\');
     let names = |name: &str| escaped || lower.contains(name);
     let mut compiler_options = names("compileroptions");
-    let reporting_option = names_reporting_option(&lower);
+    let reporting_option = names_reporting_option(lower);
     let name = path.file_name().unwrap_or_default();
     let is_manifest = name.eq_ignore_ascii_case("package.json");
-    let manifest = is_manifest && (escaped || names_project_flag(&lower));
+    let manifest = is_manifest && (escaped || names_project_flag(lower));
     // A `package.json` naming a compiler is parsed for what its scripts run (the type layer's
     // judges); one parsed for that alone is never uncertain for the coverage proof, only unsure
     // of what it runs.
-    let runner = is_manifest && crate::scripts::names_compiler(&lower);
-    let runs_unsure = is_task_file(name) && crate::scripts::names_compiler(&lower);
-    let emits_js = (names("allowjs") || names("noemit")) && may_emit_js(&text, &lower);
+    let runner = is_manifest && crate::scripts::names_compiler(lower);
+    let runs_unsure = is_task_file(name) && crate::scripts::names_compiler(lower);
+    let emits_js = (names("allowjs") || names("noemit")) && may_emit_js(&text, lower);
     let strict =
         names("checkjs") || names("nocheck") || names("extends") || names("references") || manifest;
+    // Where its programs take files from ([`Reach`]): of a file that may be a program or a base
+    // and names a path option, from the parse below when there is one.
+    let named = is_config_like(name.as_encoded_bytes());
+    let placed = (named || compiler_options) && PATH_OPTIONS.iter().any(|option| names(option));
     if !(strict || runner) {
         return Scan {
             compiler_options,
             reporting_option,
             emits_js,
             runs_unsure,
+            reach: if placed {
+                reach_parsed(path, &text, named)
+            } else {
+                Reach::default()
+            },
             ..Scan::default()
         };
     }
     let uncertain = || {
+        let reach = Reach {
+            unknown: placed,
+            ..Reach::default()
+        };
         if strict {
             Scan {
                 compiler_options,
                 reporting_option,
                 runs_unsure: true,
+                reach,
                 ..Scan::uncertain()
             }
         } else {
@@ -804,6 +1035,7 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
                 reporting_option,
                 emits_js,
                 runs_unsure: true,
+                reach,
                 ..Scan::default()
             }
         }
@@ -829,6 +1061,11 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
         reporting_option,
         emits_js,
         runs_unsure,
+        reach: if placed {
+            reach_of(path, &top, named)
+        } else {
+            Reach::default()
+        },
         ..Scan::default()
     };
     for options in field(&top, "compilerOptions") {
@@ -1259,6 +1496,10 @@ pub(crate) fn discover(
     let mut caches: Vec<PathBuf> = Vec::new();
     let mut linked: Vec<PathBuf> = Vec::new();
     let mut modules: Vec<PathBuf> = Vec::new();
+    // With `everything`: the walk's sum of the other files ([`WalkedFiles::sources`]), and
+    // whether it saw every one (no symbolic link out of the search, every directory read).
+    let mut sources = 0u128;
+    let mut walked_all = false;
     complete &= read.follow(named);
     let no_check = read.any(|scan| scan.no_check);
     let mut checks = read.any(|scan| scan.checks);
@@ -1271,7 +1512,9 @@ pub(crate) fn discover(
             // Everything else: ignored and hidden directories (`invisible/tsconfig.json`), and
             // the symbolic links that lead out of the search.
             let all = walk_json(&searched, None, true);
-            complete &= !escapes(&all.linked, &searched) && !all.unreadable;
+            walked_all = !escapes(&all.linked, &searched) && !all.unreadable;
+            complete &= walked_all;
+            sources = all.sources;
             caches = all.caches;
             linked = all.linked;
             modules = all.modules;
@@ -1355,9 +1598,18 @@ pub(crate) fn discover(
             }
         }
     }
+    let sources_listed = everything
+        && walked_all
+        && configs_listed(&searched, &files, &reads, &program_configs, &caches);
     let digest = {
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-        hasher.update(&[u8::from(complete), u8::from(certain), u8::from(everything)]);
+        hasher.update(&[
+            u8::from(complete),
+            u8::from(certain),
+            u8::from(everything),
+            u8::from(sources_listed),
+        ]);
+        hasher.update(&sources.to_le_bytes());
         let mut read: Vec<(&PathBuf, u64)> = files
             .iter()
             .zip(&reads)
@@ -1395,6 +1647,7 @@ pub(crate) fn discover(
         may_emit_js,
         everything,
         complete,
+        listed: sources_listed,
         unbounded,
         certain,
         checking_configs,
@@ -1898,6 +2151,11 @@ impl Programs {
         &self.caches
     }
 
+    /// The searched roots (normalized, with a trailing `/`).
+    pub(crate) fn searched(&self) -> &[String] {
+        &self.searched
+    }
+
     /// Whether `path` lies in a cache directory the search skipped ([`is_cache_directory`]):
     /// the configs there were not read, so [`Programs::none_check`] says nothing of it.
     pub(crate) fn in_cache(&self, path: &str) -> bool {
@@ -2330,6 +2588,100 @@ fn under(path: &Path, roots: &[PathBuf]) -> bool {
     roots
         .iter()
         .any(|root| js_config::path_starts_with(path, root))
+}
+
+/// [`Programs::listed`]'s check of the configs read: every program config lies under the
+/// searched roots, and every directory a file read names in a path option ([`Reach`]) lies
+/// there or under `node_modules` (the lockfile's), outside the cache directories the walk
+/// skipped.
+///
+/// A `paths` target is relative to a `baseUrl` of its chain, or to its file's directory, which
+/// one TypeScript takes depending on the configs extending it: it is checked against all of
+/// them at once, in one pass. Each of those bases must be seen; a target climbing `k`
+/// directories (`../../x`) stays in the search when every base lies at least `k` below its
+/// searched root; and it reaches no cache directory when no cache's path ends with a prefix of
+/// what it names after climbing (a base is never in a cache, so neither is its ancestor).
+fn configs_listed(
+    searched: &[PathBuf],
+    files: &[PathBuf],
+    reads: &[Read],
+    program_configs: &[PathBuf],
+    caches: &[PathBuf],
+) -> bool {
+    let seen = |directory: &Path| {
+        crate::in_node_modules(&directory.to_string_lossy())
+            || (under(directory, searched) && !under(directory, caches))
+    };
+    if !program_configs.iter().all(|config| under(config, searched)) {
+        return false;
+    }
+    // The bases `paths` targets may be relative to, and the relative targets: how many
+    // directories each climbs, and what it names after that.
+    let mut bases: Vec<&Path> = Vec::new();
+    let mut targets: Vec<(usize, Vec<std::ffi::OsString>)> = Vec::new();
+    for (path, read) in files.iter().zip(reads) {
+        solid_kernel::work::tick();
+        let reach = &read.scan.reach;
+        if reach.unknown || !reach.directories.iter().all(|directory| seen(directory)) {
+            return false;
+        }
+        bases.extend(reach.base_url.as_deref());
+        if reach.mapped.is_empty() {
+            continue;
+        }
+        let directory = path.parent().unwrap_or(Path::new("/"));
+        bases.push(directory);
+        for target in &reach.mapped {
+            solid_kernel::work::tick();
+            let target = fixed_prefix(Path::new(&*slashes(target)));
+            if target.has_root() {
+                if !seen(&lexical(&target)) {
+                    return false;
+                }
+                continue;
+            }
+            let mut climbs = 0;
+            let mut names: Vec<std::ffi::OsString> = Vec::new();
+            for component in target.components() {
+                match component {
+                    Component::ParentDir if names.pop().is_none() => climbs += 1,
+                    Component::Normal(name) => names.push(name.to_owned()),
+                    _ => {}
+                }
+            }
+            targets.push((climbs, names));
+        }
+    }
+    if targets.is_empty() {
+        return true;
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    let climbs = targets.iter().map(|(climbs, _)| *climbs).max().unwrap_or(0);
+    let deep_enough = |base: &Path| {
+        solid_kernel::work::tick();
+        seen(base)
+            && searched.iter().any(|root| {
+                js_config::path_starts_with(base, root)
+                    && base.components().count() >= root.components().count() + climbs
+            })
+    };
+    if !bases.iter().all(|base| deep_enough(base)) {
+        return false;
+    }
+    // A cache `…/c1/c2` is reached when a target names `c1/c2/…` (or `c2/…`) after climbing.
+    !caches.iter().any(|cache| {
+        let cache: Vec<Component<'_>> = cache.components().collect();
+        targets.iter().any(|(_, names)| {
+            solid_kernel::work::tick();
+            (1..=names.len().min(cache.len())).any(|length| {
+                cache[cache.len() - length..]
+                    .iter()
+                    .zip(&names[..length])
+                    .all(|(component, name)| component.as_os_str() == name.as_os_str())
+            })
+        })
+    })
 }
 
 /// The files the `extends` chains of `configs` reach (of the paths given, those named as

@@ -2412,9 +2412,16 @@ impl<R: Resolver> Project<R> {
 
     /// The disk cache key's membership part for a file that asks [`Ask::Checked`] (see
     /// `crate::types`, *Program membership*): the configs' digest and every project file's path
-    /// and text. `None` (not cached) when the resolver reads no configs.
+    /// and text. `None` (not cached) when the resolver reads no configs, when the digest may
+    /// miss a file a program can take ([`crate::ProgramConfigs::listed`]), and for a live host
+    /// (not [`crate::ProgramConfigs::one_shot`]), whose walk is not read again as modules it
+    /// does not track come and go (#158).
     fn checked_key(&self) -> Option<u128> {
-        let configs = self.graph.resolver().program_configs()?;
+        let configs = self
+            .graph
+            .resolver()
+            .program_configs()
+            .filter(|configs| configs.listed && configs.one_shot)?;
         let mut files: Vec<(u64, u128)> = self
             .graph
             .files()

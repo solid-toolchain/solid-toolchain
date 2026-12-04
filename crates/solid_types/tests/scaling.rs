@@ -99,6 +99,8 @@ impl Resolver for Universe {
             bases: Vec::new(),
             complete: true,
             caches: Vec::new(),
+            searched: vec!["/w/".to_owned()],
+            listed: true,
             digest: 1,
             inferred: solid_project::InferredProject::Absent,
             one_shot: false,

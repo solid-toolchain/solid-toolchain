@@ -1447,3 +1447,232 @@ fn an_editors_inferred_project() {
     assert_ne!(digest(Absent), digest(Unattested));
     assert_ne!(digest(CheckJs(true)), digest(CheckJs(false)));
 }
+
+/// #158: the type layer's membership key (`ProgramConfigs::digest`) holds every file a program
+/// can take from the search, read as a single run reads it (a fresh resolver each time): a
+/// module the host does not load (a `.mjs`, a gitignored file) appearing or disappearing changes
+/// it, as a declaration file's edit and a config's edit do. A module's edit does not (an answer
+/// read through a program holding an untracked one is never kept), nor a file under
+/// `node_modules` (the lockfile's).
+#[test]
+fn the_membership_digest_names_every_file_a_program_may_take() {
+    let fixture = Fixture::new(&[
+        GIT,
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+        ),
+        ("src/a.ts", "export const a = 1;\n"),
+        ("lib/effect.js", BAD),
+        (".gitignore", "src/gen.js\nsrc/ambient.d.ts\n"),
+    ]);
+    let configs = || {
+        resolver_at(vec![fixture.root.clone()])
+            .program_configs()
+            .expect("a workspace")
+    };
+    let digest = || {
+        let configs = configs();
+        assert!(configs.listed && configs.one_shot);
+        configs.digest
+    };
+    let start = digest();
+    assert_eq!(digest(), start);
+    // An importer the walk never loads: added, edited, removed.
+    fixture.write("src/main.mjs", "export {};\n");
+    let with_module = digest();
+    assert_ne!(with_module, start);
+    fixture.write("src/main.mjs", "import '../lib/effect.js';\n");
+    assert_eq!(digest(), with_module);
+    fixture.remove("src/main.mjs");
+    assert_eq!(digest(), start);
+    // A gitignored module, in a hidden directory too.
+    fixture.write("src/gen.js", "import '../lib/effect.js';\n");
+    assert_ne!(digest(), start);
+    fixture.remove("src/gen.js");
+    fixture.write(".hidden/x.cjs", "require('../lib/effect.js');\n");
+    assert_ne!(digest(), start);
+    fixture.remove(".hidden/x.cjs");
+    assert_eq!(digest(), start);
+    // A gitignored declaration file: its text too.
+    fixture.write("src/ambient.d.ts", "declare var H: string;\n");
+    let ambient = digest();
+    assert_ne!(ambient, start);
+    fixture.write("src/ambient.d.ts", "declare var H: number;\n");
+    assert_ne!(digest(), ambient);
+    fixture.remove("src/ambient.d.ts");
+    assert_eq!(digest(), start);
+    // `node_modules` is the lockfile's.
+    fixture.write("node_modules/pkg/index.mjs", "export {};\n");
+    assert_eq!(digest(), start);
+    // A config's edit.
+    fixture.write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true, "noEmit": true }, "include": ["src", "lib"] }"#,
+    );
+    assert_ne!(digest(), start);
+}
+
+/// #158: where a program may take files the search's walk does not list, the membership key
+/// cannot hold them (`ProgramConfigs::listed` is not set, and the type layer keeps no
+/// membership answer): a path option naming a directory outside the repository or in a cache
+/// directory the walk skips, a `${configDir}` that climbs, a symbolic link out of the search.
+/// Directories inside it, a `paths` target under its `baseUrl` and `node_modules` are listed.
+#[test]
+fn a_program_reaching_where_the_walk_does_not_look_is_not_listed() {
+    let options = |extra: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "allowJs": true, "checkJs": true, "noEmit": true{extra} }}, "include": ["src"] }}"#
+        )
+    };
+    let listed = |files: &[(&str, &str)]| {
+        let mut all = files.to_vec();
+        all.push(GIT);
+        all.push(("src/a.ts", "export const a = 1;\n"));
+        let fixture = Fixture::new(&all);
+        let configs = resolver_at(vec![fixture.root.clone()])
+            .program_configs()
+            .expect("a workspace");
+        configs.listed
+    };
+    let outside = std::env::temp_dir().join(format!("solid-resolve-{}-out", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    let link = format!("@link {}", outside.display());
+    for (name, files, expected) in [
+        ("plain", vec![("tsconfig.json", options(""))], true),
+        (
+            "include inside",
+            vec![(
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "checkJs": true }, "include": ["src/**/*", "./lib/../src"] }"#.to_owned(),
+            )],
+            true,
+        ),
+        (
+            "paths under baseUrl",
+            vec![(
+                "tsconfig.json",
+                options(r#", "baseUrl": ".", "paths": { "@/*": ["./src/*"] }"#),
+            )],
+            true,
+        ),
+        (
+            "paths climbing inside the search",
+            vec![(
+                "packages/a/tsconfig.json",
+                options(r#", "paths": { "@shared/*": ["../shared/src/*"] }"#),
+            )],
+            true,
+        ),
+        (
+            "paths climbing from a baseUrl too shallow",
+            vec![
+                (
+                    "packages/a/tsconfig.json",
+                    r#"{ "extends": "../../tsconfig.base.json", "compilerOptions": { "checkJs": true, "paths": { "@x/*": ["../../x/*"] } } }"#.to_owned(),
+                ),
+                (
+                    "tsconfig.base.json",
+                    r#"{ "compilerOptions": { "baseUrl": "." } }"#.to_owned(),
+                ),
+            ],
+            false,
+        ),
+        (
+            "paths into a cache directory",
+            vec![
+                (
+                    "packages/a/tsconfig.json",
+                    options(r#", "paths": { "@gen/*": ["../../target/gen/*"] }"#),
+                ),
+                (
+                    "target/CACHEDIR.TAG",
+                    "Signature: 8a477f597d28d172789f06886806bc55\n".to_owned(),
+                ),
+            ],
+            false,
+        ),
+        (
+            "typeRoots in node_modules",
+            vec![(
+                "tsconfig.json",
+                options(r#", "typeRoots": ["./node_modules/@types"]"#),
+            )],
+            true,
+        ),
+        (
+            "include outside",
+            vec![(
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "checkJs": true }, "include": ["src", "../shared/**/*"] }"#.to_owned(),
+            )],
+            false,
+        ),
+        (
+            "files outside",
+            vec![(
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "checkJs": true }, "files": ["/elsewhere/x.js"] }"#.to_owned(),
+            )],
+            false,
+        ),
+        (
+            "paths outside",
+            vec![(
+                "app/tsconfig.json",
+                options(r#", "paths": { "@x/*": ["../../x/*"] }"#),
+            )],
+            false,
+        ),
+        (
+            "typeRoots outside",
+            vec![("tsconfig.json", options(r#", "typeRoots": ["../types"]"#))],
+            false,
+        ),
+        (
+            "a base's include outside, by name no config",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./config/base.json" }"#.to_owned(),
+                ),
+                (
+                    "config/base.json",
+                    r#"{ "compilerOptions": { "checkJs": true }, "include": ["../../x"] }"#.to_owned(),
+                ),
+            ],
+            false,
+        ),
+        (
+            "configDir that climbs",
+            vec![(
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "checkJs": true }, "include": ["${configDir}/../x"] }"#.to_owned(),
+            )],
+            false,
+        ),
+        (
+            "include in a cache directory",
+            vec![
+                ("tsconfig.json", r#"{ "include": ["src", "target/gen"] }"#.to_owned()),
+                (
+                    "target/CACHEDIR.TAG",
+                    "Signature: 8a477f597d28d172789f06886806bc55\n".to_owned(),
+                ),
+            ],
+            false,
+        ),
+        (
+            "a link out of the search",
+            vec![("tsconfig.json", options("")), ("src/linked", link.clone())],
+            false,
+        ),
+    ] {
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        assert_eq!(listed(&files), expected, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&outside);
+}

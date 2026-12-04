@@ -2880,8 +2880,18 @@ compiles of a module still share an entry).
     resolution (`ModuleGraph::specifier_edits`, the change's edges), on an edited text, before
     or after, holding a reference the graph does not record (`require`, `@import`, `import(`,
     `<reference`), and on any config event (`rescope_js`); a reply planned before one of those
-    is provisional too. On disk, their key adds the universe's digest (every file the search
-    read) and every project file's path and text. A plan with no request keeps the changed
+    is provisional too. On disk, their key (and an `Ask::Rejected` one's) adds the universe's
+    digest and every project file's path and text. The digest holds every file the search read,
+    and every other file under the searched roots outside `node_modules`, `.git` and the cache
+    directories (#158): its path, and a declaration file's bytes, so a module the host does not
+    load (a `.mjs`, a gitignored importer) appearing or disappearing asks again. A module's edit
+    is not keyed: an answer read through a program holding one the host does not track, or a
+    file outside the searched roots or in a cache directory, is never kept
+    (`TypeReply::volatile`). None is kept when a program may take files the walk does not list
+    (`ProgramConfigs::listed`: a config outside the search, a path option naming a directory
+    outside it or in a cache, a symbolic link out of it, an unreadable directory), nor by a live
+    host, whose walk is read once while such modules come and go unheard. A plan with no
+    request keeps the changed
     paths for the next one (a host never sends an empty batch, so the oracle would have read
     them stale).
   - **One computation per file per run** (the rsvelte rule, `docs/research/rx-tooling-
