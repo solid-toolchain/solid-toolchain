@@ -79,7 +79,8 @@ async function runCase(caseData) {
     if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
     return { entries, html: r.html };
   };
-  const compare = (a, b) => compareLogs(a, b, { callsAsSet: !!fixCheck, callsOrdered: !!fixCheck?.callsOrdered });
+  const compare = (a, b) =>
+    compareLogs(a, b, { callsAsSet: !!fixCheck, callsOrdered: !!fixCheck?.callsOrdered, readsOnce: !!fixCheck?.readsOnce });
   const add = (scenario, found) => {
     for (const difference of found) differences.push({ scenario, ...difference });
   };

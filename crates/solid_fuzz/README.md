@@ -62,17 +62,23 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    `data-equiv-fix="className"`, and an edit that writes anything but the rule's mapping
    renames nothing). The two sources then run under Solid 2.0.4 (`solid_equiv::FixRun`: client,
    SSR, SSR with hydration, the client hydrating its own server's HTML; every bound event
-   dispatched, what its handler does observed whole; what the run appends to `body` after its
-   container, a `<Portal>`'s content, and the built-in stateful properties a `prop:` binding sets
-   that no attribute reflects (`indeterminate`, `volume`, `muted`, `currentTime`,
+   dispatched, what its handler does observed whole; the whole document outside its container
+   (a `<Portal>`'s content wherever it mounts, a detached mount's tree, `document.title`, what
+   a ref writes on `body` or `<html>`), and the built-in stateful properties a `prop:` binding
+   sets that no attribute reflects (`indeterminate`, `volume`, `muted`, `currentTime`,
    `playbackRate`, `scrollTop`, `scrollLeft`, `open`, `disabled`, `srcObject`, where they differ
-   from a fresh element's) serialized with the DOM; calls compared as a multiset and, unless
-   the contract declares `order`, in order; the client once more with no props), which must find
-   no other difference.
+   from a fresh element's) serialized with the DOM, an object such a property or an expando
+   holds by class, content and identity; calls compared as a multiset, each counted exactly
+   unless the contract declares `reads`, and, unless it declares `order`, in order; the client
+   once more with no props), which must find no other difference.
 
 The declared contracts: `self-closing-comp` the same code, a comment may move (the outputs'
-comment texts are still compared as a sequence: none added, removed or rewritten);
-`components-return-once`, `reactivity`, `no-destructure` the same first render;
+comment texts are still compared as a sequence: none added, removed or rewritten; the
+annotations a bundler reads, `@__PURE__`, `@__NO_SIDE_EFFECTS__`, `webpackChunkName`, stay in
+the reprint on the call they apply to, so one moved to another call differs);
+`components-return-once` the same first render; `reactivity`, `no-destructure` the same first
+render, `reads` (a prop read where it is used runs its getter there: a render-time call with no
+arguments counts once);
 `prefer-for` the same first render, `order` may change, no absent-props run (an absent list:
 `.map` throws, `<For>` renders nothing); `no-react-specific-props` the same behaviour with
 `className`/`htmlFor` read as `class`/`for` and `key` left out; `event-handlers` the same
@@ -103,14 +109,15 @@ web build's run shows a difference):
   present and one absent (`props.x && props.y`) is not reached, nor a stub's falsy value (`""`,
   `0`, `false`: `?? "none"` and `|| "none"` read alike); a stub list has two items (a fix that
   keeps only two passes).
-- A call with no arguments made while rendering is a read: counted once (a read a fix moves into
-  a tracked scope runs more often), so a render-time initializer `props.init()` called twice
-  passes; a handler's calls count exactly.
+- Under `reactivity` and `no-destructure` (`reads`), a call with no arguments made while
+  rendering is a read: counted once (a read a fix moves into a tracked scope runs more often),
+  so there a render-time initializer `props.init()` called twice passes; a handler's calls, and
+  every call under the other contracts, count exactly.
 - A call's arguments are compared by value when they are plain data (primitives, plain objects
   and arrays of them, three levels, getters read untracked); a function, a stub, a node or a
   class instance by its shape. A callback passed to a stub is never called, so its body is not
   checked.
-- Events: only the render container's elements (not a `<Portal>`'s, mounted on `body`), the first
+- Events: only the render container's elements (not a `<Portal>`'s, mounted outside it), the first
   64, those present when the dispatch starts (an element an earlier dispatch creates gets none);
   each dispatch sees the state the earlier ones left, not the first render's; events carry no
   data (no key, target value or coordinates). Under a first-render contract the handlers' own
@@ -120,9 +127,19 @@ web build's run shows a difference):
   stub object or function unlike the `classname` attribute's text, so the correct fix fails the
   check; no gate input has one today.
 - A driver that calls an exported setter after the first render is not run.
-- Outside the rendered DOM and `body`: `document.title`, attributes a ref writes on `body` or
-  `document.documentElement`, globals a module sets (`globalThis.x`), a shadow root's content,
-  and exported non-components (a helper's return value, a constant) are not observed.
+- Outside the run's document: globals a module sets (`globalThis.x`), a shadow root's content,
+  a detached element a `<Portal>` is not mounted in, and exported non-components (a helper's
+  return value, a constant) are not observed. An object a property holds is read three levels
+  deep, its accessors unrun.
+- `style` on an element a style rename marks is read from jsdom 25's CSSOM; a declaration it
+  drops is read from the attribute's text when its name is one jsdom knows or has a `-`. A
+  newer single-word property jsdom does not know is missed, and a dropped declaration that
+  jsdom rewrites out of the attribute at a later CSSOM write (where a browser keeps it) is
+  missed on both sides, or seen on one side only (a false failure). A browser-grade CSS parser
+  would close both.
+- Rules whose fixes only a project host offers (`solid/imports`, `solid/removed-api`'s
+  `equalFn`) never offer them through the binding's `check`, so the gate does not reach them:
+  `solid_equiv/tests/imports.rs` and `removed_api.rs` hold those fixes.
 - A user's `data-hk` attribute is left out with the runtime's hydration keys, and a function's
   text (`fn.toString()`) reads as `[function]` (fable-pr50).
 

@@ -236,6 +236,13 @@ fn undeclared_rules_keep_the_code() {
     );
     assert_eq!(
         fixes::contract("solid/reactivity", "Read `x` here"),
+        Contract::SAME_FIRST_RENDER_READS
+    );
+    assert_eq!(
+        fixes::contract(
+            "solid/components-return-once",
+            "Render the branches with <Show>"
+        ),
         Contract::SAME_FIRST_RENDER
     );
 }
@@ -833,6 +840,12 @@ fn a_moved_comment_excuses_no_other_change() {
         ("/* @__PURE__ */ make()", "make()"),
         ("\"one\"", "\"two\""),
         ("license one", "license two"),
+        // #58: the same comments in the same order, the annotation on another call: a bundler
+        // now keeps `m` and may drop `n`.
+        (
+            "m = /* @__PURE__ */ make();\nexport const n = make()",
+            "m = make();\nexport const n = /* @__PURE__ */ make()",
+        ),
     ] {
         code_fails(&case, &tampered(&case, &offer, from, to));
     }
@@ -1072,6 +1085,131 @@ fn portals_and_stateful_properties_are_observed() {
     ] {
         behaviour_fails(&case, &tampered(&case, &offer, from, to), "dom");
     }
+}
+
+/// #58: what the fix check did not observe. Each mutant changes only that aspect beside a real
+/// fix (`className` → `class`: the same behaviour, update steps included) and fails; the real
+/// fix passes.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn the_blind_spots_of_58_are_observed() {
+    // `<Portal>`s mounted outside the container's end of `body`: on `document.head`, on
+    // `<html>`, on a detached element, on an element before the container.
+    let source = "// @ts-nocheck\nimport { Portal } from \"@solidjs/web\";\nconst before = document.createElement(\"section\");\ndocument.body.prepend(before);\nconst detached = document.createElement(\"aside\");\nexport const A = () => <label className=\"a\"><Portal mount={document.head}><b>head</b></Portal><Portal mount={document.documentElement}><b>root</b></Portal><Portal mount={detached}><b>detached</b></Portal><Portal mount={before}><b>before</b></Portal><Portal><b>body</b></Portal></label>;\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    for (from, to) in [
+        ("<b>head</b>", "<b>HEAD</b>"),
+        ("<b>root</b>", "<b>ROOT</b>"),
+        ("<b>detached</b>", "<b>DETACHED</b>"),
+        ("<b>before</b>", "<b>BEFORE</b>"),
+        // The same content, mounted elsewhere.
+        (
+            "<Portal><b>body</b>",
+            "<Portal mount={document.head}><b>body</b>",
+        ),
+        ("<Portal mount={before}>", "<Portal mount={document.body}>"),
+    ] {
+        behaviour_fails(&case, &tampered(&case, &offer, from, to), "dom");
+    }
+    // A ref's writes outside the container: the title, `<html>`'s attributes.
+    let source = "// @ts-nocheck\nexport const A = () => <label className=\"a\" ref={() => { document.title = \"one\"; document.documentElement.lang = \"en\"; }}>x</label>;\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    for (from, to) in [("\"one\"", "\"two\""), ("\"en\"", "\"fr\"")] {
+        behaviour_fails(&case, &tampered(&case, &offer, from, to), "dom");
+    }
+
+    // An object-valued property swapped for another that prints the same shape: other data,
+    // another class, or another object of the same data where one was shared.
+    let source = "// @ts-nocheck\nclass Stream { constructor(id) { this.id = id; } }\nclass Track { constructor(id) { this.id = id; } }\nconst one = new Stream(1);\nconst same = new Stream(1);\nexport const A = () => <label className=\"a\"><video prop:srcObject={one} /><audio prop:srcObject={one} /><canvas prop:data={{ n: 1 }} /></label>;\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    for (from, to) in [
+        (
+            "<video prop:srcObject={one}",
+            "<video prop:srcObject={new Stream(2)}",
+        ),
+        (
+            "<video prop:srcObject={one}",
+            "<video prop:srcObject={new Track(1)}",
+        ),
+        (
+            "<audio prop:srcObject={one}",
+            "<audio prop:srcObject={same}",
+        ),
+        ("{{ n: 1 }}", "{{ n: 2 }}"),
+    ] {
+        behaviour_fails(&case, &tampered(&case, &offer, from, to), "dom");
+    }
+
+    // A render-time call with no arguments made twice: a read counts once only where the
+    // contract declares `reads`.
+    let source = "// @ts-nocheck\nexport const A = (props) => { props.init(); return <label className=\"a\">x</label>; };\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    behaviour_fails(
+        &case,
+        &tampered(
+            &case,
+            &offer,
+            "props.init();",
+            "props.init(); props.init();",
+        ),
+        "calls",
+    );
+
+    // A declaration the run's CSS parser drops (`light-dark()` in jsdom 25) on an element a
+    // style rename marks: the DOM alone shows it (a ref writes it; the server never runs it).
+    let source = "// @ts-nocheck\nexport const A = () => <p ref={(el) => el.setAttribute(\"style\", \"color: light-dark(red, blue)\")} style={{ fontSize: \"10px\" }}>x</p>;\n";
+    let (case, offer) = fix_of(source, "solid/style-prop", "Rename to \"font-size\"");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    behaviour_fails(
+        &case,
+        &tampered(
+            &case,
+            &offer,
+            "light-dark(red, blue)",
+            "light-dark(red, green)",
+        ),
+        "dom",
+    );
 }
 
 /// sol-pr40 P1: a pin is its difference exactly. F1's input (its fix bound, as it was before

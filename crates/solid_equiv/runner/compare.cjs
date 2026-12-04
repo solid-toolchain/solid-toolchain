@@ -4,18 +4,20 @@
 
 //
 // `callsAsSet` (a fix check): the `calls` category compares the calls as a multiset, in no
-// order, a call with no arguments made while rendering (a stub getter's read) once however often
-// it ran: a fix that moves a read into a tracked scope changes how often a getter runs, which is
-// not behaviour (a pure read), but a new call, one more call with arguments, one more call a
-// dispatched event's handler made (handlers run untracked: their counts are exact), or one with
-// another `this` or arguments, is. Linear in the entries (counted in maps, not sorted).
+// order, each counted exactly: a render-time `props.init()` called twice is a difference (#58).
+// `readsOnce` (a fix check whose contract declares `reads`): a call with no arguments made while
+// rendering (a stub getter's read) counts once however often it ran: a fix that moves a read into
+// a tracked scope changes how often a getter runs, which is not behaviour (a pure read), but a
+// new call, one more call with arguments, one more call a dispatched event's handler made
+// (handlers run untracked: their counts are exact), or one with another `this` or arguments, is.
+// Linear in the entries (counted in maps, not sorted).
 // `callsOrdered` (a fix check whose contract does not declare `order`): then also the order of
 // the calls that are not such reads, as a sequence.
 //
 // Every difference carries `digest`: a hash of the category's whole entries on both sides (in
 // no order for multiset calls), so a pinned known difference is that difference exactly, and any
 // other change in its category is a new one.
-function compare(a, b, { callsAsSet = false, callsOrdered = false } = {}) {
+function compare(a, b, { callsAsSet = false, callsOrdered = false, readsOnce = false } = {}) {
   const byCategory = entries => {
     const map = new Map();
     for (const entry of entries) {
@@ -35,7 +37,12 @@ function compare(a, b, { callsAsSet = false, callsOrdered = false } = {}) {
     const y = right.get(category) ?? [];
     if (callsAsSet && category === "calls") {
       const difference =
-        multisetDifference(x, y) ?? (callsOrdered ? sequenceDifference(x.filter(e => !isRead(e)), y.filter(e => !isRead(e))) : null);
+        multisetDifference(x, y, readsOnce) ??
+        (callsOrdered
+          ? readsOnce
+            ? sequenceDifference(x.filter(e => !isRead(e)), y.filter(e => !isRead(e)))
+            : sequenceDifference(x, y)
+          : null);
       if (difference) {
         differences.push({ category, ...difference, digest: digest([[...x].sort(), [...y].sort()]) });
       }
@@ -90,13 +97,13 @@ function isRead(entry) {
   return at > 0 && entry[at - 1] === "(";
 }
 
-// Each side's calls counted (a read counted once). A difference names every call side A makes
+// Each side's calls counted (a read counted once under `readsOnce`). A difference names every call side A makes
 // more often than side B, and every one side B makes more often than side A (`(none)` where there
 // is none), each in its side's order. `index` is the first one's position.
-function multisetDifference(x, y) {
+function multisetDifference(x, y, readsOnce) {
   const counts = entries => {
     const map = new Map();
-    for (const entry of entries) map.set(entry, isRead(entry) ? 1 : (map.get(entry) ?? 0) + 1);
+    for (const entry of entries) map.set(entry, readsOnce && isRead(entry) ? 1 : (map.get(entry) ?? 0) + 1);
     return map;
   };
   const left = counts(x);

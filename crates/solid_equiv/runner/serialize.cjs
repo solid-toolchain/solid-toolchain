@@ -107,7 +107,72 @@ function readStyleBlock(element, text, reading) {
     entries.push(`${name}:${style.getPropertyValue(name)}${priority ? ` !${priority}` : ""}`);
   }
   if (taken.length > 0) return `!already writes ${taken.join(",")}: ${text}`;
+  // What the run's CSS parser drops though a browser may apply it (#58: a value jsdom rejects,
+  // `color: light-dark(…)`; a property it does not know) is in no entry: each declaration of
+  // the attribute's text (the original's with its renamed name, `renameStyleText`) that alone
+  // leaves no entry is read as its text, `?name:value`, when its name is a property jsdom knows
+  // or has a `-` (a newer property, a custom one). Not a camelCase key's text (`fontSize:1px`,
+  // which the compiler writes as given): no browser has that property, and jsdom rewrites the
+  // attribute without it at the block's next CSSOM write (the renamed key's, on one side only).
+  // Nor the destination's (its value is the fix's: the server's bytes and the CSSOM writes
+  // compare it).
+  for (const declaration of declarations(renameStyleText(text, reading))) {
+    const colon = declaration.indexOf(":");
+    const name = (colon < 0 ? declaration : declaration.slice(0, colon)).trim();
+    const lower = name.toLowerCase();
+    if (names.has(name) || names.has(lower) || !dropped(element.ownerDocument, declaration)) continue;
+    if (!lower.includes("-") && dropped(element.ownerDocument, `${lower}:inherit`)) continue;
+    entries.push(`?${name}:${colon < 0 ? "" : declaration.slice(colon + 1).trim()}`);
+  }
   return entries.length === 0 ? null : entries.join(";");
+}
+
+// A style text's declarations, split at each `;` outside quotes, parentheses and comments;
+// blank ones left out.
+function declarations(text) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let at = 0; at < text.length; at++) {
+    const c = text[at];
+    if (quote) {
+      if (c === "\\") at++;
+      else if (c === quote) quote = null;
+    } else if (c === "/" && text[at + 1] === "*") {
+      const end = text.indexOf("*/", at + 2);
+      at = end < 0 ? text.length : end + 1;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && depth > 0) depth--;
+    else if (c === ";" && depth === 0) {
+      out.push(text.slice(start, at));
+      start = at + 1;
+    }
+  }
+  out.push(text.slice(start));
+  return out.filter(part => part.trim() !== "");
+}
+
+// Whether the run's CSS parser keeps nothing of `declaration` alone (asked of a scratch block,
+// once per document and text).
+const droppedTexts = new WeakMap();
+function dropped(document, declaration) {
+  let byText = droppedTexts.get(document);
+  if (!byText) droppedTexts.set(document, (byText = new Map()));
+  let result = byText.get(declaration);
+  if (result === undefined) {
+    const scratch = document.createElement("div");
+    try {
+      scratchStyles.add(scratch.style);
+      scratch.style.cssText = declaration;
+      result = scratch.style.length === 0;
+    } catch {
+      result = false;
+    }
+    byText.set(declaration, result);
+  }
+  return result;
 }
 
 // What a rename map holds for an attribute read as a style block (run.cjs):
@@ -166,7 +231,61 @@ function statefulProps(element, props) {
       props.push(`.${key}=<throws ${error && error.message}>`);
       continue;
     }
-    if (!Object.is(value, initial)) props.push(`.${key}=${describeValue(value)}`);
+    if (!Object.is(value, initial)) props.push(`.${key}=${describeProp(value)}`);
+  }
+}
+
+// A fix check's reading of an object a property holds (a `STATEFUL` one, an expando: `prop:
+// srcObject={stream}`), where `describeValue` gives only its shape: its class and its own
+// properties' values, three levels deep (an accessor as `<get>`, never run), and an identity:
+// each object is numbered the first time a run's snapshots meet it (`#1`), so two objects that
+// print the same are still two (one shared by two elements is one), each described whole once per
+// snapshot. `resetIdentities` starts a
+// run's numbering (run.cjs).
+let identities = new WeakMap();
+let nextIdentity = 0;
+// The objects the current snapshot has described (`serializeDom`, `serializeNodes`,
+// `serializeDocument` start it).
+let snapshotSeen = new Set();
+function resetIdentities() {
+  identities = new WeakMap();
+  nextIdentity = 0;
+}
+
+function describeProp(value, depth = 0) {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return describeValue(value);
+  let simple = typeof value === "function";
+  try {
+    simple ||= value.__equivStub === true || typeof value.nodeType === "number";
+  } catch {
+    simple = true;
+  }
+  if (simple || (typeof Event !== "undefined" && value instanceof Event)) return describeValue(value);
+  let id = identities.get(value);
+  if (id === undefined) identities.set(value, (id = ++nextIdentity));
+  // Met before in this snapshot (shared, or a cycle): its identity alone.
+  if (snapshotSeen.has(value)) return `#${id}`;
+  snapshotSeen.add(value);
+  if (depth >= 3) return `#${id}…`;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    const name = proto === null ? "null" : proto === Object.prototype || proto === Array.prototype ? "" : String(proto.constructor?.name ?? "?");
+    const fields = [];
+    if (value instanceof Map) {
+      for (const [key, item] of [...value].slice(0, 24)) fields.push(`${describeProp(key, depth + 1)}=>${describeProp(item, depth + 1)}`);
+    } else if (value instanceof Set) {
+      for (const item of [...value].slice(0, 24)) fields.push(describeProp(item, depth + 1));
+    }
+    const keys = Reflect.ownKeys(value).filter(key => typeof key === "string");
+    for (const key of keys.slice(0, 24)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || (Array.isArray(value) && key === "length")) continue;
+      fields.push(`${key}:${"value" in descriptor ? describeProp(descriptor.value, depth + 1) : "<get>"}`);
+    }
+    if (keys.length > 24) fields.push("…");
+    return `#${id}${name}{${fields.join(",")}}`;
+  } catch (error) {
+    return `#${id}<throws ${error && error.message}>`;
   }
 }
 
@@ -177,6 +296,11 @@ function serializeChildren(node, out, html = false, renames = null, stateful = f
     text = null;
   };
   for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child === placeholder) {
+      flush();
+      out.push("<#container>");
+      continue;
+    }
     if (child.nodeType === 3) {
       text = (text ?? "") + child.data;
       continue;
@@ -228,7 +352,7 @@ function serializeElement(element, out, html = false, renames = null, stateful =
     if (key.startsWith("$$") || key.startsWith("_$")) continue;
     let value;
     try {
-      value = describeValue(element[key]);
+      value = stateful ? describeProp(element[key]) : describeValue(element[key]);
     } catch (error) {
       value = `<throws ${error && error.message}>`;
     }
@@ -253,15 +377,35 @@ function serializeHtml(html, document, renames = null) {
 // `stateful`: a fix check's, with `STATEFUL`'s properties.
 function serializeDom(node, renames = null, stateful = false) {
   const out = [];
+  snapshotSeen = new Set();
   serializeChildren(node, out, false, renames, stateful);
   return out.join("");
 }
 
-// `nodes` (a fix check's: what a run added outside its container), as `serializeDom` does.
+// A fix check's: the whole document but the render container (`<#container>` in its place),
+// as `serializeDom` does: what a run writes outside it (a `<Portal>` mounted on `body`,
+// `document.head`, `documentElement` or an element before the container; `document.title`; an
+// attribute a ref writes on `body` or `<html>`), where it is.
+let placeholder = null;
+function serializeDocument(document, container, renames = null) {
+  const out = [];
+  snapshotSeen = new Set();
+  placeholder = container;
+  try {
+    if (document.documentElement) serializeElement(document.documentElement, out, false, renames, true);
+  } finally {
+    placeholder = null;
+  }
+  return out.join("");
+}
+
+// `nodes` (a fix check's: the detached trees a `<Portal>` mounted in), as `serializeDom` does.
 function serializeNodes(nodes, renames = null) {
   const out = [];
+  snapshotSeen = new Set();
   for (const node of nodes) {
     if (node.nodeType === 1) serializeElement(node, out, false, renames, true);
+    else if (node.nodeType === 9 || node.nodeType === 11) serializeChildren(node, out, false, renames, true);
     else if (node.nodeType === 3 && node.data !== "") out.push(JSON.stringify(normalizeMessage(node.data)));
   }
   return out.join("");
@@ -403,7 +547,9 @@ module.exports = {
   markerNames,
   serializeHtml,
   serializeDom,
+  serializeDocument,
   serializeNodes,
+  resetIdentities,
   serializeValue,
   normalizeMessage,
   renameHtmlAttributes

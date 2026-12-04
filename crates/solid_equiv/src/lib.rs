@@ -123,6 +123,11 @@ pub struct FixCase {
     /// The calls that are not a render's reads are compared in order too (a contract that does
     /// not declare `order`).
     pub calls_ordered: bool,
+    /// A call with no arguments made while rendering (a getter's read) counts once however
+    /// often it ran (a contract that declares `reads`: a fix that moves a read into a tracked
+    /// scope or to each place it is used); otherwise every call counts exactly, so a
+    /// render-time `props.init()` called twice shows.
+    pub reads_once: bool,
 }
 
 /// The renames a fix declares ([`FixRun::renames`]; the runner's `renameProps` and
@@ -342,6 +347,7 @@ pub fn run_in(cases: &[CaseInput], config: &Config, build: Build) -> Vec<CaseRes
                             "renames": (!case.renames.is_empty()).then(|| case.renames.to_json()),
                             "absentProps": case.absent_props,
                             "callsOrdered": case.calls_ordered,
+                            "readsOnce": case.reads_once,
                         });
                     }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();

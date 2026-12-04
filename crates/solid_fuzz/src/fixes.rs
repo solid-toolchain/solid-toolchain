@@ -44,6 +44,9 @@ pub enum Contract {
     ///   then disposal); what happens on updates is the fix's purpose (a read the compiler now
     ///   tracks, a branch that now follows its condition).
     /// - `renames`: the props the fix renames ([`Renames`]), read as renamed on both sides.
+    /// - `changes` may name `reads`, no category: a call with no arguments made while
+    ///   rendering (a getter's read) counts once however often it ran (a fix that reads a value
+    ///   where it is used reads it there each time). Otherwise every call counts exactly.
     /// - `absent_props`: the client also renders every root with no props (each `undefined`),
     ///   which must render the same where the original renders it without an error: the else
     ///   branches and defaults a stub (always there, always truthy) never reaches.
@@ -92,6 +95,14 @@ impl Contract {
         renames: Renames::None,
         absent_props: true,
     };
+    /// [`Contract::SAME_FIRST_RENDER`], a read (a render-time call with no arguments) counted
+    /// once: a fix that reads a prop where it is used.
+    pub const SAME_FIRST_RENDER_READS: Contract = Contract::Runtime {
+        first_render_only: true,
+        changes: &["reads"],
+        renames: Renames::None,
+        absent_props: true,
+    };
 }
 
 /// A rule's declared contract for the fixes whose message starts with `fix` (every fix when
@@ -124,14 +135,14 @@ pub const DECLARED: &[Declared] = &[
     Declared {
         rule: "solid/reactivity",
         fix: "",
-        contract: Contract::SAME_FIRST_RENDER,
-        why: "the JSX shows the value captured when the component ran; read where the compiler tracks it, it shows the same first, then updates",
+        contract: Contract::SAME_FIRST_RENDER_READS,
+        why: "the JSX shows the value captured when the component ran; read where the compiler tracks it, it shows the same first, then updates; read there, a getter runs once more (a read, counted once)",
     },
     Declared {
         rule: "solid/no-destructure",
         fix: "",
-        contract: Contract::SAME_FIRST_RENDER,
-        why: "destructured props are read once; read as `props.x` where used they show the same first, then update",
+        contract: Contract::SAME_FIRST_RENDER_READS,
+        why: "destructured props are read once; read as `props.x` where used they show the same first, then update; read there, a getter runs once per use (a read, counted once)",
     },
     Declared {
         rule: "solid/prefer-for",
@@ -632,8 +643,10 @@ fn first_different_line<'a>(a: &'a str, b: &'a str) -> (usize, &'a str, &'a str)
 /// the printer places a comment differently. The printer lays out the code itself, so
 /// whitespace between tokens is its own and every string, template and regular expression
 /// keeps its text (`"a b"` is not `"ab"`). A comment may move, never be added, removed or
-/// rewritten (`@__PURE__`, `webpackChunkName`, a legal comment: fable-pr50 X1). `None` when it
-/// does not parse.
+/// rewritten (`@__PURE__`, `webpackChunkName`, a legal comment: fable-pr50 X1). The
+/// annotations a bundler reads (`@__PURE__` and `@__NO_SIDE_EFFECTS__` on the call or function
+/// they precede, `webpackChunkName`, `@vite-ignore`) stay in the reprint where they apply: one
+/// moved to another call changes what tree-shaking drops (#58). `None` when it does not parse.
 fn without_comments(code: &str) -> Option<(String, Vec<&str>)> {
     let allocator = oxc_allocator::Allocator::default();
     let module =
@@ -646,7 +659,10 @@ fn without_comments(code: &str) -> Option<(String, Vec<&str>)> {
     Some((
         oxc_codegen::Codegen::new()
             .with_options(oxc_codegen::CodegenOptions {
-                comments: oxc_codegen::CommentOptions::disabled(),
+                comments: oxc_codegen::CommentOptions {
+                    annotation: true,
+                    ..oxc_codegen::CommentOptions::disabled()
+                },
                 ..oxc_codegen::CodegenOptions::default()
             })
             .build(&module.program)
@@ -902,6 +918,7 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                     renames,
                     absent_props,
                     calls_ordered: !changes.contains(&"order"),
+                    reads_once: changes.contains(&"reads"),
                 }
             })
             .collect();

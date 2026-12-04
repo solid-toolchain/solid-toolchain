@@ -173,14 +173,25 @@ aside); a literal attribute value or text is compared as written.
 
 What a fix may change is compared exactly otherwise:
 
-- `calls` is a multiset: a call with no arguments made while rendering (a stub getter's read)
+- `calls` is a multiset, each call counted exactly (a render-time `props.init()` run twice is a
+  difference). Under a contract that declares `reads` (`FixCase::reads_once`: a fix that reads a
+  prop where it is used) a call with no arguments made while rendering (a stub getter's read)
   counts once however often it ran (a read moved into a tracked scope runs it more often, which
-  is not behaviour); a call with arguments, and any call a dispatched handler makes, counts each
-  time, so a handler run twice, a new call, or one with another `this` or arguments is a
-  difference. Unless the contract declares `order` (`FixCase::calls_ordered`), the calls that are
-  not such reads must also come in the same order. Plain-data arguments (primitives, plain
+  is not behaviour); a call with arguments, and any call a dispatched handler makes, still counts
+  each time, so a handler run twice, a new call, or one with another `this` or arguments is a
+  difference. Unless the contract declares `order` (`FixCase::calls_ordered`), the calls (but
+  for such reads) must also come in the same order. Plain-data arguments (primitives, plain
   objects and arrays of them, three levels, getters read untracked and unlogged) are described by
   value (`{"id":1}`), anything else by its shape. Counted in maps: linear in the entries.
+- **The whole document** (#58): each DOM snapshot also logs the run's document outside its
+  container (`<#container>` in its place) when it is not what it was as the container was
+  attached: a `<Portal>`'s content wherever it mounts (`body`, `document.head`,
+  `documentElement`, an element before the container), `document.title`, what a ref writes on
+  `body` or `<html>`. A `<Portal>`'s `mount` read as a detached element is logged too, its tree
+  whole (`detached:`). A built-in property no attribute reflects (`indeterminate`, `volume`,
+  `srcObject`, …) and an expando (`prop:x={…}`) holding an object are described by class and
+  content, three levels, accessors unrun, with an identity numbered per run (`#1Stream{id:1}`),
+  so another object that prints the same shape, or one object shared where two were, differs.
 - Every difference carries `digest`, a hash of its category's whole entries on both sides (in no
   order for multiset calls): a pinned difference is that difference exactly.
 - **Events**: the runner sees every event a run binds (`addEventListener` on any node, the
@@ -217,7 +228,10 @@ What a fix may change is compared exactly otherwise:
   engine names that: the block of `to: inherit`); the fixed side's block without what the
   destination writes; the original's HTML bytes with that one declaration's name changed; and
   every `setProperty`/`removeProperty` the run's code makes logged (`hookStyles`), the key
-  under its new name. A style string's object form declares nothing: `style` is compared as
+  under its new name. A declaration jsdom's CSS parser drops though a browser may apply it (a
+  value it rejects, `color: light-dark(…)`; a hyphenated property it does not know) is read from
+  the attribute's text, `?name:value`, beside the block (not a camelCase key's text: no browser
+  has that property). A style string's object form declares nothing: `style` is compared as
   written.
 
 A scenario the original fails on its first render (an error logged before its first
