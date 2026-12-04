@@ -69,7 +69,7 @@ one run; the third is the backstop for what they cannot see.
 |---|---|---|---|
 | **counters** (`pins/counters.tsv`) | LLVM's coverage counters over every crate of the graph, ours and the dependencies (oxc included), summed in-process, plus `solid_kernel::work`'s hand-charged units | every loop iteration, call and closure of compiled code we build, instrumented by hand or not; oxc's lexer per byte, so the `size/*` shapes' per-character cost | the standard library (prebuilt, no counters): a closure-free scan (`slice::contains`, `str::find`), a raw copy (memcpy, memmove) |
 | **allocations** (`pins/allocations.tsv`) | allocations and reallocations of the global allocator (a counting allocator, that build only) | a copy that allocates per item (a list of strings cloned per item) | a copy that is one allocation, whatever its length; arena growth (not the bytes: oxc's arena doubles its chunks, which makes bytes a step function) |
-| **instructions** (`pins/instructions.tsv`, the cover per PR) | callgrind's instruction counts, the plain release build | everything that executes | the shapes outside the cover, until the weekly run |
+| **instructions** (`pins/instructions.tsv`, the cover per PR) | callgrind's instruction counts, the plain release build, its measuring processes on a bump allocator (`src/bump.rs`, "The instruction meter's allocator" below) | everything that executes but the allocator: our code and the dependencies, the standard library's loops, every copy | the shapes outside the cover, until the weekly run; the allocator's own work (the allocation meter counts the calls) |
 
 - **`scaling` job** (`ubuntu-24.04-arm`, about a minute of tests after the build):
   `coverage/cargo test -p solid_scaling --release`. The gate (`tests/gate.rs`) measures the
@@ -87,7 +87,7 @@ one run; the third is the backstop for what they cannot see.
   release build without `count-work` (`cargo test -p
   solid_scaling --release --no-default-features --test crash_parity`: the shipped build's stack
   limits, each host searched in processes of its own), then `solid-scaling instructions --cover`
-  on the cover, about 2.6 minutes of measuring on 4 vCPU, against `pins/instructions.tsv`; the
+  on the cover, about 2.5 minutes of measuring on 4 vCPU (3.2 under glibc's malloc before #101), against `pins/instructions.tsv`; the
   report in the job's summary.
 
 ### The mutants
@@ -103,11 +103,17 @@ one run; the third is the backstop for what they cannot see.
 | `reference-copy` | a fact cloning a growing list of names per reference | allocations and counters |
 | `pinned-growth` | a second, counted quadratic in shapes pinned for one (the nested callbacks, pinned for oxc's semantic analysis) | the pins' curvature |
 | `universal-input-scan` | the universal emitter scanning the earlier siblings at each `<input>` in an `<li>`: one case (`universal siblings/inputs@for`), Q +12,288, under its curvature bound and outside the cover | the baseline (counters) |
-| `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
-| `reference-raw-copy` | a growing text cloned per reference (memcpy) | **instructions only** (the cover) |
+| `reference-contains` | `slice::contains` over a growing list of distinct names per reference, the one searched for last | **instructions only** (the cover: 48 of the 175 `references/` cases) |
+| `reference-raw-copy` | a growing text, a 256-byte line per reference, cloned per reference (memcpy) | **instructions only** (the cover: 36 of the 175 `references/` cases) |
 | `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate (+1.22% on main at c2244a70) |
 
-The last two pass the exact gate by design; the test asserts it, so this table stays true.
+`reference-contains` and `reference-raw-copy` pass the exact gate by design; the test asserts
+it, so this table stays true. Their cover counts are measured by hand (`SOLID_SCALING_MUTANT=<name>
+crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- instructions --cover
+--filter references/`, under Valgrind): the counter meter's build, whose coverage counters add
+to the instructions but not to these verdicts. Until #101 neither was caught: the first matched
+the first entry of a list that repeated one name, the second copied a few bytes per reference,
+and both stayed under 2.2 (on glibc's malloc as on the bump allocator).
 Closing them per PR on the whole catalog needs the standard library instrumented
 (`-Zbuild-std`), a follow-up (its exactness on Linux and 269 extra cases are untriaged).
 
@@ -117,14 +123,44 @@ Generated wherever it is used, never committed (`src/cover.rs`: `instructions --
 --cover` and `list --cover` compute it; `solid-scaling cover` prints it): a function of the
 catalog and `pins/instructions.tsv`, so two pull requests that add shapes never conflict on it,
 and no pull request has a cover file to regenerate. `tests/cover.rs` checks what it holds. A
-greedy set cover over the catalog in which every construct (165) and every pair of a pattern
-and a context (90) appears at least once. At each step the shape covering the most of what is
+greedy set cover over the catalog in which every construct (201) and every pair of a pattern
+and a context (91) appears at least once. At each step the shape covering the most of what is
 still uncovered wins; among equals the one with the most instruction pins, then catalog order.
-192 of 809 shapes, under the 7 workloads: 1344 cases. It holds 17 of the 73 pinned cases and
-all 17 pinned (workload, construct) families: a cost that needs one construct in one
+220 of 898 shapes, under the 7 workloads: 1540 cases. It holds 16 of the 78 pinned cases and
+all 16 pinned (workload, construct) families: a cost that needs one construct in one
 context outside it is seen per PR by the counters if it runs in code we build, and by the
 weekly whole-catalog run otherwise (the counts above as of this writing; `solid-scaling cover`'s
 header gives today's).
+
+### The instruction meter's allocator
+
+The processes that measure instructions (`instructions-run`, `corpus-run`, and `run` for a
+profiler) switch the global allocator to a bump allocator before their first run
+(`src/bump.rs`): an allocation is a pointer bump, a free does nothing, and a reallocation grows
+in place when it is the last allocation, else copies. Under glibc's malloc, a case's count held
+allocator work that does not grow with n but moves by thousands of instructions with the heap
+state the work before it left (`malloc_consolidate` and `unlink_chunk` folding free chunks,
+`_int_malloc` searching the bins), and it moved ratios across 2.2 on unrelated pull requests:
+`check siblings/mapped-filter-chain@const` read 2.118, 2.184, 2.209, 2.330 and 2.025 (a third
+of its W(n) was the allocator), `check siblings/solid-reexports@nocheck` 2.218 on one base and
+1.943 on the next (`malloc_consolidate` + `unlink_chunk`: 209k of its 215k excess), each a pin
+added and dropped again (#101). With the bump allocator they read 1.998 and 2.027. The three
+`siblings/booleans@custom-element` pins (a "dip at 2n" that moved between machines, #45) were
+the allocator's too: 1.98 now. No pin is the allocator's. The other way: six
+`nesting/stale-nested-closures` cases under the SSR workloads (debt #82, its `@top` cases already
+pinned) read 2.54 to 2.56 once glibc's constant work no longer dilutes their growth, and are
+pinned with it. Measuring is faster too: the cover takes about 25% less time.
+
+What it keeps: every instruction of our code and the dependencies, the standard library's loops
+(`slice::contains`, `str::find`), and every byte copied (memcpy in a clone, a reallocation that
+moves): `reference-contains` and `reference-raw-copy` fail the cover as before. What it drops:
+the allocator's own work, whose growth is the allocation meter's (the number of calls; the
+counter meter's build, which never switches the bump allocator on, nor do the parent processes
+and the tests). Memory is never reused: a case's child allocates what its seven runs allocate,
+and the corpus child what three runs of every sampled file do, in 64 MiB chunks. The corpus
+gate measures its base with the base's own binary, so both sides run the same allocator once
+the base has it (the pull request that switched, #101, measured a glibc base: its corpus total
+fell).
 
 ### Pins
 
@@ -218,11 +254,7 @@ bound of 43,941.
   bump PR, with no other change in it. Instruction pins: `gh workflow run
   scaling-instructions.yml -f mode=record`, or the container, as below.
 - Pins near a threshold (an instruction ratio within a few hundredths of 2.2, or of its pin's
-  5% slack; a dip at 2n that moves between machines, as `siblings/booleans@custom-element`'s
-  did in #45; glibc malloc's state, a few thousand instructions that move with the heap the
-  n-sized work leaves, in a case whose growth per doubling is small beside its constant, as
-  `check siblings/mapped-filter-chain@const`'s: its allocator work, about a third of W(n), does
-  not grow with n, and without it the ratio is 1.97) are recorded on the CI runner itself, not the local container, which does not
+  5% slack; a dip at 2n that moves between machines) are recorded on the CI runner itself, not the local container, which does not
   reproduce the runner's dips: `gh workflow run scaling-report.yml --ref <branch> -f
   engine=instructions -f record=true [-f filter=<text>]` (or `-f engine=work`), then copy the
   lines from the `scaling-record-<engine>` artifact. Never lower such a pin below the runner's
@@ -364,6 +396,7 @@ its own.
   the TSV), `cover` (the per-PR instruction cover), `meter` (the coverage counters' sum, the
   counting allocator), `CURVATURE_SHARE` (1%) and `CURVATURE_PER_ITEM` (3), `MAX_RATIO` (2.2).
 - `valgrind`: the client requests (callgrind's zero and dump).
+- `bump`: the instruction meter's allocator, switched on by the measuring processes.
 - Binary `solid-scaling`: `work` (the exact meters; the counter meter's build only: the cases
   sharded over `--jobs` processes of one thread, the counters being the process's; `--twice`
   measures again over one process fewer and fails on any difference), `instructions` (runs
@@ -387,9 +420,11 @@ its own.
   measures twice); each case's sizes run once, unmeasured, before they are measured, so what
   runs once per process is no case's cost, and a process measures one case at a time. The
   instruction counts are made exact by removing
-  every input that varies between runs: each case runs in a valgrind process of its own (a
-  case's count depends on the allocator's state the work before it left, by up to about 10%
-  after other cases), on the process's main thread (callgrind counts every thread, and a second
+  every input that varies between runs: each case runs in a valgrind process of its own (under
+  glibc's malloc a case's count depended on the heap the work before it left, by up to about
+  10% after other cases; the process still starts from nothing), on the bump allocator ("The
+  instruction meter's allocator": no allocator step depends on the heap's history), on the
+  process's main thread (callgrind counts every thread, and a second
   one adds what the host's scheduling decides), with every random seed fixed (the binary defines
   `getrandom`/`getentropy`: std's hash tables probe by their seed); each size runs twice after a
   warm-up, the fewer counting (a run pays about 1% for the state the run before left). Two
