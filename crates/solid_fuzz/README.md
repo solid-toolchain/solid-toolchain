@@ -28,7 +28,8 @@ Harness (dev-only). Above `solid_diff` and `solid_equiv`; nothing depends on it.
 - `generate::module`, `generate::mutate`: `src/generate.rs`; `properties`:
   `src/properties.rs`; `run`, `Config`, `Mode`, `gate_tasks`, `seeds`: `src/check.rs`.
 - `fixes` (`src/fixes.rs`): `Contract`, `DECLARED`, `offers`, `check_offer`, `run_pairs`,
-  `check`, `minimize`, the inputs (`rule_test_cases`, `golden_cases`, `fuzz_cases`,
+  `typecheck` and `type_checked` (the type half, `typecheck.cjs`), `check`, `minimize`, the
+  inputs (`rule_test_cases`, `golden_cases`, `fuzz_cases`,
   `corpus_cases`, `dir_cases`); `solid-fuzz --fixes`.
 
 ## Invariants
@@ -70,7 +71,16 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    from a fresh element's) serialized with the DOM, an object such a property or an expando
    holds by class, content and identity; calls compared as a multiset, each counted exactly
    unless the contract declares `reads`, and, unless it declares `order`, in order; the client
-   once more with no props), which must find no other difference.
+   once more with no props), which must find no other difference. Under a first-render
+   contract that declares `after_events`, the DOM the events leave (every handler run on the
+   first render's state, the runtime's updates applied) is compared too;
+4. **the types**: where the input is a TypeScript file TypeScript checks (`.ts`, `.tsx`, no
+   `@ts-nocheck`) and accepts (`typecheck.cjs`: TypeScript 6 from `packages/compiler`'s
+   devDependencies, `strict`, Solid 2.0.4's JSX types, `jsxImportSource: "@solidjs/web"`, each
+   file a module of its own), it accepts the fixed source too (`Failure::Types`: its first
+   diagnostic). A fix to a file TypeScript already rejects is not compared (most of the fuzzer's
+   modules and the rule tests' untyped `props`); the reproductions in `fixes/` are written to
+   type-check.
 
 The declared contracts: `self-closing-comp` the same code, a comment may move (the outputs'
 comment texts are still compared as a sequence: none added, removed or rewritten; the
@@ -80,7 +90,10 @@ the reprint on the call they apply to, so one moved to another call differs);
 render, `reads` (a prop read where it is used runs its getter there: a render-time call with no
 arguments counts once);
 `prefer-for` the same first render, `order` may change, no absent-props run (an absent list:
-`.map` throws, `<For>` renders nothing); `no-react-specific-props` the same behaviour with
+`.map` throws, `<For>` renders nothing), and the DOM the events leave (`after_events`: `<For>`
+keeps a row where `.map` makes it again, so a row must show what `.map`'s new one shows: the
+index read where the compiler tracks `i()`, nothing that changes read once where the callback
+runs; #146); `no-react-specific-props` the same behaviour with
 `className`/`htmlFor` read as `class`/`for` and `key` left out; `event-handlers` the same
 behaviour with the renamed attribute read as the listener for the rule's event (`onclick`:
 `click`, `ondoubleclick`/`onDoubleClick`: `dblclick`), or a spread's constant listener as the
@@ -168,6 +181,33 @@ a listed input fails the gate.
 ### Known failures (merged rules)
 
 None: the gate's `KNOWN` list is empty. A new failure fails the gate.
+
+### Fixed findings (#146)
+
+The third eslint audit's wrong fixes (items 2, 3 and 6), each a reproduction in `fixes/` that
+fails the gate on the rules before #146 and passes after (the rule now offers no fix there, or
+a fix that keeps the program):
+
+- `prefer-for-index-in-setup.tsx` (FP-PF1): `(x, i) => { const n = i + 1; … }` became a
+  `<For>` row that read `i()` once: after the first item is removed the rows show `2:b 3:c`,
+  not `1:b 2:c` (`after_events`).
+- `prefer-for-signal-in-callback.tsx` (FP-PF2): `selected() === x ? <b/> : <i/>` read where
+  the callback runs: `.map`'s run tracked it, `<For>`'s row never reads it again.
+- `prefer-for-typed-index.tsx` (FP-PF3): `(x: string, i: number)` kept its `number` where
+  `<For>` passes an accessor (TS2769, the type half).
+- `reactivity-ts-wrapper.tsx` (FIX-1): `const a = props.text!` fixed to `props.text`, its `!`
+  dropped (TS2322). The fix now writes `(props.text!)`.
+- `reactivity-narrowed-snapshot.tsx` (FIX-2): `typeof text !== "string"` narrowed the
+  binding, not the read written in its place (TS2322).
+- `reactivity-guarded-use.tsx` (FIX-3): `{t !== undefined && <Child text={t} />}` with only the
+  inner use fixed: the guard kept the old value, the use read `undefined`, and `Child` threw.
+- `reactivity-reset-to-snapshot.tsx` (FIX-4): `setN(start)` became `setN(n())`, a reset that
+  does nothing (a later handler logs `1`, not `0`).
+- `no-destructure-member-set.tsx` (FP-ND1): `const [first] = props.tags` became
+  `props.tags[0]`, `undefined` on a `Set` (and TS7053).
+
+`prefer-for-index-in-jsx.tsx` is the control: the index read where the compiler tracks it, a
+row the list keeps shows its new index, and the fix passes `after_events`.
 
 ### Fixed findings (#61)
 

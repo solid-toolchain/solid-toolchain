@@ -128,6 +128,10 @@ pub struct FixCase {
     /// scope or to each place it is used); otherwise every call counts exactly, so a
     /// render-time `props.init()` called twice shows.
     pub reads_once: bool,
+    /// With [`FixRun::first_render`]: the DOM the events leave (every handler run, the
+    /// runtime's updates applied) is compared too. For a fix whose rows must show what the
+    /// original's show after an update, the elements kept or not (`solid/prefer-for`).
+    pub after_events: bool,
 }
 
 /// The renames a fix declares ([`FixRun::renames`]; the runner's `renameProps` and
@@ -348,6 +352,7 @@ pub fn run_in(cases: &[CaseInput], config: &Config, build: Build) -> Vec<CaseRes
                             "absentProps": case.absent_props,
                             "callsOrdered": case.calls_ordered,
                             "readsOnce": case.reads_once,
+                            "afterEvents": case.after_events,
                         });
                     }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();

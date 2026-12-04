@@ -41,7 +41,10 @@
 //!   the prop (a new object from the parent) and the member (a store's write). Fixed when the
 //!   declaration is that one pattern of plain properties or elements and every use of its locals
 //!   is a read where the root (`props`) means the same binding: each use reads the member there
-//!   (`address` becomes `props.inbox.address`) and the declaration goes.
+//!   (`address` becomes `props.inbox.address`) and the declaration goes. Not an array pattern
+//!   (`const [first] = props.tags`): it iterates the value, and `props.tags[0]` is the same read
+//!   only over an array, which nothing proves of a prop's member (a `Set` has no `0`, a
+//!   string's is half a surrogate pair; #146).
 //!
 //! Both fixes keep a call unbound: a called local becomes `(0, props.key)()`, so the callee's
 //! `this` stays `undefined` (`props.key()` would pass the props), and `{show()}` still inserts
@@ -387,18 +390,8 @@ impl<'a> Scan<'_, '_, 'a> {
                     })
                     .and_then(|property| static_key(&property.key))
                     .map(|key| format!("{}{}", member.source, member_access(key))),
-                BindingPattern::ArrayPattern(pattern) => pattern
-                    .elements
-                    .iter()
-                    .position(|element| {
-                        element.as_ref().is_some_and(|element| {
-                            element
-                                .get_binding_identifiers()
-                                .iter()
-                                .any(|id| id.symbol_id.get() == Some(local))
-                        })
-                    })
-                    .map(|index| format!("{}[{index}]", member.source)),
+                // Array destructuring iterates: an index read is the same only over an array,
+                // which nothing proves of a prop's member (a `Set`, a string, #146).
                 _ => None,
             };
             let read = access.map_or_else(String::new, |access| format!(" (`{access}`)"));
@@ -439,23 +432,10 @@ impl<'a> Scan<'_, '_, 'a> {
                     );
                 }
             }
-            BindingPattern::ArrayPattern(pattern) => {
-                if pattern.rest.is_some() {
-                    return None;
-                }
-                for (index, element) in pattern.elements.iter().enumerate() {
-                    match element {
-                        None => {}
-                        Some(BindingPattern::BindingIdentifier(local)) => {
-                            accesses.insert(
-                                local.symbol_id.get()?,
-                                (format!("{}[{index}]", member.source), false),
-                            );
-                        }
-                        Some(_) => return None,
-                    }
-                }
-            }
+            // `const [first] = props.tags` iterates the value: `props.tags[0]` is the same read
+            // only over an array (a `Set` has no `0`, a string's `[0]` is half a surrogate pair,
+            // TypeScript rejects both: #146). Neither the facts (`Origins::is_array` proves no
+            // prop's member) nor a type question prove a prop's member an array: no fix.
             _ => return None,
         }
         let scoping = &self.cx.facts.scoping;

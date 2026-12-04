@@ -1432,6 +1432,9 @@ pub struct Calls {
     tracked: FxHashMap<SymbolId, Tracked>,
     /// The tracked sources the module shows can change ([`Calls::changes`]).
     changing: FxHashSet<SymbolId>,
+    /// A proven signal's accessor or store, to its setter, bound in the same tuple
+    /// ([`Calls::setter`]).
+    setters: FxHashMap<SymbolId, SymbolId>,
     /// Each alias's end of chain.
     canonical: FxHashMap<SymbolId, SymbolId>,
     uses: Vec<(SymbolId, Use)>,
@@ -1713,6 +1716,22 @@ impl Calls {
     /// (the setter may never run, a memo may compute an equal value). Constant time.
     pub fn changes(&self, symbol: SymbolId) -> bool {
         !self.opaque && self.changing.contains(&symbol)
+    }
+
+    /// The setter bound beside `getter` in a proven signal's or store's tuple (`const [n, setN]
+    /// = createSignal(0)`, `createOptimistic`, `createStore`, `createOptimisticStore`; each a
+    /// plain `const`): what writes the source `getter` reads. Nothing in an opaque module.
+    /// Constant time.
+    pub fn setter(&self, getter: SymbolId) -> Option<SymbolId> {
+        if self.opaque {
+            return None;
+        }
+        self.setters.get(&getter).copied()
+    }
+
+    /// Every setter [`Calls::setter`] answers. Nothing in an opaque module.
+    pub fn setters(&self) -> impl Iterator<Item = SymbolId> + '_ {
+        self.setters.values().copied().filter(|_| !self.opaque)
     }
 
     /// The primitive call at `call` (a `CallExpression`'s node), proven or candidate
@@ -4724,6 +4743,7 @@ impl Walk<'_> {
         // changing accessor or memo whenever it runs. One pass over the
         // primitives, one over the uses, one over the edges.
         let mut changing: FxHashSet<SymbolId> = FxHashSet::default();
+        let mut setters: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
         if !opaque {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
@@ -4731,10 +4751,11 @@ impl Walk<'_> {
                 solid_kernel::work::tick();
                 match call.primitive {
                     CreateSignal | CreateOptimistic | CreateStore | CreateOptimisticStore => {
-                        if let (Some(getter), Some(setter)) = (call.getter, call.setter)
-                            && !uses_of(setter).is_empty()
-                        {
-                            changing.insert(getter);
+                        if let (Some(getter), Some(setter)) = (call.getter, call.setter) {
+                            setters.insert(getter, setter);
+                            if !uses_of(setter).is_empty() {
+                                changing.insert(getter);
+                            }
                         }
                     }
                     CreateMemo => {
@@ -4870,6 +4891,7 @@ impl Walk<'_> {
             data,
             tracked,
             changing,
+            setters,
             canonical: canonical_of,
             uses,
             uses_at,

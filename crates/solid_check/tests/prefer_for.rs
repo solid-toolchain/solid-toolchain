@@ -48,21 +48,22 @@ fn map_child() {
 
 #[test]
 fn optional_chain_and_function_callback() {
-    let source = "const a = <ul>{items()?.map(function (item) { return <li>{item}</li>; })}</ul>;";
+    let source =
+        "export const a = <ul>{items()?.map(function (item) { return <li>{item}</li>; })}</ul>;";
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nconst a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
+        "import { For } from \"solid-js\";\nexport const a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
     );
 }
 
 #[test]
 fn with_an_index() {
-    let source = "const a = <ol>{rows.map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
+    let source = "export const a = <ol>{rows.map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
     let diagnostics = arrays(source);
     assert!(diagnostics[0].message.contains("`i` becomes `i()`"));
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nconst a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
+        "import { For } from \"solid-js\";\nexport const a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
     );
 }
 
@@ -131,7 +132,7 @@ fn inside_a_user_component_no_fix() {
     }
     for source in [
         "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><ul>{rows.map((row) => <li>{row}</li>)}</ul></Show>; }",
-        "function A(props) { return <><Card /><ul>{rows.map((row) => <li>{row}</li>)}</ul></>; }",
+        "export function A(props) { return <><Card /><ul>{rows.map((row) => <li>{row}</li>)}</ul></>; }",
     ] {
         assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
     }
@@ -218,9 +219,9 @@ fn a_deep_member_chain_does_not_overflow_a_worker() {
 fn a_receiver_not_proven_an_array_is_not_reported() {
     let pager = "class Paginator { constructor(rows) { this.rows = rows; } map(fn) { return this.rows.map(fn); } }\n";
     for source in [
-        "function List(props) { return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>; }",
-        "function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }",
-        "const a = <ul>{items()?.map((item) => <li>{item}</li>)}</ul>;",
+        "export function List(props) { return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>; }",
+        "export function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }",
+        "export const a = <ul>{items()?.map((item) => <li>{item}</li>)}</ul>;",
     ] {
         // No type layer: unknown, nothing.
         assert_none(RULE, source);
@@ -244,7 +245,7 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
     for (source, each) in [
         // An array literal whose items are not constants.
         (
-            "const a = <ul>{[first(), second()].map((item) => <li>{item}</li>)}</ul>;",
+            "export const a = <ul>{[first(), second()].map((item) => <li>{item}</li>)}</ul>;",
             "[first(), second()]",
         ),
         // A `const` holding one, mapped to elements that read a signal.
@@ -254,11 +255,11 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
         ),
         // `Array.from` and an array method's result.
         (
-            "const a = <ul>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ul>;",
+            "export const a = <ul>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ul>;",
             "Array.from(props.rows)",
         ),
         (
-            "const a = <ul>{Object.keys(props.rows).map((key) => <li>{key}</li>)}</ul>;",
+            "export const a = <ul>{Object.keys(props.rows).map((key) => <li>{key}</li>)}</ul>;",
             "Object.keys(props.rows)",
         ),
     ] {
@@ -418,5 +419,131 @@ fn proofs_cost_linear_work() {
     assert!(
         diagnostics.iter().all(|d| d.suggestions.len() == 1),
         "{diagnostics:#?}"
+    );
+}
+
+/// Third audit FP-PF1–PF4 (#146): `.map` runs the callback again on every run, inside the
+/// child's effect, so whatever the callback's own code reads is tracked and the index is
+/// always the current one; `<For>` runs it once per item, untracked. The fix is offered only
+/// when the rows show the same after an update: nothing that can change read outside what the
+/// row's JSX tracks, and every index read where the compiler tracks `i()` (or in a native
+/// element's event handler's own code). Reported all the same.
+#[test]
+fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
+    let header = "import { createSignal } from 'solid-js';\nconst [rows] = createSignal(['a', 'b']);\nconst [sel] = createSignal('a');\n";
+    for body in [
+        // The index read where the callback runs: read once by `<For>`.
+        "export const a = <ul>{Array.from(rows()).map((x, i) => { const n = i + 1; return <li>{n}:{x}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => (i === 0 ? <b>{x}</b> : <i>{x}</i>))}</ul>;",
+        // A signal read where the callback runs (shared with the plugin's autofix).
+        "export const a = <ul>{Array.from(rows()).map((x) => (sel() === x ? <b>{x}</b> : <i>{x}</i>))}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { const on = sel() === x; return <li class={on ? 'on' : ''}>{x}</li>; })}</ul>;",
+        // A member of the item (a store item's member is tracked by `.map`'s run only).
+        "export const a = <ul>{Array.from(rows()).map((x) => (x.done ? <b>{x.name}</b> : <i>{x.name}</i>))}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map(({ name }) => <li>{name}</li>)}</ul>;",
+        // The index handed to a component, which may read the getter once.
+        "function Row(props) { return <li>{props.index}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x, i) => <Row index={i} />)}</ul>;",
+        "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x, i) => <Show when={x}><li>{i}</li></Show>)}</ul>;",
+        // The index in a function a handler makes, a `ref`, or marked static.
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => setTimeout(() => go(i))}>{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li ref={(el) => keep(el, i)}>{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{/*@static*/ i}</li>)}</ul>;",
+        // A type written on the index: `<For>` passes an accessor (TS2769, FP-PF3).
+        "export const a = <ul>{Array.from(rows()).map((x: string, i: number) => <li>{x}{i}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, _i: number) => <li>{x}</li>)}</ul>;",
+        // `this` in a `function`, a hole (FP-PF4).
+        "export const a = <ul>{Array.from(rows()).map(function (x) { return <li>{String(this)}{x}</li>; })}</ul>;",
+        "export const a = <ul>{[sel(), , sel()].map((x) => <li>{x}</li>)}</ul>;",
+    ] {
+        let source = format!("{header}{body}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // A classic script: a `with` may rebind any name, so nothing is proven constant.
+    let script = "const a = <ul>{Array.from(rows()).map((x) => <li>{x}</li>)}</ul>;";
+    assert!(check(RULE, script)[0].suggestions.is_empty());
+    // The same patterns over data that may hold getters, or with a default: no fix.
+    for body in [
+        "export const a = <ul>{[{ get label() { return sel(); } }].map(({ label }) => <li>{label}</li>)}</ul>;",
+        "export const a = <ul>{[{ __proto__: rows(), n: 1 }].map(({ label }) => <li>{label}</li>)}</ul>;",
+        "export const a = <ul>{[['a', sel()]].map(([label = sel()]) => <li>{label}</li>)}</ul>;",
+        // Not the global `Object` (reported only where the type layer proves the array).
+        "const Object = { entries: (x) => x };\nexport const a = <ul>{Object.entries(rows()).map(([key]) => <li>{key}</li>)}</ul>;",
+    ] {
+        let source = format!("{header}{body}");
+        for diagnostics in [check(RULE, &source), arrays(&source)] {
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.suggestions.is_empty()),
+                "{source}"
+            );
+        }
+    }
+    for (body, each) in [
+        // The index where the compiler tracks `i()`: a native element's child or attribute.
+        (
+            "export const a = <ul>{Array.from(rows()).map((x, i) => <li title={`#${i}`}>{i + 1}: {x}</li>)}</ul>;",
+            "<li title={`#${i()}`}>{i() + 1}: {x}</li>",
+        ),
+        // In a native element's event handler's own code: run on the current row.
+        (
+            "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => pick(i)}>{x}</li>)}</ul>;",
+            "<li onClick={() => pick(i())}>{x}</li>",
+        ),
+        // Bindings read whole, and a signal read where the row's JSX tracks it.
+        (
+            "export const a = <ul>{Array.from(rows()).map((x) => { const label = x; return <li class={sel() === x ? 'on' : ''}>{label}</li>; })}</ul>;",
+            "const label = x;",
+        ),
+        // A pattern of names over plain data the list makes: values, which a new list remakes.
+        (
+            "export const a = <ul>{[['a', sel()], ['b', 2]].map(([label, n]) => <li title={label}>{n}</li>)}</ul>;",
+            "{([label, n]) => <li title={label}>{n}</li>}",
+        ),
+        (
+            "export const a = <ul>{([{ label: 'a', n: sel() }] as const).map(({ label, n }) => <li title={label}>{n}</li>)}</ul>;",
+            "{({ label, n }) => <li title={label}>{n}</li>}",
+        ),
+        (
+            "export const a = <ul>{Object.entries(rows()).map(([key, value]) => <li title={key}>{value}</li>)}</ul>;",
+            "{([key, value]) => <li title={key}>{value}</li>}",
+        ),
+        // A component's props are read where the component reads them, under both forms.
+        (
+            "function Row(props) { return <li>{props.x}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <Row x={x} on={sel() === x} />)}</ul>;",
+            "<Row x={x} on={sel() === x} />",
+        ),
+    ] {
+        let source = format!("{header}{body}");
+        let fixed = fixed(RULE, &source);
+        assert!(fixed.contains("<For each={"), "{fixed}");
+        assert!(fixed.contains(each), "{fixed}");
+    }
+}
+
+/// #146: the proof walks the callback once: a row of `n` index reads (children, attributes,
+/// handlers) costs `n`.
+#[test]
+fn the_proof_is_linear_in_the_row() {
+    use solid_kernel::SourceType;
+    use support::scaling::assert_linear;
+    assert_linear(
+        "prefer-for proof, index reads in one row",
+        256,
+        |n| {
+            let reads: String = (0..n)
+                .map(|k| format!("<i title={{i}} onClick={{() => pick(i, {k})}}>{{i + {k}}}</i>"))
+                .collect();
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [rows] = createSignal(['a']);\nexport const a = <ul>{{Array.from(rows()).map((x, i) => <li>{reads}</li>)}}</ul>;"
+            );
+            Analyzed::new(source, SourceType::tsx(), dom_options())
+        },
+        |analyzed| {
+            let found = analyzed.run(RULE);
+            assert_eq!(found[0].suggestions.len(), 1);
+        },
     );
 }

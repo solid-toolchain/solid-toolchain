@@ -50,11 +50,15 @@ pub enum Contract {
     /// - `absent_props`: the client also renders every root with no props (each `undefined`),
     ///   which must render the same where the original renders it without an error: the else
     ///   branches and defaults a stub (always there, always truthy) never reaches.
+    /// - `after_events`: with `first_render_only`, the DOM the events leave (every handler run
+    ///   on the first render's state, the runtime's updates applied) is compared too: a fix
+    ///   whose purpose is which elements an update keeps, not what they show.
     Runtime {
         first_render_only: bool,
         changes: &'static [&'static str],
         renames: Renames,
         absent_props: bool,
+        after_events: bool,
     },
 }
 
@@ -88,12 +92,14 @@ impl Contract {
         changes: &[],
         renames: Renames::None,
         absent_props: true,
+        after_events: false,
     };
     pub const SAME_FIRST_RENDER: Contract = Contract::Runtime {
         first_render_only: true,
         changes: &[],
         renames: Renames::None,
         absent_props: true,
+        after_events: false,
     };
     /// [`Contract::SAME_FIRST_RENDER`], a read (a render-time call with no arguments) counted
     /// once: a fix that reads a prop where it is used.
@@ -102,6 +108,7 @@ impl Contract {
         changes: &["reads"],
         renames: Renames::None,
         absent_props: true,
+        after_events: false,
     };
 }
 
@@ -152,8 +159,9 @@ pub const DECLARED: &[Declared] = &[
             changes: &["order"],
             renames: Renames::None,
             absent_props: false,
+            after_events: true,
         },
-        why: "`<For>` renders the same list, then keeps the items that stay instead of re-creating every element; it creates each row in an owner of its own, after the elements around it, so the rows' component bodies, refs and effects run in another order. An absent list is no list: `.map` on it throws (an error boundary shows it), `<For>` renders nothing",
+        why: "`<For>` renders the same list, then keeps the items that stay instead of re-creating every element; it creates each row in an owner of its own, after the elements around it, so the rows' component bodies, refs and effects run in another order. An absent list is no list: `.map` on it throws (an error boundary shows it), `<For>` renders nothing. What the rows show after an update is the same: `.map` creates them again from the current items, indexes and reads, `<For>` keeps a row only where what it shows follows them (the index read as an accessor where the compiler tracks it, nothing else tracked read once), so the DOM the events leave is compared",
     },
     Declared {
         rule: "solid/no-react-specific-props",
@@ -163,6 +171,7 @@ pub const DECLARED: &[Declared] = &[
             changes: &[],
             renames: Renames::ReactProps,
             absent_props: true,
+            after_events: false,
         },
         why: "`className`/`htmlFor` are written as the attributes `classname`/`htmlfor`, `key` as an attribute: the fix writes `class`/`for`, or no attribute, and nothing else",
     },
@@ -174,6 +183,7 @@ pub const DECLARED: &[Declared] = &[
             changes: &[],
             renames: Renames::Styles,
             absent_props: true,
+            after_events: false,
         },
         why: "a string of plain declarations and the object of them print the same text in the DOM's template and the server's markup, so nothing differs at all; `setProperty` and the CSS parser drop a camelCase name (no CSS property), so the renamed key, the only definition of its name beside keys that write nothing, now sets its property and nothing else changes",
     },
@@ -197,6 +207,7 @@ pub const DECLARED: &[Declared] = &[
             changes: &[],
             renames: Renames::EventHandlers,
             absent_props: true,
+            after_events: false,
         },
         why: "the attribute becomes the listener it was meant to be, for the event the rule names (or the throwing listener the attribute), and nothing else: the original read with that rename behaves as the fix, every bound event dispatched",
     },
@@ -554,6 +565,9 @@ pub enum Failure {
     },
     /// The fixed source never finishes where the original does (a loop the fix adds).
     NeverFinishes,
+    /// TypeScript accepts the original (a TypeScript file it checks) and reports `error` on
+    /// the fixed source ([`typecheck`]).
+    Types { error: String },
     /// A runtime contract: `solid_equiv` found an undeclared difference (the first; `all`:
     /// every undeclared one's `scenario [category] #digest`, in the runner's order: the digest
     /// is the category's whole entries on both sides, so a pin is that difference exactly).
@@ -577,6 +591,7 @@ impl Failure {
             Failure::Code { task, .. } => format!("code {task}"),
             Failure::Behaviour { all, .. } => format!("behaviour {}", all.join(", ")),
             Failure::NeverFinishes => "never finishes".to_owned(),
+            Failure::Types { .. } => "types".to_owned(),
         }
     }
 
@@ -588,6 +603,9 @@ impl Failure {
             }
             Failure::NeverFinishes => {
                 "the fixed source never finishes where the original does".to_owned()
+            }
+            Failure::Types { error } => {
+                format!("TypeScript accepts the original, not the fixed source: {error}")
             }
             Failure::Code {
                 task,
@@ -909,6 +927,7 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                 let Contract::Runtime {
                     absent_props,
                     changes,
+                    after_events,
                     ..
                 } = pairs[index].offer.contract()
                 else {
@@ -919,6 +938,7 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                     absent_props,
                     calls_ordered: !changes.contains(&"order"),
                     reads_once: changes.contains(&"reads"),
+                    after_events,
                 }
             })
             .collect();
@@ -1334,6 +1354,8 @@ pub struct Stats {
     pub fixes: BTreeMap<String, usize>,
     /// Of them, fixes that changed the code and ran under `solid_equiv`.
     pub runtime: RuntimeStats,
+    /// Of them, fixes the type half compared: to a TypeScript file TypeScript accepts.
+    pub typed: usize,
 }
 
 /// The whole check on `cases`: every rule's every fix. `threads` compile in parallel and run
@@ -1344,6 +1366,8 @@ pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding
     let findings = Mutex::new(Vec::new());
     let pairs = Mutex::new(Vec::new());
     let fixes = Mutex::new(BTreeMap::<String, usize>::new());
+    // The offers the type half checks: by case index, each fix that passed the static half.
+    let typed = Mutex::new(Vec::<(usize, Offer)>::new());
     let specs = AtomicUsize::new(0);
     let invalid = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -1361,9 +1385,14 @@ pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding
                         continue;
                     }
                     let before = Before::new(&case.input, &tasks);
+                    let checked = type_checked(case);
                     for offer in offers {
                         *fixes.lock().unwrap().entry(offer.rule.clone()).or_default() += 1;
-                        match check_offer(case, &offer, &before) {
+                        let verdict = check_offer(case, &offer, &before);
+                        if checked && !matches!(verdict, Verdict::Fail(_)) {
+                            typed.lock().unwrap().push((index, offer.clone()));
+                        }
+                        match verdict {
                             Verdict::Pass => {}
                             Verdict::Fail(failure) => findings.lock().unwrap().push(Finding {
                                 case: case.clone(),
@@ -1408,14 +1437,153 @@ pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding
             });
         }
     }
+    // The type half, on the offers no other half failed: one finding per offer.
+    let failed: BTreeSet<(String, String, String, Vec<Edit>)> = findings
+        .iter()
+        .map(|finding| {
+            let (rule, key, fix) = finding.id();
+            (rule, key, fix, finding.offer.edits.clone())
+        })
+        .collect();
+    let mut typed = typed.into_inner().unwrap();
+    typed.sort_by_key(|(index, _)| *index);
+    let mut groups: Vec<(usize, Vec<Offer>)> = Vec::new();
+    for (index, offer) in typed {
+        match groups.last_mut() {
+            Some((last, offers)) if *last == index => offers.push(offer),
+            _ => groups.push((index, vec![offer])),
+        }
+    }
+    let asked: Vec<(&Case, Vec<String>)> = groups
+        .iter()
+        .map(|(index, offers)| {
+            let case = &cases[*index];
+            let fixed = offers
+                .iter()
+                .map(|offer| offer.apply(&case.input.source))
+                .collect();
+            (case, fixed)
+        })
+        .collect();
+    let answers = typecheck(&asked);
+    let mut typed_compared = 0;
+    for ((index, offers), answers) in groups.into_iter().zip(answers) {
+        for (offer, answer) in offers.into_iter().zip(answers) {
+            if answer != Typed::NotCompared {
+                typed_compared += 1;
+            }
+            let Typed::Rejected(error) = answer else {
+                continue;
+            };
+            let case = &cases[index];
+            let id = (
+                offer.rule.clone(),
+                case.key.clone(),
+                offer.fix.clone(),
+                offer.edits.clone(),
+            );
+            if failed.contains(&id) {
+                continue;
+            }
+            findings.push(Finding {
+                case: case.clone(),
+                offer,
+                failure: Failure::Types { error },
+            });
+        }
+    }
     findings.sort_by(|a, b| a.id().cmp(&b.id()).then(a.offer.edits.cmp(&b.offer.edits)));
     let stats = Stats {
         cases: cases.len(),
         invalid: invalid.into_inner(),
         fixes: fixes.into_inner().unwrap(),
         runtime,
+        typed: typed_compared,
     };
     (stats, findings)
+}
+
+/// Whether TypeScript checks `case`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`)
+/// that does not turn the check off (`@ts-nocheck` anywhere: a superset of the pragma, so a
+/// file left out may be one TypeScript checks, never the reverse).
+pub fn type_checked(case: &Case) -> bool {
+    let name = &case.input.filename;
+    [".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+        && !case.input.source.contains("@ts-nocheck")
+}
+
+/// What the type half says of a fixed source ([`typecheck`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// TypeScript rejects the original: a fix to it is not compared.
+    NotCompared,
+    /// TypeScript accepts the original and the fixed source.
+    Accepted,
+    /// TypeScript accepts the original, and reports this on the fixed source (its first
+    /// diagnostic: `TS<code> <line>:<column> <message>`).
+    Rejected(String),
+}
+
+/// The type half (`typecheck.cjs`, TypeScript from `packages/compiler`'s devDependencies, as
+/// the runtime half's Node packages): for each case, what TypeScript says of each of its fixed
+/// sources where it accepts the original, under `strict` with Solid 2.0.4's JSX types
+/// (`jsxImportSource: "@solidjs/web"`). Two programs: every original, then every fixed source
+/// of an accepted one, each file a module of its own.
+pub fn typecheck(cases: &[(&Case, Vec<String>)]) -> Vec<Vec<Typed>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if cases.is_empty() {
+        return Vec::new();
+    }
+    let input = serde_json::json!({
+        "cases": cases
+            .iter()
+            .map(|(case, fixed)| serde_json::json!({
+                "filename": case.input.filename,
+                "source": case.input.source,
+                "fixed": fixed,
+            }))
+            .collect::<Vec<_>>(),
+    });
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("typecheck.cjs");
+    let mut child = Command::new("node")
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("node runs the type half (`pnpm install` first)");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let text = input.to_string();
+    let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
+    let output = child.wait_with_output().expect("the type half");
+    writer
+        .join()
+        .expect("the type half's input")
+        .expect("the type half reads its input");
+    assert!(
+        output.status.success(),
+        "the type half failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answers: Vec<Vec<Value>> =
+        serde_json::from_slice(&output.stdout).expect("the type half's answers");
+    assert_eq!(answers.len(), cases.len(), "an answer per case");
+    answers
+        .into_iter()
+        .map(|answers| {
+            answers
+                .into_iter()
+                .map(|answer| match answer {
+                    Value::Bool(false) => Typed::NotCompared,
+                    Value::String(error) => Typed::Rejected(error),
+                    _ => Typed::Accepted,
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// A smaller input on which `finding`'s rule still offers a fix with the same message that
@@ -1442,6 +1610,7 @@ pub fn minimize(finding: &Finding) -> Case {
         }
         let before = Before::new(&case.input, &tasks);
         for offer in offers {
+            let fixed = offer.apply(&case.input.source);
             let failure = match check_offer(&case, &offer, &before) {
                 Verdict::Pass => None,
                 Verdict::Fail(failure) => Some(failure),
@@ -1453,6 +1622,15 @@ pub fn minimize(finding: &Finding) -> Case {
                     run_pairs(std::slice::from_ref(&pair), 1).0.remove(0)
                 }
             };
+            let failure = failure.or_else(|| {
+                if want != "types" || !type_checked(&case) {
+                    return None;
+                }
+                match typecheck(&[(&case, vec![fixed])]).remove(0).remove(0) {
+                    Typed::Rejected(error) => Some(Failure::Types { error }),
+                    _ => None,
+                }
+            });
             if failure.is_some_and(|failure| failure.signature() == want) {
                 return true;
             }
