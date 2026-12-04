@@ -761,6 +761,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   escaped the module (it, or a function that reads it, is passed, stored, returned, exported or
   handed to a component's props: `Calls::escaped_sources`), when code the module does not see
   may read it. Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
+  A third kind: a member of a rendered component's props object (the parameter, `merge`/`omit`
+  of it, an alias) assigned or updated, the object itself the target's object (not a member of a
+  member, `delete` or a destructuring target), where TypeScript accepts the write. In Solid
+  2.0.4 a prop passed as an expression is a getter without a setter (the write throws in strict
+  code), a `merge`/`omit` result ignores it, and a write that lands notifies nothing. No fix.
 - `solid/removed-api`: Solid 1.x APIs and forms that fail under Solid 2.0.4. An import of a 1.x
   name from `solid-js`/`@solidjs/web` that does not link (`Ask::MissingExport`, the runtime link
   fact), or from a 1.x subpath that loads nowhere (`Ask::MissingModule`, one report at the

@@ -1426,3 +1426,145 @@ fn reads_after_await_not_reported() {
     let source = "const createMemo = (f) => f;\nconst [s] = [() => 1];\nexport const m = createMemo(async () => { await null; return s(); });";
     assert_eq!(after_await(source), Vec::<String>::new());
 }
+
+/// The writes kind's spans, in a `.jsx` file TypeScript does not check; each has no fix.
+fn prop_writes(source: &str) -> Vec<String> {
+    let full = format!("// @ts-nocheck\n{source}");
+    unchecked(source)
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .message
+                .contains("Solid never sees a write to a prop")
+        })
+        .map(|diagnostic| {
+            assert!(
+                diagnostic.suggestions.is_empty(),
+                "no fix: {}",
+                diagnostic.message
+            );
+            full[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+        })
+        .collect()
+}
+
+const WRITES_PRELUDE: &str = "import { createSignal, merge, omit, onCleanup } from 'solid-js';\nconst [s, setS] = createSignal('a');\n";
+
+#[test]
+fn writes_to_props_reported() {
+    let source = format!(
+        "{WRITES_PRELUDE}function Child(props) {{
+  props.label = 'x';
+  props.n++;
+  --props.n;
+  props.label ??= 'd';
+  props['k'] += 1;
+  (props as any).zz = 1;
+  const m = merge({{ size: 1 }}, props);
+  m.size = 2;
+  const o = omit(props, 'n');
+  o.label = 'y';
+  const p = props;
+  p.v = 1;
+  onCleanup(() => {{ props.done = true; }});
+  return <button onClick={{() => {{ props.clicked = s(); }}}}>{{props.label}}</button>;
+}}
+export const App = () => <Child label={{s()}} n={{1}} />;"
+    );
+    // `as any` only parses in TypeScript: check it apart.
+    let source = source.replace("  (props as any).zz = 1;\n", "");
+    assert_eq!(
+        prop_writes(&source),
+        [
+            "props.label",
+            "props.n",
+            "props.n",
+            "props.label",
+            "props['k']",
+            "m.size",
+            "o.label",
+            "p.v",
+            "props.done",
+            "props.clicked",
+        ]
+    );
+    let full = format!("// @ts-nocheck\n{source}");
+    let diagnostics = unchecked(&source);
+    let first = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("never sees a write"))
+        .unwrap();
+    assert_eq!(
+        &full[first.span.start as usize..first.span.end as usize],
+        "props.label"
+    );
+    assert_eq!(
+        first.message,
+        "`props.label` is written, but Solid never sees a write to a prop: a prop the parent passes as an expression is a getter without a setter, so the write throws a `TypeError` in strict code (every ES module); a `merge`/`omit` result or a spread may ignore it; and where it lands (a literal prop, a prop not passed), nothing that read the prop updates. Keep a value of the component's own in a signal (`createSignal(…)`), or give defaults with `merge`"
+    );
+    // TypeScript wrappers, in a TypeScript file TypeScript does not check.
+    let source = format!(
+        "// @ts-nocheck\n{WRITES_PRELUDE}function Child(props: any) {{ (props as any).zz = 1; (props!).y = 2; return <b />; }}\nexport const App = () => <Child />;"
+    );
+    let spans_of: Vec<_> = check(RULE, &source)
+        .iter()
+        .map(|d| source[d.span.start as usize..d.span.end as usize].to_owned())
+        .collect();
+    assert_eq!(spans_of, ["(props as any).zz", "(props!).y"]);
+}
+
+#[test]
+fn writes_to_props_not_reported() {
+    for body in [
+        // Not a member of the props object itself; not an assignment or an update.
+        "props.api.n = 1; props.items[0] = 2;",
+        "delete props.x;",
+        "[props.a] = [1]; ({ b: props.b } = { b: 2 });",
+        "for (props.k in { a: 1 }) {} for (props.v of [1]) {}",
+        // Reads, calls, a method's own writes.
+        "props.onPick(1); props.list.push(1); const v = props.label;",
+        // Other objects: a local, a copy, a shadowing parameter.
+        "const local = {}; local.x = 1; const copy = { ...props }; copy.x = 1;",
+        "const f = (props) => { props.x = 1; }; f({});",
+    ] {
+        let source = format!(
+            "{WRITES_PRELUDE}function Child(props) {{\n  {body}\n  return <b>{{props.label}}</b>;\n}}\nexport const App = () => <Child label={{s()}} />;"
+        );
+        assert_eq!(prop_writes(&source), Vec::<String>::new(), "{body}");
+    }
+    for source in [
+        // Not rendered: a function called with a plain object.
+        "function Child(props) { props.x = 1; return <b />; }\nexport const v = Child({});",
+        // The parameter reassigned: no longer the props it was given.
+        "import { merge } from 'solid-js';\nfunction Child(props) { props = merge({ x: 1 }, props); props.x = 2; return <b />; }\nexport const App = () => <Child />;",
+        // A destructured parameter: `no-destructure`'s.
+        "function Child({ a }) { const o = { a }; o.a = 2; return <b />; }\nexport const App = () => <Child a={1} />;",
+        // Server-only code.
+        "\"use server\";\nfunction Child(props) { props.x = 1; return <b />; }\nexport const App = () => <Child />;",
+    ] {
+        assert_eq!(prop_writes(source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn writes_to_props_left_to_typescript_where_it_rejects_them() {
+    use solid_check::types::{Answer, Ask};
+    let source = "function Child(props: { label?: string }) { props.label = 'x'; return <b>{props.label}</b>; }\nexport const App = () => <Child label=\"a\" />;";
+    // A checked file without a type layer: silent.
+    assert!(check(RULE, source).is_empty());
+    // TypeScript rejects it (`readonly`: TS2540): silent; accepts it: reported.
+    let codes = |ask: Ask| {
+        ask.rejected_codes()
+            .is_some_and(|codes| codes.contains(2540))
+    };
+    let (diagnostics, _) = check_typed(RULE, source, |ask, token| {
+        assert!(codes(ask), "{ask:?}");
+        assert_eq!(token, "props.label");
+        Answer::Yes
+    });
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (diagnostics, _) = check_typed(RULE, source, |_, _| Answer::No);
+    assert_eq!(diagnostics.len(), 1);
+    let (diagnostics, _) = check_typed(RULE, source, |_, _| Answer::Unknown);
+    assert!(diagnostics.is_empty());
+}
