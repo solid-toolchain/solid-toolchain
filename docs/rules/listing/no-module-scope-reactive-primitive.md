@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/no-module-scope-reactive-primitive` | a proven `createSignal(value)` (not a derived signal) in the module's own body, run there by the server build (M), in an SSR compile only (the host's `module_build` and `server_render`; a project host does not know which modules its server build loads: silent), whose setter's only use is a call by name with a parameter or member read (props), in a component the module renders by a tag that M proves runs in the server build directly in an export: on the server every request shares it (`docs/rules/no-module-scope-reactive-primitive.md`) | none (a design change) |
+| `solid/no-module-scope-reactive-primitive` | a proven `createSignal(value)` (not a derived signal) in the module's own body, run there by the server build (M), in an SSR compile only (the host's `module_build` and `server_render`; a project host does not know which modules its server build loads: silent), whose setter's only use is a call by name with a parameter or member read (props; not a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, text children or nothing at the key, no spread)), in a component the module renders by a tag that M proves runs in the server build directly in an export: on the server every request shares it (`docs/rules/no-module-scope-reactive-primitive.md`) | none (a design change) |
 
 ## check-readme-facts
 
@@ -18,9 +18,11 @@
   `value_first`, its setter bound) created in the module's own body where the server build runs
   it (`CheckCx::reach`), in an SSR compile (`module_build` the server's, `server_render` true;
   a project host and a test runner's file are silent), whose setter's only use (`Calls::uses`)
-  is a call with a parameter or member read (`CheckCx::value`'s source) in a component this
+  is a call with a parameter or member read (`CheckCx::value`'s source; not the writer's
+  `props.key` at a key `CheckCx::prop_constant` proves constant: every request writes the same
+  value) in a component this
   module renders by a tag (`Calls::runs`: `Scheduled(Render)`) held directly by an export, at a
-  point and from a tag M proves runs in the server build. No fact added; no fix. One walk of the module, only when a write survives (`Check::run`).
+  point and from a tag M proves runs in the server build. No fix. One walk of the module, only when a write survives (`Check::run`).
 
 ## lint-design-status
 

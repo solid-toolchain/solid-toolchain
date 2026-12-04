@@ -37,7 +37,11 @@
 //!   return the current value) or anything else the facts do not trace.
 //!
 //! Premise (stated, not proven): the exported function holding the tag is rendered by the
-//! server for each request, and a component's props can differ between requests.
+//! server for each request, and a component's props can differ between requests, except a
+//! prop the per-prop constancy fact proves constant at every render site
+//! (`CheckCx::prop_constant`: the component rendered only by this module's tags, each passing
+//! a constant or nothing at the key): a write of `props.key` there writes the same value in
+//! every request, and is not reported.
 //!
 //! Silent elsewhere, by design: writes in event handlers, refs, effects, timers, nested
 //! functions, exported components (another module renders them), components two tags below
@@ -62,7 +66,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 use solid_semantic::calls::{
-    Escape, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Unrun, UseKind, When,
+    Escape, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Tracked, Unrun, UseKind, When,
 };
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::Run;
@@ -94,7 +98,7 @@ impl Check for NoModuleScopeReactivePrimitive {
             return;
         }
         // Each proven write, by its call's node, with the creation it writes.
-        let mut writes: FxHashMap<NodeId, oxc_span::Span> = FxHashMap::default();
+        let mut writes: FxHashMap<NodeId, (oxc_span::Span, FnId)> = FxHashMap::default();
         // Each function's answer, asked once: a component's sites are read once whatever the
         // number of writes in it.
         let mut rendered: FxHashMap<FnId, bool> = FxHashMap::default();
@@ -127,7 +131,7 @@ impl Check for NoModuleScopeReactivePrimitive {
                     .entry(used.from)
                     .or_insert_with(|| rendered_on_server(cx, used.from));
                 if on_server && cx.reach(used.span).server == Run::Runs {
-                    writes.insert(call, primitive.span);
+                    writes.insert(call, (primitive.span, used.from));
                 }
             }
         }
@@ -175,30 +179,58 @@ fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> bool {
 /// or a member read (a component's props: the premise), never a constant, a call (`a()`, a
 /// helper returning it: the current value), a function (an updater, which may return the
 /// current value) or anything else the facts do not trace.
-fn varies(cx: &CheckCx<'_, '_>, argument: &Expression<'_>) -> bool {
+fn varies(cx: &CheckCx<'_, '_>, argument: &Expression<'_>, writer: FnId) -> bool {
+    let argument = argument.without_parentheses();
     matches!(
-        cx.value(argument.without_parentheses()).source(),
+        cx.value(argument).source(),
         Some(Source::Parameter | Source::Member)
-    )
+    ) && !constant_prop(cx, argument, writer)
+}
+
+/// Whether `argument` reads the writing component's props parameter (`props.key`) at a key
+/// constant at every render site (`CheckCx::prop_constant`): every request then writes the same
+/// value, and none sees another's. Asked last, of a write the rule would report.
+fn constant_prop(cx: &CheckCx<'_, '_>, argument: &Expression<'_>, writer: FnId) -> bool {
+    let Expression::StaticMemberExpression(member) = argument else {
+        return false;
+    };
+    let Expression::Identifier(object) = &member.object else {
+        return false;
+    };
+    let scoping = &cx.facts.scoping;
+    let Some(symbol) = object
+        .reference_id
+        .get()
+        .and_then(|reference| scoping.get_reference(reference).symbol_id())
+    else {
+        return false;
+    };
+    let calls = cx.calls();
+    // The writer's own props parameter: a props object, declared in the writer itself.
+    calls.tracked(symbol) == Some(Tracked::Props)
+        && calls.enclosing(scoping.symbol_span(symbol).start) == writer
+        && cx
+            .prop_constant(writer, &member.property.name)
+            .is_constant()
 }
 
 /// The creations among `writes` written with one argument that can differ between requests
 /// ([`varies`]): one walk of the module.
 struct Arguments<'c, 'w, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
-    writes: &'w FxHashMap<NodeId, oxc_span::Span>,
+    writes: &'w FxHashMap<NodeId, (oxc_span::Span, FnId)>,
     varying: Vec<oxc_span::Span>,
 }
 
 impl<'a> Visit<'a> for Arguments<'_, '_, '_, '_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         solid_kernel::work::tick();
-        if let Some(created) = self.writes.get(&call.node_id())
+        if let Some(&(created, writer)) = self.writes.get(&call.node_id())
             && let [argument] = call.arguments.as_slice()
             && let Some(argument) = argument.as_expression()
-            && varies(self.cx, argument)
+            && varies(self.cx, argument, writer)
         {
-            self.varying.push(*created);
+            self.varying.push(created);
         }
         walk::walk_call_expression(self, call);
     }

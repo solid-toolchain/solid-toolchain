@@ -1,0 +1,262 @@
+//! The props premise asks the per-prop constancy fact (`CheckCx::prop_constancy`,
+//! facts-gaps F12, L7): a prop constant at every render site of a component this module alone
+//! renders never changes, so `solid/reactivity`, `solid/no-destructure`,
+//! `solid/components-return-once` and `solid/no-module-scope-reactive-primitive` are silent
+//! where they would report it. One site not seen, one value not proven: the premise stays. The
+//! runtime's agreement (a dropped case never changes; a kept one goes stale) is
+//! `solid_equiv/tests/prop_constancy.rs`.
+
+mod support;
+use solid_kernel::SourceType;
+use solid_semantic::host::{Build, Known, RenderConfig};
+use support::*;
+
+const REACTIVITY: &str = "solid/reactivity";
+const DESTRUCTURE: &str = "solid/no-destructure";
+const RETURN_ONCE: &str = "solid/components-return-once";
+const MODULE_SCOPE: &str = "solid/no-module-scope-reactive-primitive";
+
+/// The L7 reproducer's component, rendered by `tags`.
+fn label(tags: &str) -> String {
+    format!(
+        "function Label(props) {{\n  const text = props.text;\n  return <b>{{text}}</b>;\n}}\nexport const App = (p: any) => <>{tags}</>;\n"
+    )
+}
+
+#[track_caller]
+fn reported(rule: &str, source: &str) -> usize {
+    check(rule, source).len()
+}
+
+#[test]
+fn reactivity_l7_is_silent() {
+    // facts-gaps L7: every tag passes a string literal.
+    assert_none(
+        REACTIVITY,
+        &label("<Label text=\"hello\" /><Label text=\"world\" />"),
+    );
+    // Constants the evaluation fact proves; a key absent at a tag is `undefined` there.
+    let source = format!(
+        "const T = \"t\";\n{}",
+        label("<Label text={T} /><Label text={`x`} /><Label />")
+    );
+    assert_none(REACTIVITY, &source);
+}
+
+#[test]
+fn reactivity_keeps_every_report_the_fact_does_not_prove() {
+    for (why, tags) in [
+        (
+            "an expression at one tag",
+            "<Label text=\"a\" /><Label text={p.text} />",
+        ),
+        ("a spread", "<Label text=\"a\" /><Label {...p} />"),
+        (
+            "a namespaced attribute",
+            "<Label text=\"a\" prop:x=\"b\" />",
+        ),
+        (
+            "a direct call",
+            "<Label text=\"a\" />{Label({ text: p.x })}",
+        ),
+        ("a row callback", "<Label text=\"a\" />{p.items.map(Label)}"),
+    ] {
+        assert_eq!(reported(REACTIVITY, &label(tags)), 1, "{why}");
+    }
+    // Exported: another module's tags are not seen.
+    let source = "export function Label(props) {\n  const text = props.text;\n  return <b>{text}</b>;\n}\nexport const App = () => <Label text=\"a\" />;\n";
+    assert_eq!(reported(REACTIVITY, source), 1);
+    // Another source read beside the prop (a signal written later).
+    let source = "import { createSignal } from \"solid-js\";\nfunction Label(props) {\n  const [n, setN] = createSignal(0);\n  const t = props.text + n();\n  return <b onClick={() => setN(1)}>{t}</b>;\n}\nexport const App = () => <Label text=\"a\" />;\n";
+    assert_eq!(reported(REACTIVITY, source), 1);
+    // The constant prop decides a branch whose other side reads a signal.
+    let source = "import { createSignal } from \"solid-js\";\nfunction Label(props) {\n  const [n, setN] = createSignal(0);\n  const t = props.on && n();\n  return <b onClick={() => setN(1)}>{t}</b>;\n}\nexport const App = () => <Label on />;\n";
+    assert_eq!(reported(REACTIVITY, source), 1);
+}
+
+#[test]
+fn merge_defaults() {
+    let component = |defaults: &str, tags: &str| {
+        format!(
+            "import {{ merge }} from \"solid-js\";\nfunction Mod(props) {{\n  const m = merge({defaults}, props);\n  const size = m.size;\n  return <p>{{size}}</p>;\n}}\nexport const App = (p: any) => <><Mod />{tags}</>;\n"
+        )
+    };
+    // Both the default and every site's value constant.
+    assert_none(REACTIVITY, &component("{ size: 2 }", "<Mod size={3} />"));
+    assert_none(REACTIVITY, &component("{ size: -1, other: p0 }", ""));
+    // A site's value not constant.
+    assert_eq!(
+        reported(REACTIVITY, &component("{ size: 2 }", "<Mod size={p.s} />")),
+        1
+    );
+    // A default not a literal.
+    assert_eq!(
+        reported(REACTIVITY, &component("{ size: Math.random() }", "")),
+        1
+    );
+    // `omit`: the props object's members but its hidden keys.
+    let source = "import { merge, omit } from \"solid-js\";\nfunction Mod(props) {\n  const o = omit(props, \"size\");\n  const m = merge({ size: 2 }, o);\n  const size = m.size;\n  const label = o.label;\n  return <p>{size}{label}</p>;\n}\nexport const App = (p: any) => <Mod size={p.s} label=\"x\" />;\n";
+    assert_none(REACTIVITY, source);
+}
+
+#[test]
+fn children() {
+    // Text children are the string the compiler passes; any other child is not constant.
+    // (`solid/reactivity` never reports `props.children` read once: a snapshot by name.)
+    let component = |tags: &str| {
+        format!(
+            "function Box(props) {{\n  if (props.children === \"x\") return null;\n  return <div />;\n}}\nexport const App = (p: any) => <>{tags}</>;\n"
+        )
+    };
+    assert_none(RETURN_ONCE, &component("<Box>x</Box><Box>y</Box><Box />"));
+    assert_eq!(
+        reported(RETURN_ONCE, &component("<Box>x</Box><Box>{p.x}</Box>")),
+        1
+    );
+    assert_eq!(reported(RETURN_ONCE, &component("<Box><i /></Box>")), 1);
+    assert_eq!(reported(RETURN_ONCE, &component("<Box>{\"x\"}</Box>")), 1);
+    // A closing tag does not hide another use (here an export).
+    let source = format!("{}export {{ Box }};\n", component("<Box>x</Box>"));
+    assert_eq!(reported(RETURN_ONCE, &source), 1);
+}
+
+#[test]
+fn no_destructure() {
+    let card = |pattern: &str, tags: &str| {
+        format!(
+            "function Card({pattern}) {{\n  return <h1>{{title}}</h1>;\n}}\nexport const App = (p: any) => <>{tags}</>;\n"
+        )
+    };
+    assert_none(
+        DESTRUCTURE,
+        &card("{ title }", "<Card title=\"a\" /><Card title=\"b\" />"),
+    );
+    assert_none(
+        DESTRUCTURE,
+        &card("{ title = \"x\" }", "<Card /><Card title=\"b\" />"),
+    );
+    assert_none(
+        DESTRUCTURE,
+        &card("{ title, ...rest }", "<Card title=\"a\" id=\"x\" />"),
+    );
+    for (why, pattern, tags) in [
+        ("an expression", "{ title }", "<Card title={p.t} />"),
+        ("a spread", "{ title }", "<Card title=\"a\" {...p} />"),
+        (
+            "a rest over a changing prop",
+            "{ title, ...rest }",
+            "<Card title=\"a\" id={p.id} />",
+        ),
+        ("a default not constant", "{ title = p.t }", "<Card />"),
+        (
+            "a nested pattern",
+            "{ title: { length: title } }",
+            "<Card title=\"a\" />",
+        ),
+        (
+            "a row callback",
+            "{ title }",
+            "<Card title=\"a\" />{p.items.map(Card)}",
+        ),
+    ] {
+        assert_eq!(reported(DESTRUCTURE, &card(pattern, tags)), 1, "{why}");
+    }
+    let exported = "export function Card({ title }) {\n  return <h1>{title}</h1>;\n}\nexport const App = () => <Card title=\"a\" />;\n";
+    assert_eq!(reported(DESTRUCTURE, exported), 1);
+    // In the body.
+    let body = |tags: &str| {
+        format!(
+            "function Card(props) {{\n  const {{ title }} = props;\n  return <h1>{{title}}</h1>;\n}}\nexport const App = (p: any) => <>{tags}</>;\n"
+        )
+    };
+    assert_none(DESTRUCTURE, &body("<Card title=\"a\" />"));
+    assert_eq!(reported(DESTRUCTURE, &body("<Card title={p.t} />")), 1);
+}
+
+#[test]
+fn components_return_once() {
+    let gate = |tags: &str| {
+        format!(
+            "function Gate(props) {{\n  if (props.hidden || props.mode === \"off\") return null;\n  return <i>{{props.label}}</i>;\n}}\nexport const App = (p: any) => <>{tags}</>;\n"
+        )
+    };
+    assert_none(
+        RETURN_ONCE,
+        &gate("<Gate hidden={false} label={p.l} /><Gate mode=\"off\" />"),
+    );
+    assert_eq!(reported(RETURN_ONCE, &gate("<Gate hidden={p.h} />")), 1);
+    assert_eq!(reported(RETURN_ONCE, &gate("<Gate {...p} />")), 1);
+    let exported = "export function Gate(props) {\n  if (props.hidden) return null;\n  return <i />;\n}\nexport const App = () => <Gate hidden={false} />;\n";
+    assert_eq!(reported(RETURN_ONCE, exported), 1);
+}
+
+#[test]
+fn no_module_scope_reactive_primitive() {
+    let ssr = RenderConfig {
+        build: Ok(Build::Server),
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    let leak = |tags: &str| {
+        format!(
+            "import {{ createSignal }} from \"solid-js\";\nconst [user, setUser] = createSignal(null);\nfunction Child(props) {{\n  setUser(props.v);\n  return <p />;\n}}\nexport function App(props) {{\n  return <div>{tags}</div>;\n}}\n"
+        )
+    };
+    let reported =
+        |source: &str| check_under(MODULE_SCOPE, source, false, SourceType::tsx(), &ssr).len();
+    // Every request writes the same value: nothing one request writes is another's.
+    assert_eq!(reported(&leak("<Child v=\"a\" />")), 0);
+    assert_eq!(reported(&leak("<Child v={props.v} />")), 1);
+    assert_eq!(reported(&leak("<Child v=\"a\" /><Child {...props} />")), 1);
+}
+
+/// The four rules over n local components × n tags × n props, each grown alone (the others
+/// fixed at 4): the fact is built once per module and every answer is a lookup, so the work is
+/// linear in each.
+#[test]
+fn rules_over_components_tags_and_props_cost_linear_work() {
+    let module = |components: usize, tags: usize, props: usize| {
+        let mut source = String::new();
+        for c in 0..components {
+            let reads: String = (0..props)
+                .map(|p| format!("const v{p} = props.p{p}; "))
+                .collect();
+            let shown: String = (0..props).map(|p| format!("{{v{p}}}")).collect();
+            source.push_str(&format!(
+                "function C{c}(props) {{ {reads}if (props.p0 === \"x\") return null; return <b>{shown}</b>; }}\nfunction D{c}({{ p0 }}) {{ return <i>{{p0}}</i>; }}\n"
+            ));
+        }
+        source.push_str("export const App = () => <>");
+        for c in 0..components {
+            for _ in 0..tags {
+                let attributes: String = (0..props).map(|p| format!(" p{p}=\"v\"")).collect();
+                source.push_str(&format!("<C{c}{attributes} /><D{c} p0=\"v\" />"));
+            }
+        }
+        source.push_str("</>;\n");
+        source
+    };
+    let measure = |source: &String| {
+        for rule in [REACTIVITY, DESTRUCTURE, RETURN_ONCE] {
+            assert_eq!(check(rule, source).len(), 0, "{rule}");
+        }
+    };
+    support::scaling::assert_linear(
+        "prop constancy rules: n components",
+        32,
+        |n| module(n, 4, 4),
+        measure,
+    );
+    support::scaling::assert_linear(
+        "prop constancy rules: n tags",
+        32,
+        |n| module(4, n, 4),
+        measure,
+    );
+    support::scaling::assert_linear(
+        "prop constancy rules: n props",
+        32,
+        |n| module(4, 4, n),
+        measure,
+    );
+}

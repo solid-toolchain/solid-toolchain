@@ -19,7 +19,11 @@
 //! fact's `Reruns::No(Settled::Constant)`, `CheckCx::reruns`: `typeof window`, `isServer`, a
 //! `const` literal, a member of closed data nothing writes, an imported `const` a project host's
 //! module summaries prove; or the build's environment, `import.meta.env.NAME` or a `const`
-//! holding it (imported too: `CheckCx::environment`), and `!`, `&&`, `||`, `??` and comparisons
+//! holding it (imported too: `CheckCx::environment`), or a member of the component's props
+//! object (the parameter, an alias, `merge`/`omit` of it) at a key constant at every render
+//! site (the per-prop constancy fact, `CheckCx::props_member_constant`: a component only this
+//! module's tags render, each passing a constant, text children or nothing there, no spread;
+//! asked last, of a leaf nothing else decides), and `!`, `&&`, `||`, `??` and comparisons
 //! over these: [`never_changes`]), an early return inside `if`s only, each test such a condition, or a final
 //! conditional whose every test (a ternary chain's, a logical's left) is one. There is no other
 //! branch to decide: moved into JSX, the condition would be read once too (a runtime oracle saw
@@ -69,7 +73,7 @@ impl Check for ComponentsReturnOnce {
             cx: &*cx,
             found: &mut found,
         }
-        .component(component.statements(), component.scope());
+        .component(component, component.statements(), component.scope());
         for (span, message, suggestions) in found {
             cx.report(span, message, suggestions);
         }
@@ -82,7 +86,12 @@ struct Scan<'s, 'c, 'a> {
 }
 
 impl<'a> Scan<'_, '_, 'a> {
-    fn component(&mut self, statements: &[Statement<'a>], scope: Option<ScopeId>) {
+    fn component(
+        &mut self,
+        component: ComponentFn<'_, 'a>,
+        statements: &[Statement<'a>],
+        scope: Option<ScopeId>,
+    ) {
         // The last statement that is not a declaration (they hoist), when it is a return.
         let last = statements
             .iter()
@@ -93,7 +102,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 _ => None,
             });
         let cx = self.cx;
-        let never_changes = |test: &Expression<'_>| never_changes(cx, test);
+        let never_changes = |test: &Expression<'_>| never_changes(cx, component, test);
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
@@ -395,7 +404,11 @@ impl<'a> Scan<'_, '_, 'a> {
 /// build's environment: `import.meta.env.NAME`, or a `const` holding one, local or imported
 /// (`solid_semantic::origins::environment_read`, `CheckCx::environment`). The bundler gives
 /// each one value per build; nothing at run time decides it again.
-fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
+fn never_changes(
+    cx: &CheckCx<'_, '_>,
+    component: ComponentFn<'_, '_>,
+    test: &Expression<'_>,
+) -> bool {
     if cx.reruns(test).constant() {
         return true;
     }
@@ -440,6 +453,9 @@ fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
                     .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
                     .is_some_and(|symbol| cx.environment(symbol)) => {}
             _ if cx.reruns(expression).constant() => {}
+            // Last, the props premise: a member of one of the component's props objects, at a
+            // key constant at every render site (`CheckCx::props_member_constant`).
+            Expression::StaticMemberExpression(member) if constant_prop(cx, component, member) => {}
             _ => return false,
         }
     }
@@ -471,6 +487,38 @@ fn never_function(node: &Expression<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `member` reads one of `component`'s props objects (the parameter, an alias,
+/// `merge`/`omit` of it) at a key that is constant at every render site.
+fn constant_prop(
+    cx: &CheckCx<'_, '_>,
+    component: ComponentFn<'_, '_>,
+    member: &StaticMemberExpression<'_>,
+) -> bool {
+    let Expression::Identifier(object) = &member.object else {
+        return false;
+    };
+    let Some(symbol) = object
+        .reference_id
+        .get()
+        .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+    else {
+        return false;
+    };
+    if !cx
+        .calls()
+        .function(component.node_id())
+        .is_some_and(|id| cx.renders_alone(id))
+    {
+        return false;
+    }
+    let captures = cx.captures(component);
+    captures
+        .props()
+        .binary_search_by_key(&symbol, |object| object.symbol)
+        .is_ok()
+        && cx.props_member_constant(component, &captures, symbol, &member.property.name)
 }
 
 /// What renders nothing: `null`, `false`, `""`, or an empty fragment.

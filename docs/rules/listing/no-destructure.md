@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all, or (the parameter, each key bound directly) every use of the function is a direct call with primitive arguments; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
+| `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all, or (the parameter, each key bound directly) every use of the function is a direct call with primitive arguments, or every key it takes is a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, text children or nothing at the key, no spread); a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
 
 ## check-readme-decisions
 
@@ -28,7 +28,10 @@
   once by design (a native element's handler or `ref` given the local, a component's tag,
   `/*@static*/`), or the parameter binds each key directly and every use of the function is a
   direct call whose arguments are primitive literals or object literals of them
-  (`Calls::function_use`): there it holds what `props.key` would; and a prop's value destructured in the body (`const { a } =
+  (`Calls::function_use`), or every key it takes (a plain local, a default the evaluation
+  fact proves constant; a rest only when every prop is) is constant at every render site of a
+  component only this module's tags render (`CheckCx::prop_constancy`): there it holds what
+  `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
