@@ -1069,15 +1069,24 @@ cache too); after a load or an edit the store asks them again for the dirty file
 summary, so its `const` line, changed) and processes again each file whose answer moved, once
 (a summary depends on its text alone). A load's threads do not share the graph: they record
 what they read, unanswered, and `reconstant` answers it after the load.
+The same question answers a component tag's import (#134, `query::ConstantQuery::fact`,
+`solid_summary::Fact`): the props the export it resolves to inserts in place (the summary's
+`inplace` lines, #118's rule proven by the exporting module over its own functions), under the
+same resolution, records and staleness; `solid/prefer-for` then offers `<For>` inside that
+component's children. A component's question (`Host::ask_component`) also wants loaded,
+summaries only, a module a relative step names that the project does not hold (a hidden or
+ignored directory's, such as `.storybook/ui`: `Packages::load_demanded`).
 
-*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.2`, then
+*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.3`, then
 `server`, `export <name> <kind>`, `reexport <name> <specifier> <imported|*>` sorted by name,
 `star <specifier>` sorted, `plain <name>` sorted (1.1: a declared export whose type is its
 declaration's own, `Summary::plain`: a function or class declaration, an enum, a `const` with
 no type annotation holding a function, class or literal written in place, never an alias
 such as Solid's `Accessor<T>`, so the project host answers "is this import an accessor" no
 without the type layer, D12), `const <name> <kind> [<value>]` sorted (1.2: the exported
-constants, `undefined`, `null`, `true`, `false`, `env`, `number <text>`, `string <text>`); fields escape `\`, space, newline, CR, tab, the empty string and a
+constants, `undefined`, `null`, `true`, `false`, `env`, `number <text>`, `string <text>`),
+`inplace <name> <prop>` sorted (1.3, #134: the props an exported component inserts in place,
+`Summary::in_place`); fields escape `\`, space, newline, CR, tab, the empty string and a
 name spelled `*`. `Summary::decode` reads it back. `FORMAT_VERSION` is `major.minor`, as D4's:
 within a major the format only grows (a reader skips unknown line tags and reads an unknown kind
 as `unknown`), a newer or older major is refused (`DecodeError::NewerMajor`/`OlderMajor`), and a

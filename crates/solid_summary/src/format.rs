@@ -2,7 +2,7 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.2
+//! solid-summary 1.3
 //! server
 //! export Button component
 //! export LABEL value
@@ -16,6 +16,8 @@
 //! plain useCounter
 //! const LABEL string Save\sall
 //! const MODE env
+//! inplace Button children
+//! inplace Button header
 //! ```
 //!
 //! - The first line is `solid-summary <major>.<minor>`.
@@ -31,9 +33,12 @@
 //!   ([`Summary::constant`], [`crate::constants`]; since 1.2): `undefined`, `null`, `true`,
 //!   `false`, `env` (a read of the build's environment), `number <text>` (Rust's shortest
 //!   round-trip text of the `f64`: `-0`, `NaN`, `inf`, `-inf` included) or `string <text>`.
+//! - `inplace <name> <prop>`: the declared export, a component, inserts the prop in place
+//!   ([`Summary::in_place`], [`crate::in_place`]; since 1.3), one line per prop.
 //!
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
-//! specifier, then the `plain` lines sorted by name, then the `const` lines sorted by name. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
+//! specifier, then the `plain` lines sorted by name, then the `const` lines sorted by name, then
+//! the `inplace` lines sorted by name, then prop. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
 //! a newline as `\n`, a carriage return as `\r` and a tab as `\t`, writes the empty string as
 //! `\e`, and a name that is exactly `*` as `\*` (a string export name may be anything). Every
 //! line, the last included, ends with `\n`.
@@ -96,10 +101,19 @@ impl Summary {
             out.push('\n');
         }
         self.encode_constants(&mut out);
+        for (name, keys) in &self.in_place {
+            for key in keys {
+                out.push_str("inplace ");
+                escape(&mut out, name);
+                out.push(' ');
+                escape(&mut out, key);
+                out.push('\n');
+            }
+        }
         out
     }
 
-    /// The `const` lines, the encoding's last ones.
+    /// The `const` lines, which only the `inplace` lines follow.
     pub(crate) fn encode_constants(&self, out: &mut String) {
         for (name, constant) in &self.constants {
             out.push_str("const ");
@@ -147,6 +161,7 @@ impl Summary {
         let mut stars = Vec::new();
         let mut plain = Vec::new();
         let mut constants = Vec::new();
+        let mut in_place: Vec<(String, Vec<String>)> = Vec::new();
         for (index, line) in lines.enumerate() {
             let line_number = index + 2;
             let bad = || DecodeError::Line(line_number);
@@ -200,12 +215,21 @@ impl Summary {
                     };
                     constants.push((name, constant));
                 }
+                "inplace" => {
+                    let name = field()?;
+                    let key = field()?;
+                    match in_place.last_mut() {
+                        Some((last, keys)) if *last == name => keys.push(key),
+                        _ => in_place.push((name, vec![key])),
+                    }
+                }
                 _ => {}
             }
         }
         Ok(Summary::new(server, exports, stars)
             .with_plain(plain)
-            .with_constants(constants))
+            .with_constants(constants)
+            .with_in_place(in_place))
     }
 }
 

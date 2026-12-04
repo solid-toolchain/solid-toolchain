@@ -650,7 +650,7 @@ pub trait Outside {
 /// What a module summary (D8) proves of one export, as a project host hands it to an importer
 /// ([`crate::host::Host::ask_import`]).
 ///
-/// The proof is the exporting module's: the export is a `const` declared at its top level
+/// For a constant, the proof is the exporting module's: the export is a `const` declared at its top level
 /// (never `let`, `var`, `declare`, a namespace member or a declaration file's), and a `const`
 /// is never written (an assignment throws), so every read an importer makes either throws
 /// (the export's temporal dead zone, an import cycle) or sees the value its initializer
@@ -665,6 +665,12 @@ pub enum Exported {
     /// [`crate::origins::environment_read`]): the same at every read of one build, not known
     /// at compile time ([`crate::origins::Origins::environment`]'s import counterpart).
     Environment,
+    /// A component that inserts these props in place ([`crate::in_place`], #134): the
+    /// exporting module's proof, by that rule with its own functions only (a tag there that
+    /// names an import proves nothing). An importer's tag that names it, with no spread,
+    /// under Solid's JSX transform, hands it those props to insert where the compiler inserts
+    /// a child. Sorted.
+    InPlace(Vec<String>),
 }
 
 /// What a global holds in a build ([`Outside::global`]).

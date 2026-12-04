@@ -23,7 +23,7 @@ impl Outside for HostImports<'_> {
     fn import(&self, import: &Import) -> Option<Value> {
         match self.host.imported(&import.source, &import.imported)? {
             Exported::Constant(constant) => Some(Value::Known(constant)),
-            Exported::Environment => None,
+            Exported::Environment | Exported::InPlace(_) => None,
         }
     }
 }
@@ -70,6 +70,18 @@ impl CheckCx<'_, '_> {
             return None;
         }
         self.options.host.imported(&import.source, &import.imported)
+    }
+
+    /// [`CheckCx::imported`] for the import a component tag names
+    /// ([`solid_semantic::host::Host::imported_component`]).
+    pub fn imported_component(&self, symbol: SymbolId) -> Option<Exported> {
+        let import = self.imports().get(symbol)?;
+        if import.is_namespace() {
+            return None;
+        }
+        self.options
+            .host
+            .imported_component(&import.source, &import.imported)
     }
 
     /// Whether `symbol` holds a read of the build's environment: a local `const` of one

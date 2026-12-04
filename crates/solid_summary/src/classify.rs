@@ -28,6 +28,7 @@ use solid_compile::{AnalyzeOptions, DomOptions, Generate, Passes, RefreshPass, T
 use solid_kernel::Diagnostic;
 
 use crate::constants::exported_constants;
+use crate::in_place::exported_in_place;
 use crate::{Binding, Export, ExportKind, Imported, Summary};
 use oxc_semantic::Scoping;
 
@@ -169,8 +170,9 @@ pub fn summarize_checked(
     )
 }
 
-/// `summary` with its exported constants: none in a `"use server"` module, whose every export
-/// is a server reference on the client (a function) and a server function on the server.
+/// `summary` with its exported constants and the props its components insert in place
+/// ([`crate::in_place`]): none in a `"use server"` module, whose every export is a server
+/// reference on the client (a function) and a server function on the server.
 fn with_constants(
     summary: Summary,
     program: &Program<'_>,
@@ -180,7 +182,10 @@ fn with_constants(
     if summary.server() {
         return summary;
     }
-    summary.with_constants(exported_constants(program, path, scoping))
+    // The constants may build the scopes (setting the tree's cells); the in-place walk then
+    // builds its own, as it would alone.
+    let summary = summary.with_constants(exported_constants(program, path, scoping));
+    summary.with_in_place(exported_in_place(program, path, scoping))
 }
 
 /// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.

@@ -201,7 +201,9 @@ their reproductions stay in `fixes/` as inputs.
   component is handed (its children or an attribute's value, at any depth:
   `CheckCx::in_props_not_in_place`); the runtime's in-place control flow (`<Show>`, `<Switch>`,
   `<Match>`, `<For>`, `<Repeat>`) does not count, nor (#118) a component of the module proven to
-  insert that prop in place (`<div>{props.children}</div>`, read nowhere else): the generator
+  insert that prop in place (nor, #134, an imported one a module summary proves: the gate's
+  modules stand alone, so `tests/fixes.rs`' `a_list_in_an_imported_component_inserted_in_place_*`
+  writes an exporter beside the importer, has the project offer the fix, and runs both modules) (`<div>{props.children}</div>`, read nowhere else): the generator
   declares one (`Box`) beside one that reads its children without inserting them (`Peek`), and
   their twins reading through `arguments[0]` (`BoxArgs`, `PeekArgs`; #135 B1), and the gate
   passes the fixes offered in the first and sees none in the others.

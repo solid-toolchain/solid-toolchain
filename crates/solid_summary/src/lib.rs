@@ -5,7 +5,8 @@
 //! function, ...), the re-exports it forwards from other modules (recorded by specifier, not
 //! resolved: [`Binding::ReExport`], [`Summary::stars`]), the exported constants an importer may
 //! read as known ([`Summary::constant`], [`constants`]), and whether the whole module is a
-//! `"use server"` module. [`summarize`] builds it from the module's syntax and the compiler's
+//! `"use server"` module, and the props each exported component inserts in place
+//! ([`Summary::in_place`], [`in_place`]). [`summarize`] builds it from the module's syntax and the compiler's
 //! public facts (D4's [`solid_compile::analyze`]); the project host (`solid_project`) stores one
 //! per file, resolves re-exports through its module graph, and uses [`Summary::hash`] as the
 //! early cutoff of an edit: importers of a module whose summary hash did not change are not
@@ -31,6 +32,7 @@
 mod classify;
 pub mod constants;
 pub mod format;
+pub mod in_place;
 
 pub use classify::{
     analysis_options, summarize, summarize_checked, summarize_parsed, wants_analysis,
@@ -39,9 +41,9 @@ pub use constants::Constant;
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).
-pub const FORMAT_VERSION: &str = "1.2";
+pub const FORMAT_VERSION: &str = "1.3";
 pub const FORMAT_MAJOR: u32 = 1;
-pub const FORMAT_MINOR: u32 = 2;
+pub const FORMAT_MINOR: u32 = 3;
 
 /// What an export is, as far as another module needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,7 +166,56 @@ pub struct Summary {
     plain: Vec<String>,
     /// The exported constants ([`Summary::constant`]), sorted by name.
     constants: Vec<(String, Constant)>,
+    /// The props each exported component inserts in place ([`Summary::in_place`]), sorted by
+    /// name, each with its props sorted.
+    in_place: Vec<(String, Vec<String>)>,
     hash: u64,
+}
+
+/// What a summary proves of one declared export, as an importer asks it ([`Summary::fact`]):
+/// an exported constant, or the props an exported component inserts in place. An export is
+/// never both (a constant is a primitive, a component a function).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Fact {
+    Constant(Constant),
+    /// [`Summary::in_place`]: the props, sorted.
+    InPlace(Vec<String>),
+}
+
+impl Fact {
+    /// A text [`Fact::decode`] reads back: [`Constant::encode`]'s, or `inplace` and each prop
+    /// after a NUL (no prop holds one: a JSX attribute name).
+    pub fn encode(&self) -> String {
+        match self {
+            Fact::Constant(constant) => constant.encode(),
+            Fact::InPlace(keys) => {
+                let mut out = String::from("inplace");
+                for key in keys {
+                    out.push('\0');
+                    out.push_str(key);
+                }
+                out
+            }
+        }
+    }
+
+    /// What [`Fact::encode`] wrote; `None` for any other text.
+    pub fn decode(text: &str) -> Option<Fact> {
+        match text.strip_prefix("inplace") {
+            Some(keys) if keys.is_empty() || keys.starts_with('\0') => Some(Fact::InPlace(
+                keys.split('\0').skip(1).map(str::to_owned).collect(),
+            )),
+            _ => Constant::decode(text).map(Fact::Constant),
+        }
+    }
+
+    /// The constant, when it is one.
+    pub fn constant(&self) -> Option<&Constant> {
+        match self {
+            Fact::Constant(constant) => Some(constant),
+            Fact::InPlace(_) => None,
+        }
+    }
 }
 
 impl Summary {
@@ -189,6 +240,7 @@ impl Summary {
             stars,
             plain: Vec::new(),
             constants: Vec::new(),
+            in_place: Vec::new(),
             hash: 0,
         };
         summary.hash = fnv1a64(summary.encode().as_bytes());
@@ -233,8 +285,8 @@ impl Summary {
         }
         constants.sort_by(|a, b| a.0.cmp(&b.0));
         constants.dedup_by(|later, earlier| later.0 == earlier.0);
-        if self.constants.is_empty() {
-            // The `const` lines end the encoding, and FNV-1a's state is its hash: the hash goes
+        if self.constants.is_empty() && self.in_place.is_empty() {
+            // The `const` lines end the encoding (no `inplace` line yet), and FNV-1a's state is its hash: the hash goes
             // on over them alone (the rest of the summary is not encoded again).
             self.constants = constants;
             let mut lines = String::new();
@@ -261,6 +313,59 @@ impl Summary {
     /// The exported constants ([`Summary::constant`]), sorted by name.
     pub fn constants(&self) -> &[(String, Constant)] {
         &self.constants
+    }
+
+    /// The summary with `in_place` ([`Summary::in_place`]); a name that is no declared value
+    /// export is left out, and so is a repeated name or an empty list.
+    pub fn with_in_place(
+        mut self,
+        in_place: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> Summary {
+        let mut in_place: Vec<(String, Vec<String>)> = in_place
+            .into_iter()
+            .filter(|(name, keys)| {
+                !keys.is_empty()
+                    && self.export(name).is_some_and(|export| {
+                        matches!(export.binding, Binding::Local(kind) if kind != ExportKind::Type)
+                    })
+            })
+            .map(|(name, mut keys)| {
+                keys.sort_unstable();
+                keys.dedup();
+                (name, keys)
+            })
+            .collect();
+        if in_place.is_empty() && self.in_place.is_empty() {
+            return self;
+        }
+        in_place.sort_by(|a, b| a.0.cmp(&b.0));
+        in_place.dedup_by(|later, earlier| later.0 == earlier.0);
+        self.in_place = in_place;
+        self.hash = fnv1a64(self.encode().as_bytes());
+        self
+    }
+
+    /// The props the declared export `name`, a component, is proven to insert in place
+    /// ([`in_place`]: #118's rule, by the module's own functions), sorted; `None`: none proven.
+    pub fn in_place(&self, name: &str) -> Option<&[String]> {
+        self.in_place
+            .binary_search_by(|(export, _)| export.as_str().cmp(name))
+            .ok()
+            .map(|index| self.in_place[index].1.as_slice())
+    }
+
+    /// Every export with props in place ([`Summary::in_place`]), sorted by name.
+    pub fn in_place_exports(&self) -> &[(String, Vec<String>)] {
+        &self.in_place
+    }
+
+    /// What the summary proves of the declared export `name` ([`Fact`]): its constant, or the
+    /// props it inserts in place.
+    pub fn fact(&self, name: &str) -> Option<Fact> {
+        if let Some(constant) = self.constant(name) {
+            return Some(Fact::Constant(constant.clone()));
+        }
+        self.in_place(name).map(|keys| Fact::InPlace(keys.to_vec()))
     }
 
     /// Whether the declared export `name`'s value has its declaration's own type, never an

@@ -1316,6 +1316,177 @@ fn a_list_in_children_inserted_in_place_renders_the_same_through_for() {
     }
 }
 
+/// #134: F3's module importing its component from another module (`./ui`, written beside it
+/// on disk, so the run loads it instead of a stub). The project (`solid_project`, module
+/// summaries) offers `<For>` exactly where the exporter proves the component inserts its
+/// children in place; the runtime half compiles and runs both modules (DOM, SSR, hydration).
+/// `files`: the modules beside the entry; the entry is `app.tsx`.
+fn cross_module(name: &str, files: &[(&str, &str)]) -> (Case, Option<Offer>) {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("in-place-134")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the probe's directory");
+    let entry = f3_module("import { Box } from \"./ui\";");
+    let mut texts: Vec<(String, String)> = files
+        .iter()
+        .map(|(file, text)| {
+            (
+                dir.join(file).to_string_lossy().into_owned(),
+                (*text).to_owned(),
+            )
+        })
+        .collect();
+    let app = dir.join("app.tsx");
+    texts.push((app.to_string_lossy().into_owned(), entry.clone()));
+    for (path, text) in &texts {
+        std::fs::write(path, text).expect("a probe module");
+    }
+    let rules = solid_project::Checks {
+        rules: vec![solid_compile::RuleSetting::new(
+            solid_compile::check::rule("solid/prefer-for").expect("the rule"),
+            solid_kernel::Severity::Warning,
+        )],
+        ..solid_project::Checks::default()
+    };
+    let mut project =
+        solid_project::Project::with_checks(solid_project::RelativeResolver::default(), rules);
+    project.update_many(
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let file = project
+        .graph()
+        .file(&app.to_string_lossy())
+        .expect("the entry");
+    let diagnostics = project.local_diagnostics(file);
+    // F3's list, reported (its fix offered or not); `list3` is no component's child.
+    let list = diagnostics
+        .iter()
+        .find(|diagnostic| entry[diagnostic.span.start as usize..].starts_with("Array.from"))
+        .unwrap_or_else(|| panic!("{name}: no report on F3's list: {diagnostics:?}"));
+    let case = Case {
+        key: format!("in-place-134/{name}"),
+        check_js: Some(false),
+        input: Input {
+            path: app.clone(),
+            filename: "app.tsx".to_owned(),
+            source: entry.clone(),
+            kind: InputKind::Jsx,
+        },
+    };
+    // Offered where, and as often reported as, the same rule offers it in one module (#118's
+    // model: F3's module with a local in-place `Box`).
+    let model = offer_of_local_box().1;
+    let offer = project.fixes(file, list).first().map(|suggestion| Offer {
+        rule: "solid/prefer-for".to_owned(),
+        diagnostic: list.message.clone(),
+        fix: suggestion.message.clone(),
+        edits: suggestion
+            .edits
+            .iter()
+            .map(|edit| fixes::Edit {
+                start: edit.span.start as usize,
+                end: edit.span.end as usize,
+                replacement: edit.replacement.clone(),
+            })
+            .collect(),
+        families: model.families.clone(),
+        task: model.task.clone(),
+        reports: model.reports,
+    });
+    (case, offer)
+}
+
+/// #134: across modules, `solid/prefer-for` offers `<For>` inside an imported component its
+/// module proves to insert the children in place (directly, through local components and
+/// built-ins, through a barrel's `export *`), and the fix keeps the contract with both modules
+/// run (hydration included). Where the exporter only reads them (prints them, or reads
+/// `arguments`), the project offers nothing, and the same `<For>` written by hand fails.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_list_in_an_imported_component_inserted_in_place_renders_the_same_through_for() {
+    for (name, files) in [
+        (
+            "direct",
+            vec![(
+                "ui.tsx",
+                "export function Box(props) { return <div>{props.children}</div>; }\n",
+            )],
+        ),
+        (
+            "chain",
+            vec![(
+                "ui.tsx",
+                "import { Show } from \"solid-js\";\nfunction Inner(props) { return <p>{props.children}</p>; }\nexport const Box = (props) => <section class=\"s\"><Inner><Show when={props.flag}>{props.children}</Show></Inner></section>;\n",
+            )],
+        ),
+        (
+            "barrel",
+            vec![
+                ("ui.ts", "export * from \"./primitives\";\n"),
+                (
+                    "primitives.tsx",
+                    "export function Box(props) { return <div title={props.flag ? \"a\" : \"b\"}><span>{props.children}</span></div>; }\n",
+                ),
+            ],
+        ),
+    ] {
+        let (case, offer) = cross_module(name, &files);
+        let offer = offer.unwrap_or_else(|| panic!("{name}: no fix offered"));
+        assert_eq!(offer.fix, "Render the list with <For>");
+        if let Some(failure) = runtime(&case, &offer) {
+            panic!("{name}\n{}", failure.describe());
+        }
+    }
+    for (name, files) in [
+        (
+            "prints",
+            vec![(
+                "ui.tsx",
+                "export function Box(props) { return <div title={String(props.children)} />; }\n",
+            )],
+        ),
+        (
+            "arguments",
+            vec![(
+                "ui.tsx",
+                "export function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\n",
+            )],
+        ),
+    ] {
+        let (case, offer) = cross_module(name, &files);
+        assert!(offer.is_none(), "{name}: {offer:?}");
+        // The fix the project withholds, written by hand.
+        let (_, model) = offer_of_local_box();
+        let by_hand = with_edits(
+            &case,
+            &model,
+            &[(
+                "{Array.from(props.list).map((item) => <b contenteditable />)}",
+                "<For each={Array.from(props.list)}>{(item) => <b contenteditable />}</For>",
+            )],
+        );
+        let by_hand = tampered(
+            &case,
+            &by_hand,
+            "export function C2",
+            "import { For } from \"solid-js\";\nexport function C2",
+        );
+        assert!(runtime(&case, &by_hand).is_some(), "{name}");
+    }
+}
+
+/// #118's offer on F3's module with a local in-place `Box`: a model for hand-written edits.
+fn offer_of_local_box() -> (Case, Offer) {
+    offer(
+        &f3_module("function Box(props) { return <div>{props.children}</div>; }"),
+        "solid/prefer-for",
+        "Render the list with <For>",
+    )
+}
+
 /// sol-pr40's scaling: a `--fix` over `n` sites in one file (`n` independent self-closing fixes)
 /// is built and applied in linear work: the overlap check looks up one kept range per edit, the
 /// fixed source is built in one forward pass. `offers` (the rule run under every task) and the

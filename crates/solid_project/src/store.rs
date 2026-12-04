@@ -32,7 +32,7 @@ use solid_semantic::calls::Redirected;
 use solid_semantic::host::{
     AskImport, AskPrograms, AskRedirects, Host, Known, Platform, RenderConfig, TypeScope,
 };
-use solid_summary::{Constant, Summary, analysis_options, summarize_checked, wants_analysis};
+use solid_summary::{Constant, Fact, Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
 use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses, collects_uses};
@@ -232,7 +232,7 @@ pub(crate) struct FileChecks {
 type AskedIndex = FxHashMap<String, FxHashMap<String, usize>>;
 
 /// The module summaries' answer for an import: (specifier, imported name).
-pub(crate) type AskConstant<'a> = dyn Fn(&str, &str) -> Option<Constant> + 'a;
+pub(crate) type AskConstant<'a> = dyn Fn(&str, &str) -> Option<Fact> + 'a;
 
 /// One import the constants asked the module summaries about ([`FileChecks::constants`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,8 +240,12 @@ pub struct AskedConstant {
     pub specifier: String,
     /// The imported name (`"default"` for a default import).
     pub name: String,
-    /// What the summaries proved, `None`: nothing.
-    pub answer: Option<Constant>,
+    /// What the summaries proved (an exported constant, or the props a component inserts in
+    /// place), `None`: nothing.
+    pub answer: Option<Fact>,
+    /// Asked for a component tag ([`Coverage::component`]): a relative step that names a
+    /// module the project does not hold is wanted loaded.
+    pub component: bool,
 }
 
 /// What the host's resolver knows of one file, for one processing ([`process`]), each asked
@@ -329,14 +333,29 @@ impl<'a> Coverage<'a> {
 
     /// What the module summaries prove of `import { name } from "specifier"`, asked now if it
     /// was not (and recorded: [`Coverage::constants_asked`]); `None` without summaries.
-    pub(crate) fn constant(&self, specifier: &str, name: &str) -> Option<Constant> {
+    pub(crate) fn constant(&self, specifier: &str, name: &str) -> Option<Fact> {
+        self.answer(specifier, name, false)
+    }
+
+    /// [`Coverage::constant`] for the import a component tag names: recorded as such
+    /// ([`AskedConstant::component`]).
+    pub(crate) fn component(&self, specifier: &str, name: &str) -> Option<Fact> {
+        self.answer(specifier, name, true)
+    }
+
+    fn answer(&self, specifier: &str, name: &str, component: bool) -> Option<Fact> {
         let ask = self.constants?;
         // Looked up by the borrowed names: an import is asked up to three times per file (the
         // constants, and the modes' table per build), and only the first allocates.
         {
             let asked = self.constants_asked.borrow();
             if let Some(&index) = asked.1.get(specifier).and_then(|names| names.get(name)) {
-                return asked.0[index].answer.clone();
+                let answer = asked.0[index].answer.clone();
+                if component && !asked.0[index].component {
+                    drop(asked);
+                    self.constants_asked.borrow_mut().0[index].component = true;
+                }
+                return answer;
             }
         }
         let answer = ask(specifier, name);
@@ -346,6 +365,7 @@ impl<'a> Coverage<'a> {
             specifier: specifier.to_owned(),
             name: name.to_owned(),
             answer: answer.clone(),
+            component,
         });
         asked
             .1
@@ -485,12 +505,19 @@ pub(crate) fn process(
             .constant(specifier, name)
             .and_then(|constant| exported(&constant))
     };
+    // The same, for the import a component tag names (`solid_semantic::in_place`, #134).
+    let component = |specifier: &str, name: &str| {
+        coverage
+            .component(specifier, name)
+            .and_then(|fact| exported(&fact))
+    };
     let base = checks.transform(path);
     let transform = TransformOptions {
         host: Host {
             ask_programs: Some(AskPrograms(&ask)),
             ask_redirects: Some(AskRedirects(&resolve)),
             ask_import: Some(AskImport(&imported)),
+            ask_component: Some(AskImport(&component)),
             // The graph's build fact settles `Ask::Loaded` after the checks
             // (`crate::rules::settle_imported`).
             answers_loaded: true,
@@ -603,11 +630,14 @@ pub(crate) fn asks_builds(rules: &[RuleSetting]) -> bool {
         .any(|setting| BUILD_RULES.contains(&setting.check.rule()))
 }
 
-/// An exported constant as the constants' facts read it.
-pub(crate) fn exported(constant: &Constant) -> Option<solid_semantic::values::Exported> {
-    Some(match constant {
-        Constant::Environment => solid_semantic::values::Exported::Environment,
-        constant => solid_semantic::values::Exported::Constant(constant.value()?),
+/// What a summary proves of an export, as the checks read it: an exported constant as the
+/// constants' facts read it, or the props a component inserts in place.
+pub(crate) fn exported(fact: &Fact) -> Option<solid_semantic::values::Exported> {
+    use solid_semantic::values::Exported;
+    Some(match fact {
+        Fact::Constant(Constant::Environment) => Exported::Environment,
+        Fact::Constant(constant) => Exported::Constant(constant.value()?),
+        Fact::InPlace(keys) => Exported::InPlace(keys.clone()),
     })
 }
 
