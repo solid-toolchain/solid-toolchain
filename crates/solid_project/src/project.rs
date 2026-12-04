@@ -1308,7 +1308,7 @@ impl<R: Resolver> Project<R> {
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
         // shared with a batch's threads).
-        type Answers = FxHashMap<(String, String), Option<Constant>>;
+        type Answers = FxHashMap<String, FxHashMap<String, Option<Constant>>>;
         let stale: Vec<(FileId, String, Answers)> = {
             let stored = Stored(&self.files);
             // One query for the pass: each (module, name) resolved once.
@@ -1317,15 +1317,24 @@ impl<R: Resolver> Project<R> {
                 .iter()
                 .filter_map(|&file| {
                     let asked = self.state(file)?.checks.as_ref()?.constants.as_ref()?;
-                    let mut moved = false;
-                    let answers: Answers = asked
+                    let now: Vec<Option<Constant>> = asked
                         .iter()
-                        .map(|constant| {
-                            let answer = query.answer(file, &constant.specifier, &constant.name);
-                            moved |= answer != constant.answer;
-                            ((constant.specifier.clone(), constant.name.clone()), answer)
-                        })
+                        .map(|constant| query.answer(file, &constant.specifier, &constant.name))
                         .collect();
+                    let moved = asked
+                        .iter()
+                        .zip(&now)
+                        .any(|(constant, answer)| constant.answer != *answer);
+                    // Kept by name only for a file processed again.
+                    let mut answers = Answers::default();
+                    if moved {
+                        for (constant, answer) in asked.iter().zip(now) {
+                            answers
+                                .entry(constant.specifier.clone())
+                                .or_default()
+                                .insert(constant.name.clone(), answer);
+                        }
+                    }
                     moved.then(|| Some((file, self.graph.path(file)?.to_owned(), answers)))?
                 })
                 .collect()
@@ -1348,12 +1357,24 @@ impl<R: Resolver> Project<R> {
             let resolve = || asker.resolver.solid_redirects(path);
             let constants = |specifier: &str, name: &str| {
                 answers
-                    .get(&(specifier.to_owned(), name.to_owned()))
+                    .get(specifier)
+                    .and_then(|names| names.get(name))
                     .cloned()
                     .flatten()
             };
             let coverage = Coverage::ask(&ask, &resolve).with_constants(&constants, true);
-            cached_process(cache, path, text, args, &coverage)
+            // The store's entry for this text, if any, was recorded under the answers that just
+            // moved (often by this very load): not asked, only replaced, so a load's hits and
+            // misses count its files once.
+            let parsed = process(path, text, args, &coverage);
+            if let Some(cache) = cache {
+                let digest = Digest::of(text);
+                cache.store.put(
+                    cache::key(&cache.context, path, digest),
+                    cache::encode(path, digest, &parsed),
+                );
+            }
+            parsed
         });
         for ((file, ..), parsed) in inputs.iter().zip(processed) {
             let file = *file;

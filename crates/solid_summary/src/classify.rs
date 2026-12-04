@@ -137,9 +137,12 @@ pub fn summarize_parsed(
         ),
         _ => Evidence::default(),
     };
-    Classifier::new(program, evidence)
-        .summary()
-        .with_constants(exported_constants(program, path, scoping))
+    with_constants(
+        Classifier::new(program, evidence).summary(),
+        program,
+        path,
+        scoping,
+    )
 }
 
 /// [`summarize_parsed`] from the check-only analysis (`solid_compile::analyze_for_checks`, under
@@ -158,9 +161,26 @@ pub fn summarize_checked(
         }
         _ => Evidence::default(),
     };
-    Classifier::new(program, evidence)
-        .summary()
-        .with_constants(exported_constants(program, path, scoping))
+    with_constants(
+        Classifier::new(program, evidence).summary(),
+        program,
+        path,
+        scoping,
+    )
+}
+
+/// `summary` with its exported constants: none in a `"use server"` module, whose every export
+/// is a server reference on the client (a function) and a server function on the server.
+fn with_constants(
+    summary: Summary,
+    program: &Program<'_>,
+    path: &str,
+    scoping: Option<&Scoping>,
+) -> Summary {
+    if summary.server() {
+        return summary;
+    }
+    summary.with_constants(exported_constants(program, path, scoping))
 }
 
 /// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.

@@ -27,6 +27,8 @@
 //!   anything in a declaration file (`.d.ts`, `.d.mts`, `.d.cts`, `.d.<ext>.ts`, where every
 //!   declaration is ambient) record nothing. Neither do members of a TypeScript `namespace` or
 //!   `declare module` block (not top-level statements).
+//! - **Never a `"use server"` module's**: every export of one is a server reference on the
+//!   client (a function) and a server function on the server, whatever it declares.
 //! - **Never forwarded**: a re-export (`export { A } from "./a"`, `import { A }; export { A }`)
 //!   is the summary's [`Binding::ReExport`](crate::Binding::ReExport) line, which the host
 //!   resolves to the declaring module's own entry; `export const B = A` with `A` imported is

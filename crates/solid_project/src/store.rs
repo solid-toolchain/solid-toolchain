@@ -223,7 +223,7 @@ pub(crate) struct FileChecks {
 }
 
 /// Where each (specifier, imported name) is among the answers given.
-type AskedIndex = FxHashMap<(String, String), usize>;
+type AskedIndex = FxHashMap<String, FxHashMap<String, usize>>;
 
 /// The module summaries' answer for an import: (specifier, imported name).
 pub(crate) type AskConstant<'a> = dyn Fn(&str, &str) -> Option<Constant> + 'a;
@@ -325,10 +325,11 @@ impl<'a> Coverage<'a> {
     /// was not (and recorded: [`Coverage::constants_asked`]); `None` without summaries.
     pub(crate) fn constant(&self, specifier: &str, name: &str) -> Option<Constant> {
         let ask = self.constants?;
-        let key = (specifier.to_owned(), name.to_owned());
+        // Looked up by the borrowed names: an import is asked up to three times per file (the
+        // constants, and the modes' table per build), and only the first allocates.
         {
             let asked = self.constants_asked.borrow();
-            if let Some(&index) = asked.1.get(&key) {
+            if let Some(&index) = asked.1.get(specifier).and_then(|names| names.get(name)) {
                 return asked.0[index].answer.clone();
             }
         }
@@ -336,11 +337,15 @@ impl<'a> Coverage<'a> {
         let mut asked = self.constants_asked.borrow_mut();
         let index = asked.0.len();
         asked.0.push(AskedConstant {
-            specifier: key.0.clone(),
-            name: key.1.clone(),
+            specifier: specifier.to_owned(),
+            name: name.to_owned(),
             answer: answer.clone(),
         });
-        asked.1.insert(key, index);
+        asked
+            .1
+            .entry(specifier.to_owned())
+            .or_default()
+            .insert(name.to_owned(), index);
         answer
     }
 

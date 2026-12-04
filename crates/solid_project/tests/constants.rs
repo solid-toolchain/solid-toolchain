@@ -364,3 +364,166 @@ fn answers_are_linear_in_exports_and_importers() {
         },
     );
 }
+
+/// A host with files on disk the project does not hold (a gitignored emit, a `.mjs`, a
+/// `package.json`): `Resolver::exists_beyond_project`.
+struct Disk(&'static [&'static str]);
+
+impl solid_project::Resolver for Disk {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+
+    fn exists_beyond_project(&self, path: &str) -> bool {
+        self.0.contains(&path)
+    }
+}
+
+const SCRIPT: &str = "import { U } from './flags';
+export const A = () => <a href={'' + U}>x</a>;
+";
+
+/// #115 B1: where two files could answer one specifier, the hosts disagree (Vite takes
+/// `flags.js` before `flags.ts` and reads a directory's `package.json`; TypeScript and esbuild
+/// do neither): no answer, so no report from the file the graph picked.
+#[test]
+fn a_specifier_two_files_could_answer_is_opaque() {
+    let silent = |files: &[(&str, &str)], disk: &'static [&'static str]| {
+        let mut project = Project::with_checks(Disk(disk), checks());
+        project.update_many(files.iter().copied());
+        assert_eq!(
+            reported(&project, "/src/App.jsx"),
+            Vec::<String>::new(),
+            "{files:?} {disk:?}"
+        );
+    };
+    let script = "export const U = 'javascript:alert(1)';\n";
+    let safe = "export const U = '/safe';\n";
+    silent(
+        &[
+            ("/src/flags.ts", script),
+            ("/src/flags.js", safe),
+            ("/src/App.jsx", SCRIPT),
+        ],
+        &[],
+    );
+    silent(
+        &[
+            ("/src/flags.ts", safe),
+            ("/src/flags.tsx", script),
+            ("/src/App.jsx", SCRIPT),
+        ],
+        &[],
+    );
+    // A directory whose `package.json` points away from `index.ts`.
+    silent(
+        &[
+            ("/src/flags/index.ts", script),
+            ("/src/flags/real.js", safe),
+            ("/src/App.jsx", SCRIPT),
+        ],
+        &["/src/flags/package.json"],
+    );
+    // A file the project does not hold: a gitignored emit, a `.mjs`.
+    silent(
+        &[("/src/flags.ts", script), ("/src/App.jsx", SCRIPT)],
+        &["/src/flags.js"],
+    );
+    silent(
+        &[("/src/flags.ts", script), ("/src/App.jsx", SCRIPT)],
+        &["/src/flags.mjs"],
+    );
+    // A file beside a directory with an `index`: hosts differ on it too (no answer).
+    silent(
+        &[
+            ("/src/flags.ts", script),
+            ("/src/flags/index.ts", safe),
+            ("/src/App.jsx", SCRIPT),
+        ],
+        &[],
+    );
+    // An extension written: `./flags.js` is `flags.ts` for TypeScript, `flags.js` for a host
+    // that takes the path as written.
+    silent(
+        &[
+            ("/src/flags.ts", script),
+            ("/src/flags.js", safe),
+            ("/src/App.jsx", &SCRIPT.replace("'./flags'", "'./flags.js'")),
+        ],
+        &[],
+    );
+    // Through a re-export whose specifier two files could answer.
+    silent(
+        &[
+            ("/src/flags.ts", script),
+            ("/src/flags.js", safe),
+            ("/src/index.ts", "export { U } from './flags';\n"),
+            ("/src/App.jsx", &SCRIPT.replace("'./flags'", "'./index'")),
+        ],
+        &[],
+    );
+    // One candidate each: answered.
+    let reported_one = |files: &[(&str, &str)], disk: &'static [&'static str]| {
+        let mut project = Project::with_checks(Disk(disk), checks());
+        project.update_many(files.iter().copied());
+        assert_eq!(reported(&project, "/src/App.jsx").len(), 1, "{files:?}");
+    };
+    reported_one(&[("/src/flags.ts", script), ("/src/App.jsx", SCRIPT)], &[]);
+    reported_one(
+        &[("/src/flags/index.ts", script), ("/src/App.jsx", SCRIPT)],
+        &[],
+    );
+    reported_one(
+        &[
+            ("/src/flags.ts", script),
+            ("/src/App.jsx", &SCRIPT.replace("'./flags'", "'./flags.js'")),
+        ],
+        &[],
+    );
+}
+
+/// #115 B2: a module-level `"use server"` file's exports are server references on the client.
+#[test]
+fn a_use_server_modules_exports_are_no_constants() {
+    let p = project(&[
+        (
+            "/src/server.ts",
+            "\"use server\";\nexport const U = 'javascript:alert(1)';\n",
+        ),
+        ("/src/App.jsx", &SCRIPT.replace("'./flags'", "'./server'")),
+    ]);
+    assert_eq!(reported(&p, "/src/App.jsx"), Vec::<String>::new());
+}
+
+/// Near misses that hold: a local `const` beside a re-export of the same name is the
+/// re-export's (the summary keeps declared names only), and a hoisted `var` read before its
+/// assignment is no constant.
+#[test]
+fn near_misses_read_the_runtime_binding() {
+    let p = project(&[
+        ("/src/f.js", "export const U = '/safe';\n"),
+        (
+            "/src/flags.js",
+            "const U = 'javascript:alert(1)';\nexport { U } from './f.js';\n",
+        ),
+        ("/src/App.jsx", SCRIPT),
+    ]);
+    assert_eq!(reported(&p, "/src/App.jsx"), Vec::<String>::new());
+    let p = project(&[
+        (
+            "/src/flags.js",
+            "export const U = 'javascript:' + v;\nvar v = 'x';\n",
+        ),
+        ("/src/App.jsx", SCRIPT),
+    ]);
+    assert_eq!(reported(&p, "/src/App.jsx"), Vec::<String>::new());
+}

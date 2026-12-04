@@ -568,6 +568,12 @@ fn random_module(rng: &mut Rng, specifiers: &[&str]) -> String {
             out.push_str(&format!(" data-{index}={{{local}}}"));
         }
         out.push_str(" />;\n");
+        // An early return on an imported name: reported unless the summaries prove it a
+        // constant (D8's `const` lines), which a dependency's edit changes.
+        out.push_str(&format!(
+            "export function Gate() {{ if (!{}) return null; return <div />; }}\n",
+            imported[0]
+        ));
     }
     out
 }
@@ -590,9 +596,12 @@ fn results(p: &Project<NoChecking>, path: &str) -> (Vec<String>, Vec<String>) {
 #[test]
 fn incremental_checks_equal_from_scratch() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    // `a.js` beside `a.ts`: `./a` names two files then (hosts disagree), and no constant.
     let paths: Vec<String> = ["/src", "/src/ui"]
         .iter()
-        .flat_map(|dir| ["a.ts", "b.tsx", "index.ts", "c.tsx"].map(|file| format!("{dir}/{file}")))
+        .flat_map(|dir| {
+            ["a.ts", "a.js", "b.tsx", "index.ts", "c.tsx"].map(|file| format!("{dir}/{file}"))
+        })
         .collect();
     let specifiers = ["./a", "./b", "./c", ".", "./ui", "..", "../a", "pkg"];
     let mut sources: BTreeMap<String, String> = BTreeMap::new();

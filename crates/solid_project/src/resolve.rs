@@ -182,6 +182,17 @@ pub trait Resolver: Sync {
         let _ = (importer, specifier);
         RuntimeModule::Unknown(RuntimeUnknown::NotAttested)
     }
+
+    /// Whether a file or directory exists at `path` (normalized) that the project may not
+    /// hold: one on disk the host does not load (a `.mjs`, a gitignored emit beside its source,
+    /// a `package.json`). An exported constant is read through a relative import only when no
+    /// such file could make another host pick another module ([`names_one_file`]). `false` by
+    /// default: a host with no disk of its own (an editor's buffers, a test) holds every file
+    /// in the project.
+    fn exists_beyond_project(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
 }
 
 /// Whether a specifier loads a module at run time ([`Resolver::runtime_module`]), read from the
@@ -434,6 +445,96 @@ impl ProgramConfigs {
                 .iter()
                 .any(|cache| path.starts_with(cache.as_str()))
     }
+}
+
+/// The extensions some host tries for an extensionless relative specifier: the union of
+/// Vite's (`.mjs .js .mts .ts .jsx .tsx .json`), TypeScript's and esbuild's (`.tsx .ts .jsx
+/// .js`, `.mts .cts`), Node's CommonJS and this crate's (`.tsrx`, `.mjs`, `.cjs`).
+const HOST_EXTENSIONS: [&str; 10] = [
+    ".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".tsrx", ".cts", ".cjs", ".json",
+];
+
+/// Whether the relative `specifier`, written in `importer`, names `target` (normalized) under
+/// every host's resolution: the hosts disagree on the order they try extensions in (Vite
+/// takes `flags.js` before `flags.ts`, TypeScript and esbuild the reverse), on a directory's
+/// `package.json` (Vite reads its `main`, TypeScript and this crate's resolver do not), and on
+/// mapping `./a.js` to `a.ts`. So the answer is yes only where exactly one candidate exists
+/// (`exists`: the project's files and the disk's) and it is `target`:
+///
+/// - with a module extension written (`./flags.js`): the path as written, and its TypeScript
+///   siblings (`flags.ts`, `flags.tsx` for `.js`; `.tsx` for `.jsx`; `.mts`, `.cts`);
+/// - without (`./flags`): the path as written, every host's extension after it
+///   (`HOST_EXTENSIONS`), and `index` with each in it as a directory, and a `package.json`
+///   there (whose `main` Vite would follow): `flags/index.ts` alone is the answer, beside a
+///   `flags/package.json` or a `flags.js` none is.
+pub fn names_one_file(
+    importer: &str,
+    specifier: &str,
+    target: &str,
+    exists: impl Fn(&str) -> bool,
+) -> bool {
+    if specifier.ends_with('/') {
+        return false;
+    }
+    let directory = importer
+        .rsplit_once('/')
+        .map_or("", |(directory, _)| directory);
+    let mut base = String::new();
+    normalize_into(&mut base, &[directory, specifier]);
+    let base = base.trim_end_matches('/');
+    let mut candidate = String::with_capacity(base.len() + 16);
+    let mut found = 0usize;
+    let mut target_found = false;
+    let mut count = |stem: &str, suffix: &str, found: &mut usize| {
+        candidate.clear();
+        candidate.push_str(stem);
+        candidate.push_str(suffix);
+        if exists(&candidate) {
+            *found += 1;
+            target_found |= candidate == target;
+        }
+    };
+    let written = [
+        (".js", [".ts", ".tsx"].as_slice()),
+        (".jsx", &[".tsx"]),
+        (".mjs", &[".mts"]),
+        (".cjs", &[".cts"]),
+        (".ts", &[]),
+        (".tsx", &[]),
+        (".mts", &[]),
+        (".cts", &[]),
+        (".tsrx", &[]),
+    ]
+    .into_iter()
+    .find_map(|(extension, siblings)| base.strip_suffix(extension).map(|stem| (stem, siblings)));
+    match written {
+        Some((stem, siblings)) => {
+            count(base, "", &mut found);
+            for sibling in siblings {
+                count(stem, sibling, &mut found);
+            }
+        }
+        None => {
+            let module = |stem: &str| {
+                HOST_EXTENSIONS
+                    .iter()
+                    .any(|extension| target.strip_suffix(extension) == Some(stem))
+            };
+            if target != base && !module(base) && !module(&format!("{base}/index")) {
+                // Another file than any candidate (a `package.json` `main`, an alias).
+                return false;
+            }
+            count(base, "", &mut found);
+            for extension in HOST_EXTENSIONS {
+                count(base, extension, &mut found);
+            }
+            for extension in HOST_EXTENSIONS {
+                count(base, &format!("/index{extension}"), &mut found);
+            }
+            count(base, "/package.json", &mut found);
+        }
+    }
+    found == 1 && target_found
 }
 
 /// Whether `path` is a JavaScript module ([`Resolver::js_programs`] applies to it).
