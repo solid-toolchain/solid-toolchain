@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/repeated-draggable@native	-59 359482 -4 686	-59 360132 -4 689	-59 374562 -4 691	-59 359634 -4 678	-9 361672 -2 696	-2 418142 -2 666	-141 1218767 -21 10165
+siblings/repeated-draggable@component-props	-20 415176 -1 395	-20 415176 -1 395	-20 430265 -1 400	-20 409217 -1 386	-20 409217 -1 386	-20 416091 -1 395	-72 319492 -3 249
+siblings/repeated-draggable@spread	-24 422165 -2 693	-8 423668 0 700	-24 437278 -2 698	-98 495773 -7 1192	-98 495775 -7 1192	-6 423739 -2 679	-56 582336 -5 2519
+siblings/repeated-draggable@svg	-63 362199 -5 704	-13 362845 -3 707	-63 377405 -5 709	-59 362114 -4 682	-9 364152 -2 700	-2 422997 -2 682	-72 348697 -3 501
+siblings/repeated-draggable@input	-59 363011 -4 684	-59 363661 -4 687	-59 378091 -4 689	-59 363108 -4 675	-9 365144 -2 693	-2 419703 -2 666	-72 346425 -3 501
+siblings/repeated-draggable@custom-element	-9 361776 -2 696	-9 362430 -2 699	-9 376856 -2 701	-59 359913 -4 679	-9 361958 -2 697	-2 418233 -2 666	-72 338521 -3 245

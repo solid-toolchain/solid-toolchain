@@ -1,0 +1,486 @@
+//! `solid/no-boolean-enumerated-attribute` against Solid 2.0.4: every shape the rule reports,
+//! the ones where the states agree, and the reviews' reproducers (sol-pr22), run by this
+//! compiler.
+//!
+//! Each probe writes its target element with `id="t"`, and the boolean the author meant
+//! ([`Probe::meant`]). The element's draggable state is read in two ways:
+//!
+//! - **The builds, production and development** (`runner/modes.cjs`): the probe compiled for
+//!   the DOM and run in jsdom against Solid's browser entries (`client`: `el.draggable`, the
+//!   IDL attribute, and the content attribute), compiled hydratable and run there fresh (a
+//!   hydratable client renders templates itself too), and compiled for SSR and run in Node
+//!   (`renderToString`: the markup's attribute, read back as the HTML parser reads it; the
+//!   state is HTML's `draggable` algorithm, which jsdom implements: `"true"`/`"false"`, else
+//!   `auto`, draggable for an `img` and an `a` with an `href`).
+//! - **Hydration, production** (the harness's own scenarios, `run`): the server's markup
+//!   hydrated by the hydratable client, and the fresh client, for the probes whose target is
+//!   the root.
+//!
+//! A probe the rule reports must leave the element in the state the boolean does not name in
+//! every run that builds it; a probe marked [`Agree::Yes`] in the state it names. The rule
+//! runs on each probe as unchecked JavaScript (`// @ts-nocheck`; TypeScript is the coverage
+//! fact's, `solid_check`'s tests) and must report exactly the probes marked so.
+//!
+//! Needs Node and `pnpm install`, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use oxc_allocator::Allocator;
+use solid_diff::{Input, InputKind};
+use solid_equiv::{Backend, CaseInput, Config, Mode, run, runner_dir};
+use solid_kernel::{Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, RenderConfig};
+
+const RULE: &str = "solid/no-boolean-enumerated-attribute";
+
+/// Whether the states agree with the boolean meant, where the element is built.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Agree {
+    /// The rule reports it: the state is the other one, in every run.
+    No,
+    /// The state is the one meant, in every run (not reported).
+    Yes,
+    /// Not reported, not asserted (the rule leaves it: another tag, a value it does not know).
+    Unasserted,
+}
+
+struct Probe {
+    jsx: &'static str,
+    meant: bool,
+    agree: Agree,
+    /// The target is the root (the harness's hydration scenario reads the root's attributes).
+    root: bool,
+}
+
+const fn probe(jsx: &'static str, meant: bool, agree: Agree, root: bool) -> Probe {
+    Probe {
+        jsx,
+        meant,
+        agree,
+        root,
+    }
+}
+
+const PROBES: &[Probe] = &[
+    // Reported.
+    probe("<div id=\"t\" draggable />", true, Agree::No, true),
+    probe("<div id=\"t\" draggable={true} />", true, Agree::No, true),
+    probe("<li id=\"t\" draggable={YES}>x</li>", true, Agree::No, true),
+    probe(
+        "<span id=\"t\" draggable={!0}>x</span>",
+        true,
+        Agree::No,
+        true,
+    ),
+    // sol-pr22 P1: a comparison the constants fold.
+    probe("<p id=\"t\" draggable={1 < 2}>x</p>", true, Agree::No, true),
+    probe(
+        "<ul><li id=\"t\" draggable>a</li></ul>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe("<img id=\"t\" draggable={false} />", false, Agree::No, true),
+    probe(
+        "<img id=\"t\" src=\"a.png\" draggable={NO} />",
+        false,
+        Agree::No,
+        true,
+    ),
+    // sol-pr22-r2 B2: CSS may decide the drag, not the attribute the report is about.
+    probe(
+        "<div id=\"t\" draggable style=\"-webkit-user-drag: element\" />",
+        true,
+        Agree::No,
+        true,
+    ),
+    probe(
+        "<img id=\"t\" draggable={false} style=\"-webkit-user-drag: none\" />",
+        false,
+        Agree::No,
+        true,
+    ),
+    // The states agree: not reported.
+    probe(
+        "<div id=\"t\" draggable={false} />",
+        false,
+        Agree::Yes,
+        true,
+    ),
+    probe("<div id=\"t\" draggable={NO} />", false, Agree::Yes, true),
+    probe("<img id=\"t\" draggable />", true, Agree::Yes, true),
+    probe("<img id=\"t\" draggable={true} />", true, Agree::Yes, true),
+    probe(
+        "<div id=\"t\" draggable=\"true\" />",
+        true,
+        Agree::Yes,
+        true,
+    ),
+    probe(
+        "<img id=\"t\" draggable=\"false\" />",
+        false,
+        Agree::Yes,
+        true,
+    ),
+    // sol-pr22 P2: an anchor's `href` in another case decides `auto` (draggable).
+    probe(
+        "<a HREF=\"/\" id=\"t\" draggable>Open</a>",
+        true,
+        Agree::Yes,
+        true,
+    ),
+    probe(
+        "<a href=\"/\" id=\"t\" draggable>Open</a>",
+        true,
+        Agree::Yes,
+        true,
+    ),
+    // Left alone.
+    probe(
+        "<embed id=\"t\" draggable />",
+        true,
+        Agree::Unasserted,
+        true,
+    ),
+    probe(
+        "<button id=\"t\" draggable />",
+        true,
+        Agree::Unasserted,
+        true,
+    ),
+    // sol-pr22 P1: a condition that is never true.
+    probe(
+        "<div id=\"t\" draggable={isServer && !isServer ? true : \"true\"} />",
+        true,
+        Agree::Yes,
+        true,
+    ),
+    // sol-pr22 P2: an element the output never builds.
+    probe(
+        "<textarea value=\"ok\"><div id=\"t\" draggable /></textarea>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<select><option><b id=\"t\" draggable /></option></select>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div innerHTML={\"<i></i>\"}><b id=\"t\" draggable /></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<noscript><b id=\"t\" draggable /></noscript>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<svg><g id=\"t\" draggable /></svg>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+];
+
+const HEADER: &str = "// @ts-nocheck\nimport { isServer, renderToString } from \"@solidjs/web\";\nconst YES = true;\nconst NO = false;\n";
+
+/// The probe as the builds run it: `App`, then each build's reading (`m`).
+fn module(probe: &Probe) -> String {
+    format!(
+        "{HEADER}declare function m(name: string): void;\nexport const App = () => {};\nif (isServer) m(\"html \" + renderToString(App));\nelse {{\n  const root: any = App();\n  const el = root.id === \"t\" ? root : root.querySelector(\"#t\");\n  m(el ? \"dom \" + JSON.stringify([el.getAttribute(\"draggable\"), el.draggable]) : \"dom absent\");\n}}\n",
+        probe.jsx
+    )
+}
+
+/// The probe as the harness renders it (its `App`).
+fn component(probe: &Probe) -> String {
+    format!("{HEADER}export const App = () => {};\n", probe.jsx)
+}
+
+/// HTML's `draggable` (the IDL attribute) of a `tag` whose attribute is `value` (`None`:
+/// absent); `href`: it has one.
+fn draggable(tag: &str, value: Option<&str>, href: bool) -> bool {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        Some("true") => true,
+        Some("false") => false,
+        _ => tag.eq_ignore_ascii_case("img") || (tag.eq_ignore_ascii_case("a") && href),
+    }
+}
+
+/// The start tag holding `id="t"` in `html` (a serialization), parsed as its tag, its
+/// `draggable` value (`Some("")` bare) and whether it has an `href`.
+fn target(html: &str) -> Option<(String, Option<String>, bool)> {
+    let at = html.find("id=\"t\"")?;
+    let start = html[..at].rfind('<')?;
+    let end = at + html[at..].find('>')?;
+    let text = &html[start + 1..end];
+    let mut parts = text.split_whitespace();
+    let tag = parts.next()?.to_owned();
+    let mut value = None;
+    let mut href = false;
+    // The attributes here are simple: `name`, `name=""`, `name="v"` with no space in `v`.
+    for part in text[tag.len()..].split_whitespace() {
+        let part = part.trim_end_matches('/');
+        let (name, text) = match part.split_once('=') {
+            Some((name, text)) => (name, text.trim_matches('"')),
+            None => (part, ""),
+        };
+        if name.eq_ignore_ascii_case("draggable") && value.is_none() {
+            value = Some(text.to_owned());
+        }
+        href |= name.eq_ignore_ascii_case("href");
+    }
+    Some((tag, value, href))
+}
+
+/// Whether the rule reports `source` under a host whose `hydratable` is that.
+fn reported(source: &str, hydratable: Known<bool>) -> bool {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
+    let render = RenderConfig {
+        hydratable,
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).unwrap();
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Error)],
+        &solid_check::Shared::default(),
+    );
+    // Unchecked (`// @ts-nocheck`): nothing is asked; an unknown answer reports nothing.
+    let pending = checked.pending.iter().filter(|case| {
+        case.resolve(|_| solid_check::types::Answer::Unknown)
+            .is_some()
+    });
+    !checked.diagnostics.is_empty() || pending.count() > 0
+}
+
+const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development", "ours+dev=true")];
+
+/// Each probe's readings per environment: every mark of the client, hydratable and server
+/// builds, and the errors.
+fn builds() -> Vec<Vec<String>> {
+    let mut input = Vec::new();
+    for (index, probe) in PROBES.iter().enumerate() {
+        let source = module(probe);
+        for (env, side) in ENVIRONMENTS {
+            let backend = Backend::parse(side).unwrap();
+            let key = format!("draggable/{index}");
+            let compile = |mode: Mode| match backend.compile(&key, "probe.tsx", &source, mode) {
+                Ok(code) => code,
+                Err(error) => format!("throw new Error({:?});", format!("compile: {error}")),
+            };
+            input.push(serde_json::json!({
+                "key": key,
+                "env": env,
+                "client": compile(Mode::Dom),
+                "hydrate": compile(Mode::DomHydratable),
+                "server": compile(Mode::Ssr),
+            }));
+        }
+    }
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("modes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    results
+        .iter()
+        .map(|result| {
+            let mut lines = Vec::new();
+            for field in ["client", "hydrate", "server", "errors"] {
+                for mark in result[field].as_array().unwrap() {
+                    lines.push(format!(
+                        "{} {field}: {}",
+                        result["env"].as_str().unwrap(),
+                        mark.as_str().unwrap()
+                    ));
+                }
+            }
+            lines
+        })
+        .collect()
+}
+
+/// The state one reading leaves (`None`: the element is not built), or a failure.
+fn state(line: &str) -> Result<Option<bool>, String> {
+    let (_, reading) = line.split_once(": ").ok_or(line)?;
+    if line.contains(" errors: ") {
+        return Err(line.to_owned());
+    }
+    if let Some(html) = reading.strip_prefix("html ") {
+        return Ok(target(html).map(|(tag, value, href)| draggable(&tag, value.as_deref(), href)));
+    }
+    if reading == "dom absent" {
+        return Ok(None);
+    }
+    let json = reading.strip_prefix("dom ").ok_or(line)?;
+    // `null`: no `draggable` IDL attribute (an SVG element), no state.
+    let (_, idl): (Option<String>, Option<bool>) =
+        serde_json::from_str(json).map_err(|_| line.to_owned())?;
+    Ok(idl)
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn draggable_states_agree_with_the_rule() {
+    let readings = builds();
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    for (index, probe) in PROBES.iter().enumerate() {
+        let reports = reported(&module(probe), Known::Known(false));
+        if reports != (probe.agree == Agree::No) {
+            failures.push(format!("{}: reported {reports}", probe.jsx));
+        }
+        let lines = readings[2 * index..2 * index + 2].concat();
+        for line in &lines {
+            match state(line) {
+                Err(line) => failures.push(format!("{}: {line}", probe.jsx)),
+                Ok(None) => {}
+                Ok(Some(state)) => {
+                    checked += 1;
+                    let wrong = match probe.agree {
+                        Agree::No => state == probe.meant,
+                        Agree::Yes => state != probe.meant,
+                        Agree::Unasserted => false,
+                    };
+                    if wrong {
+                        failures.push(format!("{}: {line}", probe.jsx));
+                    }
+                }
+            }
+        }
+        // A reported element is built in every build and environment.
+        if probe.agree == Agree::No
+            && lines
+                .iter()
+                .filter(|line| matches!(state(line), Ok(Some(_))))
+                .count()
+                != 6
+        {
+            failures.push(format!("{}: not built everywhere: {lines:?}", probe.jsx));
+        }
+    }
+    eprintln!("draggable: {checked} readings checked");
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn hydration_keeps_the_server_s_state() {
+    let ours = Backend::parse("ours").unwrap();
+    let probes: Vec<&Probe> = PROBES.iter().filter(|probe| probe.root).collect();
+    let cases: Vec<CaseInput> = probes
+        .iter()
+        .enumerate()
+        .map(|(index, probe)| {
+            CaseInput::single(Input {
+                path: format!("draggable/{index}.tsx").into(),
+                filename: format!("draggable-{index}.tsx"),
+                source: component(probe),
+                kind: InputKind::Jsx,
+            })
+        })
+        .collect();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 8,
+        save_a: None,
+        normalize_keys: false,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let results = run(&cases, &config);
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    // sol-pr22-r2 B1: a hydrating client adopts the element the server printed, which another
+    // branch may have printed with the keyword: the rule is silent where the project may
+    // hydrate (the probes, and the review's reproducers).
+    let reproducers = [
+        "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <div id=\"t\" draggable>Drag target</div>\n  : <div id=\"t\" draggable=\"true\">Drag target</div>;\n".to_owned(),
+        "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <img draggable={false} />\n  : <img draggable=\"false\" />;\n".to_owned(),
+    ];
+    for source in PROBES.iter().map(component).chain(reproducers) {
+        for hydratable in [Known::Known(true), Known::Unknown] {
+            if reported(&source, hydratable.clone()) {
+                failures.push(format!(
+                    "reported where it may hydrate ({hydratable:?}): {source}"
+                ));
+            }
+        }
+    }
+    for (probe, result) in probes.iter().zip(&results) {
+        assert!(!result.crashed(), "{}: {:?}", probe.jsx, result.crash);
+        let logs = result.logs.as_ref().expect("the logs");
+        for (run, entry) in [
+            ("client a:dom", "dom settled: "),
+            ("hydrate a:domH", "dom hydrated: "),
+            ("server a:ssr #", "html "),
+        ] {
+            let tree = logs.as_object().and_then(|logs| {
+                logs.iter()
+                    .find(|(name, _)| name.starts_with(run))?
+                    .1
+                    .as_array()?
+                    .iter()
+                    .filter_map(|line| line.as_str())
+                    .find_map(|line| line.strip_prefix(entry))
+            });
+            let Some(tree) = tree else {
+                failures.push(format!("{}: no {run}", probe.jsx));
+                continue;
+            };
+            let Some((tag, value, href)) = target(&tree.replace("\\\"", "\"")) else {
+                failures.push(format!("{}: no target in {run}: {tree}", probe.jsx));
+                continue;
+            };
+            let state = draggable(&tag, value.as_deref(), href);
+            checked += 1;
+            let wrong = match probe.agree {
+                Agree::No => state == probe.meant,
+                Agree::Yes => state != probe.meant,
+                Agree::Unasserted => false,
+            };
+            if wrong {
+                failures.push(format!("{} {run}: {tree}", probe.jsx));
+            }
+        }
+    }
+    eprintln!("draggable hydration: {checked} readings checked");
+    assert!(failures.is_empty(), "{failures:#?}");
+}

@@ -377,6 +377,12 @@ to, in the fresh DOM, the server's markup (the hydrating client's container befo
 and the hydrated DOM: a reported probe holds a `javascript:` URL in a URL sink, a silent safe
 one holds none, a silent missed one is a documented false negative (the reviews' reproducers
 and the implementer checklist's B and C probes among them);
+`tests/no_boolean_enumerated_attribute.rs`: `solid/no-boolean-enumerated-attribute` and
+Solid 2.0.4: 26 probes run by `runner/modes.cjs` (DOM, hydratable DOM and SSR, production and
+development: `el.draggable` on the clients, the server's markup through HTML's algorithm) and
+through the harness's hydration; each reported probe leaves the other state everywhere, each
+agreeing one the same, and the rule's verdict is the probe's under a host that does not hydrate
+(silent where it may: sol-pr22 and sol-pr22-r2's reproducers among them);
 `tests/no_innerhtml.rs`: `solid/no-innerhtml`'s verdicts against Solid 2.0.4 (DOM, SSR,
 hydratable SSR, hydration): a payload routed through every source the module does not write
 reaches the fresh DOM, the server's markup and the hydrated DOM exactly where "dangerous" is

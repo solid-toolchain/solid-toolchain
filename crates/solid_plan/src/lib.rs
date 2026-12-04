@@ -34,6 +34,7 @@ pub use component::guarded_ref_member;
 pub use component::{assigned_ref, component_ref_target, element_ref_target};
 // no-unassigned-vars:end
 pub use coverage::Coverage;
+pub use foreign::breaks_out; // rule: no-boolean-enumerated-attribute
 pub use layout::{Capture, CapturePlacement, Dropped, LayOut, lay_out};
 pub use precheck::{
     MODULE_DECLARATION_POSITION, Prechecked, REF_OPTIONAL_TARGET, member_tag_error, precheck,

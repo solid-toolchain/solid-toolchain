@@ -91,7 +91,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `jsx-uses-vars` | error | ESLint scope helper | not applicable |
 | `no-accessor-as-prop` | error | ✅ shipped (renamed from `uncalled-signal`; scoped to what TypeScript accepts, D12) | done |
 | `no-array-handlers` | off | — | not planned |
-| `no-boolean-enumerated-attribute` | error | — | future rule |
+| `no-boolean-enumerated-attribute` | error | ✅ shipped, narrowed to `draggable` where the printed value is no keyword and the element's default is the other state (`true` on an HTML element not draggable by default, `false` on an `<img>`; the render facts' writers and tree membership, the printed text, the mode facts; a host that does not hydrate; nothing TypeScript rejects) | the other enumerated attributes (`spellcheck`, `contenteditable`, `translate`, `autocorrect`, `writingsuggestions`, `aria-*`), whose state without a keyword depends on ancestors, input types or roles: see [`docs/rules/no-boolean-enumerated-attribute.md`](rules/no-boolean-enumerated-attribute.md) |
 | `no-browser-globals-in-server-function` | error | — | future rule (server functions) |
 | `no-destructure` | error | ✅ shipped (also covers destructured prop members) | — |
 | `no-innerhtml` | error | ✅ shipped, narrowed (the text fact: a value not proven to be text the program writes, whatever its type; the content writers per mode for the children conflict, not where both print the same; a constant with no markup; React's form, no fix; nothing TypeScript rejects; the `textContent` fix held to Solid 2.0.4 by the fix check) | `allowStatic: false`, a spread's or a component's `innerHTML`, an imported constant (reported): see [`docs/rules/no-innerhtml.md`](rules/no-innerhtml.md) |
