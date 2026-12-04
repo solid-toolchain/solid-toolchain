@@ -15,7 +15,8 @@
 //!   its fix (the first suggestion) reads the source there. The capture is stale and the fix is
 //!   fresh: `NEW` never shows in the original's runs, and shows in the fixed one's (the fresh
 //!   client, the hydrating client); the first render is the same (the DOM at mount, the server's
-//!   markup, plain and hydratable, and what hydration reuses of it); and the fixed program logs
+//!   markup, plain and hydratable, but for the hydration keys' numbers, and what hydration
+//!   reuses of it, each program's client on its own server's HTML); and the fixed program logs
 //!   no error and no console output the original does not (the development build's
 //!   `STRICT_READ_UNTRACKED` warnings and `PENDING_ASYNC_UNTRACKED_READ` errors included).
 //! - **Reported, without a fix**: the capture is stale as above against the read written at the
@@ -351,6 +352,9 @@ enum Runs {
     FirstRender,
     /// B runs differently somewhere: no read at the use is the same program.
     Differs,
+    /// A shows the write (the code that reads the capture runs again and reads the source
+    /// again): not stale, nothing to report.
+    Fresh,
     /// The development build logs this diagnostic for B and not for A (an error or a warning):
     /// why no fix is offered. Production says nothing of it.
     Development(&'static str),
@@ -715,19 +719,18 @@ const EXTRAS: &[Extra] = &[
 ];
 
 /// Functions called in place (an IIFE at the top level of `Probe`'s body; its value form): run
-/// once with the body, so their `const`s are captures like the body's. Reported in JSX without
-/// a fix: a read written in JSX created before the returned JSX makes that element dynamic,
-/// which moves the development client's hydration keys (it warns, and creates a detached
-/// element), so B is the read written by hand and `Runs::StaleFresh` alone is checked of it in
-/// that build. And the ones that run again (written in JSX, in a handler): silent, and the read
-/// at the use runs the same.
+/// once with the body, so their `const`s are captures like the body's, reported and fixed as
+/// the body's are, in JSX too. A fix there can make an element dynamic and so renumber the
+/// later hydration keys, as Solid's own compiler does for the same source: each program is
+/// judged against its own server (#102), as a fix check is. And the ones that run again
+/// (written in JSX, in a handler, a named `function` that calls itself): silent.
 const IN_PLACE: &[Extra] = &[
     in_place(
         "a block's const in its JSX",
         r#"const t = (() => { const id = props.p; return <b>{ID}</b>; })();
   return <i>{t}</i>;"#,
         "props.p",
-        Rule::Unfixed("this JSX shows it once"),
+        Rule::Fixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -760,7 +763,7 @@ const IN_PLACE: &[Extra] = &[
         r#"const t = (() => { const u = (() => { const id = st.v; return <b>{ID}</b>; })(); return <i>{u}</i>; })();
   return <p>{t}</p>;"#,
         "st.v",
-        Rule::Unfixed("this JSX shows it once"),
+        Rule::Fixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -768,7 +771,7 @@ const IN_PLACE: &[Extra] = &[
         r#"const id = (() => mm())();
   return <i title={ID}>{ID}</i>;"#,
         "mm()",
-        Rule::Unfixed("this JSX shows it once"),
+        Rule::Fixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -778,6 +781,44 @@ const IN_PLACE: &[Extra] = &[
         r#"("c:" + s())"#,
         Rule::Unfixed("this event handler runs later"),
         Runs::StaleFresh,
+    ),
+    // #102's shapes: JSX created before the returned JSX, its later keys renumbered by the fix.
+    in_place(
+        "a block's const as a component's prop",
+        r#"const Label = (p) => <b>{p.text}</b>;
+  const t = (() => { const id = props.p; return <span><Label text={ID} /><i /></span>; })();
+  return <p>{t}<i /></p>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a body const in a value block's JSX",
+        r#"const id = props.p;
+  const t = (() => <b>{ID}</b>)();
+  return <i>{t}<i /></i>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a body const in a block's JSX",
+        r#"const id = props.p;
+  const t = (() => { const u = <b>{ID}</b>; return <span>{u}<i /></span>; })();
+  return <p>{t}<i /></p>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    // opus-pr7 B1: a named `function` that calls itself again later (a polling loop) reads the
+    // source again; the capture shows the write.
+    in_place(
+        "a named function that calls itself",
+        r#"(function tick(n) { const id = s(); setTimeout(() => { log("read " + ID); if (n < 3) tick(n + 1); }, 20); })(0);
+  return <i />;"#,
+        "s()",
+        Rule::Silent,
+        Runs::Fresh,
     ),
     in_place(
         "a block in JSX",
@@ -822,16 +863,16 @@ const fn in_place(
 }
 
 /// `.tsrx` code blocks (`Probe`'s body a TSRX component body, `@{ … }`): one in setup lowers to a
-/// function called in place there (stale; B is the read at the use, the rule's fix where it
-/// offers one, as `solid_project`'s `tests/tsrx.rs` asserts); one in JSX is re-run by its insert
-/// (silent: the same).
+/// function called in place there (stale; B is the rule's fix, the read at the use, as
+/// `solid_project`'s `tests/tsrx.rs` asserts); one in JSX is re-run by its insert (silent: the
+/// same).
 const TSRX: &[Extra] = &[
     in_place(
         "a code block in setup",
         r#"const t = @{ const id = props.p; <b>{ID}</b> };
   <i>{t}</i>"#,
         "props.p",
-        Rule::Unfixed("this JSX shows it once"),
+        Rule::Fixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -897,15 +938,69 @@ fn pair(name: &str, source: &str, other: &str, tsrx: bool) -> CaseInput {
     case
 }
 
-/// Every entry of the runs whose name starts with `run`.
+/// Every entry of the runs whose name starts with `run`. Of a side's hydrations, only its own:
+/// its client on its own server's HTML (the first of that side's hydrations, numbered `#n` in
+/// the order they ran; the worker's A→B and B→A runs come after). One program's client on the
+/// other's HTML is no program anyone runs: a fix that makes an element dynamic renumbers the
+/// later hydration keys, as Solid's own compiler does (#102).
 fn entries<'l>(logs: &'l serde_json::Value, run: &str) -> Vec<&'l str> {
-    logs.as_object()
+    let order = |name: &str| {
+        name.rsplit_once(" #")
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+            .unwrap_or(usize::MAX)
+    };
+    let runs = logs
+        .as_object()
         .into_iter()
         .flatten()
-        .filter(|(name, _)| name.starts_with(run))
+        .filter(|(name, _)| name.starts_with(run));
+    let own = run
+        .starts_with("hydrate ")
+        .then(|| runs.clone().map(|(name, _)| order(name)).min())
+        .flatten();
+    runs.filter(|(name, _)| own.is_none_or(|own| order(name) == own))
         .flat_map(|(_, lines)| lines.as_array().into_iter().flatten())
         .filter_map(|line| line.as_str())
         .collect()
+}
+
+/// `text` with its hydration keys' values (`_hk="…"`, `data-hk="…"`, escaped quotes included)
+/// read as `#`: what renders, not how the keys are numbered.
+fn keyless(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = ["_hk=", "data-hk="]
+        .iter()
+        .filter_map(|key| rest.find(key).map(|at| (at, key.len())))
+        .min()
+    {
+        let (at, len) = at;
+        out.push_str(&rest[..at + len]);
+        rest = &rest[at + len..];
+        let quote = ["\\\"", "\"", "&quot;"]
+            .into_iter()
+            .find(|quote| rest.starts_with(quote));
+        let end = match quote {
+            Some(quote) => rest[quote.len()..]
+                .find(quote)
+                .map_or(rest.len(), |end| quote.len() * 2 + end),
+            None => rest
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len()),
+        };
+        out.push('#');
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn keyless_reads_hydration_keys_as_hash() {
+    assert_eq!(
+        keyless(r#"<p _hk="0-1"><b data-hk=2>x</b><i _hk=\"3\"></i><s _hk=&quot;4&quot;></s></p>"#),
+        r#"<p _hk=#><b data-hk=#>x</b><i _hk=#></i><s _hk=#></s></p>"#
+    );
 }
 
 /// The first entry starting with `prefix` of the runs whose name starts with `run`.
@@ -1159,8 +1254,8 @@ fn verdict(case: &Case, build: Build, result: &CaseResult, failures: &mut Vec<St
             ("server", "html "),
             ("hydrate", "hydration "),
         ] {
-            let a = first(logs, &format!("{run} a:"), prefix);
-            let b = first(logs, &format!("{run} b:"), prefix);
+            let a = first(logs, &format!("{run} a:"), prefix).map(keyless);
+            let b = first(logs, &format!("{run} b:"), prefix).map(keyless);
             if a != b {
                 failures.push(format!(
                     "{name}: the first render differs ({run}): {a:?} / {b:?}"
@@ -1233,6 +1328,16 @@ fn verdict(case: &Case, build: Build, result: &CaseResult, failures: &mut Vec<St
         Runs::Differs => {
             if result.differences.is_empty() {
                 failures.push(format!("{name}: the read at the use runs the same"));
+            }
+        }
+        Runs::Fresh => {
+            for run in ["client a:dom", "hydrate a:domH"] {
+                if !shows_new(run) {
+                    failures.push(format!(
+                        "{name}: {run} never shows NEW\n{:?}",
+                        entries(logs, run)
+                    ));
+                }
             }
         }
         Runs::Development(code) => {
@@ -1326,6 +1431,9 @@ fn stale_captures_agree_with_the_development_build() {
                 }
             }
             Runs::Clean => clean(&mut failures),
+            // This runner runs the timers pending at the disposal once, not the ones they set:
+            // a loop's later rounds are the production harness's to show.
+            Runs::Fresh => {}
             // The first render and the harness's differences are the harness's to show.
             Runs::FirstRender | Runs::Differs => {}
             // With this runner's synchronous flush a pending source may have settled when

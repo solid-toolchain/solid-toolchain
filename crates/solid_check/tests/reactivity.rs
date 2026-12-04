@@ -960,9 +960,10 @@ fn called_in_place_consts_read_once() {
     assert!(check(RULE, source)[0].message.contains(
         "`label` holds `props.name`, the prop's value when the component ran: this JSX shows it once and never updates. Read `props.name` here, where the compiler tracks it"
     ));
-    // No fix in JSX a block created: that element precedes the returned JSX, and a read there
-    // would move the development client's hydration keys.
-    assert_eq!(fixable(source), (vec![], vec!["label"]));
+    // Fixed like the body's JSX use: the fixed program is fresh, with the same first render
+    // and hydration (`solid_equiv/tests/stale_captures.rs`; its own server, #102).
+    assert_eq!(fixable(source), (vec!["label"], vec![]));
+    assert_eq!(fixed_all(source), source.replace("{label}", "{props.name}"));
     // A later use is fixed.
     let source = "export function A(props) {\n  const title = (() => {\n    const label = props.name;\n    return <span onClick={() => send(label)} />;\n  })();\n  return <h1>{title}</h1>;\n}";
     assert_eq!(
@@ -979,6 +980,11 @@ fn called_in_place_consts_read_once() {
         ),
         (
             "const t = ((k) => { const label = props.name; return <b title={k}>{label}</b>; })(1);\n  return <p>{t}</p>;",
+            pairs(&[("label", "jsx")]),
+        ),
+        // A named `function` whose body never refers to its name runs once.
+        (
+            "const t = (function named() { const label = props.name; return <b>{label}</b>; })();\n  return <p>{t}</p>;",
             pairs(&[("label", "jsx")]),
         ),
         // A block in a block; a statement; the component's `return`; a `let`'s initializer.
@@ -1029,10 +1035,12 @@ fn called_in_place_value_read_once() {
     assert!(check(RULE, source)[1].message.contains(
         "`n` holds `props.n`, the prop's value when the component ran: this JSX shows it once"
     ));
-    assert_eq!(fixable(source), (vec!["n"], vec!["n"]));
+    assert_eq!(fixable(source), (vec!["n", "n"], vec![]));
     assert_eq!(
         fixed_all(source),
-        source.replace("send(n)", "send(props.n)")
+        source
+            .replace("send(n)", "send(props.n)")
+            .replace("{n}", "{props.n}")
     );
     // Computed: reported, no fix.
     let source =
@@ -1062,6 +1070,10 @@ fn called_in_place_not_reported() {
         "export function A(props) { const n = ((k) => props.n)(); return <p>{n}</p>; }",
         "export function A(props) { const n = (() => props.n)(1); return <p>{n}</p>; }",
         "export function A(props) { const n = (() => { return props.n; })(); return <p>{n}</p>; }",
+        // A named `function` expression that calls itself again later (a polling loop): its
+        // block runs again, and reads the source again (opus-pr7 B1).
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nexport const bump = () => setS(1);\nexport function A(props) { (function tick(n) { const id = s(); setTimeout(() => { log(id); if (n < 3) tick(n + 1); }, 20); })(0); return <i />; }",
+        "export function A(props) { const t = (function again() { const label = props.name; return <b onClick={() => again()}>{label}</b>; })(); return <p>{t}</p>; }",
         // Spelled as a snapshot; a member of a prop's value.
         "export function A(props) { const t = (() => { const initialLabel = props.name; return <b>{initialLabel}</b>; })(); return <p>{t}</p>; }",
         "export function A(props) { const t = (() => { const label = props.user.name; return <b>{label}</b>; })(); return <p>{t}</p>; }",
@@ -1070,4 +1082,7 @@ fn called_in_place_not_reported() {
     ] {
         assert_none(RULE, source);
     }
+    // The same polling block, not named: run once, so reported.
+    let source = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nexport const bump = () => setS(1);\nexport function A(props) { (function (n) { const id = s(); setTimeout(() => { log(id); }, 20); })(0); return <i />; }";
+    assert_eq!(stale(source), pairs(&[("id", "timer")]));
 }

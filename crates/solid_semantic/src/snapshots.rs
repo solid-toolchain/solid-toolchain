@@ -123,7 +123,8 @@
 //!
 //! **Functions called in place** at the top level of the component's body: a call whose callee
 //! (through parentheses and TypeScript's wrappers) is an arrow with a block body or a
-//! `function` expression, neither `async` nor a generator, not an optional call, any
+//! `function` expression, neither `async` nor a generator, not an optional call, not a named
+//! `function` expression whose body refers to its name (it can call itself again later), any
 //! parameters and arguments (an IIFE; a `.tsrx` code block in setup lowers to one), written as
 //! a declarator's initializer (any kind), an expression statement or the `return`'s value. It
 //! runs once, when that statement does, so its block's statements are read as the body's are:
@@ -407,10 +408,6 @@ pub struct Snapshot {
     /// The read is a call of this derived function (see the module documentation): `read` is
     /// the call (`full()`), `roots` its callee, and the other fields are its body's.
     pub through: Option<SymbolId>,
-    /// Read in a function called in place (see the module documentation): declared in its
-    /// block, or the value `(() => expression)()` holds. Its JSX was created as the block ran,
-    /// before the component's returned JSX.
-    pub in_place: bool,
 }
 
 /// Copying a snapshot copies its roots, as many as its read's leaves: one `memmove`, which
@@ -431,7 +428,6 @@ impl Clone for Snapshot {
             intended: self.intended,
             pending: self.pending,
             through: self.through,
-            in_place: self.in_place,
         }
     }
 }
@@ -972,8 +968,13 @@ fn derived_body<'b, 'a>(init: &'b Expression<'a>) -> Option<&'b Expression<'a>> 
 /// A function called in place (`(() => { … })()`, `(function () { … })()`, a `.tsrx` code
 /// block in setup): its block's statements, which run once, when the call does. Not `async`
 /// (code after an `await` runs later), not a generator (its body runs on `next()`), not an
-/// optional call; any parameters and arguments.
-fn in_place<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b [Statement<'a>]> {
+/// optional call; any parameters and arguments. Not a named `function` expression whose body
+/// calls it again through its name (`(function tick() { … setTimeout(() => tick(), 20); })()`):
+/// its block runs again later.
+fn in_place<'b, 'a>(
+    scoping: &Scoping,
+    expression: &'b Expression<'a>,
+) -> Option<&'b [Statement<'a>]> {
     let Expression::CallExpression(call) = strip(expression) else {
         return None;
     };
@@ -986,6 +987,14 @@ fn in_place<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b [Statement<'a>
             _ => None,
         },
         Expression::FunctionExpression(function) if !function.r#async && !function.generator => {
+            let recursive = function
+                .id
+                .as_ref()
+                .and_then(|id| id.symbol_id.get())
+                .is_some_and(|symbol| scoping.get_resolved_references(symbol).next().is_some());
+            if recursive {
+                return None;
+            }
             function.body.as_ref().map(|body| &body.statements[..])
         }
         _ => None,
@@ -1269,13 +1278,17 @@ impl Walk<'_> {
             let declaration = match statement {
                 Statement::VariableDeclaration(declaration) => declaration,
                 Statement::ExpressionStatement(statement) => {
-                    if let Some(block) = in_place(&statement.expression) {
+                    if let Some(block) = in_place(self.scoping(), &statement.expression) {
                         lists.push(block.iter());
                     }
                     continue;
                 }
                 Statement::ReturnStatement(statement) => {
-                    if let Some(block) = statement.argument.as_ref().and_then(in_place) {
+                    if let Some(block) = statement
+                        .argument
+                        .as_ref()
+                        .and_then(|argument| in_place(self.scoping(), argument))
+                    {
                         lists.push(block.iter());
                     }
                     continue;
@@ -1290,7 +1303,7 @@ impl Walk<'_> {
                 let Some(init) = &declarator.init else {
                     continue;
                 };
-                if let Some(block) = in_place(init) {
+                if let Some(block) = in_place(self.scoping(), init) {
                     blocks.push(block);
                 }
                 if !constant {
@@ -1298,10 +1311,7 @@ impl Walk<'_> {
                 }
                 // `(() => expression)()` holds what `expression` holds, read once, there.
                 let init = strip(init);
-                let called = called_in_place(init);
-                let in_place = called.is_some() || lists.len() > 1;
-                let init = called.unwrap_or(init);
-                let before = self.found.len();
+                let init = called_in_place(init).unwrap_or(init);
                 if let BindingPattern::BindingIdentifier(local) = &declarator.id
                     && let Some(symbol) = local.symbol_id.get()
                 {
@@ -1309,15 +1319,11 @@ impl Walk<'_> {
                         bodies.insert(symbol, body);
                         continue;
                     }
-                    if !self.through(local, symbol, init, &bodies, &mut decided) {
-                        self.declarator(&declarator.id, init);
+                    if self.through(local, symbol, init, &bodies, &mut decided) {
+                        continue;
                     }
-                } else {
-                    self.declarator(&declarator.id, init);
                 }
-                for (_, snapshot) in &mut self.found[before..] {
-                    snapshot.in_place = in_place;
-                }
+                self.declarator(&declarator.id, init);
             }
             lists.extend(blocks.into_iter().rev().map(<[Statement<'a>]>::iter));
         }
@@ -1381,7 +1387,6 @@ impl Walk<'_> {
                 intended,
                 pending: snapshot.pending,
                 through: Some(function),
-                in_place: false,
             },
         ));
         true
@@ -1533,7 +1538,6 @@ impl Walk<'_> {
                         intended: intended_name(key) || intended_name(&local.name),
                         pending: None,
                         through: None,
-                        in_place: false,
                     },
                 )),
                 stores::Changes::Unknown(why) => {
@@ -1903,7 +1907,6 @@ impl Walk<'_> {
             intended,
             pending: memo.map(|(computed, _)| computed),
             through: None,
-            in_place: false,
         })
     }
 }

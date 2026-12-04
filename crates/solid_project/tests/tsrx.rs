@@ -285,9 +285,8 @@ fn an_expression_code_block_in_jsx_is_tracked_and_not_reported() {
 
 /// A code block in a component's setup (`const title = @{ ... }`) lowers to a function called in
 /// place there: it runs once, with the body, so a `const` it reads a prop into is stale where its
-/// JSX shows it (the case a block in JSX is not), reported on the authored file without a fix
-/// (that JSX precedes the returned JSX: a read there moves the hydration keys), and where a
-/// timer reads it later, with a fix that reads the prop there, compiles as TSRX and clears it.
+/// JSX shows it (the case a block in JSX is not) and where a timer reads it later, reported on
+/// the authored file with a fix that reads the prop there, which compiles as TSRX and clears it.
 #[test]
 fn a_code_block_in_setup_is_read_once() {
     let path = "/src/title.tsrx";
@@ -318,15 +317,18 @@ fn a_code_block_in_setup_is_read_once() {
             offered += 1;
         }
     }
-    assert_eq!(offered, 1);
-    assert_eq!(fixed, source.replace("log(id)", "log(props.id)"));
+    assert_eq!(offered, 3);
+    assert_eq!(
+        fixed,
+        source
+            .replace("{label}", "{props.name}")
+            .replace("log(id)", "log(props.id)")
+            .replace("data-n={n}", "data-n={props.n}")
+    );
     let checks = Checks::default();
     assert!(solid_compile::transform(&fixed, &tsrx_compile(&checks, path)).is_ok());
     let p = checked(&[(path, &fixed)]);
-    assert_eq!(
-        reported(&p, path),
-        pairs(&[("solid/reactivity", "label"), ("solid/reactivity", "n")])
-    );
+    assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
 }
 
 #[test]

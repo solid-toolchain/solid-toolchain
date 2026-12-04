@@ -835,3 +835,16 @@ fn called_in_place() {
         assert!(f.snapshot(name).is_none(), "{name}");
     }
 }
+
+/// A named `function` expression that refers to its name can call itself again later (a polling
+/// loop): its block is not run once, with the body (opus-pr7 B1). One that never refers to its
+/// name is.
+#[test]
+fn called_in_place_named_function() {
+    let f = facts(
+        "export function A(props) {\n  (function tick(n) {\n    const id = props.id;\n    setTimeout(() => { log(id); if (n < 3) tick(n + 1); }, 20);\n  })(0);\n  (function once() { const label = props.label; })();\n  return <i />;\n}",
+    );
+    assert!(f.snapshot("id").is_none());
+    let label = f.snapshot("label").expect("label");
+    assert_eq!(label.source, Source::Props);
+}
