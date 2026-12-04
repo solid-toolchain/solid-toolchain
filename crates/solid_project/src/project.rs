@@ -1968,7 +1968,10 @@ impl<R: Resolver> Project<R> {
                 );
                 if !checks.import_pending.is_empty() {
                     // Asked only by a case that asks it: the graph's walk is computed then.
-                    let loaded = |build| self.builds().answer(file, build);
+                    let loaded = |question: solid_check::types::Question| match question.ask {
+                        solid_check::types::Ask::Loaded(build) => self.builds().answer(file, build),
+                        _ => self.builds().rendered(file, question.span),
+                    };
                     let (settled, left) = settle_imported(
                         &self.graph,
                         &demand,
@@ -3172,11 +3175,12 @@ fn unanswered(_: &str, _: &str) -> Option<Fact> {
     None
 }
 
-/// Whether a file's checks hold a case asking which builds load it (`Ask::Loaded`).
+/// Whether a file's checks hold a case asking which builds load it, or render one of its
+/// exports (`Ask::Loaded`, `Ask::Rendered`).
 fn asks_loaded(checks: &FileChecks) -> bool {
     checks.import_pending.iter().any(|case| {
         case.questions
             .iter()
-            .any(|question| matches!(question.ask, solid_check::types::Ask::Loaded(_)))
+            .any(|question| question.ask.reads_builds())
     })
 }

@@ -10,8 +10,9 @@
 //! text, and the cross-module rules ([`rules`]) recomputed from stored uses when a dependency's
 //! summary changes. Each file is parsed once per text for all of it. [`config`] reads the rule
 //! configuration (`solid-check.json`) the project's tools share. [`builds`] proves which builds
-//! (client, server) load each module, from the builds' entries over the graph, for the rules
-//! whose premise is the build (`solid_check`'s `Ask::Loaded`).
+//! (client, server) load each module, from the builds' entries over the graph, and which
+//! exported functions a server build renders per request, for the rules whose premise is the
+//! build (`solid_check`'s `Ask::Loaded`, `Ask::Rendered`).
 
 pub mod builds;
 pub mod cache;

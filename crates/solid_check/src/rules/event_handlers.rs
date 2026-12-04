@@ -7,7 +7,9 @@
 //! name with an upper-case third letter is a listener for `name[2..]` lowercased, whether the
 //! compiler binds it or a spread hands it to the runtime; any other name is written as an
 //! attribute. Reported, on a native element the DOM or SSR output lays out (not a component's
-//! props, not a universal renderer's element):
+//! props, not a universal renderer's element: neither under the compile's `universal` option
+//! nor where the host's `render.generate` is `"universal"` or a `{ dynamic }` list without the
+//! tag, whose renderer receives the props as written):
 //!
 //! - **A function written as an attribute**: `onclick={() => ...}` (a lower-case third letter),
 //!   the value a function or Solid's bound `[handler, data]` form of one, by the tree and the
@@ -98,7 +100,13 @@ impl Check for EventHandlers {
         let JSXElementName::Identifier(tag) = &element.name else {
             return;
         };
-        if cx.options.universal_tag(&tag.name) {
+        // A universal renderer's element (the compile's `universal` option, or the host's
+        // `render.generate`: `"universal"`, or a tag `{ dynamic }` does not list): its
+        // `createElement` receives the props as written. No attribute, no browser event: the
+        // DOM's advice, and a rename, would be wrong there.
+        if cx.options.universal_tag(&tag.name)
+            || cx.render_config().dom_tag(&tag.name) == Some(false)
+        {
             return;
         }
         // Cheap first: an element with no `on` name and no object literal spread.

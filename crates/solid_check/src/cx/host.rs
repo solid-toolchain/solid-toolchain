@@ -5,7 +5,7 @@
 
 use std::cell::OnceCell;
 
-use solid_kernel::Diagnostic;
+use solid_kernel::{Diagnostic, Span};
 
 use crate::CheckCx;
 
@@ -143,6 +143,22 @@ impl<'c> CheckCx<'c, '_> {
             questions,
             yes,
             no,
+            unknown: Vec::new(),
+        });
+    }
+
+    /// Reports `diagnostic` only where the host proves that a server build renders, per
+    /// request, the exported function whose node spans `function`
+    /// ([`crate::types::Ask::Rendered`], a gate the project host answers from its module graph,
+    /// never the type layer). For a [`Loads::Asked`] server build. Nothing in server-only code.
+    pub fn report_where_rendered(&mut self, function: Span, diagnostic: Diagnostic) {
+        if self.server_code().holds(diagnostic.span) {
+            return;
+        }
+        self.out.pending.push(crate::types::Pending {
+            questions: vec![crate::types::Question::rendered(function)],
+            yes: vec![diagnostic],
+            no: Vec::new(),
             unknown: Vec::new(),
         });
     }

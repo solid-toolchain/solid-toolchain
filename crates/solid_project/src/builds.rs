@@ -19,8 +19,11 @@
 //! edge reaches is unknown, and its rules are silent.
 //!
 //! For the server build, yes also says the build renders on the server: its entry calls
-//! `@solidjs/web`'s `renderToString` or `renderToStream` (Solid 2.0.4's server renderers),
-//! `no-module-scope-reactive-primitive`'s premise.
+//! `@solidjs/web`'s `renderToString` or `renderToStream` (Solid 2.0.4's server renderers).
+//! Loading a module is not rendering what it exports (an entry may import only a constant from
+//! it), and a render the entry's evaluation runs happens once per process: the module-scope
+//! rule's premise, a component the server renders for each request, is the second answer,
+//! [`Builds::rendered`] (*Per-request render*, below).
 //!
 //! # Entries (the builds' roots, read from a Vite app's own configuration)
 //!
@@ -114,12 +117,43 @@
 //! - "client-only" or "server-only" is never claimed (above), so no unknown edge can make a
 //!   claim wrong: it only leaves its target unknown.
 //!
+//! # Per-request render
+//!
+//! [`Builds::rendered`] answers, for an exported function, whether a server build renders it
+//! for each request (`solid_check`'s `Ask::Rendered`, asked by
+//! `solid/no-module-scope-reactive-primitive`, #147). Yes only on a chain of rendered tags from
+//! an SSR entry's per-request handler, each read by `rendered::rendered` (its documentation
+//! holds the details):
+//!
+//! - **The roots**: in a server entry (*Entries*), each function it exports whose own body
+//!   calls `renderToString` or `renderToStream` (resolved through the module's scopes) with a
+//!   function written in place: the tags that function's returned tree renders. The server
+//!   calls such an export per request (the premise #139 states). A top-level call renders once
+//!   per process: no root (audit 3's g3 FP-2).
+//! - **A rendered tag** is one a run of its function evaluates: the returned tree's root, and
+//!   the element children of a native element or a fragment in it, from a body that returns
+//!   that tree on every run. Never a branch, a component's children, an attribute value. A tag
+//!   names an import (`import App from`, `import { App } from`): that module's export of that
+//!   name, an exported function (a declaration, a `const` bound to one, a default export of
+//!   either, through an export list; never a binding something assigns, never a re-export),
+//!   which is rendered, and its own rendered tags in turn.
+//! - **The edges** are the walk's (*Propagation*): a kept static import naming one project file
+//!   under every host, outside `node_modules`, not into a `"use server"` module.
+//!
+//! The answer is keyed by the function's node span, which the checks' question carries
+//! (`solid_semantic::calls::FnInfo::span`). Anything else is unknown, never no: a module the
+//! server build only loads (audit 3's g3 FP-1, a constant read from it), a component rendered
+//! through a local component, a namespace member or a `<Dynamic>`, an export no tag reaches.
+//!
 //! # Cost
 //!
 //! One walk of the graph per build per app (linear in the edges: each module expanded once per
 //! build), the files' paths matched once to find the apps, one parse of each app's config and
 //! SSR entries, one parse of its `index.html`, and a few small reads on disk per app (its
 //! `package.json`, the config names' existence, the public files the page's scripts name).
+//! The per-request walk reads each module on a rendered chain once (one parse, one scope
+//! build), expands each export once, and maps each such module's specifiers to their files in
+//! one pass over its imports.
 //! Computed only when a rule asked (`crate::Project`'s `builds`), once per graph change.
 
 use oxc_allocator::Allocator;
@@ -149,11 +183,17 @@ pub(crate) struct FileFacts<'f> {
     pub text: Option<&'f str>,
 }
 
-/// Which builds are proven to load each module ([`Builds::answer`]).
+mod rendered;
+
+/// Which builds are proven to load each module ([`Builds::answer`]), and which exported
+/// functions a server build renders per request ([`Builds::rendered`]).
 #[derive(Debug, Default)]
 pub struct Builds {
     client: FxHashSet<FileId>,
     server: FxHashSet<FileId>,
+    /// The exported functions (by module and the function node's span) a server build's
+    /// per-request render renders (see the module documentation, *Per-request render*).
+    rendered: FxHashSet<(FileId, solid_kernel::Span)>,
     /// The paths outside the project's modules the answers were read from (each app's config
     /// names, `package.json`, `index.html`), and the public directories whose files shadow a
     /// page's scripts: a change there may move an answer ([`Builds::reads`]).
@@ -186,6 +226,17 @@ impl Builds {
             Answer::Unknown
         }
     }
+
+    /// [`Answer::Yes`] when a server build renders, per request, the function `file` exports
+    /// whose node spans `span` (see the module documentation, *Per-request render*);
+    /// [`Answer::Unknown`] otherwise (never no).
+    pub fn rendered(&self, file: FileId, span: solid_kernel::Span) -> Answer {
+        if self.rendered.contains(&(file, span)) {
+            Answer::Yes
+        } else {
+            Answer::Unknown
+        }
+    }
 }
 
 /// One app's entries per build (the server's: those proven to render).
@@ -206,11 +257,22 @@ pub(crate) fn compute<'f, R: Resolver>(
         facts: &facts,
         one_files: FxHashMap::default(),
     };
+    let mut modules = Modules::default();
     for app in apps(graph, &facts, &mut builds) {
         walk.closure(&app.client, Build::Client, &mut builds.client);
         walk.closure(&app.server, Build::Server, &mut builds.server);
+        walk.rendered(&app.server, &mut modules, &mut builds.rendered);
     }
     builds
+}
+
+/// What the per-request walk read of each module, once per computation: what it renders
+/// ([`rendered::rendered`]; `None` when it was not read or does not parse), and the file each
+/// of its specifiers names through a followed edge.
+#[derive(Default)]
+struct Modules {
+    rendered: FxHashMap<FileId, Option<rendered::Rendered>>,
+    edges: FxHashMap<FileId, FxHashMap<String, Option<FileId>>>,
 }
 
 /// The walk from a build's entries (see the module documentation, *Propagation*).
@@ -268,6 +330,114 @@ impl<'f, R: Resolver, F: Fn(FileId) -> FileFacts<'f>> Walk<'_, R, F> {
                 }
             }
         }
+    }
+
+    /// Adds to `rendered` every exported function the per-request handlers of the server
+    /// `entries` render, through component tags over followed edges (see the module
+    /// documentation, *Per-request render*).
+    fn rendered(
+        &mut self,
+        entries: &[FileId],
+        modules: &mut Modules,
+        rendered: &mut FxHashSet<(FileId, solid_kernel::Span)>,
+    ) {
+        // `None`: the entry's handlers; else the export by that name.
+        let mut stack: Vec<(FileId, Option<String>)> =
+            entries.iter().map(|&entry| (entry, None)).collect();
+        let mut seen: FxHashSet<(FileId, Option<String>)> = FxHashSet::default();
+        while let Some((file, export)) = stack.pop() {
+            solid_kernel::work::tick();
+            if !seen.insert((file, export.clone())) {
+                continue;
+            }
+            let graph = self.graph;
+            let facts = self.facts;
+            let Some(module) = modules
+                .rendered
+                .entry(file)
+                .or_insert_with(|| {
+                    let path = graph.path(file)?;
+                    // Not a `"use server"` module's (its exports are server functions), nor a
+                    // package's.
+                    if path.split('/').any(|segment| segment == "node_modules")
+                        || facts(file).summary.is_some_and(Summary::server)
+                    {
+                        return None;
+                    }
+                    rendered::rendered(path, &read(graph, facts, path)?)
+                })
+                .as_ref()
+            else {
+                continue;
+            };
+            let tags = match &export {
+                None => &module.handlers,
+                Some(name) => {
+                    let Some((span, tags)) = module.exports.get(name) else {
+                        continue;
+                    };
+                    rendered.insert((file, *span));
+                    tags
+                }
+            };
+            if tags.is_empty() {
+                continue;
+            }
+            let edges = modules
+                .edges
+                .entry(file)
+                .or_insert_with(|| self.edges(file));
+            for tag in tags {
+                solid_kernel::work::tick();
+                if let Some(&Some(next)) = edges.get(&tag.specifier) {
+                    stack.push((next, Some(tag.imported.clone())));
+                }
+            }
+        }
+    }
+
+    /// The project file each static import specifier of `file` names through an edge the walk
+    /// follows (kept, naming one file under every host, not under `node_modules`): `None` for
+    /// a specifier one of whose imports is no such edge, or whose imports name two files. One
+    /// pass over the file's imports.
+    fn edges(&mut self, file: FileId) -> FxHashMap<String, Option<FileId>> {
+        let mut edges: FxHashMap<String, Option<FileId>> = FxHashMap::default();
+        let Some(path) = self.graph.path(file) else {
+            return edges;
+        };
+        let facts = (self.facts)(file);
+        let imports: Vec<_> = self.graph.imports(file).collect();
+        // The liveness is the scan of the same text, so the lists match; else none is kept.
+        if facts.live_imports.len() != imports.len() {
+            return edges;
+        }
+        for ((record, target), &live) in imports.into_iter().zip(facts.live_imports) {
+            solid_kernel::work::tick();
+            if record.kind != ImportKind::Import {
+                continue;
+            }
+            let next = match target {
+                Target::File(next)
+                    if live
+                        && self.graph.path(next).is_some_and(|next| {
+                            !next.split('/').any(|segment| segment == "node_modules")
+                        })
+                        && self.names(path, &record.specifier, next) =>
+                {
+                    Some(next)
+                }
+                _ => None,
+            };
+            edges
+                .entry(record.specifier.clone())
+                .and_modify(|found| {
+                    if *found != next {
+                        *found = None;
+                    }
+                })
+                .or_insert(next);
+        }
+        edges
     }
 
     /// Whether `specifier`, written in the file at `importer`, names the project file `target`

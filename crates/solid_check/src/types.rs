@@ -121,6 +121,17 @@ pub enum Ask {
     /// when proven; unknown otherwise. Asked only where the host's own build is unknown for
     /// want of that graph ([`solid_semantic::host::Host::asks_loaded`]). A **gate**.
     Loaded(Build),
+    /// Whether a server build renders, for each request, the function the module exports at
+    /// the span (the function's node, as `solid_semantic::calls::FnInfo::span` spells it): an
+    /// SSR entry a [`Ask::Loaded`] yes reads exports a function whose own body calls
+    /// `renderToString` or `renderToStream` (the server calls it per request: the premise),
+    /// and the tree its render callback returns renders the function's tag, or that of an
+    /// exported function that renders it the same way, through imports the build keeps (each
+    /// tag one a run evaluates: not a branch, not a component's children). A top-level render
+    /// call runs once per process: no request renders through it. The project host answers it
+    /// from its module graph (`solid_project`'s build fact, `Builds::rendered`): yes when
+    /// proven, unknown otherwise. Asked where [`Ask::Loaded`] would be. A **gate**.
+    Rendered,
 }
 
 impl Ask {
@@ -143,6 +154,7 @@ impl Ask {
             // removed-api:end
             Ask::Loaded(Build::Client) => "loaded:client",
             Ask::Loaded(Build::Server) => "loaded:server",
+            Ask::Rendered => "rendered",
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
@@ -173,7 +185,14 @@ impl Ask {
                 | Ask::MissingExport
                 | Ask::MissingModule
                 | Ask::Loaded(_)
+                | Ask::Rendered
         )
+    }
+
+    /// Whether the project's build fact answers the question ([`Ask::Loaded`],
+    /// [`Ask::Rendered`]), never the type layer.
+    pub fn reads_builds(self) -> bool {
+        matches!(self, Ask::Loaded(_) | Ask::Rendered)
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -194,6 +213,7 @@ impl Ask {
             // removed-api:end
             "loaded:client" => Some(Ask::Loaded(Build::Client)),
             "loaded:server" => Some(Ask::Loaded(Build::Server)),
+            "rendered" => Some(Ask::Rendered),
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -319,6 +339,11 @@ impl Question {
     /// [`Ask::Loaded`] for `build`: one question per file and build, whose span is not read.
     pub fn loaded(build: Build) -> Self {
         Self::new(Ask::Loaded(build), Span::new(0, 0))
+    }
+
+    /// [`Ask::Rendered`] for the exported function whose node spans `function`.
+    pub fn rendered(function: Span) -> Self {
+        Self::new(Ask::Rendered, function)
     }
 
     /// [`Ask::Rejected`] for `codes` at `span`; `None` when `codes` is no [`Codes`] set.
