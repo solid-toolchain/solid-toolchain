@@ -691,6 +691,29 @@ render(() => <><App /><Local /></>, document.body);
     }
   });
 
+  it('is silent where `resolve.alias` touches Solid, with no hook (#130)', async () => {
+    const project = createProject('solid-store-identity-alias-', IDENTITY_FILES);
+    const { root } = project;
+    const wrapper = path.join(root, 'src/solid-wrapper.ts');
+    const alias = (entries: object[]) => ({ resolve: { alias: entries } });
+    const own = { find: '~', replacement: path.join(root, 'src') };
+    try {
+      // An alias of the project's own sources: Solid's, as before.
+      expect(await reported(root, [], alias([own]))).toEqual(['src/App.tsx', 'src/Local.tsx']);
+      // `solid-js` aliased to the wrapper (the module checks are silent there): so is the store.
+      expect(
+        await reported(root, [], alias([own, { find: /^solid-js$/, replacement: wrapper }])),
+      ).toEqual([]);
+      // A `customResolver` may send any import anywhere: nothing is proven.
+      const customResolver = () => null;
+      expect(
+        await reported(root, [], alias([{ ...own, customResolver }])),
+      ).toEqual([]);
+    } finally {
+      project.dispose();
+    }
+  });
+
   it('reports where the hook keeps Solid in place, never under Vitest', async () => {
     const project = createProject('solid-store-identity-kept-', IDENTITY_FILES);
     const { root } = project;
@@ -741,7 +764,7 @@ render(() => <><App /><Local /></>, document.body);
   it('in a build, as in dev', async () => {
     const project = createProject('solid-store-identity-build-', IDENTITY_FILES);
     const { root } = project;
-    const build = async (plugins: Plugin[]) => {
+    const build = async (plugins: Plugin[], resolve?: object) => {
       const { logger, warnings } = capture();
       const builder = await createBuilder({
         configFile: false,
@@ -759,6 +782,7 @@ render(() => <><App /><Local /></>, document.body);
           },
         },
         plugins: [...plugins, solidPlugin({ checks: true })],
+        ...(resolve && { resolve }),
       });
       await builder.buildApp();
       return warnings
@@ -771,6 +795,18 @@ render(() => <><App /><Local /></>, document.body);
       expect(await build([tsconfigPaths(), wrapSolid(root)])).toEqual([]);
       const countOnly = wrapSolid(root, (importer) => importer.endsWith('/count.ts'));
       expect(await build([tsconfigPaths(), countOnly])).toEqual(['src/Local.tsx']);
+      // `resolve.alias` sending `solid-js` to the wrapper, with no hook (#130): silent.
+      expect(
+        await build([], {
+          alias: [
+            { find: '~', replacement: path.join(root, 'src') },
+            { find: /^solid-js$/, replacement: path.join(root, 'src/solid-wrapper.ts') },
+          ],
+        }),
+      ).toEqual([]);
+      expect(
+        await build([], { alias: [{ find: '~', replacement: path.join(root, 'src') }] }),
+      ).toEqual(['src/App.tsx', 'src/Local.tsx']);
     } finally {
       project.dispose();
     }

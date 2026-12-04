@@ -1826,6 +1826,11 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // Whether a plugin but Vite's own and this one's has a `resolveId` hook (`resolveHooks`):
   // the project store's rules then report only where Solid's identity is proven (#122).
   let foreignResolveHook = false;
+  // `resolve.alias` as the checks read it (`renderOption`, without the hooks' entry: the store
+  // proves those through `identity`): a cross-module report resting on a module an entry
+  // leaves unproven (one touching a Solid specifier, a `customResolver`) is not reported, as
+  // the module checks are silent there (#130).
+  let storeAliases: ReturnType<typeof renderOption>['aliases'];
   let lintConfigRoots: ConfigWorkspace | undefined;
   // Set in configResolved when a worker-targeted server build would carry
   // the plugin's `@solidjs/web/storage` import; emitted once from buildStart.
@@ -2176,6 +2181,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       serverDirective:
         (typeof options.serverFunctions === 'object' && options.serverFunctions.directive) ||
         'use server',
+      ...(storeAliases && { aliases: storeAliases }),
     });
     if (!project) return null;
     projectStore = new ProjectStore(project, isBuild ? buildStoreHost() : devStoreHost());
@@ -2877,6 +2883,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       solidIdentity = new SolidIdentity(underTestRunner);
       lintRenderAsk = underTestRunner ? undefined : askRender(lintRender, config);
       foreignResolveHook = resolveHooks(config);
+      storeAliases = renderOption(options, { resolve: config.resolve }).aliases;
       // A dev server hears the file events under its root (`watchChange`). A watching build
       // (`build --watch`) is live too, but Rollup reports only its modules' files, never a
       // config's edit: it observes nothing, so what needs observing stays unknown rather than

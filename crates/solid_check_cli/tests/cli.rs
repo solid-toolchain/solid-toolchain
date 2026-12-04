@@ -1687,6 +1687,107 @@ fn single_arg_create_effect_through_a_redirected_solid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #130: the cross-module rule (`solid/no-accessor-as-prop` on an imported signal, and on one
+/// the file declares) reads Solid's identity as the single-file checks do: silent where a
+/// `tsconfig.json` `paths` mapping (the resolver's redirect) or `render.aliases` sends
+/// `solid-js` elsewhere, for the reporting module or the one declaring the signal; reported
+/// as before otherwise. With and without the type layer and the persistent cache.
+#[test]
+fn accessor_as_prop_through_a_redirected_solid() {
+    const RULE: &str = "solid/no-accessor-as-prop";
+    let state =
+        "import { createSignal } from 'solid-js';\nexport const [count] = createSignal(0);\n";
+    let app = "import { count } from '../../lib/state.js';\nexport const App = () => <div data-count={count} />;\n";
+    let local = "import { createSignal } from 'solid-js';\nconst [n] = createSignal(0);\nexport const Local = () => <div data-n={n} />;\n";
+    let wrapper = "export * from './node_modules/solid-js/dist/solid.js';\n";
+    let paths = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "paths": { "solid-js": ["./wrapper.js"] } } }"#;
+    let plain = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false } }"#;
+    let reports = |dir: &Path, args: &[&str]| {
+        let (_, out, err) = run(
+            dir,
+            &[
+                &[
+                    "--format",
+                    "json",
+                    "--rule",
+                    "solid/no-accessor-as-prop=warn",
+                ][..],
+                args,
+            ]
+            .concat(),
+        );
+        assert!(!err.contains("panicked"), "{err}");
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}\n{err}"));
+        let mut found = Vec::new();
+        for file in json["files"].as_array().unwrap() {
+            for diagnostic in file["diagnostics"].as_array().unwrap() {
+                if diagnostic["rule"] == RULE {
+                    found.push(file["path"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    let modes: [&[&str]; 3] = [&[], &["--no-types"], &["--no-cache"]];
+    let both = ["apps/web/App.jsx", "apps/web/Local.jsx"];
+    let layout_with = |name: &str, web: &str, lib: &str, settings: &str| {
+        let config = format!(r#"{{ "render": {{ "serverRender": false{settings} }} }}"#);
+        layout(
+            name,
+            &[
+                GIT,
+                ("solid-check.json", &config),
+                (
+                    "node_modules/solid-js/package.json",
+                    r#"{ "name": "solid-js", "version": "2.0.4", "type": "module", "exports": { ".": "./dist/solid.js" } }"#,
+                ),
+                (
+                    "node_modules/solid-js/dist/solid.js",
+                    "export function createSignal() {}\n",
+                ),
+                ("wrapper.js", wrapper),
+                ("apps/web/wrapper.js", wrapper),
+                ("lib/wrapper.js", wrapper),
+                ("apps/web/App.jsx", app),
+                ("apps/web/Local.jsx", local),
+                ("apps/web/tsconfig.json", web),
+                ("lib/state.js", state),
+                ("lib/tsconfig.json", lib),
+            ],
+        )
+    };
+    for (name, web, lib, settings, expected) in [
+        ("plain", plain, plain, "", &both[..]),
+        // An alias of the project's own sources changes nothing.
+        (
+            "own-alias",
+            plain,
+            plain,
+            r#", "aliases": { "~": "./src" }"#,
+            &both[..],
+        ),
+        ("paths-everywhere", paths, paths, "", &[][..]),
+        // Only the module declaring the imported signal: the importer's report rests on it.
+        ("paths-lib", plain, paths, "", &["apps/web/Local.jsx"][..]),
+        ("paths-web", paths, plain, "", &[][..]),
+        (
+            "render-alias",
+            plain,
+            plain,
+            r#", "aliases": { "solid-js": "./wrapper.js" }"#,
+            &[][..],
+        ),
+    ] {
+        let dir = layout_with(&format!("accessor-alias-{name}"), web, lib, settings);
+        for mode in modes {
+            assert_eq!(reports(&dir, mode), expected, "{name} {mode:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// `--watch` follows the redirect: a `tsconfig.json` edit that adds or removes the alias
 /// rechecks the files whose Solid specifiers it moves.
 #[test]

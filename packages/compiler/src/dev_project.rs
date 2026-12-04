@@ -31,8 +31,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::Diagnostic;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_project::{
-    Checks, ExportKind, FileId, Imported, JsPrograms, Lookup, Project, ProjectRule,
-    ProjectRuleSetting, Resolution, Resolved, Resolver, Update,
+    Checks, FileId, JsPrograms, Lookup, Project, ProjectRule, ProjectRuleSetting, Resolution,
+    Resolved, Resolver, Update,
 };
 
 use crate::diagnostics::{string, to_json};
@@ -203,43 +203,21 @@ impl State {
     }
 
     /// The store paths whose Solid identity each of `diagnostics` (`file`'s, as
-    /// [`State::reported`] gives them) rests on: the file's own, first (its Solid imports, and
-    /// the `@solidjs/web` its JSX output imports: the attribute is written once there), and,
-    /// for a use of an imported signal, the module declaring it (D8's summary made the export
-    /// a signal from that module's own Solid primitives: `solid_summary` reads no other
-    /// module). The rules read Solid's identity from specifiers alone; a host whose bundler
-    /// may redirect them proves it for these modules before a report holds.
+    /// [`State::reported`] gives them) rests on ([`Project::rests_on`]: the file's own, first,
+    /// and, for a use of an imported signal, the module declaring it). The rules read Solid's
+    /// identity from specifiers alone; a host whose bundler may redirect them proves it for
+    /// these modules before a report holds.
     fn rests_on(&self, file: FileId, diagnostics: &[Diagnostic]) -> Vec<Vec<String>> {
         let graph = self.project.graph();
-        let Some(path) = graph.path(file) else {
-            return vec![Vec::new(); diagnostics.len()];
-        };
-        let uses = self.project.uses(file);
         diagnostics
             .iter()
             .map(|diagnostic| {
-                let mut on = vec![path.to_owned()];
-                let origin = uses
-                    .iter()
-                    .find(|found| {
-                        found.span == diagnostic.span && found.rule.id() == diagnostic.code
-                    })
-                    .and_then(|found| {
-                        match self.project.resolve_import(
-                            file,
-                            &found.specifier,
-                            &Imported::Name(found.imported.clone()),
-                        ) {
-                            Resolved::Export {
-                                file: origin,
-                                kind: ExportKind::Signal,
-                                ..
-                            } if origin != file => graph.path(origin),
-                            _ => None,
-                        }
-                    });
-                on.extend(origin.map(str::to_owned));
-                on
+                self.project
+                    .rests_on(file, diagnostic)
+                    .unwrap_or_else(|| vec![file])
+                    .into_iter()
+                    .filter_map(|on| graph.path(on).map(str::to_owned))
+                    .collect()
             })
             .collect()
     }
@@ -256,8 +234,16 @@ impl DevProject {
     /// `rules`: the cross-module rules' ids to `"warn"` or `"error"` (`"off"` leaves one out).
     /// `server_directive`: the directive the project's server-function pass extracts (`"use
     /// server"` when left out), as the compiles it observes read it (`serverDirective`).
+    /// `render`: the bundler's aliases the compiles' checks read (`render.aliases`, without a
+    /// plugin hook's entry: the host proves those itself, `drain`'s `restsOn`), for Solid's
+    /// identity alone: a cross-module rule's report resting on a module they leave unproven
+    /// is not reported ([`Project::set_bundler_aliases`]). Left out: none.
     #[napi(constructor)]
-    pub fn new(rules: HashMap<String, String>, server_directive: Option<String>) -> Result<Self> {
+    pub fn new(
+        rules: HashMap<String, String>,
+        server_directive: Option<String>,
+        render: Option<crate::options::RenderOption>,
+    ) -> Result<Self> {
         let mut project_rules = Vec::new();
         for (id, level) in &rules {
             let Some(rule) = ProjectRule::from_id(id) else {
@@ -306,6 +292,9 @@ impl DevProject {
         // A `.tsrx` fix is checked to load again when the store reports it (`reported`), not
         // whenever an edit processes the file.
         project.set_fix_checks_on_request(true);
+        project.set_bundler_aliases(
+            render.and_then(|render| render.config().aliases.known().cloned()),
+        );
         Ok(Self {
             state: Arc::new(Mutex::new(State {
                 project,

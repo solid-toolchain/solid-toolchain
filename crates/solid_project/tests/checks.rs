@@ -1542,6 +1542,121 @@ setUnused(1);
         );
     }
 }
+/// #130: the cross-module rule reads Solid's identity as the single-file checks do
+/// (`CheckCx::solid_host`). A report rests on the reporting module and, for an imported
+/// signal, the module declaring it (`Project::rests_on`); where the resolver redirects a
+/// Solid specifier for one of them (a `tsconfig.json` `paths` mapping of `solid-js`), or the
+/// bundler's aliases (the checks' render, or `Project::set_bundler_aliases`) touch one, the
+/// report is left out. Nothing changes where neither does.
+#[test]
+fn cross_module_rules_follow_solid_identity() {
+    use solid_compile::host::{Alias, Known};
+    use solid_semantic::calls::Redirected;
+    const RULE: &str = "solid/no-accessor-as-prop";
+    let state = "import { createSignal } from 'solid-js';\nexport const [count, setCount] = createSignal(0);\n";
+    let app = "import { count } from '../state/count.js';\nexport const App = () => <div data-count={count} />;\n";
+    let local = "import { createSignal } from 'solid-js';\nconst [n] = createSignal(0);\nexport const Local = () => <div data-n={n} />;\n";
+    let files = [
+        ("/state/count.js", state),
+        ("/app/App.jsx", app),
+        ("/local/Local.jsx", local),
+    ];
+    let reported = |p: &Project<Redirects>| -> Vec<&str> {
+        ["/app/App.jsx", "/local/Local.jsx"]
+            .into_iter()
+            .filter(|path| {
+                let file = p.graph().file(path).unwrap();
+                p.diagnostics(file)
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == RULE)
+            })
+            .collect()
+    };
+    let project = |redirects: Vec<(&'static str, Redirected)>, aliases: Option<Vec<Alias>>| {
+        let mut checks = Checks::default();
+        if let Some(aliases) = aliases {
+            checks.render.aliases = Known::Known(aliases);
+        }
+        let mut p = Project::with_checks(Redirects(std::sync::Mutex::new(redirects)), checks);
+        p.update_many(files);
+        p
+    };
+    // No redirect, no alias: as before.
+    let p = project(vec![], None);
+    assert_eq!(reported(&p), ["/app/App.jsx", "/local/Local.jsx"]);
+    let app_file = p.graph().file("/app/App.jsx").unwrap();
+    let diagnostic = p
+        .diagnostics(app_file)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == RULE)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        p.rests_on(app_file, &diagnostic).unwrap(),
+        [app_file, p.graph().file("/state/count.js").unwrap()]
+    );
+    // Aliases that touch no Solid specifier change nothing.
+    let p = project(
+        vec![],
+        Some(vec![Alias::Text {
+            find: "~".into(),
+            replacement: "/src".into(),
+        }]),
+    );
+    assert_eq!(reported(&p), ["/app/App.jsx", "/local/Local.jsx"]);
+    // The resolver redirects `solid-js` everywhere: silent.
+    let p = project(vec![("/", Redirected::ALL)], None);
+    assert!(reported(&p).is_empty());
+    // Only for the module declaring the imported signal: the importer's report rests on it.
+    let p = project(vec![("/state/", Redirected::ALL)], None);
+    assert_eq!(reported(&p), ["/local/Local.jsx"]);
+    // Only for the importer.
+    let p = project(vec![("/app/", Redirected::ALL)], None);
+    assert_eq!(reported(&p), ["/local/Local.jsx"]);
+    // Only for the module declaring its own signal.
+    let p = project(vec![("/local/", Redirected::ALL)], None);
+    assert_eq!(reported(&p), ["/app/App.jsx"]);
+    // The checks' render aliases `solid-js`, or holds an entry it cannot describe: silent.
+    for alias in [
+        Alias::Text {
+            find: "solid-js".into(),
+            replacement: "/wrapper.js".into(),
+        },
+        Alias::Opaque,
+    ] {
+        let p = project(vec![], Some(vec![alias]));
+        assert!(reported(&p).is_empty());
+    }
+    // A configuration edit that moves the declaring module's redirect (a `tsconfig.json`
+    // edit): the importer whose report rests on it is dirty (a host publishes it again).
+    let p_state = vec![("/state/", Redirected::ALL)];
+    let mut p = project(vec![], None);
+    assert_eq!(reported(&p), ["/app/App.jsx", "/local/Local.jsx"]);
+    *p.graph().resolver().0.lock().unwrap() = p_state;
+    let update = p.invalidate(&["/state/tsconfig.json"]);
+    let app_file = p.graph().file("/app/App.jsx").unwrap();
+    let local_file = p.graph().file("/local/Local.jsx").unwrap();
+    assert!(update.dirty.contains(app_file));
+    assert!(!update.dirty.contains(local_file));
+    assert_eq!(reported(&p), ["/local/Local.jsx"]);
+    p.graph().resolver().0.lock().unwrap().clear();
+    let update = p.invalidate(&["/state/tsconfig.json"]);
+    assert!(update.dirty.contains(app_file));
+    assert_eq!(reported(&p), ["/app/App.jsx", "/local/Local.jsx"]);
+    // The bundler's aliases given apart (a host whose module checks run elsewhere), and back.
+    let mut p = project(vec![], None);
+    p.set_bundler_aliases(Some(vec![Alias::Regex {
+        source: "^solid-js$".into(),
+        flags: String::new(),
+    }]));
+    assert!(reported(&p).is_empty());
+    p.set_bundler_aliases(Some(vec![Alias::Text {
+        find: "@".into(),
+        replacement: "/src".into(),
+    }]));
+    assert_eq!(reported(&p), ["/app/App.jsx", "/local/Local.jsx"]);
+}
+
 // removed-api:begin
 /// A resolver for `solid/removed-api` whose runtime facts are tables (`solid_resolve`'s read
 /// the installed packages; its own tests and `solid_equiv`'s run them against Node): Solid
