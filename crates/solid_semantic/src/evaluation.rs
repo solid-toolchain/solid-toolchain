@@ -79,10 +79,14 @@
 //! - [`Settled::Fixed`]: every leaf's value is the same whenever the expression is evaluated,
 //!   but a leaf is a `const` never written that the constants know only as a choice
 //!   ([`Value::OneOf`]: `const ok = !props.user` holds `true` or `false`), made when its
-//!   initializer ran, from a source that may have changed since; its initializer is not
-//!   proven invariant (#149). Reading the binding again gives the same value; evaluating its
-//!   initializer again may not. A value handed on (a prop, a context's member) never changes
-//!   for its reader ([`Reruns::never_changes`]); a condition decided by it is a snapshot.
+//!   initializer ran, an initializer this fact does not prove invariant (#149). Reading the
+//!   binding again gives the same value; evaluating its initializer again may not. This fact
+//!   does not follow a binding's initializer (only [`Origins::constant`]'s syntactic proof
+//!   makes such a binding `Invariant`), so `Fixed` does not say the source changes
+//!   (`const big = CONFIG.n > 1` over closed data is `Fixed`): a caller that needs to know
+//!   asks of the initializer itself (`solid/components-return-once` does, with its props,
+//!   context and environment premises). A value handed on (a prop, a context's member) never
+//!   changes for its reader ([`Reruns::never_changes`]).
 //! - [`Settled::Snapshot`]: nothing subscribes, and nothing more is proven: a leaf may hold a
 //!   value read once (`const name = props.name`), or be a binding that may be written (a
 //!   `let`, a parameter).
@@ -152,8 +156,8 @@ impl Reruns {
 
     /// `No`, [`Settled::Fixed`] or [`Settled::Invariant`]: a later evaluation gives the same
     /// value, though what chose it may have changed since (`const ok = !props.user`). What a
-    /// reader of a value handed on needs (a prop's, a context member's); not what a condition
-    /// decided once needs ([`Reruns::invariant`]), nor a value known when compiling.
+    /// reader of a value handed on needs (a prop's, a context member's), and what a condition
+    /// needs of a binding initialized before it runs; not a value known when compiling.
     pub fn never_changes(self) -> bool {
         matches!(self, Reruns::No(Settled::Fixed | Settled::Invariant))
     }
@@ -178,8 +182,8 @@ pub enum Settled {
     Snapshot,
     /// The value never changes: every leaf's is the same whenever the expression is
     /// evaluated, but a leaf is a `const` the constants know only as a choice made when its
-    /// initializer ran (`const ok = !props.user`: `true` or `false`), from a source that may
-    /// have changed since.
+    /// initializer ran (`const ok = !props.user`: `true` or `false`), an initializer this fact
+    /// does not prove invariant (it does not follow one: see the module documentation).
     Fixed,
     /// The value never changes, nor does anything it was computed from. Not a value known
     /// when compiling: `typeof window` and `isServer` are invariant and differ between builds;

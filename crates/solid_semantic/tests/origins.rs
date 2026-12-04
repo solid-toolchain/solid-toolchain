@@ -357,10 +357,10 @@ fn environment(source: &str, name: &str) -> bool {
     })
 }
 
-/// `Origins::environment`: a `const` holding a read of the build's environment, or a test of one
-/// that converts nothing (#149: the constants know `import.meta.env.MODE === "development"` only
-/// as `true` or `false`, which the evaluation fact no longer calls invariant;
-/// `components-return-once` asks this instead).
+/// `Origins::environment` and `origins::environment_test`: a `const` holding a read of the
+/// build's environment, or a test of one that converts nothing (#149), over reads, literals and
+/// the global `undefined` only: a binding in it is the reader's to follow
+/// (`components-return-once` follows its own `const`s).
 #[test]
 fn the_build_environment_and_its_tests() {
     let prelude = "import { isServer } from 'solid-js';\nconst DEBUG = true;\nconst id = import.meta.env.VITE_ID;\n";
@@ -374,10 +374,7 @@ fn the_build_environment_and_its_tests() {
         "import.meta.env.VITE_X == null",
         "import.meta.env.VITE_X ?? 'fallback'",
         "import.meta.env.DEV ? 'dev' : 'prod'",
-        "DEBUG || import.meta.env.DEV",
-        "isServer || import.meta.env.SSR",
-        "id === undefined",
-        "!id",
+        "import.meta.env.VITE_X === undefined",
     ] {
         let source = format!("{prelude}const probe = {init};");
         assert!(environment(&source, "probe"), "{init}");
@@ -385,19 +382,23 @@ fn the_build_environment_and_its_tests() {
     for init in [
         // No read of the environment.
         "DEBUG && !DEBUG",
-        // A conversion, a member of a value, a call, another binding, an undecided global.
+        "true",
+        // A binding (the reader follows its own), a conversion, a member of a value, a call,
+        // an undecided global.
+        "DEBUG || import.meta.env.DEV",
+        "isServer || import.meta.env.SSR",
+        "id === undefined",
         "import.meta.env.VITE_N > 1",
         "import.meta.env.VITE_X + ''",
         "import.meta.env.VITE_X.length",
         "import.meta.env.DEV && window.x",
         "import.meta.env.DEV && f()",
         "import.meta.env.MODE == 'dev'",
-        "import.meta.env.DEV && later",
         "import.meta.env.DEV && condition",
         "import.meta.env",
         "import.meta.env?.DEV === true",
     ] {
-        let source = format!("{prelude}let later = 1;\nconst f = () => 1;\nconst probe = {init};");
+        let source = format!("{prelude}const f = () => 1;\nconst probe = {init};");
         assert!(!environment(&source, "probe"), "{init}");
     }
     // A shadowed `undefined` is a binding like any other.
@@ -405,14 +406,33 @@ fn the_build_environment_and_its_tests() {
         "function f(undefined) { const probe = import.meta.env.VITE_X === undefined; return probe; }",
         "probe"
     ));
-    // A `let`, or a `const` written.
+    // A `let`.
     assert!(!environment(
         "let probe = import.meta.env.DEV === true;",
         "probe"
     ));
-    // Declared after the read: not known yet, in source order.
+    // The operands still to visit fit in a fixed stack (no allocation): a test that needs more
+    // is not decided, never wrongly decided.
+    let wide = |n: usize| {
+        let mut init = String::from("import.meta.env.DEV");
+        for index in 0..n {
+            init = format!("({init} === 'v{index}' ? import.meta.env.A : import.meta.env.B)");
+        }
+        format!("const probe = {init};")
+    };
+    assert!(environment(&wide(4), "probe"));
+    let right = |n: usize| {
+        let mut init = String::from("import.meta.env.DEV");
+        for index in 0..n {
+            init = format!("import.meta.env.M{index} ? import.meta.env.N{index} : {init}");
+        }
+        format!("const probe = {init};")
+    };
+    // Nested on the right, the operands left to visit stay few, however deep.
+    assert!(environment(&right(64), "probe"));
+    // Nested in the test, each level leaves its branches and its comparison's right operand.
     assert!(!environment(
-        "function f() { return probe; }\nconst probe = dev && true;\nconst dev = import.meta.env.DEV;",
+        &wide(solid_semantic::origins::ENVIRONMENT_TEST_PENDING),
         "probe"
     ));
 }

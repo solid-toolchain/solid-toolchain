@@ -182,6 +182,17 @@ a listed input fails the gate.
 
 None: the gate's `KNOWN` list is empty. A new failure fails the gate.
 
+### Fixed findings (#149)
+
+- `components-return-once-snapshot-const.tsx` (review of #157, B3): `const missing =
+  !props.user; if (missing) return …` was fixed to `<Show when={missing}>` or `<>{missing ?
+  … : …}</>`, which read the same snapshot: the first render is the same (the contract), and
+  every later one too, so the fix changed nothing at run time and only silenced the report.
+  The rule now offers no fix where the condition reads a binding holding a snapshot
+  (`a_snapshot_condition_gets_no_fix`: the rule reports and offers nothing; under Solid 2.0.4
+  the old fix shows no difference from the original after the signal is written, the source
+  moved into JSX does).
+
 ### Fixed findings (audit 3, item 8)
 
 The third eslint audit's `components-return-once` fixes that failed `tsc --strict` (FP-CRO1 to

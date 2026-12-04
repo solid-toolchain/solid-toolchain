@@ -61,6 +61,14 @@ impl<'b, 'a> ComponentFn<'b, 'a> {
         }
     }
 
+    /// The function's span, its parameters and body included.
+    pub fn span(self) -> oxc_span::Span {
+        match self {
+            Self::Function(function) => function.span,
+            Self::Arrow(arrow) => arrow.span,
+        }
+    }
+
     pub fn scope(self) -> Option<ScopeId> {
         match self {
             Self::Function(function) => function.scope_id.get(),

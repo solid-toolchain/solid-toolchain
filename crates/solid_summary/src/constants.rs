@@ -18,9 +18,10 @@
 //!   known there): a literal, a template without holes, an operator over such constants,
 //!   another such `const` of the module. Never an array or an object, written in place or
 //!   not: any importer may change its items (closed data is closed within its module only).
-//! - **Or a read of the build's environment** (`import.meta.env.MODE`,
-//!   [`solid_semantic::origins::environment_read`]): the same at every read of one build (the
-//!   bundler's value), not known at compile time ([`Constant::Environment`]). A value that
+//! - **Or a read of the build's environment, or a test of one that converts nothing**
+//!   (`import.meta.env.MODE`, `import.meta.env.VITE_BETA === "1"`,
+//!   [`solid_semantic::origins::environment_test`]): the same at every read of one build (the
+//!   bundler's value), not known at compile time ([`Constant::Environment`]; #149). A value that
 //!   differs per build (`import.meta.env.SSR`) is a constant of one build only, as it is for a
 //!   local `const` of it (`Origins::environment`).
 //! - **Never ambient**: a `declare const` (TypeScript erases it: no value at run time) and
@@ -51,7 +52,7 @@
 use oxc_ast::ast::*;
 use oxc_semantic::{Scoping, SemanticBuilder};
 use rustc_hash::FxHashMap;
-use solid_semantic::origins::environment_read;
+use solid_semantic::origins::{environment_read, environment_test};
 use solid_semantic::values::{Const, Value, Values};
 
 /// The longest string an entry holds, in bytes.
@@ -225,7 +226,7 @@ pub(crate) fn exported_constants(
             let constant = match candidate {
                 Candidate::Binding(declarator) => {
                     let init = declarator.init.as_ref()?;
-                    if environment_read(unwrap(init)) {
+                    if environment_test(scoping, init) {
                         Constant::Environment
                     } else {
                         let symbol = declarator.id.get_binding_identifier()?.symbol_id.get()?;
@@ -233,7 +234,7 @@ pub(crate) fn exported_constants(
                     }
                 }
                 Candidate::Expression(expression) => {
-                    if environment_read(unwrap(expression)) {
+                    if environment_test(scoping, expression) {
                         Constant::Environment
                     } else {
                         Constant::of(values.of(scoping, expression))?
