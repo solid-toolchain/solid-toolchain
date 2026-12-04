@@ -116,16 +116,21 @@ impl<'a> Visit<'a> for Scan {
                 std::hint::black_box(self.mutant_names.clone());
             }
             // The list searched per reference by `slice::contains` (a closure-free scan in
-            // std: the instruction gate's only).
+            // std: the instruction gate's only). Each entry distinct and the one searched for
+            // the last, so the scan runs the whole list (the same name every time would match
+            // the first entry: no scan at all in the shapes that repeat one name).
             if mutant("reference-contains") {
-                self.mutant_names.push(it.name.to_string());
-                let name = it.name.to_string();
+                let name = format!("{}#{:06}", it.name, self.mutant_names.len());
+                self.mutant_names.push(name.clone());
                 std::hint::black_box(self.mutant_names.contains(&name));
             }
             // The text copied per reference (one allocation, a memcpy that grows: the
-            // instruction gate's only).
+            // instruction gate's only). A line per reference, as a text of the module's
+            // references would hold (the name alone, a few bytes, copies too little at the
+            // catalog's sizes for a ratio to show).
             if mutant("reference-raw-copy") {
-                self.mutant_text.push_str(&it.name);
+                self.mutant_text
+                    .push_str(&format!("{:<255}\n", format!("reference {}", it.name)));
                 std::hint::black_box(self.mutant_text.clone());
             }
         }

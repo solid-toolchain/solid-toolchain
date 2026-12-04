@@ -81,8 +81,8 @@ pub unsafe extern "C" fn getentropy(buf: *mut u8, len: usize) -> i32 {
 const VALGRIND: &str = "valgrind-3.28.0";
 
 /// How many times each size runs under callgrind (the fewest instructions count: the first run
-/// after another pays for the allocator's state the run before left, about 0.5M instructions;
-/// the second matches a third within 1%).
+/// after a run at another size can pay for the state that run left, the lazy tables and the
+/// addresses it moved; the second matches a third within 1%).
 const RUNS: usize = 2;
 
 /// The main thread's stack under valgrind, where the cases run (the nesting shapes recurse).
@@ -130,6 +130,9 @@ fn main() {
             let workload = solid_scaling::workloads::Workload::named(workload).expect("a workload");
             let shape = solid_scaling::shapes::named(shape).expect("a shape");
             let source = shape.source(size.parse().expect("a size"));
+            // The allocator the instruction meter measures with (src/bump.rs): a profile of
+            // this run is the gate's count.
+            solid_scaling::bump::switch_on();
             std::thread::Builder::new()
                 .stack_size(STACK)
                 .spawn(move || std::hint::black_box(workload.run(&source)))
@@ -236,6 +239,10 @@ fn main() {
             // The index in the whole catalog: `cases` is unfiltered here (the parent passes no
             // filter).
             let case = cases[at];
+            // From here every allocation is a pointer bump and every free a no-op
+            // (src/bump.rs): glibc malloc's work depends on the heap state the work before it
+            // left (#101), and it is not ours to judge.
+            solid_scaling::bump::switch_on();
             // On the main thread (valgrind's `--main-stacksize` gives it the room): callgrind
             // counts every thread, and a second one (the main thread waiting in `join`, a spawned
             // thread's start) would add instructions that depend on the host's scheduling.
@@ -266,6 +273,8 @@ fn main() {
                 .expect("--workload <name>");
             let files = solid_scaling::corpus::load(&solid_scaling::corpus::cache())
                 .unwrap_or_else(|problem| panic!("{problem}"));
+            // The bump allocator, as `instructions-run` (src/bump.rs).
+            solid_scaling::bump::switch_on();
             // On the main thread, as `instructions-run`; every file once before measuring.
             for file in &files {
                 std::hint::black_box(workload.run(&file.code));
@@ -529,8 +538,9 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
                 .expect("a case of the catalog")
         })
         .collect();
-    // One process per case, `jobs` at a time: a case's count depends on the allocator's state
-    // the work before it left (up to about 10% after other cases), so each starts from a fresh
+    // One process per case, `jobs` at a time: a case's count depends on the state the work
+    // before it left (under glibc's malloc, up to about 10% after other cases; on the bump
+    // allocator, src/bump.rs, the lazy tables and the addresses), so each starts from a fresh
     // process, the same on every machine and at any `--jobs`.
     let measure = |at: usize| -> [u64; 3] {
         let directory = dumps.join(at.to_string());
@@ -602,7 +612,7 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
             if std::env::var_os("SOLID_SCALING_DUMPS").is_some() {
                 eprintln!("{} {label} {total}", cases[at].name());
             }
-            // The fewer of the runs: a run pays for the allocator's state the run before left.
+            // The fewer of the runs: a run pays for the state the run before left.
             counts[size] = Some(counts[size].map_or(total, |count| count.min(total)));
         }
         let _ = std::fs::remove_dir_all(&directory);

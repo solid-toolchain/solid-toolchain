@@ -144,9 +144,59 @@ mod allocations {
     static COUNTING: Counting = Counting;
 }
 
+/// The plain build's allocator (the instruction meter's): the system's, or the bump allocator
+/// once a measuring child switched it on ([`crate::bump`]). Not in the counter meter's build,
+/// whose allocator above stays as it is: a branch of ours per allocation would add to the
+/// coverage counters of every case.
 #[cfg(not(solid_scaling))]
 mod allocations {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
     pub fn count() -> u64 {
         0
     }
+
+    struct Global;
+
+    // SAFETY: every call forwards, with the same arguments, to the system allocator, or (once
+    // switched on, for the rest of the process) to the bump allocator, which never frees: so
+    // the system allocator never sees a pointer the bump allocator handed out.
+    unsafe impl GlobalAlloc for Global {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if crate::bump::on() {
+                return crate::bump::alloc(layout);
+            }
+            // SAFETY: the caller's contract.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if crate::bump::on() {
+                // Zeroed: the bump allocator's memory is never reused.
+                return crate::bump::alloc(layout);
+            }
+            // SAFETY: the caller's contract.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            if crate::bump::on() {
+                return;
+            }
+            // SAFETY: the caller's contract.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if crate::bump::on() {
+                // SAFETY: the caller's contract.
+                return unsafe { crate::bump::realloc(ptr, layout, new_size) };
+            }
+            // SAFETY: the caller's contract.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: Global = Global;
 }

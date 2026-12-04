@@ -29,8 +29,15 @@
 //! request on its cover (`scaling` job's Valgrind step), weekly on the whole catalog. The test
 //! asserts they pass the exact gate, so the README's list of what needs Valgrind stays true:
 //!
-//! - `reference-contains`: `slice::contains` over a growing list at every reference;
-//! - `reference-raw-copy`: a growing text cloned at every reference (memcpy).
+//! - `reference-contains`: `slice::contains` over a growing list of distinct names at every
+//!   reference, the one searched for last (a full scan; fixed-width names, so no digit step
+//!   reaches the counters);
+//! - `reference-raw-copy`: a growing text, a 256-byte line per reference, cloned at every
+//!   reference (memcpy).
+//!
+//! The cover's verdict on those two is checked by hand, under Valgrind (README, "The
+//! mutants"): 48 and 36 of the 175 `references/` cases on the bump allocator, 47 and 35 on
+//! glibc's (the counter meter's build keeps the system allocator).
 
 /// `mutant`, the filter of the cases it is run on, the verdicts the gate may print for it (empty:
 /// the exact gate passes), and the fewest cases that must fail with them.
