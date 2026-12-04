@@ -918,6 +918,14 @@ fn components_inserting_in_place() {
         in_place("export default function Box(props) { return <div>{props.children}</div>; }"),
         [entry("default", &["children"])]
     );
+    // Deeper than `MAX_DEPTH`: the walk stops there and lists nothing for that function (a
+    // shallow one beside it is still proven).
+    let deep = format!(
+        "export const Box = (props) => <div>{{props.children}}{{{}1{}}}</div>;\nexport const Row = (props) => <p>{{props.children}}</p>;",
+        "[".repeat(300),
+        "]".repeat(300)
+    );
+    assert_eq!(in_place(&deep), [entry("Row", &["children"])]);
     // A declaration file and a module with no JSX record nothing.
     assert!(
         summarize("export declare function Box(props: any): any;", "/a.d.ts")
@@ -988,4 +996,32 @@ fn in_place_entries_are_bounded_and_linear() {
     scaling::assert_linear("summary, n exported components", 32, module, |text| {
         summary(text).in_place_exports().len()
     });
+}
+
+/// The summary walks an export and, round by round, the local components its proofs pass
+/// through: a chain of n is n walks, each read once (counted work), whatever its length.
+#[test]
+fn in_place_callee_rounds_are_linear() {
+    let module = |n: usize| {
+        let mut text = String::from("export const C0 = (props) => <C1>{props.children}</C1>;\n");
+        for index in 1..n {
+            text.push_str(&format!(
+                "const C{index} = (props) => <C{}>{{props.children}}</C{}>;\n",
+                index + 1,
+                index + 1
+            ));
+        }
+        text.push_str(&format!(
+            "const C{n} = (props) => <div>{{props.children}}</div>;\n"
+        ));
+        text
+    };
+    // Within `MAX_HOPS`, proven through the chain.
+    assert_eq!(in_place(&module(4)), [entry("C0", &["children"])]);
+    scaling::assert_linear(
+        "summary, a chain of n local components",
+        32,
+        module,
+        |text| summary(text).in_place_exports().len(),
+    );
 }

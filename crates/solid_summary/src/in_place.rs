@@ -20,8 +20,8 @@
 //!   importer that hands one to the component gets no fix.
 //! - **Never** in a declaration file, a `"use server"` module (every export is a server
 //!   reference on the client), a module that calls `eval` (it may read the parameter by
-//!   name), a module with a `@jsx` pragma (another JSX transform), or a module deeper than
-//!   [`MAX_DEPTH`] (the walk recurses on the tree).
+//!   name), a module with a `@jsx` pragma (another JSX transform), or for a function deeper
+//!   than [`MAX_DEPTH`] (the walk recurses on its subtree).
 //! - The importer's half is its own: the tag names the import with no spread attribute, under
 //!   Solid's transform, and the host resolves the import to this declaration as it does an
 //!   exported constant (`solid_project::query::ConstantQuery`).
@@ -33,17 +33,26 @@
 //!
 //! # Cost
 //!
-//! A syntactic pass over the top-level statements finds the exported functions with one plain
-//! parameter; only a module with one pays for the depth gate, its scopes (when the caller has
-//! none) and one walk ([`solid_semantic::in_place::InPlace::find`]).
+//! Eager (every summary), so kept to what a proof needs:
+//!
+//! - a syntactic pass over the top-level statements finds the exported functions with one
+//!   plain parameter, and the text of each is searched for a JSX expression container that
+//!   opens on that parameter's member (`{props.`): a proof needs one in the export's own code,
+//!   so a module where no export has one stops there (no scopes, no walk);
+//! - then only those exports are walked ([`solid_semantic::in_place::InPlace::walk`]), and the
+//!   module's functions their in-place reads pass through, round by round, each once, each
+//!   stopping past [`MAX_DEPTH`] in the same walk. Nothing else of the module is read: a parameter's uses, and the
+//!   `arguments` that reach it, lie in its function. The module's imports are read only when a
+//!   tag spells an in-place built-in's name;
+//! - one scope build, shared with the constants' pass, when the caller passes none.
 
 use oxc_ast::ast::*;
 use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
-use rustc_hash::FxHashMap;
-use solid_semantic::in_place::{InPlace, Tags};
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_semantic::in_place::{FunctionNode, InPlace, Tags};
 
 use crate::constants::is_declaration_file;
 
@@ -66,9 +75,6 @@ pub(crate) fn exported_in_place(
     let Some(exported) = candidates(program, path) else {
         return Vec::new();
     };
-    if !solid_semantic::depth::within(program, MAX_DEPTH) {
-        return Vec::new();
-    }
     let built;
     let scoping = match scoping {
         Some(scoping) => scoping,
@@ -85,27 +91,65 @@ pub(crate) fn exported_in_place(
     if scoping.root_unresolved_references().contains_key("eval") {
         return Vec::new();
     }
-    let imports = solid_semantic::Imports::find(program);
     let tags = SummaryTags {
+        program,
         scoping,
-        imports: &imports,
+        imports: std::cell::OnceCell::new(),
         functions: top_level_functions(program, scoping),
     };
     // Each export's function, by span: a declaration's own, or the function a binding holds.
-    let functions: Vec<(&str, oxc_span::Span)> = exported
-        .into_iter()
-        .filter_map(|(name, function)| {
-            let span = match function {
-                Exported::Function(span, _) => span,
-                Exported::Binding(local) => {
-                    let symbol = scoping.get_root_binding(Ident::from(local))?;
-                    tags.local(symbol)?
-                }
-            };
-            Some((name, span))
+    let functions: Vec<Option<oxc_span::Span>> = exported
+        .iter()
+        .map(|(_, function)| match function {
+            Exported::Function(span, _) => Some(*span),
+            Exported::Binding(local) => {
+                let symbol = scoping.get_root_binding(Ident::from(*local))?;
+                tags.local(symbol)
+            }
         })
         .collect();
-    let in_place = InPlace::find(program, scoping, true, &tags);
+    // The walk: only the exports whose own text opens on their parameter's member (a proof of a
+    // key needs that read there: `reads_in_place`), then, round by round, the module's
+    // functions their in-place reads pass through, each once, each stopping past `MAX_DEPTH` (the
+    // walk recurses on its subtree). Nothing else of the module is read: a parameter's uses,
+    // and the `arguments` that reach it, all lie in its function.
+    let nodes = function_nodes(program);
+    let by_name = top_level_by_name(program);
+    let mut queue: Vec<oxc_span::Span> = exported
+        .iter()
+        .zip(&functions)
+        .filter_map(|((_, export), span)| {
+            let span = (*span)?;
+            let param = match export {
+                Exported::Function(_, param) => *param,
+                Exported::Binding(local) => by_name.get(local)?.1,
+            };
+            let text = program
+                .source_text
+                .get(span.start as usize..span.end as usize)?;
+            opens_on_member(text, param).then_some(span)
+        })
+        .collect();
+    let mut in_place = InPlace::empty();
+    let mut visited: FxHashSet<u32> = FxHashSet::default();
+    while !queue.is_empty() {
+        let first = in_place.records_len();
+        for span in queue.drain(..) {
+            if !visited.insert(span.start) {
+                continue;
+            }
+            let Some(&node) = nodes.get(&span.start).filter(|node| node.span() == span) else {
+                continue;
+            };
+            in_place.walk(node, scoping, true, &tags, MAX_DEPTH);
+        }
+        queue = in_place.callees(first);
+    }
+    let functions: Vec<(&str, oxc_span::Span)> = exported
+        .iter()
+        .zip(&functions)
+        .filter_map(|((name, _), span)| Some((*name, (*span)?)))
+        .collect();
     let mut found: Vec<(String, Vec<String>)> = in_place
         .exported(&functions, &tags)
         .into_iter()
@@ -141,7 +185,6 @@ fn candidates<'p>(program: &'p Program<'_>, path: &str) -> Option<Vec<(&'p str, 
         || program.source_type.is_typescript_definition()
         || !program.source_type.is_module()
         || !program.source_type.is_jsx()
-        || !program.source_text.contains('<')
     {
         return None;
     }
@@ -154,7 +197,7 @@ fn candidates<'p>(program: &'p Program<'_>, path: &str) -> Option<Vec<(&'p str, 
 /// expression container that opens on its parameter's member, `{props.` (spaces and opening
 /// parentheses between). A proof of a key needs one in the export's own code (a read in place
 /// is the whole expression of a child, `{props.children}`, parentheses and type syntax aside),
-/// so a module where none does lists nothing: no depth gate, scopes or walk. Syntax and text
+/// so a module where none does lists nothing: no scopes, no walk. Syntax and text
 /// only: the exports' own spans, each read once.
 fn reads_in_place(program: &Program<'_>, exported: &[(&str, Exported<'_>)]) -> bool {
     let mut by_name: Option<FxHashMap<&str, (oxc_span::Span, &str)>> = None;
@@ -438,22 +481,82 @@ fn top_level_functions(
     functions
 }
 
+/// The module's top-level functions (those [`top_level_functions`] may bind, whatever their
+/// binding), and an anonymous default-exported one, by start: where a walk starts.
+fn function_nodes<'p, 'a>(program: &'p Program<'a>) -> FxHashMap<u32, FunctionNode<'p, 'a>> {
+    let mut nodes = FxHashMap::default();
+    let mut add = |node: FunctionNode<'p, 'a>| {
+        nodes.insert(node.span().start, node);
+    };
+    let declaration = |declaration: &'p Declaration<'a>,
+                       add: &mut dyn FnMut(FunctionNode<'p, 'a>)| {
+        match declaration {
+            Declaration::FunctionDeclaration(function) => add(FunctionNode::Function(function)),
+            Declaration::VariableDeclaration(variables) => {
+                for declarator in &variables.declarations {
+                    if let Some(init) = &declarator.init
+                        && let Some(node) = node_of(init)
+                    {
+                        add(node);
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    for statement in &program.body {
+        match statement {
+            Statement::ExportDeclaration(export) => declaration(&export.declaration, &mut add),
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    add(FunctionNode::Function(function));
+                }
+                declaration => {
+                    if let Some(node) = declaration.as_expression().and_then(node_of) {
+                        add(node);
+                    }
+                }
+            },
+            statement => {
+                if let Some(declared) = statement.as_declaration() {
+                    declaration(declared, &mut add);
+                }
+            }
+        }
+    }
+    nodes
+}
+
+/// The function `expression` is, through parentheses and type syntax.
+fn node_of<'p, 'a>(expression: &'p Expression<'a>) -> Option<FunctionNode<'p, 'a>> {
+    match unwrap(expression) {
+        Expression::FunctionExpression(function) => Some(FunctionNode::Function(function)),
+        Expression::ArrowFunctionExpression(arrow) => Some(FunctionNode::Arrow(arrow)),
+        _ => None,
+    }
+}
+
 /// Tags as a summary binds them: the module's top-level functions, the built-ins in scope
-/// under the default options, and no import.
-struct SummaryTags<'s> {
+/// under the default options (the module's imports read only when a tag spells a built-in's
+/// name), and no import.
+struct SummaryTags<'s, 'a> {
+    program: &'s Program<'a>,
     scoping: &'s Scoping,
-    imports: &'s solid_semantic::Imports,
+    imports: std::cell::OnceCell<solid_semantic::Imports>,
     functions: FxHashMap<SymbolId, oxc_span::Span>,
 }
 
-impl Tags for SummaryTags<'_> {
+impl Tags for SummaryTags<'_, '_> {
     fn local(&self, symbol: SymbolId) -> Option<oxc_span::Span> {
         self.functions.get(&symbol).copied()
     }
 
     fn built_in(&self, scope: ScopeId, name: &str) -> bool {
         match solid_semantic::shadowing::shadowing_at(self.scoping, scope, name) {
-            Some(symbol) => self.imports.is_solid(symbol, name),
+            Some(symbol) => self
+                .imports
+                .get_or_init(|| solid_semantic::Imports::find(self.program))
+                .is_solid(symbol, name),
             None => solid_compile::DEFAULT_BUILT_INS.contains(&name),
         }
     }

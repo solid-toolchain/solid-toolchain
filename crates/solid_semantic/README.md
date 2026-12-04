@@ -51,7 +51,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `exported` lists, for given functions, the keys proven read in place (the summaries'
   `inplace` lines). The caller binds tags (`Tags::local`: the call graph's functions in a
   check, the top-level ones in a summary; `Tags::imported`: a host's module summaries) and
-  gates the depth (the walk recurses).
+  gates the depth (the walk recurses: `depth::within`). A summary walks only some functions
+  (`InPlace::empty`, then `walk`, which stops past a depth limit in the same walk, and the
+  `callees` their proofs name).
 - `defaults`: Solid 2.0.4's defaults that a value can restate, per primitive (its options
   argument: `SolidPrimitive::defaults`) and component prop (`SolidComponent::default_of`), each
   verified to be read in every build of 2.0.4 so that the value and its absence are one

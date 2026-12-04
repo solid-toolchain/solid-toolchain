@@ -135,7 +135,107 @@ pub struct InPlace<'a> {
     by_span: FxHashMap<u32, usize>,
 }
 
+/// A function a partial walk starts at ([`InPlace::walk`]).
+#[derive(Clone, Copy)]
+pub enum FunctionNode<'b, 'a> {
+    Function(&'b Function<'a>),
+    Arrow(&'b ArrowFunctionExpression<'a>),
+}
+
+impl FunctionNode<'_, '_> {
+    pub fn span(self) -> oxc_span::Span {
+        match self {
+            FunctionNode::Function(function) => function.span,
+            FunctionNode::Arrow(arrow) => arrow.span,
+        }
+    }
+}
+
 impl<'a> InPlace<'a> {
+    /// Nothing walked yet: functions are added by [`InPlace::walk`].
+    pub fn empty() -> Self {
+        InPlace {
+            regions: Vec::new(),
+            records: Vec::new(),
+            by_span: FxHashMap::default(),
+        }
+    }
+
+    /// Walks `function` alone (its parameter's uses, and its `arguments`, all lie in it), adding
+    /// its record and those of the functions it holds; no prop region is kept (a summary's walk:
+    /// [`InPlace::exported`] reads the records only). A proof that names a function of the
+    /// module no walk reached is not proven, so a caller walks the [`InPlace::callees`] too. The
+    /// walk recurses on the function's subtree, at most `limit` nodes deep (`crate::depth`'s
+    /// stop, in the same walk): a deeper function adds nothing, and the answer is `false`.
+    pub fn walk(
+        &mut self,
+        function: FunctionNode<'_, 'a>,
+        scoping: &Scoping,
+        solid_jsx: bool,
+        tags: &dyn Tags,
+        limit: usize,
+    ) -> bool {
+        let mut find = Find {
+            tags,
+            scoping,
+            solid_jsx,
+            scopes: Vec::new(),
+            regions: Vec::new(),
+            records: std::mem::take(&mut self.records),
+            params: FxHashMap::default(),
+            frames: Vec::new(),
+            context: Vec::new(),
+            nones_at: Vec::new(),
+            jsx_parent: false,
+            depth: 0,
+            limit: usize::MAX,
+            deeper: false,
+        };
+        find.limit = limit;
+        let first = find.records.len();
+        match function {
+            FunctionNode::Function(function) => {
+                find.visit_function(function, ScopeFlags::Function);
+            }
+            FunctionNode::Arrow(arrow) => find.visit_arrow_function_expression(arrow),
+        }
+        let deeper = find.deeper;
+        if deeper {
+            find.records.truncate(first);
+        }
+        for (at, record) in find.records.iter().enumerate().skip(first) {
+            self.by_span.insert(record.span.start, at);
+        }
+        self.records = find.records;
+        !deeper
+    }
+
+    /// How many function records the walks so far added (a cursor for [`InPlace::callees`]).
+    pub fn records_len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The functions of this module the first in-place reads of the records from `first` on
+    /// pass through (a proof asks each), by span.
+    pub fn callees(&self, first: usize) -> Vec<oxc_span::Span> {
+        self.records[first.min(self.records.len())..]
+            .iter()
+            .flat_map(|record| record.keys.values())
+            .flat_map(|reads| &reads.through)
+            .filter_map(|(callee, _)| match *callee {
+                Callee::Local(start, end) => Some(oxc_span::Span::new(start, end)),
+                Callee::Other(_) => None,
+            })
+            .collect()
+    }
+
+    /// Whether a walk reached the function at `span`.
+    pub fn walked(&self, span: oxc_span::Span) -> bool {
+        self.by_span
+            .get(&span.start)
+            .is_some_and(|&at| self.records[at].span == span)
+    }
+
     /// One walk of `program` (its scopes `scoping`), binding tags through `tags`; no component
     /// tag binds a function when `solid_jsx` does not hold (Solid's transform does not compile
     /// the module's JSX). The walk recurses on the tree: the caller gates its depth.
@@ -157,6 +257,9 @@ impl<'a> InPlace<'a> {
             context: Vec::new(),
             nones_at: Vec::new(),
             jsx_parent: false,
+            depth: 0,
+            limit: usize::MAX,
+            deeper: false,
         };
         find.visit_program(program);
         let mut by_span: FxHashMap<u32, usize> = FxHashMap::default();
@@ -267,6 +370,11 @@ struct Find<'s, 'a> {
     nones_at: Vec<u32>,
     /// The node visited next is JSX written directly in JSX (a child, an attribute's value).
     jsx_parent: bool,
+    /// The nodes the walk is in, the most it descends ([`InPlace::walk`]'s gate), and whether
+    /// it went past that (then it descends no further: `crate::depth`'s stop).
+    depth: usize,
+    limit: usize,
+    deeper: bool,
 }
 
 /// What a tag renders.
@@ -592,6 +700,70 @@ impl<'a> Proofs<'_, 'a> {
 impl<'a> Visit<'a> for Find<'_, 'a> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
+        self.depth += 1;
+        if self.depth > self.limit {
+            self.deeper = true;
+        }
+    }
+
+    fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        self.depth -= 1;
+    }
+
+    // `crate::depth`'s stop (past `limit`, nothing more is walked), on every node a tree nests
+    // without bound through; `visit_jsx_element` and `visit_jsx_fragment` check it themselves.
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        if !self.deeper {
+            walk::walk_expression(self, it);
+        }
+    }
+
+    fn visit_statement(&mut self, it: &Statement<'a>) {
+        if !self.deeper {
+            walk::walk_statement(self, it);
+        }
+    }
+
+    fn visit_binding_pattern(&mut self, it: &BindingPattern<'a>) {
+        if !self.deeper {
+            walk::walk_binding_pattern(self, it);
+        }
+    }
+
+    fn visit_assignment_target(&mut self, it: &AssignmentTarget<'a>) {
+        if !self.deeper {
+            walk::walk_assignment_target(self, it);
+        }
+    }
+
+    fn visit_jsx_member_expression(&mut self, it: &JSXMemberExpression<'a>) {
+        if !self.deeper {
+            walk::walk_jsx_member_expression(self, it);
+        }
+    }
+
+    fn visit_ts_type(&mut self, it: &TSType<'a>) {
+        if !self.deeper {
+            walk::walk_ts_type(self, it);
+        }
+    }
+
+    fn visit_ts_type_name(&mut self, it: &TSTypeName<'a>) {
+        if !self.deeper {
+            walk::walk_ts_type_name(self, it);
+        }
+    }
+
+    fn visit_ts_import_type_qualifier(&mut self, it: &TSImportTypeQualifier<'a>) {
+        if !self.deeper {
+            walk::walk_ts_import_type_qualifier(self, it);
+        }
+    }
+
+    fn visit_ts_namespace_declaration(&mut self, it: &TSNamespaceDeclaration<'a>) {
+        if !self.deeper {
+            walk::walk_ts_namespace_declaration(self, it);
+        }
     }
 
     fn enter_scope(&mut self, _: ScopeFlags, scope: &std::cell::Cell<Option<ScopeId>>) {
@@ -679,6 +851,9 @@ impl<'a> Visit<'a> for Find<'_, 'a> {
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        if self.deeper {
+            return;
+        }
         solid_kernel::work::tick();
         let rooted = self.rooted(fragment.span);
         if !rooted {
@@ -691,6 +866,9 @@ impl<'a> Visit<'a> for Find<'_, 'a> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if self.deeper {
+            return;
+        }
         solid_kernel::work::tick();
         let rooted = self.rooted(element.span);
         if !rooted {
