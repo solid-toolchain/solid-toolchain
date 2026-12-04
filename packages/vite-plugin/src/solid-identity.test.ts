@@ -14,7 +14,7 @@ import tsconfigPaths from 'vite-tsconfig-paths';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject } from '../test/fork-harness.js';
 import solidPlugin from './index.js';
-import { keptRender, renderOption } from './lint-render.js';
+import { askRender, renderOption } from './lint-render.js';
 import { installedSolidPackage, SolidIdentity, solidPackageOf } from './solid-identity.js';
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -43,6 +43,13 @@ const FILES: Record<string, string> = {
     include: ['src'],
   }),
   'src/label.ts': `export const label = 'count';\n`,
+  // Solid's, with nothing an identity rule reports either way.
+  'src/plain.tsx': `import { createMemo } from 'solid-js';
+export const Plain = () => {
+  const doubled = createMemo(() => 2);
+  return <p>{doubled()}</p>;
+};
+`,
   'src/counter.tsx': COUNTER,
   'src/view.tsx': `import { createMemo } from 'solid-js';
 export const View = () => {
@@ -284,19 +291,72 @@ export default defineConfig({
   }, 60_000);
 });
 
+describe('asked lazily (#86)', () => {
+  /** Transforms `files` in both environments, counting the modules the plugin asked about. */
+  async function asks(files: string[], checks: object | boolean = true) {
+    const { logger, warnings } = capture();
+    const kept = SolidIdentity.prototype.kept;
+    const asked: string[] = [];
+    SolidIdentity.prototype.kept = function (...args: Parameters<typeof kept>) {
+      asked.push(path.basename(args[2]));
+      return kept.apply(this, args);
+    };
+    const server = await createServer({
+      configFile: false,
+      customLogger: logger,
+      root: project.root,
+      cacheDir: path.join(project.root, '.vite'),
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      plugins: [tsconfigPaths({ root: project.root }), solidPlugin({ ssr: true, checks } as any)],
+    });
+    const errors: string[] = [];
+    try {
+      for (const environment of ['client', 'ssr']) {
+        for (const file of files) {
+          await server.environments[environment]
+            .transformRequest(file)
+            .catch((error: Error) => errors.push(`${environment} ${error.message}`));
+        }
+      }
+    } finally {
+      SolidIdentity.prototype.kept = kept;
+      await server.close();
+    }
+    return { asked: asked.sort(), reported: identity(warnings), errors };
+  }
+
+  it('asks only for a module whose checks depend on the identity', async () => {
+    const { asked, reported } = await asks(['/src/label.ts', '/src/plain.tsx', '/src/counter.tsx']);
+    // `label.ts` imports nothing of Solid's; `plain.tsx` uses `createMemo` with nothing to
+    // report either way: neither asks. `counter.tsx` asks once per environment.
+    expect(asked).toEqual(['counter.tsx', 'counter.tsx']);
+    expect(reported).toEqual(['counter.tsx solid/no-restated-default-options']);
+  });
+
+  it('at "error", the transform fails only where the identity is proven', async () => {
+    const { errors } = await asks(['/src/counter.tsx'], {
+      'solid/no-restated-default-options': 'error',
+    });
+    expect(errors).toHaveLength(2);
+    expect(errors.every((error) => error.includes('lazy'))).toBe(true);
+  });
+});
+
 describe('SolidIdentity', () => {
   it('lifts only the hooks’ entry, last, and only when a hook is there', () => {
     const hook = { name: 'paths', resolveId: () => null };
     const alias = [{ find: '~', replacement: '/src' }];
     const config = { resolve: { alias }, plugins: [hook] };
-    expect(keptRender(renderOption({}, config), config)?.aliases).toEqual([
+    expect(askRender(renderOption({}, config), config)?.aliases).toEqual([
       ...alias,
-      { opaque: true, solidKept: true },
+      { opaque: true, solidAsk: true },
     ]);
     // A custom resolver stays opaque; nothing to lift without a hook.
     const custom = { resolve: { alias: [{ ...alias[0], customResolver: () => null }] } };
-    expect(keptRender(renderOption({}, custom), custom)).toBeUndefined();
-    expect(keptRender(renderOption({}, { resolve: { alias } }), { resolve: { alias } })).toBe(
+    expect(askRender(renderOption({}, custom), custom)).toBeUndefined();
+    expect(askRender(renderOption({}, { resolve: { alias } }), { resolve: { alias } })).toBe(
       undefined,
     );
   });

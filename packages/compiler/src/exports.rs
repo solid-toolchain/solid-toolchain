@@ -147,6 +147,7 @@ impl napi::Task for TransformTask {
             output.css_hash,
             output.diagnostics,
             output.error,
+            output.identity_read.map(|_| "read".to_owned()),
         ])
     }
 }

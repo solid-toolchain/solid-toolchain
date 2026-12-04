@@ -9,6 +9,14 @@ use crate::CheckCx;
 
 pub(crate) type Cells = OnceCell<solid_semantic::calls::Host>;
 
+impl crate::Shared {
+    /// What a run on these slots read of Solid's packages ([`CheckCx::solid_host`]); `None`
+    /// when no rule asked, so no outcome depended on it.
+    pub fn asked_solid_host(&self) -> Option<solid_semantic::calls::Host> {
+        self.host.get().copied()
+    }
+}
+
 impl<'c> CheckCx<'c, '_> {
     /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
     /// whose premise is a field reports only when the field is known.

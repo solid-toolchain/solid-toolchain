@@ -44,7 +44,7 @@ import {
   type StartOptions,
 } from './ssr/index.js';
 import { envPlugin } from './env.js';
-import { keptRender, renderOption } from './lint-render.js';
+import { askRender, renderOption } from './lint-render.js';
 import { SolidIdentity } from './solid-identity.js';
 import {
   detectLocationSupport,
@@ -1816,9 +1816,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // The lint rules' view of the project (`renderOption`) and the workspace whose configs are
   // the TypeScript programs (`checkJsOption`), set in configResolved.
   let lintRender: ReturnType<typeof renderOption> = {};
-  // `lintRender` with the other plugins' `resolveId` entry lifted, for a module whose Solid
-  // imports Vite's own resolver shows kept on Solid's packages (`lintRenderFor`, #86).
-  let lintRenderKept: ReturnType<typeof renderOption> | undefined;
+  // `lintRender` with the other plugins' `resolveId` entry as one the plugin can ask Vite's
+  // resolver about (`askRender`, `withSolidIdentity`, #86); unset under a test runner.
+  // (`lintRender` is what the checks read without it.)
+  let lintRenderAsk: ReturnType<typeof renderOption> | undefined;
   let solidIdentity: SolidIdentity | undefined;
   let lintConfigRoots: ConfigWorkspace | undefined;
   // Set in configResolved when a worker-targeted server build would carry
@@ -1910,18 +1911,26 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   }
 
   /**
-   * The lint rules' view of the project for the module `id` (`source`), compiled in `ctx`'s
-   * environment: `lintRender`, with another plugin's `resolveId` entry lifted when Vite's own
-   * resolver, asked from this module in this environment with that hook in place, keeps
-   * Solid's packages where they are (`solid-identity.ts`, #86). Per module: a hook may answer
-   * by importer (`vite-tsconfig-paths`) and by environment.
+   * `compile` with the lint rules' view of the project: `lintRenderAsk` when another plugin's
+   * `resolveId` entry can be asked about (#86), which the checks read as keeping Solid's
+   * packages in place. When they read it (`identityRead`) and reported something, Vite's own
+   * resolver is asked, from this module in `ctx`'s environment with the hook in place, whether
+   * it does (`solid-identity.ts`): yes, the result holds, and a check's error fails the
+   * transform as a compile error would (it did not fail the compile); no, the module is
+   * compiled again with the entry opaque (`lintRender`), whose result holds. A module whose
+   * checks did not read it, or reported nothing, asks nothing: what it skips is a report the
+   * opaque entry alone could make, never one that rests on an unproven identity.
    */
-  async function lintRenderFor(
+  async function withSolidIdentity<T extends { diagnostics?: any[] }>(
     ctx: { resolve: (source: string, importer?: string) => Promise<any>; environment?: any },
     id: string,
     source: string,
-  ): Promise<ReturnType<typeof renderOption>> {
-    if (!lintRenderKept || !solidIdentity) return lintRender;
+    compile: (render: ReturnType<typeof renderOption>) => Promise<T>,
+  ): Promise<T> {
+    if (!lintRenderAsk || !solidIdentity) return compile(lintRender);
+    const result = await compile(lintRenderAsk);
+    const read = (result as { identityRead?: boolean }).identityRead;
+    if (!read || !result.diagnostics?.length) return result;
     const file = cleanModuleId(id);
     const kept = await solidIdentity.kept(
       (specifier, importer) => ctx.resolve(specifier, importer),
@@ -1933,7 +1942,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       // dependency the module's own imports would not.
       !/\.[mc]?ts$/.test(file) && source.includes('<'),
     );
-    return kept ? lintRenderKept : lintRender;
+    if (!kept) return compile(lintRender);
+    const error = result.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+    if (error) {
+      throw Object.assign(new Error(error.message), {
+        code: error.code,
+        diagnostics: [error, ...result.diagnostics.filter((diagnostic) => diagnostic !== error)],
+      });
+    }
+    return result;
   }
 
   /**
@@ -2781,12 +2798,13 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         );
       }
       lintRender = renderOption(options, config);
-      lintRenderKept = keptRender(lintRender, config);
       // Vitest's `vi.mock` replaces modules after resolution (`solid-identity.ts`): its mode,
-      // or its plugins (a run with `--mode` of its own).
-      solidIdentity = new SolidIdentity(
-        isTestMode || config.plugins.some((plugin) => plugin.name?.startsWith('vitest')),
-      );
+      // or its plugins (a run with `--mode` of its own). Then the hooks' entry stays opaque
+      // and no compile asks.
+      const underTestRunner =
+        isTestMode || config.plugins.some((plugin) => plugin.name?.startsWith('vitest'));
+      solidIdentity = new SolidIdentity(underTestRunner);
+      lintRenderAsk = underTestRunner ? undefined : askRender(lintRender, config);
       // A dev server hears the file events under its root (`watchChange`). A watching build
       // (`build --watch`) is live too, but Rollup reports only its modules' files, never a
       // config's edit: it observes nothing, so what needs observing stays unknown rather than
@@ -2888,6 +2906,11 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     // JavaScript modules TypeScript checks (`checkJs`). Any path goes to the compiler, which answers whether it can change the coverage (a JSON
     // write that says nothing, as a build's, does not); directories through `configureServer`.
     async watchChange(file) {
+      // What Vite's resolver answers for Solid's specifiers may change with a manifest, a
+      // tsconfig (`vite-tsconfig-paths`) or a lockfile (a reinstall).
+      if (/(^|[\\/])(package\.json|[tj]sconfig[^\\/]*\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?)$/.test(file)) {
+        solidIdentity?.forget();
+      }
       await configPathsChanged([file]);
     },
 
@@ -3638,7 +3661,7 @@ export default manifest;`;
       };
 
       if (oneCall) {
-        const compileOptions = {
+        const compileOptions = (render: ReturnType<typeof renderOption>) => ({
           ...solidOptions,
           filename: nativeFilename,
           sourceMap: true,
@@ -3651,20 +3674,22 @@ export default manifest;`;
             ? {
                 checks: lint,
                 serverDirective,
-                render: await lintRenderFor(this, id, source),
+                render,
                 ...checkJsOption(compiler, id, lintConfigRoots),
               }
             : {}),
-        };
+        });
         const result = await nativeTransform(
           this,
-          storeCompiles
-            ? store!.compile<Awaited<ReturnType<typeof compiler.transformAsync>>>(
-                code,
-                compileOptions,
-                id,
-              )
-            : compiler.transformAsync(code, compileOptions),
+          withSolidIdentity(this, id, source, (render) =>
+            storeCompiles
+              ? store!.compile<Awaited<ReturnType<typeof compiler.transformAsync>>>(
+                  code,
+                  compileOptions(render),
+                  id,
+                )
+              : compiler.transformAsync(code, compileOptions(render)),
+          ),
           code,
           source,
           diagnosticReport(),
@@ -3759,19 +3784,21 @@ export default manifest;`;
 
         const result = await nativeTransform(
           this,
-          compiler.transformAsync(code, {
-            ...solidOptions,
-            filename: nativeFilename,
-            sourceMap: true,
-            ...(lint
-              ? {
-                  checks: lint,
-                  serverDirective,
-                  render: await lintRenderFor(this, id, source),
-                  ...checkJsOption(compiler, id, lintConfigRoots),
-                }
-              : {}),
-          }),
+          withSolidIdentity(this, id, source, (render) =>
+            compiler.transformAsync(code, {
+              ...solidOptions,
+              filename: nativeFilename,
+              sourceMap: true,
+              ...(lint
+                ? {
+                    checks: lint,
+                    serverDirective,
+                    render,
+                    ...checkJsOption(compiler, id, lintConfigRoots),
+                  }
+                : {}),
+            }),
+          ),
           code,
           source,
           diagnosticReport(),

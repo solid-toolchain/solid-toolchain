@@ -92,6 +92,8 @@ pub struct Session<'a, 'o> {
     /// reader: a compile that runs no rule never holds them.
     checks: Option<Box<solid_check::Shared>>,
     diagnostics: Diagnostics,
+    /// The checks read Solid's identity where the host can still ask for it ([`Identity`]).
+    identity: Option<Identity>,
 }
 
 struct FactsSlot {
@@ -126,6 +128,24 @@ pub struct Parts<'a> {
     pub plans: Option<Plans>,
     pub lines: LineIndex,
     pub diagnostics: Diagnostics,
+    pub identity: Option<Identity>,
+}
+
+/// The checks' diagnostics that hold only if the host's resolver keeps Solid's packages in
+/// place where it can still ask (`solid_check::identity_read`, #86): those of the runs that read
+/// it. Their errors do not fail the compile (the host decides, or checks again).
+#[derive(Clone, Debug, Default)]
+pub struct Identity {
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Identity {
+    /// Records a run that read the identity, and what it found.
+    pub fn add(slot: &mut Option<Identity>, found: &[Diagnostic]) {
+        slot.get_or_insert_with(Identity::default)
+            .diagnostics
+            .extend(found.iter().cloned());
+    }
 }
 
 impl<'a, 'o> Session<'a, 'o> {
@@ -150,6 +170,7 @@ impl<'a, 'o> Session<'a, 'o> {
             plans: None,
             checks: None,
             diagnostics: Diagnostics::default(),
+            identity: None,
         }
     }
 
@@ -335,22 +356,20 @@ impl<'a, 'o> Session<'a, 'o> {
             plans,
             checks,
             diagnostics,
+            identity,
             ..
         } = self;
         let facts = &facts.as_ref().expect("filled").facts;
+        let slots = checks.get_or_insert_with(shared);
         let solid_check::Checked {
             diagnostics: mut found,
             pending,
             ..
-        } = solid_check::run_typed(
-            module,
-            facts,
-            plans.as_ref(),
-            options,
-            rules,
-            checks.get_or_insert_with(shared),
-        );
+        } = solid_check::run_typed(module, facts, plans.as_ref(), options, rules, slots);
         solid_check::types::resolve_unknown(&mut found, &pending);
+        if solid_check::identity_read(options, slots) {
+            Identity::add(identity, &found);
+        }
         for diagnostic in found {
             diagnostics.push(diagnostic);
         }
@@ -485,6 +504,7 @@ impl<'a, 'o> Session<'a, 'o> {
             plans: self.plans,
             lines: self.lines,
             diagnostics: self.diagnostics,
+            identity: self.identity,
         }
     }
 

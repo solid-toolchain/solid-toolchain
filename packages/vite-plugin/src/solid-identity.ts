@@ -9,15 +9,22 @@
 //
 // A hook is code, but Vite can run it: `this.resolve` asks the whole pipeline (every plugin's
 // `resolveId`, `resolve.alias`, Vite's own resolver) what an import resolves to, with the hook
-// in place. `solidKept` asks it for one module, in the environment that compiles it, and the
-// hook's entry goes as `{ opaque: true, solidKept: true }` (`Alias::OpaqueSolidKept`) when:
+// in place. The entry goes as `{ opaque: true, solidAsk: true }` (`Alias::OpaqueSolidAsk`): the
+// checks read it as keeping Solid's packages in place, in their one run, and the compile says
+// whether any of them read that (`identityRead`). Only for such a module, with a diagnostic,
+// does the plugin ask (`withSolidIdentity` in `index.ts`): `kept` answers for that module, in
+// the environment that compiles it, and a no compiles it again with the entry opaque. It is yes
+// when:
 //
 // - Every Solid specifier the module may load (`solid-js`, `@solidjs/signals`,
 //   `@solidjs/web`), from this module as importer, resolves to that package's installed copy:
 //   a file under `node_modules/<name>/`, real path, whose manifest there names the package
-//   and a Solid 2 version. Per importer and per environment, since a hook may answer by either
-//   (`vite-tsconfig-paths` answers per tsconfig; `resolve.conditions` differ between client
-//   and server). A specifier the module does not name is not asked, except `@solidjs/web`
+//   and a Solid 2 version. Per environment (`resolve.conditions` differ between client and
+//   server) and per importer directory: a hook is taken to answer by the importer's directory,
+//   not by its file name (`vite-tsconfig-paths` answers by the tsconfig that covers the
+//   directory), so sibling modules share one resolution. Vitest's per-file mocks are kept out
+//   below; a hook that sends Solid elsewhere for some file names alone is outside this premise.
+//   A specifier the module does not name is not asked, except `@solidjs/web`
 //   in a JSX module (the transform's output imports it). An optimized dependency (dev client:
 //   `node_modules/.vite/deps/…`) stands for its source entry only when the optimizer's own
 //   bundle can take no plugin of the project's: Vite bundles it with `resolve.alias` and its
@@ -38,12 +45,14 @@
 // Anything else (a resolution to a wrapper or a copy elsewhere, a virtual module, a failed or
 // external resolution in the client, a parse that fails) keeps the entry opaque: the rules
 // stay silent, as before. Only the hook's entry is lifted: a `resolve.alias` entry that touches
-// Solid, or a `customResolver`, is read by the checker as before.
+// Solid, or a `customResolver`, is read by the checker as before. What was asked is kept for the
+// plugin's life (a config change restarts it) until `forget`: a manifest, a tsconfig or a
+// lockfile changed.
 
-import { readFile } from 'fs/promises';
+import { readFile, stat } from 'fs/promises';
 import { realpathSync } from 'fs';
 import path from 'path';
-import { parseAstAsync } from 'vite';
+import { parseAstAsync, parseSync } from 'vite';
 
 /** Solid 2's packages, whose identity the rules read (`Redirected::SPECIFIERS`). */
 export const SOLID_PACKAGES = ['solid-js', '@solidjs/signals', '@solidjs/web'] as const;
@@ -95,6 +104,8 @@ export function installedSolidPackage(file: string): { name: string; dir: string
 }
 
 export class SolidIdentity {
+  /** Where each Solid specifier resolves, by environment and importer directory. */
+  private entries = new Map<string, Promise<string | boolean>>();
   /** The verdict of each walk, by environment and entry file. */
   private walks = new Map<string, Promise<boolean>>();
   /** Whether each package directory's manifest is Solid 2's of that name. */
@@ -105,6 +116,13 @@ export class SolidIdentity {
    *   resolution: nothing is proven.
    */
   constructor(private readonly underTestRunner: boolean) {}
+
+  /** Forgets every answer: a manifest, a tsconfig or a lockfile changed. */
+  forget(): void {
+    this.entries.clear();
+    this.walks.clear();
+    this.manifests.clear();
+  }
 
   /**
    * Whether every Solid specifier `code` (the module `importer`) may load, and every import
@@ -124,8 +142,17 @@ export class SolidIdentity {
       (name) => code.includes(name) || (jsx && name === '@solidjs/web'),
     );
     try {
+      const directory = path.dirname(importer);
       const entries = await Promise.all(
-        asked.map((name) => this.entry(resolve, environment, name, importer, name)),
+        asked.map((name) => {
+          const key = `${environment?.name ?? ''}\0${name}\0${directory}`;
+          let entry = this.entries.get(key);
+          if (!entry) {
+            entry = this.entry(resolve, environment, name, importer, name).catch(() => false);
+            this.entries.set(key, entry);
+          }
+          return entry;
+        }),
       );
       if (entries.some((entry) => entry === false)) return false;
       const walks = await Promise.all(
@@ -216,24 +243,33 @@ export class SolidIdentity {
     environment: IdentityEnvironment | undefined,
     entry: string,
   ): Promise<boolean> {
+    // Level by level, each level's files and their imports asked at once.
     const seen = new Set([entry]);
-    const queue = [entry];
-    while (queue.length > 0) {
+    let frontier = [entry];
+    while (frontier.length > 0) {
       if (seen.size > MAX_FILES) return false;
-      const file = queue.shift()!;
-      const own = installedSolidPackage(file)!;
-      const specifiers = await importsOf(file);
-      if (!specifiers) return false;
-      for (const specifier of specifiers) {
-        const relative = specifier.startsWith('.') || specifier.startsWith('/');
-        const name = relative ? own.name : solidPackageOf(specifier);
-        // Another package's import is not Solid's identity.
-        if (!name) continue;
-        const found = await this.entry(resolve, environment, name, file, specifier);
-        if (found === false) return false;
-        if (typeof found === 'string' && !seen.has(found)) {
-          seen.add(found);
-          queue.push(found);
+      const found = await Promise.all(
+        frontier.map(async (file) => {
+          const own = installedSolidPackage(file)!;
+          const specifiers = await importsOf(file);
+          if (!specifiers) return [false as const];
+          return Promise.all(
+            specifiers.map((specifier) => {
+              const relative = specifier.startsWith('.') || specifier.startsWith('/');
+              const name = relative ? own.name : solidPackageOf(specifier);
+              // Another package's import is not Solid's identity.
+              if (!name) return true as const;
+              return this.entry(resolve, environment, name, file, specifier);
+            }),
+          );
+        }),
+      );
+      frontier = [];
+      for (const target of found.flat()) {
+        if (target === false) return false;
+        if (typeof target === 'string' && !seen.has(target)) {
+          seen.add(target);
+          frontier.push(target);
         }
       }
     }
@@ -255,12 +291,56 @@ function optimizerPlugins(environment: IdentityEnvironment): boolean {
 }
 
 /**
+ * What each file of Solid's packages imports (`importsOf`), for the process: what a file's text
+ * imports depends on no plugin, so every plugin instance (each dev server, each build) reads
+ * it once. Keyed by the file's size and modification time, so a reinstall reads it again.
+ */
+const parsedImports = new Map<string, { key: string; imports: Promise<string[] | null> }>();
+
+/**
  * The specifiers `file` imports that a `resolveId` hook sees: static imports and re-exports,
  * dynamic imports and `require` calls of a string literal (one of a computed value is left to
  * the runtime as written). `null` when it does not parse.
  */
 async function importsOf(file: string): Promise<string[] | null> {
+  const stats = await stat(file);
+  const key = `${stats.size}:${stats.mtimeMs}`;
+  const known = parsedImports.get(file);
+  if (known?.key === key) return known.imports;
+  const imports = parseImports(file);
+  parsedImports.set(file, { key, imports });
+  return imports;
+}
+
+async function parseImports(file: string): Promise<string[] | null> {
   const code = await readFile(file, 'utf8');
+  // The parser's module record lists what an ES module imports, re-exports and imports
+  // dynamically, as written; a module that names `require` is read in full (its calls).
+  if (!code.includes('require')) {
+    let module: any;
+    try {
+      const parsed: any = parseSync(file, code);
+      if (parsed.errors?.length) return null;
+      module = parsed.module;
+    } catch {
+      return null;
+    }
+    const found = new Set<string>();
+    for (const entry of module.staticImports) found.add(entry.moduleRequest.value);
+    for (const entry of module.staticExports) {
+      for (const item of entry.entries) {
+        if (item.moduleRequest) found.add(item.moduleRequest.value);
+      }
+    }
+    for (const entry of module.dynamicImports) {
+      const request = code.slice(entry.moduleRequest.start, entry.moduleRequest.end);
+      // A string literal; a computed URL is left to the runtime (see `importsOf`).
+      const literal = /^(['"])([^'"\\]*)\1$/.exec(request);
+      if (literal) found.add(literal[2]);
+      else if (/^[`'"]/.test(request)) return null;
+    }
+    return [...found];
+  }
   let ast: any;
   try {
     ast = await parseAstAsync(code);

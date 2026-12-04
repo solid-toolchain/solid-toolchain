@@ -162,6 +162,13 @@ pub enum Alias {
     /// identity stands; anything else may still go anywhere (a stylesheet import is not
     /// closed data: [`crate::calls::Host::bundled`] stays off).
     OpaqueSolidKept,
+    /// An entry the host cannot describe (another plugin's `resolveId` hook) that its own
+    /// resolver can show, on request, keeps Solid's packages where they are. Read as
+    /// [`Alias::OpaqueSolidKept`] by a compile that then says whether its checks read Solid's
+    /// identity there (`solid_check::identity_read`): the host asks its resolver only for such
+    /// a module, and compiles it again with the entry [`Alias::Opaque`] when the answer is no
+    /// (the Vite plugin: `solid-identity.ts`, #86). Never kept in a project's configuration.
+    OpaqueSolidAsk,
 }
 
 /// Why a regular expression's matches are not bounded ([`Alias::prefixes`]).
@@ -197,7 +204,9 @@ impl Alias {
         let (source, flags) = match self {
             Alias::Text { find, .. } => return Ok(vec![find.clone()]),
             Alias::Regex { source, flags } => (source, flags),
-            Alias::Opaque | Alias::OpaqueSolidKept => return Err(Unbounded::NoLiteral),
+            Alias::Opaque | Alias::OpaqueSolidKept | Alias::OpaqueSolidAsk => {
+                return Err(Unbounded::NoLiteral);
+            }
         };
         if !flags.is_empty() {
             return Err(Unbounded::Flags);
@@ -468,6 +477,27 @@ impl RenderConfig {
         effect_wrapper: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
+
+    /// This configuration with every entry the host can ask about ([`Alias::OpaqueSolidAsk`])
+    /// as one it cannot describe ([`Alias::Opaque`]): what holds if its resolver says no.
+    /// `None` when it has none.
+    pub fn solid_unasked(&self) -> Option<RenderConfig> {
+        let aliases = self.aliases.known()?;
+        if !aliases.contains(&Alias::OpaqueSolidAsk) {
+            return None;
+        }
+        let opaque = aliases
+            .iter()
+            .map(|alias| match alias {
+                Alias::OpaqueSolidAsk => Alias::Opaque,
+                other => other.clone(),
+            })
+            .collect();
+        Some(RenderConfig {
+            aliases: Known::Known(opaque),
+            ..self.clone()
+        })
+    }
 
     /// `self`'s known fields, then `under`'s where `self` does not know.
     pub fn over(self, under: RenderConfig) -> RenderConfig {

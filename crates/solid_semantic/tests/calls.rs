@@ -3209,6 +3209,20 @@ fn bundler_aliases_decide_the_host() {
     let opaque = Host::of_bundler(Some(&hooked));
     assert_eq!(opaque.unproven, Some(Unproven::OpaqueAlias));
     assert!(!opaque.resolves("solid-js"));
+    // One the host can still ask about reads as kept; `solid_unasked` is what holds if the
+    // host's resolver says no.
+    let ask = [text("~"), Alias::OpaqueSolidAsk];
+    assert_eq!(Host::of_bundler(Some(&ask)), Host::SOLID);
+    let render = solid_semantic::host::RenderConfig {
+        aliases: solid_semantic::host::Known::Known(ask.to_vec()),
+        ..solid_semantic::host::RenderConfig::UNKNOWN
+    };
+    let unasked = render.solid_unasked().expect("an entry to ask about");
+    assert_eq!(
+        Host::of_bundler(unasked.aliases.known().map(Vec::as_slice)).unproven,
+        Some(Unproven::OpaqueAlias)
+    );
+    assert!(unasked.solid_unasked().is_none());
     // A Solid alias before it is not lifted by it.
     let aliased = [text("solid-js"), Alias::OpaqueSolidKept];
     assert_eq!(

@@ -12,12 +12,14 @@
  * `resolve.alias` list at all. A plugin's `resolveId` hook may redirect an import as such an
  * entry does, and the checker sees no hook: one more `{ opaque: true }` goes last when any
  * plugin but Vite's own (`vite:*`, `builtin:*`, `alias`: the list above) and this plugin's
- * (`solid`, `solid:*`: virtual modules only) has one. Vite can run that hook, though: per
- * module, when its resolver shows Solid's packages kept where they are (`solid-identity.ts`),
- * the entry goes as `{ opaque: true, solidKept: true }` instead (`keptRender`).
+ * (`solid`, `solid:*`: virtual modules only) has one. Vite can run that hook, though: the
+ * entry goes as `{ opaque: true, solidAsk: true }` (`askRender`), which the checks read as
+ * keeping Solid's packages in place; a compile whose checks read that says so
+ * (`identityRead`), and the plugin asks Vite's resolver for that module alone, compiling it
+ * again with the entry opaque when the answer is no (`solid-identity.ts`).
  */
 export type LintAlias =
-  { find: string | RegExp; replacement: string } | { opaque: true; solidKept?: true };
+  { find: string | RegExp; replacement: string } | { opaque: true; solidAsk?: true };
 
 export function renderOption(
   options: { ssr?: unknown; start?: unknown },
@@ -67,11 +69,10 @@ export function resolveHooks(config: {
 }
 
 /**
- * `render` (`renderOption`'s, for `config`) with the hooks' entry, last, as one the host's
- * resolver showed keeps Solid's packages where they are; `undefined` when there is no such
- * entry to lift.
+ * `render` (`renderOption`'s, for `config`) with the hooks' entry, last, as one the host can
+ * ask its resolver about; `undefined` when there is no such entry.
  */
-export function keptRender(
+export function askRender(
   render: ReturnType<typeof renderOption>,
   config: { plugins?: readonly { name?: string; resolveId?: unknown }[] },
 ): ReturnType<typeof renderOption> | undefined {
@@ -79,7 +80,7 @@ export function keptRender(
   if (!resolveHooks(config) || !last || !('opaque' in last)) return undefined;
   return {
     ...render,
-    aliases: [...render.aliases!.slice(0, -1), { opaque: true, solidKept: true }],
+    aliases: [...render.aliases!.slice(0, -1), { opaque: true, solidAsk: true }],
   };
 }
 

@@ -16,7 +16,7 @@ pub use check::{
 };
 pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze, analyze_in, analyze_module};
 use oxc_allocator::Allocator;
-pub use session::{JsxAnalysis, Parts, PassesRun, Session};
+pub use session::{Identity, JsxAnalysis, Parts, PassesRun, Session};
 pub use solid_emit_dom::{DomOptions, DynamicOptions, UniversalOptions};
 pub use solid_emit_ssr::SsrOptions;
 use solid_kernel::SourceType;
@@ -40,6 +40,11 @@ pub struct Output {
     pub server_functions: ServerFunctions,
     /// A TSRX module's scoped styles; `None` for every other input.
     pub css: Option<Stylesheet>,
+    /// The checks read Solid's identity where the host can still ask its resolver for it
+    /// ([`host::Alias::OpaqueSolidAsk`], read as kept; `solid_check::identity_read`): their
+    /// diagnostics hold only if the resolver keeps Solid's packages in place there, else the host
+    /// checks again with the entry opaque. Their errors then do not fail the compile.
+    pub identity_read: bool,
 }
 
 /// The scoped CSS a TSRX module extracts from its `<style>` elements. A TSRX module without one
@@ -61,6 +66,7 @@ impl Output {
             diagnostics: Vec::new(),
             server_functions: ServerFunctions::default(),
             css: None,
+            identity_read: false,
         }
     }
 }
@@ -96,6 +102,7 @@ fn run(source: &str, path: &str, run: Run<'_>) -> Result<Output, Diagnostic> {
             diagnostics: diagnostics.into_vec(),
             server_functions: passed.server_functions,
             css: None,
+            identity_read: false,
         });
     }
     let printed = solid_kernel::print(
@@ -109,6 +116,7 @@ fn run(source: &str, path: &str, run: Run<'_>) -> Result<Output, Diagnostic> {
         diagnostics: diagnostics.into_vec(),
         server_functions: passed.server_functions,
         css: None,
+        identity_read: false,
     })
 }
 
@@ -832,6 +840,7 @@ fn prepare(
             diagnostics: Vec::new(),
             server_functions: ServerFunctions::default(),
             css: None,
+            identity_read: false,
         }));
     }
     // `a=<b />` means `a={<b />}`. When it rewrites nothing (and the passes changed nothing),
@@ -960,6 +969,7 @@ fn emit_jsx(
         plans,
         lines,
         mut diagnostics,
+        mut identity,
     } = parts;
     let (facts, plans) = match (cached, &facts, &plans) {
         (Some(cached), _, _) => (&cached.facts, &cached.plans),
@@ -967,7 +977,17 @@ fn emit_jsx(
         (None, _, _) => unreachable!("the session was analyzed"),
     };
     if let Some(options) = checks.options {
-        for diagnostic in solid_check::run(&module, facts, Some(plans), options, checks.rules) {
+        let slots = solid_check::Shared::default();
+        let solid_check::Checked {
+            diagnostics: mut found,
+            pending,
+            ..
+        } = solid_check::run_typed(&module, facts, Some(plans), options, checks.rules, &slots);
+        solid_check::types::resolve_unknown(&mut found, &pending);
+        if solid_check::identity_read(options, &slots) {
+            Identity::add(&mut identity, &found);
+        }
+        for diagnostic in found {
             diagnostics.push(diagnostic);
         }
     }
@@ -990,10 +1010,14 @@ fn emit_jsx(
     if let Some(unsupported) = cx.unsupported.take() {
         return Err(unsupported.diagnostic());
     }
-    if let Some(error) = diagnostics
-        .iter()
-        .find(|d| d.severity == solid_kernel::Severity::Error)
-    {
+    // A check whose outcome depends on Solid's identity, where the host can still ask, does
+    // not fail the compile: the host fails it if the list that holds has an error.
+    if let Some(error) = diagnostics.iter().find(|d| {
+        d.severity == solid_kernel::Severity::Error
+            && !identity
+                .as_ref()
+                .is_some_and(|identity| identity.diagnostics.contains(d))
+    }) {
         return Err(error.clone());
     }
     let map_path = options.filename.unwrap_or(if module.is_tsrx() {
@@ -1006,10 +1030,12 @@ fn emit_jsx(
         &mut module.program,
         options.source_map.then_some(map_path),
     );
+    let diagnostics = diagnostics.into_vec();
     Ok(Output {
         code: printed.code,
         map: printed.map,
-        diagnostics: diagnostics.into_vec(),
+        identity_read: identity.is_some(),
+        diagnostics,
         server_functions: ServerFunctions::default(),
         css: None,
     })

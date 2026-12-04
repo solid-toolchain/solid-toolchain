@@ -99,10 +99,12 @@ export interface TransformOptions {
    * any server render exists, the server runtime, and the bundler's aliases in order: every
    * entry of the bundler's list (the checker reads which specifiers a RegExp `find` can match
    * off its source and flags). `{ opaque: true }`, or an entry with a `customResolver`, is one
-   * the host cannot describe: no import is then proven Solid's. `{ opaque: true, solidKept: true }`
-   * is one the host's own resolver showed keeps Solid's packages where they are for this module
-   * (the Vite plugin: another plugin's `resolveId`, asked with it in place): Solid's identity
-   * stands, nothing else is described. Left out: no bundler is known,
+   * the host cannot describe: no import is then proven Solid's. `{ opaque: true, solidAsk: true }`
+   * is one the host can ask its own resolver about (the Vite plugin: another plugin's
+   * `resolveId`), read as keeping Solid's packages in place: when the checks read that, the
+   * result's `identityRead` (not enumerable) is `true`, their errors fail nothing, and the host
+   * keeps the result only if its resolver agrees (else it compiles again with `{ opaque: true }`).
+   * Left out: no bundler is known,
    * and `solid-js`, `@solidjs/signals` and `@solidjs/web` are Solid 2's by premise.
    */
   render?: {
@@ -110,7 +112,7 @@ export interface TransformOptions {
     serverRuntime?: string;
     aliases?: (
       | { find: string | RegExp; replacement: string; customResolver?: unknown }
-      | { opaque: true; solidKept?: boolean }
+      | { opaque: true; solidAsk?: boolean }
     )[];
   };
   /**
