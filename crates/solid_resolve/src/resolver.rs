@@ -1539,6 +1539,16 @@ impl Resolver for NodeResolver {
         Path::new(path).is_file()
     }
 
+    /// Read from disk, up to 1 MiB (a config or an HTML page; anything larger is not read).
+    fn read_beyond_project(&self, path: &str) -> Option<String> {
+        const LIMIT: u64 = 1 << 20;
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() || metadata.len() > LIMIT {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
+    }
+
     /// Proven for a project file's `#` specifier its package's `imports` map
     /// ([`package_imports`]), and for another one a `paths` pattern of the config that applies
     /// to the importer ([`NodeResolver::paths_targets`]). Memoized by (directory, config,

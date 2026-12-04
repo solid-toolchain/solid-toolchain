@@ -7,11 +7,14 @@
 //! its top level is one value for all of them, and what one request's render writes there, the
 //! next request (or a concurrent one) reads. Every decision is a fact:
 //!
-//! - **The server build** (`CheckCx::module_build`, `RenderConfig::server_render`): the module
-//!   is compiled for Solid's server build by a host that renders on the server (an SSR compile:
-//!   `generate: "ssr"`, as the Vite plugin's server environment compiles). A project host does
-//!   not know which modules its server build loads (`Unbuilt::ServerRender`), and a Node build
-//!   with no server render serves no requests: both are silent.
+//! - **The server build** (`CheckCx::loads`, `RenderConfig::server_render`): the module is
+//!   compiled for Solid's server build by a host that renders on the server (an SSR compile:
+//!   `generate: "ssr"`, as the Vite plugin's server environment compiles); or, in a project host
+//!   (`solid-check`, the language server), a server build that renders is proven to load it: the
+//!   report is gated on `Ask::Loaded(Build::Server)`, which the project's build fact answers
+//!   from its module graph (`solid_project::builds`: the SSR entries a Vite app's config names,
+//!   rendering with `@solidjs/web`) and unknown leaves silent. A Node build
+//!   with no server render serves no requests: silent.
 //! - **Created once, at the top level** (`CheckCx::calls`, built with `CheckCx::solid_host`): a
 //!   proven `createSignal(value)` (`PrimitiveCall::value_first`: not a derived signal, which is
 //!   a memo on the server), written in the module's own body
@@ -44,13 +47,14 @@
 //! an export, a setter written more than once, updater functions, stores
 //! (their setter takes a draft function; member writes), `createOptimistic`,
 //! `createOptimisticStore`, `createProjection`, state created through a helper or an IIFE, and
-//! everything a project host checks. A compile of a test runner's file
+//! every module a project host does not prove a rendering server build loads. A compile of a test runner's file
 //! (`solid_semantic::host::test_module`, by its path) knows no server render. Nothing is
 //! reported in server-only code (`"use server"` functions). Not a TypeScript error.
 //!
 //! No fix: moving state into a component or a context provider is a design change.
 //!
-//! Cost: a field comparison first (no SSR compile: nothing more); then the call graph's
+//! Cost: a field comparison first (no SSR compile and no project host's graph to ask: nothing
+//! more); then the call graph's
 //! primitive calls (computed once per module), each candidate's setter uses (a slice), each
 //! using function's sites once (kept by function, whatever the number of writes in it), and M's
 //! reach (computed once, then a binary search). One walk of the module, only when a write
@@ -68,7 +72,7 @@ use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::Run;
 use solid_semantic::values::Source;
 
-use crate::{Check, CheckCx};
+use crate::{Check, CheckCx, Loads};
 
 pub struct NoModuleScopeReactivePrimitive;
 
@@ -83,16 +87,18 @@ impl Check for NoModuleScopeReactivePrimitive {
     }
 
     fn description(&self) -> &'static str {
-        "a signal created once at the top level of a module the server build runs, written by a component the server renders (only in an SSR compile)"
+        "a signal created once at the top level of a module the server build runs, written by a component the server renders (in an SSR compile, or a module a project's graph proves a rendering server build loads)"
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
-        // The server build of a host that renders on the server: an SSR compile.
-        if cx.module_build() != Ok(Build::Server)
-            || cx.render_config().server_render != Known::Known(true)
-        {
-            return;
-        }
+        // The server build of a host that renders on the server: an SSR compile, or, in a
+        // project host, a module its graph proves a server build that renders loads (asked
+        // after the checks: `Ask::Loaded`).
+        let gate = match cx.loads(Build::Server) {
+            Loads::Proven if cx.render_config().server_render == Known::Known(true) => false,
+            Loads::Asked => true,
+            Loads::Proven | Loads::Unproven => return,
+        };
         // Each proven write, by its call's node, with the creation it writes.
         let mut writes: FxHashMap<NodeId, oxc_span::Span> = FxHashMap::default();
         // Each function's answer, asked once: a component's sites are read once whatever the
@@ -144,7 +150,12 @@ impl Check for NoModuleScopeReactivePrimitive {
         varying.sort_unstable_by_key(|span| (span.start, span.end));
         varying.dedup();
         for created in varying {
-            cx.report(created, MESSAGE, Vec::new());
+            if gate {
+                let diagnostic = cx.diagnostic(created, MESSAGE, Vec::new());
+                cx.report_where_loaded(Build::Server, diagnostic, false);
+            } else {
+                cx.report(created, MESSAGE, Vec::new());
+            }
         }
     }
 }

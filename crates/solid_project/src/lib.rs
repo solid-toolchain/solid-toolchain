@@ -9,8 +9,11 @@
 //! each file's D4 analysis and its diagnostics: the single-file rules (D6) keyed by the file's
 //! text, and the cross-module rules ([`rules`]) recomputed from stored uses when a dependency's
 //! summary changes. Each file is parsed once per text for all of it. [`config`] reads the rule
-//! configuration (`solid-check.json`) the project's tools share.
+//! configuration (`solid-check.json`) the project's tools share. [`builds`] proves which builds
+//! (client, server) load each module, from the builds' entries over the graph, for the rules
+//! whose premise is the build (`solid_check`'s `Ask::Loaded`).
 
+pub mod builds;
 pub mod cache;
 pub mod config;
 mod dirty;

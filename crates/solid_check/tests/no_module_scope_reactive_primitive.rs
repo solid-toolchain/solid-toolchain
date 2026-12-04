@@ -417,3 +417,90 @@ fn review_reproducers_are_silent() {
         silent(&format!("{head}{rest}\n"));
     }
 }
+
+/// The rule under a project host that answers which builds load the module
+/// (`Host::answers_loaded`): its reports, and the questions of each case left to the host.
+fn asked(
+    render: &RenderConfig,
+    test_module: bool,
+    source: &str,
+) -> (Vec<String>, Vec<Vec<solid_check::types::Ask>>) {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
+    let options = AnalysisOptions {
+        host: Host {
+            render,
+            test_module,
+            answers_loaded: true,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let rule = solid_check::rule(RULE).expect("a rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(rule, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    let text = |span: solid_kernel::Span| source[span.start as usize..span.end as usize].to_owned();
+    (
+        checked.diagnostics.iter().map(|d| text(d.span)).collect(),
+        checked
+            .pending
+            .iter()
+            .map(|case| {
+                assert_eq!(
+                    case.yes.iter().map(|d| text(d.span)).collect::<Vec<_>>(),
+                    ["createSignal(null)"]
+                );
+                case.questions.iter().map(|question| question.ask).collect()
+            })
+            .collect(),
+    )
+}
+
+/// The build fact (`solid_project::builds`): in a project host whose build is unknown only for
+/// want of its module graph, the report is gated on `Ask::Loaded(Build::Server)` (the host
+/// answers yes only for a server build that renders); not where the project says it has no
+/// server render, nor for a test runner's file, nor a known build that is not the server's.
+#[test]
+fn gated_on_the_project_s_graph() {
+    use solid_check::types::Ask;
+    let source = leak(
+        "const [user, setUser] = createSignal(null);",
+        "setUser(props.v);",
+    );
+    let server_render = RenderConfig {
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    for render in [&RenderConfig::UNKNOWN, &server_render] {
+        assert_eq!(
+            asked(render, false, &source),
+            (vec![], vec![vec![Ask::Loaded(Build::Server)]])
+        );
+    }
+    let no_server_render = RenderConfig {
+        server_render: Known::Known(false),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(asked(&no_server_render, false, &source), (vec![], vec![]));
+    assert_eq!(
+        asked(&RenderConfig::UNKNOWN, true, &source),
+        (vec![], vec![])
+    );
+    let client = RenderConfig {
+        build: Ok(Build::Client),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(asked(&client, false, &source), (vec![], vec![]));
+    // An SSR compile still reports at once.
+    assert_eq!(
+        asked(&ssr(), false, &source),
+        (vec!["createSignal(null)".to_owned()], vec![])
+    );
+}

@@ -220,6 +220,12 @@ pub(crate) struct FileChecks {
     /// depend on them: a dependency whose summary changes one is processed again
     /// ([`crate::Project`]'s `reconstant`).
     pub constants: Option<Vec<AskedConstant>>,
+    /// Parallel to the file's import records (its scan of this text): whether every bundler
+    /// keeps the import, so the module it names is loaded with this one
+    /// ([`crate::scan::live_imports`]), for the build fact (`crate::builds`). Empty when not
+    /// computed (no rule asks the fact, or the module did not analyze): no import is then
+    /// kept, and the fact follows none of them.
+    pub live_imports: Vec<bool>,
 }
 
 /// Where each (specifier, imported name) is among the answers given.
@@ -433,6 +439,7 @@ pub(crate) fn process(
             programs: coverage.asked(),
             redirects: coverage.redirects_asked(),
             constants: coverage.constants_asked(),
+            live_imports: Vec::new(),
         }),
     };
     let allocator = Allocator::default();
@@ -484,6 +491,9 @@ pub(crate) fn process(
             ask_programs: Some(AskPrograms(&ask)),
             ask_redirects: Some(AskRedirects(&resolve)),
             ask_import: Some(AskImport(&imported)),
+            // The graph's build fact settles `Ask::Loaded` after the checks
+            // (`crate::rules::settle_imported`).
+            answers_loaded: true,
             ..base.host
         },
         ..base
@@ -512,6 +522,7 @@ pub(crate) fn process(
         imported,
         mut uses,
         analyzed,
+        live_imports,
     } = results(
         &mut session,
         path,
@@ -572,8 +583,24 @@ pub(crate) fn process(
         coverage.asked(),
         coverage.redirects_asked(),
         coverage.constants_asked(),
+        live_imports,
         script,
     )
+}
+
+/// The rules that ask which builds load a module (`solid_check`'s `Ask::Loaded`): the store
+/// computes which imports every bundler keeps ([`crate::scan::live_imports`]) only when one of
+/// them runs.
+const BUILD_RULES: [&str; 2] = [
+    "solid/no-single-arg-create-effect",
+    "solid/no-module-scope-reactive-primitive",
+];
+
+/// Whether a rule of `rules` may ask the build fact ([`BUILD_RULES`]).
+pub(crate) fn asks_builds(rules: &[RuleSetting]) -> bool {
+    rules
+        .iter()
+        .any(|setting| BUILD_RULES.contains(&setting.check.rule()))
 }
 
 /// An exported constant as the constants' facts read it.
@@ -698,6 +725,7 @@ fn observe(
         imported,
         uses,
         analyzed,
+        live_imports,
     } = results(session, path, text, checks, &coverage, analysis, None);
     Some(split(
         Ok(imports),
@@ -713,6 +741,7 @@ fn observe(
         coverage.asked(),
         coverage.redirects_asked(),
         coverage.constants_asked(),
+        live_imports,
         script,
     ))
 }
@@ -725,6 +754,7 @@ struct Results {
     imported: Vec<ImportedToken>,
     uses: Vec<ImportUse>,
     analyzed: bool,
+    live_imports: Vec<bool>,
 }
 
 /// The summary (unless the caller has it), the single-file diagnostics with the cases left to
@@ -785,6 +815,13 @@ fn results(
     } else {
         Vec::new()
     };
+    // Which imports every bundler keeps, for the build fact: only when a rule may ask it.
+    let live_imports = if analysis.is_ok() && asks_builds(&checks.rules) {
+        let (module, scoping) = session.scoped();
+        crate::scan::live_imports(&module.program, text, scoping)
+    } else {
+        Vec::new()
+    };
     Results {
         summary,
         local,
@@ -792,6 +829,7 @@ fn results(
         imported,
         uses,
         analyzed: analysis.is_ok(),
+        live_imports,
     }
 }
 
@@ -812,16 +850,19 @@ fn split(
     programs: Option<TypeScope>,
     redirects: Option<Redirected>,
     constants: Option<Vec<AskedConstant>>,
+    live_imports: Vec<bool>,
     script: bool,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
-    // rules); the rest are the file's alone.
+    // rules), and so do those asking which builds load the module (the graph's build fact);
+    // the rest are the file's alone.
     let (import_pending, pending): (Vec<Pending>, Vec<Pending>) =
         pending.into_iter().partition(|case| {
             case.questions.iter().any(|question| {
-                imported
-                    .binary_search_by_key(&question.span, |token| token.token)
-                    .is_ok()
+                matches!(question.ask, solid_check::types::Ask::Loaded(_))
+                    || imported
+                        .binary_search_by_key(&question.span, |token| token.token)
+                        .is_ok()
             })
         });
     if import_pending.is_empty() {
@@ -850,6 +891,7 @@ fn split(
             programs,
             redirects,
             constants,
+            live_imports,
         }),
     }
 }

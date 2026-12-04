@@ -715,6 +715,7 @@ pub fn settle_imported<R: Resolver>(
     file: FileId,
     cases: &[Pending],
     imported: &[ImportedToken],
+    loaded: &dyn Fn(solid_semantic::host::Build) -> Answer,
 ) -> Checked {
     let mut settled = Vec::new();
     let mut pending = Vec::new();
@@ -724,6 +725,11 @@ pub fn settle_imported<R: Resolver>(
     // imports:end
     for case in cases {
         let result = case.settle(|question| {
+            // Which builds load the file: the graph's build fact (`crate::builds`), never the
+            // type layer.
+            if let Ask::Loaded(build) = question.ask {
+                return Some(loaded(build));
+            }
             // imports:begin
             if matches!(
                 question.ask,

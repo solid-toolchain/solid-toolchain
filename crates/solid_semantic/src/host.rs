@@ -306,7 +306,7 @@ impl Default for RenderConfig {
 
 /// Which of Solid 2.0.4's builds runs a module: which entry of `solid-js` its imports load
 /// (the package's `exports`, `solid-js/package.json`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Build {
     /// The client build: `solid-js`'s browser entry (`dist/solid.js`, `solid.dev.js`), what a
     /// bundler's client environment resolves (Vite's `browser` condition).
@@ -421,8 +421,9 @@ pub enum Unbuilt {
     /// build, and the project host does not know which modules each build loads.
     ServerOutput,
     /// The project has a server render: a module may be loaded by the server build alone (a
-    /// helper only the server entry imports), and the project host does not know which
-    /// modules each build loads.
+    /// helper only the server entry imports), and the project host's configuration does not
+    /// say which modules each build loads (its module graph may prove it per module:
+    /// [`Host::asks_loaded`]).
     ServerRender,
     /// The host does not say whether a server render exists (a command line or editor with
     /// no `render.serverRender`), or what it resolves for.
@@ -595,6 +596,13 @@ pub struct Host<'h> {
     /// leaves them to it (FACTS.md V: one owner per problem; in a check-only host, the rule).
     /// `false` by default: a check-only host (`solid_compile::check`, the project store).
     pub compiles: bool,
+    /// The host answers, after the checks, which builds load the module (`solid_check`'s
+    /// `Ask::Loaded` gate): a project host proves it over its module graph from the builds'
+    /// entries (`solid_project`'s build fact). A rule whose premise is a build the host does
+    /// not know ([`Host::module_build`] unknown for want of that graph: [`Unbuilt::Unstated`],
+    /// [`Unbuilt::ServerRender`]) then reports gated on it. `false` by default (a compile knows
+    /// its own build).
+    pub answers_loaded: bool,
 }
 
 impl Host<'_> {
@@ -631,6 +639,19 @@ impl Host<'_> {
             return Err(Unbuilt::TestRunner);
         }
         self.render.module_build()
+    }
+
+    /// Whether the host may prove which builds load the module where its build is not known
+    /// ([`Host::answers_loaded`]): the reason is only that a project host does not know it
+    /// without its module graph ([`Unbuilt::Unstated`], [`Unbuilt::ServerRender`]). A test
+    /// runner's module, a universal output, a server output mode and conditions that pick
+    /// different entries stay unknown.
+    pub fn asks_loaded(&self) -> bool {
+        self.answers_loaded
+            && matches!(
+                self.module_build(),
+                Err(Unbuilt::Unstated | Unbuilt::ServerRender)
+            )
     }
 }
 
@@ -703,6 +724,7 @@ impl Default for Host<'_> {
             ask_import: None,
             test_module: false,
             compiles: false,
+            answers_loaded: false,
         }
     }
 }

@@ -5,6 +5,8 @@
 
 use std::cell::OnceCell;
 
+use solid_kernel::Diagnostic;
+
 use crate::CheckCx;
 
 pub(crate) type Cells = OnceCell<solid_semantic::calls::Host>;
@@ -82,4 +84,78 @@ impl<'c> CheckCx<'c, '_> {
     ) -> Result<solid_semantic::host::Build, solid_semantic::host::Unbuilt> {
         self.options.host.module_build()
     }
+
+    /// Whether the build named loads this module, as far as the host can tell
+    /// ([`Loads`]): proven by the host's own build ([`CheckCx::module_build`], a compile's or
+    /// a project's with no server render), left to the host's module graph where its build is
+    /// unknown only for want of that graph ([`solid_semantic::host::Host::asks_loaded`]: the
+    /// rule then reports gated on [`crate::types::Ask::Loaded`], through
+    /// [`CheckCx::report_where_loaded`]), or not proven. A project that says it has no server
+    /// render (`render.serverRender: false`) is never asked about the server build. Read from
+    /// the host's options: no computation.
+    pub fn loads(&self, build: solid_semantic::host::Build) -> Loads {
+        match self.module_build() {
+            Ok(known) if known == build => Loads::Proven,
+            Ok(_) => Loads::Unproven,
+            Err(_)
+                if self.options.host.asks_loaded()
+                    && !(build == solid_semantic::host::Build::Server
+                        && self.render_config().server_render
+                            == solid_semantic::host::Known::Known(false)) =>
+            {
+                Loads::Asked
+            }
+            Err(_) => Loads::Unproven,
+        }
+    }
+
+    /// Reports `diagnostic` only where the host proves that `build` loads the module
+    /// ([`crate::types::Ask::Loaded`], a gate the project host answers from its module graph,
+    /// never the type layer), and, with `unless_checked`, only where TypeScript does not check
+    /// the file either ([`CheckCx::report_unless_checked`]'s condition: the type layer's
+    /// [`crate::types::Ask::Checked`] no, or the file proven unchecked). For a [`Loads::Asked`]
+    /// build. Nothing in server-only code.
+    pub fn report_where_loaded(
+        &mut self,
+        build: solid_semantic::host::Build,
+        diagnostic: Diagnostic,
+        unless_checked: bool,
+    ) {
+        if self.server_code().holds(diagnostic.span) {
+            return;
+        }
+        let loaded = crate::types::Question::loaded(build);
+        let (questions, yes, no) = if !unless_checked {
+            (vec![loaded], vec![diagnostic], Vec::new())
+        } else {
+            match self.type_scope() {
+                crate::types::TypeScope::Unchecked => (vec![loaded], vec![diagnostic], Vec::new()),
+                crate::types::TypeScope::Checked => return,
+                crate::types::TypeScope::Unknown => match self.checked_question() {
+                    // Reported when the gate answers yes and TypeScript does not check the
+                    // file (the outcome of the other question is no).
+                    Some(checked) => (vec![loaded, checked], Vec::new(), vec![diagnostic]),
+                    None => return,
+                },
+            }
+        };
+        self.out.pending.push(crate::types::Pending {
+            questions,
+            yes,
+            no,
+            unknown: Vec::new(),
+        });
+    }
+}
+
+/// Whether a build loads the module ([`CheckCx::loads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loads {
+    /// The host's own build is this one.
+    Proven,
+    /// The host proves it after the checks, from its module graph: report through
+    /// [`CheckCx::report_where_loaded`].
+    Asked,
+    /// Not proven: silent.
+    Unproven,
 }

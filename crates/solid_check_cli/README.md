@@ -76,8 +76,11 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   resolver's platform and listed conditions pick for `solid-js` (`--platform browser`: the
   client build; `node`: its server entry, with or without `--conditions`, as Node adds `node`
   to them; a browser platform with a runtime's condition: unknown), which
-  `solid/no-single-arg-create-effect` needs: without it, a module may be one only a server
-  render loads, and the rule reports nothing. A test runner's file (`*.test.*`, `__tests__/`)
+  `solid/no-single-arg-create-effect` needs. Without it, the project's module graph proves which
+  builds load a module where it can (`solid_project::builds`: a Vite app's `index.html` module scripts (the client build) and the SSR entries its config names, `build.ssr` or `environments.ssr`, that render with `@solidjs/web` (the server build), over the imports every bundler keeps), and the
+  rule reports where the client build is proven to load it; elsewhere a module may be one only
+  a server render loads, and it reports nothing. `solid/no-module-scope-reactive-primitive`
+  reports in a module such a rendering server build is proven to load. A test runner's file (`*.test.*`, `__tests__/`)
   is the runner's, never reported there. A Solid specifier the resolver sends elsewhere than
   the installed package (a `tsconfig.json` `paths` alias, a workspace package of that name)
   proves no Solid identity in the files it applies to. `--rule <id>=<level>` (repeatable) wins over the file. A compile

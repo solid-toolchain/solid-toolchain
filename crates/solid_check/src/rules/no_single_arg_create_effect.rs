@@ -21,9 +21,15 @@
 //!   (`dom`: the client build, `ssr`: the server build), or a project's that has no server
 //!   render (`render.serverRender: false`), where the resolver's platform and conditions pick
 //!   `solid-js`'s entry (`--platform node` is the server's, whatever conditions are listed).
-//!   Otherwise unknown, with the reason (`Unbuilt`): a module may be loaded by the server build
-//!   alone (gate-pr23 A, a helper only the server entry imports), and nothing says it is not;
-//!   a universal or dynamic output is its renderer's; a test runner's file is the runner's.
+//!   Otherwise, in a project host whose build is unknown only for want of its module graph
+//!   (`Unbuilt::Unstated`, `Unbuilt::ServerRender`: `CheckCx::loads` is `Loads::Asked`), the
+//!   report is gated on `Ask::Loaded(build)`, which the project's build fact answers
+//!   (`solid_project::builds`: the builds' entries over the imports every bundler keeps): a
+//!   module the client build is proven to load runs `solid-js`'s browser entry, whatever else
+//!   loads it. Unknown stays silent: a module may be loaded by the server build alone
+//!   (gate-pr23 A, a helper only the server entry imports), and the fact never claims it is
+//!   not; a universal or dynamic output is its renderer's; a test runner's file is the
+//!   runner's.
 //! - **Whether the call runs in that build** (`CheckCx::reach`, the mode facts M): reported only
 //!   where M proves `Runs` there. `isServer` imported by name from `@solidjs/web` is bound per
 //!   build, so a call under `if (isServer)` or after `if (!isServer) return` is `Never` in the
@@ -32,7 +38,8 @@
 //!   and nothing outside can (`Calls::runs`: `Unrun::Unused`) is silent too.
 //!   - `solid-js`: the client build only, on a proven client build and client `Runs`.
 //!   - `@solidjs/signals`: one implementation under every condition, so any build: the
-//!     module's build's `Runs`, or, with the build unknown, `Runs` in both.
+//!     module's build's `Runs`, or, with the build unknown, `Runs` in both, or `Runs` in one
+//!     build the project's graph is asked to prove loads the module.
 //! - **TypeScript** (`CheckCx::report_unless_checked`): Solid 2.0.4's types declare only the
 //!   two-function forms, so TypeScript rejects every such call in a file it checks (TS2554;
 //!   TS2556 for a spread). Reported only where the coverage fact proves the file unchecked
@@ -53,7 +60,7 @@ use solid_semantic::host::Build;
 use solid_semantic::modes::Run;
 
 use crate::types::TypeScope;
-use crate::{Check, CheckCx, Visits};
+use crate::{Check, CheckCx, Loads, Visits};
 
 pub struct NoSingleArgCreateEffect;
 
@@ -70,7 +77,7 @@ impl Check for NoSingleArgCreateEffect {
     }
 
     fn description(&self) -> &'static str {
-        "Solid 1.x's one-function `createEffect(fn)`/`createRenderEffect(fn)`, where Solid 2's build that runs it throws (only where TypeScript does not check the file; in a project, only with `render.serverRender: false`)"
+        "Solid 1.x's one-function `createEffect(fn)`/`createRenderEffect(fn)`, where Solid 2's build that runs it throws (only where TypeScript does not check the file; in a project, where its module graph proves the client build loads the module, or everywhere with `render.serverRender: false`)"
     }
 
     fn needs(&self) -> Needs {
@@ -112,30 +119,63 @@ impl Check for NoSingleArgCreateEffect {
             return;
         }
         let package = primitive.package;
-        if !throws(cx, package, call) {
-            return;
+        match throws(cx, package, call) {
+            Throws::Proven => {
+                let diagnostic = cx.diagnostic(call.span, message, Vec::new());
+                cx.report_unless_checked(diagnostic);
+            }
+            Throws::Where(build) => {
+                let diagnostic = cx.diagnostic(call.span, message, Vec::new());
+                cx.report_where_loaded(build, diagnostic, true);
+            }
+            Throws::Unproven => {}
         }
-        let diagnostic = cx.diagnostic(call.span, message, Vec::new());
-        cx.report_unless_checked(diagnostic);
     }
+}
+
+/// Whether the build that runs the module provably runs `call` with an implementation that
+/// throws without the effect function ([`throws`]).
+enum Throws {
+    Proven,
+    /// Where the host proves that this build loads the module (its module graph:
+    /// `Ask::Loaded`).
+    Where(Build),
+    Unproven,
 }
 
 /// Whether the build that runs the module provably runs `call`, from `package`, with an
 /// implementation that throws without the effect function (see the module documentation).
-fn throws(cx: &CheckCx<'_, '_>, package: SolidPackage, call: &CallExpression<'_>) -> bool {
+/// The build is the host's own when it knows it; else, in a project host, one its module graph
+/// proves loads the module ([`CheckCx::loads`]: [`Loads::Asked`]): a module some entry of the
+/// client build reaches runs `solid-js`'s browser entry, whatever else loads it.
+fn throws(cx: &CheckCx<'_, '_>, package: SolidPackage, call: &CallExpression<'_>) -> Throws {
     let build = cx.module_build();
-    match package {
-        SolidPackage::SolidJs => {
-            build == Ok(Build::Client) && cx.reach(call.span).client == Run::Runs
+    let proven = |holds: bool| {
+        if holds {
+            Throws::Proven
+        } else {
+            Throws::Unproven
         }
+    };
+    match package {
+        SolidPackage::SolidJs => match cx.loads(Build::Client) {
+            Loads::Proven => proven(cx.reach(call.span).client == Run::Runs),
+            Loads::Asked if cx.reach(call.span).client == Run::Runs => Throws::Where(Build::Client),
+            Loads::Asked | Loads::Unproven => Throws::Unproven,
+        },
         SolidPackage::Signals => {
             let reach = cx.reach(call.span);
             match build {
-                Ok(Build::Client) => reach.client == Run::Runs,
-                Ok(Build::Server) => reach.server == Run::Runs,
-                Err(_) => reach.client == Run::Runs && reach.server == Run::Runs,
+                Ok(Build::Client) => proven(reach.client == Run::Runs),
+                Ok(Build::Server) => proven(reach.server == Run::Runs),
+                Err(_) if reach.client == Run::Runs && reach.server == Run::Runs => Throws::Proven,
+                // One build runs it: reported where the host proves that build loads the module.
+                Err(_) => [(Build::Client, reach.client), (Build::Server, reach.server)]
+                    .into_iter()
+                    .find(|&(build, run)| run == Run::Runs && cx.loads(build) == Loads::Asked)
+                    .map_or(Throws::Unproven, |(build, _)| Throws::Where(build)),
             }
         }
-        SolidPackage::Web => false,
+        SolidPackage::Web => Throws::Unproven,
     }
 }

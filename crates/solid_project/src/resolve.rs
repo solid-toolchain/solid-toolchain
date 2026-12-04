@@ -194,6 +194,16 @@ pub trait Resolver: Sync {
         false
     }
 
+    /// The text of the file at `path` (normalized) on disk, for a file the project may not hold
+    /// (a `package.json`, an `index.html`, a Vite config): what the build fact
+    /// (`crate::builds`) reads the builds' entries from. `None` by default (a host with no disk
+    /// of its own: no entry is then proven, and nothing is known to load), and for a file that
+    /// cannot be read.
+    fn read_beyond_project(&self, path: &str) -> Option<String> {
+        let _ = path;
+        None
+    }
+
     /// For a specifier that is not relative (`#c`, `@/c`), written in the file at `importer`:
     /// where every host that may build the importer looks for it, when that is proven, as the
     /// paths it names before any extension is tried (normalized, absolute, sorted, without

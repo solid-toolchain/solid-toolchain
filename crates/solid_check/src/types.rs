@@ -15,6 +15,7 @@
 //! [`CheckCx::report`]: crate::CheckCx::report
 
 use solid_kernel::{Diagnostic, Span};
+use solid_semantic::host::Build;
 
 /// What a check wants to know about the token at a span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -109,6 +110,17 @@ pub enum Ask {
     /// (rule: removed-api, for its rename fix).
     Renamed(Rename),
     // removed-api:end
+    /// Whether the build named loads the module (the span is not read: ask at
+    /// [`Question::loaded`]): some entry of that build reaches it through imports every
+    /// bundler resolves alike, whose bindings the module that imports them uses (so no
+    /// TypeScript elision or tree-shaking drops them). For [`Build::Server`], also that this
+    /// server build renders on the server (its entry calls `@solidjs/web`'s `renderToString` or
+    /// `renderToStream`). The project host answers it from its module graph (`solid_project`'s
+    /// build fact, from a Vite app's entries: its `index.html`'s module scripts, the SSR entries
+    /// its config names), never the type layer (it answers unknown): yes
+    /// when proven; unknown otherwise. Asked only where the host's own build is unknown for
+    /// want of that graph ([`solid_semantic::host::Host::asks_loaded`]). A **gate**.
+    Loaded(Build),
 }
 
 impl Ask {
@@ -129,6 +141,8 @@ impl Ask {
             Ask::MissingModule => "missing-module",
             Ask::Renamed(Rename::IsEqual) => "renamed:isEqual",
             // removed-api:end
+            Ask::Loaded(Build::Client) => "loaded:client",
+            Ask::Loaded(Build::Server) => "loaded:server",
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
@@ -154,7 +168,11 @@ impl Ask {
     pub fn is_gate(self) -> bool {
         matches!(
             self,
-            Ask::AcceptsFunction | Ask::Any | Ask::MissingExport | Ask::MissingModule
+            Ask::AcceptsFunction
+                | Ask::Any
+                | Ask::MissingExport
+                | Ask::MissingModule
+                | Ask::Loaded(_)
         )
     }
 
@@ -174,6 +192,8 @@ impl Ask {
             "missing-module" => Some(Ask::MissingModule),
             "renamed:isEqual" => Some(Ask::Renamed(Rename::IsEqual)),
             // removed-api:end
+            "loaded:client" => Some(Ask::Loaded(Build::Client)),
+            "loaded:server" => Some(Ask::Loaded(Build::Server)),
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -294,6 +314,11 @@ impl Question {
     /// [`Ask::Checked`]: one question per file, whose span is not read (at the file's start).
     pub fn checked() -> Self {
         Self::new(Ask::Checked, Span::new(0, 0))
+    }
+
+    /// [`Ask::Loaded`] for `build`: one question per file and build, whose span is not read.
+    pub fn loaded(build: Build) -> Self {
+        Self::new(Ask::Loaded(build), Span::new(0, 0))
     }
 
     /// [`Ask::Rejected`] for `codes` at `span`; `None` when `codes` is no [`Codes`] set.
