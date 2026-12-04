@@ -62,7 +62,9 @@ impl Workload {
     }
 
     /// Runs the workload on `source` (a compile error is a result like any other: the work to
-    /// reach it is what counts). Returns a digest of the output so nothing is optimized away.
+    /// reach it is what counts). Returns what it produced, so nothing is optimized away: the
+    /// length of a compile's code (or of its error's message), the number of the check's
+    /// diagnostics. The output meter's count ([`crate::Meter::Output`]).
     pub fn run(self, source: &str) -> usize {
         match self {
             Workload::Check => {

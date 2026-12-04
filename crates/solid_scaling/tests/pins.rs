@@ -11,7 +11,12 @@ fn case(workload: Workload, shape: &str) -> Case {
 
 #[test]
 fn the_committed_pins_are_valid() {
-    for meter in [Meter::Counters, Meter::Allocations, Meter::Instructions] {
+    for meter in [
+        Meter::Counters,
+        Meter::Allocations,
+        Meter::Instructions,
+        Meter::Output,
+    ] {
         let pins = Pins::of(meter);
         assert!(pins.errors.is_empty(), "{:?}", pins.errors);
     }
@@ -54,7 +59,7 @@ fn an_instruction_pin_in_the_noise_band_is_kept_and_says_so() {
             &case(Workload::Dom, "nesting/objects@attribute"),
             &Growth {
                 counts,
-                exact: false,
+                meter: Meter::Instructions,
                 n: 0,
             },
         )
@@ -86,7 +91,7 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
             &case(Workload::Dom, "nesting/objects@attribute"),
             &Growth {
                 counts,
-                exact: true,
+                meter: Meter::Counters,
                 n: 64,
             },
         )
@@ -98,7 +103,7 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
     let more = [64u64, 128, 256].map(|n| w(n) + n * n / 3);
     let ratio = Growth {
         counts: more,
-        exact: true,
+        meter: Meter::Counters,
         n: 64,
     }
     .ratio();
@@ -132,7 +137,7 @@ fn a_linear_slope_change_never_moves_an_exact_pin_and_a_second_quadratic_always_
     let none = Pins::parse(Meter::Counters, "");
     let growth = |counts| Growth {
         counts,
-        exact: true,
+        meter: Meter::Counters,
         n: 64,
     };
     let objects = case(Workload::Dom, "nesting/objects@attribute");
@@ -171,7 +176,7 @@ fn an_exact_meter_judges_the_curvature_not_the_ratios() {
     let refs = case(Workload::Dom, "siblings/refs@component-children");
     let exact = |counts, n| Growth {
         counts,
-        exact: true,
+        meter: Meter::Counters,
         n,
     };
     // `dom siblings/refs@component-children` before its pin (the emitter's sibling scans, Q
@@ -210,7 +215,7 @@ fn an_exact_meter_judges_the_curvature_not_the_ratios() {
     assert!(
         Growth {
             counts: refs_counts,
-            exact: false,
+            meter: Meter::Instructions,
             n: 0
         }
         .linear()
@@ -222,7 +227,7 @@ fn an_exact_meter_judges_the_curvature_not_the_ratios() {
 /// work grew beside its quadratic stays a pin.)
 #[test]
 fn every_committed_exact_pin_pins_something() {
-    for meter in [Meter::Counters, Meter::Allocations] {
+    for meter in [Meter::Counters, Meter::Allocations, Meter::Output] {
         let pins = Pins::of(meter);
         for pin in &pins.pins {
             let solid_scaling::Limit::Counts(counts) = pin.limit else {
@@ -231,11 +236,11 @@ fn every_committed_exact_pin_pins_something() {
             let shape = shapes::named(&pin.shape).expect("a shape");
             let growth = Growth {
                 counts,
-                exact: true,
+                meter,
                 n: shape.pattern().n() as u64,
             };
             assert!(
-                pin.limit.pins_something(growth.n),
+                pin.limit.pins_something(meter, growth.n),
                 "{} {} {}: within the per-item floor, not a pin ({growth})",
                 meter.name(),
                 pin.workload,
@@ -275,7 +280,7 @@ fn a_recorded_pin_is_one_the_judge_holds() {
             let n = 64u64 << at;
             pinned[at] + 2600 * n + n * n / 24
         }),
-        exact: true,
+        meter: Meter::Counters,
         n: 64,
     };
     assert_eq!(grown.curvature(), 38_483);
@@ -309,7 +314,7 @@ fn a_recorded_pin_is_one_the_judge_holds() {
                     for b in [0u64, 100, 2600, 20_000, 200_000] {
                         let growth = Growth {
                             counts: sizes.map(|n| 5000 + b * n + c * n * n / 24),
-                            exact: true,
+                            meter: Meter::Counters,
                             n: 64,
                         };
                         let (before, after) = round_trip(&pins, objects, growth);
@@ -334,7 +339,7 @@ fn the_share_bound_is_the_exact_one_percent() {
     // Sol's round-3 boundary: Q = 193 at W(4n) = 19,201, n = 64: 1% is 192.01, the floor 192.
     let growth = |counts| Growth {
         counts,
-        exact: true,
+        meter: Meter::Counters,
         n: 64,
     };
     let over = growth([4800, 9536, 19_201]);
@@ -373,7 +378,7 @@ fn record_with_a_filter_keeps_the_pins_it_did_not_measure() {
     );
     let linear = Growth {
         counts: [1_000_000, 2_000_000, 4_000_000],
-        exact: false,
+        meter: Meter::Instructions,
         n: 64,
     };
     let recorded = pins.record(&[(measured, linear)]);

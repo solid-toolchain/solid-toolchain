@@ -1056,6 +1056,20 @@ static CONSTRUCTS: &[Construct] = &[
         "helper();",
         " })();"
     )),
+    // Nested classes: the printer indents each level twice (the class body, the method's),
+    // which made the output quadratic in the depth (issue #143; the output meter).
+    construct!("classes", Nesting, Statements, |n| nest(
+        n,
+        "class A { m() { ",
+        "helper();",
+        " } }"
+    )),
+    construct!("static-blocks", Nesting, Statements, |n| nest(
+        n,
+        "class A { static { ",
+        "helper();",
+        " } }"
+    )),
     construct!("one-const", References, Statements, |n| format!(
         "const k = 1;\n{}",
         items(n, "\n", |_| "helper(k);".to_owned())
@@ -1311,6 +1325,11 @@ static CONSTRUCTS: &[Construct] = &[
         "export class A {{ m() {{ {} return s(); {} }} }}",
         "return class { m() {".repeat(n),
         "} };".repeat(n)
+    )),
+    construct!("class-fields", Nesting, Module, |n| format!(
+        "export const q = {}s(){};",
+        "class { f = ".repeat(n),
+        " }".repeat(n)
     )),
     construct!("namespaces", Nesting, Module, |n| format!(
         "export namespace N{} {{}}",

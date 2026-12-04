@@ -33,6 +33,9 @@ What the gate promises on every pull request that touches code, and what it does
 - any catalog case's quadratic part (`Q`, by counters or by allocations) rises past its
   baseline tolerance (`baseline/`: `max(2% of the baseline Q, 128)`; below), a pinned case's
   curvature grows past its pin, or an unpinned case becomes super-linear by the curvature bound;
+- any catalog case's output (a compile's code in bytes, the check's diagnostics: the **output**
+  meter, below) becomes super-linear by its curvature bound (`max(1%, 96·n)`), or grows past
+  its pin (`pins/output.tsv`, empty);
 - a catalog nesting shape (one per construct, its context rotated by the head commit's hash,
   and `nesting/elements@element`; `tests/crash_parity.rs`) crashes with every rule on at a depth
   the same host survives with no rule, on 2 MB and 8 MB threads, in the plain release build;
@@ -52,7 +55,7 @@ What the gate promises on every pull request that touches code, and what it does
 - quadratics below the tolerance at catalog sizes (n = 64 items, 256 levels, 8,192 characters):
   a move of `Q` of at most 128 units, or within 2% of a case's recorded `Q`;
 - a crash in a nesting shape the pull request's rotation did not pick: each pull request runs
-  one context per construct (35 of the 178 nesting shapes), every shape is picked across pull requests,
+  one context per construct (41 of the 193 nesting shapes), every shape is picked across pull requests,
   and the weekly run (`scaling-instructions.yml`, `SOLID_CRASH_PARITY=full`) runs them all;
 - a constant-factor slowdown under 1% of the corpus sample's total in one pull request (slowdowns
   that add up over many pull requests: each is judged against its own base), or one in code the
@@ -64,13 +67,15 @@ What the gate promises on every pull request that touches code, and what it does
 
 ## The per-PR gate
 
-Three meters. The first two are exact (the same count in every run) and run in one build and
-one run; the third is the backstop for what they cannot see.
+Three meters of the work, and one of what it produces. The counters, the allocations and the
+output are exact (the same count in every run) and run in one build and one run; the
+instructions are the backstop for what the first two cannot see.
 
 | Meter | What it counts | Sees | Does not see |
 |---|---|---|---|
 | **counters** (`pins/counters.tsv`) | LLVM's coverage counters over every crate of the graph, ours and the dependencies (oxc included), summed in-process, plus `solid_kernel::work`'s hand-charged units | every loop iteration, call and closure of compiled code we build, instrumented by hand or not; oxc's lexer per byte, so the `size/*` shapes' per-character cost | the standard library (prebuilt, no counters): a closure-free scan (`slice::contains`, `str::find`), a raw copy (memcpy, memmove) |
 | **allocations** (`pins/allocations.tsv`) | allocations and reallocations of the global allocator (a counting allocator, that build only) | a copy that allocates per item (a list of strings cloned per item) | a copy that is one allocation, whatever its length; arena growth (not the bytes: oxc's arena doubles its chunks, which makes bytes a step function) |
+| **output** (`pins/output.tsv`) | what each measured run produces (`Workload::run`): the bytes of a compile's code (or error), the number of the check's diagnostics; the same on every platform and build | output quadratic in the input whatever the work behind it: one `std` fill per line wrote the indentation of #143 (16k nested classes printed 1 GB, 32k nested `<Show>`s 7.5 GB), which no other exact meter saw | the work (a quadratic that prints nothing); a curvature under `96·n` (below) |
 | **instructions** (`pins/instructions.tsv`, the cover per PR) | callgrind's instruction counts, the plain release build, its measuring processes on a bump allocator (`src/bump.rs`, "The instruction meter's allocator" below) | everything that executes but the allocator: our code and the dependencies, the standard library's loops, every copy | the shapes outside the cover, until the weekly run; the allocator's own work (the allocation meter counts the calls) |
 
 - **`scaling` job** (`ubuntu-24.04-arm`, about a minute of tests after the build):
@@ -105,6 +110,7 @@ one run; the third is the backstop for what they cannot see.
 | `reference-copy` | a fact cloning a growing list of names per reference | allocations and counters |
 | `pinned-growth` | a second, counted quadratic in shapes pinned for one (the nested callbacks, pinned for oxc's semantic analysis) | the pins' curvature |
 | `universal-input-scan` | the universal emitter scanning the earlier siblings at each `<input>` in an `<li>`: one case (`universal siblings/inputs@for`), Q +12,288, under its curvature bound and outside the cover | the baseline (counters) |
+| `unbounded-indentation` | the printer indenting every tree whatever its depth (`solid_kernel::MAX_INDENTED_DEPTH` off), as before #143: output quadratic in the nesting, written by `std` fills | **output only** (the 24 compiles of `nesting/classes@`; Q = 1,572,864 against a bound of 42,149) |
 | `reference-contains` | `slice::contains` over a growing list of distinct names per reference, the one searched for last | **instructions only** (the cover: 48 of the 175 `references/` cases) |
 | `reference-raw-copy` | a growing text, a 256-byte line per reference, cloned per reference (memcpy) | **instructions only** (the cover: 36 of the 175 `references/` cases) |
 | `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate (+1.22% on main at c2244a70) |
@@ -169,10 +175,14 @@ fell).
 
 ### Pins
 
-- **Exact meters (counters, allocations): the curvature decides.** Q = W(4n) − 3·W(2n) +
+- **Exact meters (counters, allocations, output): the curvature decides.** Q = W(4n) − 3·W(2n) +
   2·W(n) (for a + b·n + c·n², 6·c·n²: the constant and the linear work cancel). A case is
-  super-linear when Q > max(1% of W(4n), 3·n) (n: the shape's items, levels or characters),
-  whatever its ratios; the ratios are printed, not judged. So a linear change (a slope, a
+  super-linear when Q > max(1% of W(4n), 3·n) (n: the shape's items, levels or characters;
+  96·n for the output, `OUTPUT_PER_ITEM`: names gaining a digit, printed many times per item,
+  reach 45.6·n, and code nested below the printer's indentation bound 84·n, both linear at
+  larger sizes; one byte per pair is 192·n), whatever its ratios; the ratios are printed, not
+  judged. The output has no baseline (`Meter::baselined`): its curvature is exact and small
+  beside the bound for every linear case. So a linear change (a slope, a
   speed-up) never moves a verdict, and a quadratic small beside the linear work does not hide
   under a ratio of 2.2.
   - 1% (`CURVATURE_SHARE`, compared exactly in integers: 100·Q ≤ W(4n)): the catalog's unpinned
@@ -391,8 +401,9 @@ its own.
   render, resolved for the browser, so the rules whose premise is the output mode,
   `no-react-specific-props` and `style-prop`, or the build that runs the module,
   `no-single-arg-create-effect`, run past it).
-- `Case`, `Growth` (the three counts, the ratios, the curvature), `Meter` (`counters`,
-  `allocations`, `instructions`), `Pins` (`pins/counters.tsv`, `pins/allocations.tsv`:
+- `Case`, `Growth` (the three counts and their meter, the ratios, the curvature), `Meter`
+  (`counters`, `allocations`, `output`, `instructions`; `per_item`, `baselined`), `Pins`
+  (`pins/counters.tsv`, `pins/allocations.tsv`, `pins/output.tsv`:
   workload, shape, W(n), W(2n), W(4n), why; `pins/instructions.tsv`: workload, shape, ratio,
   why; validated: a workload or a shape that does not exist, a case pinned twice, a ratio that
   is not a finite number are errors that fail the gate), `Verdict` (the one judgement of a

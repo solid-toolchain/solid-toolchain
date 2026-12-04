@@ -121,7 +121,7 @@ fn write_touches_only_the_changed_files() {
 fn growth(counts: [u64; 3]) -> Growth {
     Growth {
         counts,
-        exact: true,
+        meter: Meter::Counters,
         n: 64,
     }
 }

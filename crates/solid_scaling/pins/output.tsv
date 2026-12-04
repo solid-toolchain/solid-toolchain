@@ -1,0 +1,3 @@
+# Known super-linear cases of main, by output (solid-scaling work --record, the counter meter's build): workload, shape, O(n), O(2n), O(4n), why.
+# O is what a run produces (Workload::run): a compile's code (or error), in bytes; the check's diagnostics, counted. The same on every platform.
+# A case is super-linear when its curvature Q = O(4n) - 3 O(2n) + 2 O(n) exceeds max(1% of O(4n), 96 n) (n: the shape's items, levels or characters). A pin's Q may not move by more than 2% (up: fails; down: linear now, the pin goes, or record it again); a pin whose own counts are linear by that rule goes.

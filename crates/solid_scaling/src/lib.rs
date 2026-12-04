@@ -12,6 +12,15 @@
 //!   by Valgrind's callgrind (Linux; the manual and weekly workflows, on arm64), which also sees
 //!   the standard library's loops and the raw copies.
 //!
+//! And one meter of what the work produces, not of the work: **output** ([`Meter::Output`],
+//! with the exact meters, every pull request), what a run produces ([`workloads::Workload::run`]):
+//! the bytes of a compile's code (or of its error), the number of the check's diagnostics.
+//! Output quadratic in the input costs every later step (the bundler, the browser) and, past
+//! V8's string limit, fails (issue #143: every line indented once per level it nests in, 1 GB
+//! for 16k nested classes, 7.5 GB for 32k nested `<Show>`s), while the work meters can miss it:
+//! the printer's indentation is one `std` fill per line, which the counters do not see, in a
+//! buffer the allocations count once per doubling.
+//!
 //! An exact meter judges a case by its quadratic part alone, the curvature
 //! `Q = W(4n) − 3·W(2n) + 2·W(n)` ([`Growth::curvature`]; constant and linear work cancel in
 //! it): the case is super-linear when `Q > max(1% of W(4n), 3·n)` ([`CURVATURE_SHARE`],
@@ -80,6 +89,22 @@ pub const CURVATURE_SHARE: u64 = 100;
 /// level (`dom-lower-show nesting/show-callbacks`, `Q = 3.9·n`, pinned). 3 sits between.
 pub const CURVATURE_PER_ITEM: u64 = 3;
 
+/// The output meter's [`CURVATURE_PER_ITEM`], in bytes (diagnostics for the check). Two linear
+/// growths show as curvature at the catalog's sizes:
+///
+/// - generated names gain a digit (`_el$99`, `_el$100`), each printed many times per item: up
+///   to `Q = 45.6·n` (`dom-hydratable siblings/prop-constancy-components@module`); at twice the
+///   sizes, where no item crosses a digit between the three, `Q` falls to within `CURVATURE_SHARE`;
+/// - code nested below `solid_kernel::MAX_INDENTED_DEPTH` is indented once per level, a bounded
+///   amount per line: `siblings/stale-nested-components` nests `n/4` functions (16 to 64), up
+///   to `Q = 84·n`; scaled past the bound (`SOLID_SCALING_SCALE=16`), `Q = 99` bytes.
+///
+/// One more byte per pair of items is `Q = 3·n² = 192·n` at the siblings' n = 64, and per pair
+/// of levels `768·n` at the nestings' 256; the printer indenting past the bound (issue #143, the
+/// `unbounded-indentation` mutant) is `Q = 6,144·n`. 96 sits between: twice the digits', half a
+/// byte per pair.
+pub const OUTPUT_PER_ITEM: u64 = 96;
+
 /// The instruction meter only: a growth from 2n to 4n smaller than this fraction of the count
 /// at 4n is not judged by its shape (the marginal ratio): the size-dependent instructions are
 /// then small beside the module's constant cost, and the counts vary by about 1% from run to
@@ -93,6 +118,7 @@ pub enum Meter {
     Counters,
     Allocations,
     Instructions,
+    Output,
 }
 
 impl Meter {
@@ -101,6 +127,7 @@ impl Meter {
             Meter::Counters => "counters",
             Meter::Allocations => "allocations",
             Meter::Instructions => "instructions",
+            Meter::Output => "output",
         }
     }
 
@@ -110,12 +137,30 @@ impl Meter {
         self != Meter::Instructions
     }
 
+    /// The smallest curvature per item of a super-linear case ([`Growth::curvature_floor`]).
+    pub fn per_item(self) -> u64 {
+        match self {
+            Meter::Output => OUTPUT_PER_ITEM,
+            Meter::Counters | Meter::Allocations | Meter::Instructions => CURVATURE_PER_ITEM,
+        }
+    }
+
+    /// Whether each case's curvature is also held to its recorded value (`baseline.tsv`,
+    /// [`baseline`]): the work meters', whose linear work is large beside a quadratic that may
+    /// hide in it. Not the output's: its counts are the same on every platform and build, a
+    /// linear case's curvature is a few bytes (names gaining a digit), and the curvature bound
+    /// alone fails one byte per pair of items or levels.
+    pub fn baselined(self) -> bool {
+        matches!(self, Meter::Counters | Meter::Allocations)
+    }
+
     /// The pins file, as committed.
     pub fn pins_text(self) -> &'static str {
         match self {
             Meter::Counters => include_str!("../pins/counters.tsv"),
             Meter::Allocations => include_str!("../pins/allocations.tsv"),
             Meter::Instructions => include_str!("../pins/instructions.tsv"),
+            Meter::Output => include_str!("../pins/output.tsv"),
         }
     }
 
@@ -158,22 +203,24 @@ impl Case {
         [n, 2 * n, 4 * n]
     }
 
-    /// The exact meters' counts at each size: `[counters, allocations]`, each at n, 2n, 4n. Each
-    /// size runs once first, unmeasured, so what runs once per process (a lazy table) is no
-    /// case's cost and the counts do not depend on the cases measured before. The counters are
+    /// The exact meters' counts at each size: `[counters, allocations, output]`, each at n, 2n,
+    /// 4n. Each size runs once first, unmeasured, so what runs once per process (a lazy table) is
+    /// no case's cost and the counts do not depend on the cases measured before. The counters are
     /// the process's: nothing else may run meanwhile (`solid-scaling work` measures in processes
-    /// of one thread). Zero outside the counter meter's build ([`meter::BUILT`]).
-    pub fn count_exact(&self) -> [[u64; 3]; 2] {
+    /// of one thread). The counters and the allocations are zero outside the counter meter's
+    /// build ([`meter::BUILT`]); the output is the measured run's ([`Workload::run`]).
+    pub fn count_exact(&self) -> [[u64; 3]; 3] {
         let sources = self.sizes().map(|size| self.shape.source(size));
         for source in &sources {
             std::hint::black_box(self.workload.run(source));
         }
         let counts = sources
             .each_ref()
-            .map(|source| meter::counted(|| std::hint::black_box(self.workload.run(source))).0);
+            .map(|source| meter::counted(|| std::hint::black_box(self.workload.run(source))));
         [
-            counts.map(|count| count.counters),
-            counts.map(|count| count.allocations),
+            counts.map(|(count, _)| count.counters),
+            counts.map(|(count, _)| count.allocations),
+            counts.map(|(_, output)| output as u64),
         ]
     }
 }
@@ -182,10 +229,11 @@ impl Case {
 #[derive(Clone, Copy, Debug)]
 pub struct Growth {
     pub counts: [u64; 3],
-    /// Whether the counts are exact ([`Meter::exact`]).
-    pub exact: bool,
+    /// What counted them: whether they are exact ([`Meter::exact`]), and the per-item floor of
+    /// their curvature ([`Meter::per_item`]).
+    pub meter: Meter,
     /// The shape's n (items, levels, characters): an exact meter's per-item curvature bound
-    /// ([`CURVATURE_PER_ITEM`]).
+    /// ([`Meter::per_item`]).
     pub n: u64,
 }
 
@@ -199,7 +247,7 @@ impl Growth {
         let first = b / a.max(1.0);
         let second = c / b.max(1.0);
         let growth = c - b;
-        let judged = if self.exact {
+        let judged = if self.meter.exact() {
             growth >= self.n as f64
         } else {
             growth > NEGLIGIBLE * c
@@ -222,7 +270,7 @@ impl Growth {
     /// The meter's rule (crate documentation): an exact meter's curvature within
     /// [`Growth::curvature_bound`], the instruction meter's ratio within [`MAX_RATIO`].
     pub fn linear(&self) -> bool {
-        if self.exact {
+        if self.meter.exact() {
             self.curvature() <= self.curvature_bound()
         } else {
             self.ratio() <= MAX_RATIO
@@ -230,18 +278,18 @@ impl Growth {
     }
 
     /// An exact meter: the largest curvature of a linear case,
-    /// `max(⌊W(4n) / CURVATURE_SHARE⌋, CURVATURE_PER_ITEM · n)`: integers, so `Q` is compared
+    /// `max(⌊W(4n) / CURVATURE_SHARE⌋, per_item · n)` ([`Meter::per_item`]): integers, so `Q` is compared
     /// with the exact 1% (`Q ≤ ⌊W(4n)/100⌋` exactly when `100·Q ≤ W(4n)`).
     pub fn curvature_bound(&self) -> i128 {
         let share = i128::from(self.counts[2] / CURVATURE_SHARE);
         share.max(self.curvature_floor())
     }
 
-    /// An exact meter: `CURVATURE_PER_ITEM · n`, the curvature a per-item step or a `log n` per
-    /// item reaches. A pin's counts must exceed it ([`Limit::pins_something`]): the one rule the
+    /// An exact meter: `per_item · n` ([`Meter::per_item`]), the curvature a per-item step or a
+    /// `log n` per item reaches. A pin's counts must exceed it ([`Limit::pins_something`]): the one rule the
     /// judge and the recorder share.
     pub fn curvature_floor(&self) -> i128 {
-        i128::from(CURVATURE_PER_ITEM) * i128::from(self.n)
+        i128::from(self.meter.per_item()) * i128::from(self.n)
     }
 
     /// The curvature `Q = W(4n) − 3·W(2n) + 2·W(n)`: for `W = a + b·n + c·n²`, `6·c·n²`. The
@@ -264,7 +312,7 @@ impl std::fmt::Display for Growth {
             self.counts[2],
             marginal.map_or("-".to_owned(), |ratio| format!("{ratio:.3}"))
         )?;
-        if self.exact {
+        if self.meter.exact() {
             write!(
                 f,
                 " | curvature {} (linear up to {})",
@@ -305,15 +353,11 @@ impl Limit {
     /// the share of `W(4n)`: linear work added beside a pinned quadratic lowers the share, and a
     /// pin re-recorded after it would otherwise be rejected by its own judge. The instruction
     /// meter's ratio pins always pin something.
-    pub fn pins_something(&self, n: u64) -> bool {
+    pub fn pins_something(&self, meter: Meter, n: u64) -> bool {
         match *self {
             Limit::Ratio(_) => true,
             Limit::Counts(counts) => {
-                let growth = Growth {
-                    counts,
-                    exact: true,
-                    n,
-                };
+                let growth = Growth { counts, meter, n };
                 growth.curvature() > growth.curvature_floor()
             }
         }
@@ -329,9 +373,10 @@ impl Pin {
     pub fn ratio(&self) -> f64 {
         match self.limit {
             Limit::Ratio(ratio) => ratio,
+            // The ratios do not depend on the meter (only on exactness).
             Limit::Counts(counts) => Growth {
                 counts,
-                exact: true,
+                meter: Meter::Counters,
                 n: 0,
             }
             .ratio(),
@@ -517,7 +562,7 @@ impl Pins {
             // rule too, `Limit::pins_something`): it goes on a linear case, and a super-linear
             // one grew past it (recording it again writes a pin that holds).
             Limit::Counts(counts) => {
-                if !pin.limit.pins_something(growth.n) {
+                if !pin.limit.pins_something(self.meter, growth.n) {
                     return if growth.linear() {
                         Verdict::DropPin
                     } else {
@@ -526,7 +571,7 @@ impl Pins {
                 }
                 let pinned = Growth {
                     counts,
-                    exact: true,
+                    meter: self.meter,
                     n: growth.n,
                 };
                 let pinned = pinned.curvature() as f64;
@@ -562,7 +607,7 @@ impl Pins {
                                 "{a} / {b} / {c}, curvature {}",
                                 Growth {
                                     counts: [a, b, c],
-                                    exact: true,
+                                    meter: self.meter,
                                     n: 0,
                                 }
                                 .curvature()
@@ -620,7 +665,7 @@ impl Pins {
                 _ if self.meter.exact() => Limit::Counts(growth.counts),
                 _ => Limit::Ratio(growth.ratio()),
             };
-            debug_assert!(limit.pins_something(growth.n));
+            debug_assert!(limit.pins_something(self.meter, growth.n));
             let why = pin.map_or("TODO: why", |pin| pin.why.as_str());
             Some((
                 case.name(),

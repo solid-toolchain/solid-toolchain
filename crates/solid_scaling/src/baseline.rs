@@ -132,7 +132,9 @@ fn slot(meter: Meter) -> usize {
     match meter {
         Meter::Counters => 0,
         Meter::Allocations => 1,
-        Meter::Instructions => panic!("the instruction meter has no baseline"),
+        Meter::Instructions | Meter::Output => {
+            panic!("the {} meter has no baseline", meter.name())
+        }
     }
 }
 

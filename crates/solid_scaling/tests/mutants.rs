@@ -24,6 +24,12 @@
 //!   ours, so the facts charge its bytes by hand (`solid_plan::effective`'s `copied_tag`): the
 //!   counters, on the one shape whose tag grows with its removed forms.
 //!
+//! Caught per pull request by the output meter (what the work produces, not the work):
+//!
+//! - `unbounded-indentation`: the printer indenting every tree whatever its depth, as before
+//!   issue #143 (`solid_kernel::MAX_INDENTED_DEPTH`): output quadratic in the nesting, written
+//!   by `std` fills the counters do not see.
+//!
 //! Not caught by the exact meters, by design (the standard library is not instrumented, and a
 //! copy is one allocation whatever its length): only the instruction gate sees them, per pull
 //! request on its cover (`scaling` job's Valgrind step), weekly on the whole catalog. The test
@@ -41,7 +47,7 @@
 
 /// `mutant`, the filter of the cases it is run on, the verdicts the gate may print for it (empty:
 /// the exact gate passes), and the fewest cases that must fail with them.
-const MUTANTS: [(&str, &str, &[&str], usize); 8] = [
+const MUTANTS: [(&str, &str, &[&str], usize); 9] = [
     ("rule-scan", "check siblings/", &["NEW super-linear"], 61),
     // Every one of the 30 cases that reach the loop rises past its baseline; 15 of them are
     // also NEW by the curvature bound (the emitter's sibling scans were linear by PR #45, so no
@@ -70,6 +76,13 @@ const MUTANTS: [(&str, &str, &[&str], usize); 8] = [
         &["NEW super-linear"],
         1,
     ),
+    // The six compiles of each of the four `nesting/classes@` cases (the check prints no code).
+    (
+        "unbounded-indentation",
+        "nesting/classes@",
+        &["(output): NEW super-linear"],
+        24,
+    ),
     ("reference-contains", "references/", &[], 0),
     ("reference-raw-copy", "references/", &[], 0),
 ];
@@ -90,7 +103,11 @@ fn every_mutant_does_what_the_readme_says() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let summaries: Vec<&str> = stderr
             .lines()
-            .filter(|line| line.starts_with("counters:") || line.starts_with("allocations:"))
+            .filter(|line| {
+                line.starts_with("counters:")
+                    || line.starts_with("allocations:")
+                    || line.starts_with("output:")
+            })
             .collect();
         match verdict {
             [_, ..] => {
