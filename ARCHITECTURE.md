@@ -604,7 +604,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   component only this module's tags render (`CheckCx::prop_constancy`): there it holds what
   `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
-  included: `a()`), fixed by reading each member at its uses and removing the declaration. No
+  included: `a()`), fixed by reading each member at its uses and removing the declaration; an
+  array pattern (`const [a, , c] = props.tags`, which iterates) only where the type layer
+  proves the value an array holding those indices (`Ask::ArrayOrTuple`, `Ask::Unnarrowed`,
+  #154; `props.tags[0]` of a `Set` is `undefined`, of a string half a surrogate pair). No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
   `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in
@@ -2305,7 +2308,7 @@ answered by tsrs linked into the binary.
   fast-facts result, what it reported before the type layer existed. So the compile's own
   checks (`transform` with checks, the napi `check`), which have no type layer, resolve every
   case as unknown and report exactly what they reported (`solid_check::run` does it; `run_typed`
-  keeps the cases; `Session::run_checks_typed`). Three questions:
+  keeps the cases; `Session::run_checks_typed`). The questions:
   - `Ask::Accessor`: the type at the token carries an alias named `Accessor`,
     `SourceAccessor`, `Resource` or `InitializedResource` **declared in `solid-js` or
     `@solidjs/signals`** (checked by the alias declaration's file under `node_modules`, never
@@ -2328,6 +2331,17 @@ answered by tsrs linked into the binary.
   - `Ask::Any` (rule: event-handlers), a **gate**: the type at the token (a spread's
     identifier or member name) is `any` (`getTypesAtPositions`, the `any` flag): TypeScript
     then checks none of the element's attributes. Another type: no; no type: unknown.
+  - `Ask::ArrayOrTuple(n)` and `Ask::Unnarrowed` (rule: no-destructure, its array-pattern fix,
+    #154): the read at the token (an identifier or a member's name) is not narrowed (the type
+    there, `getTypesAtPositions`, is its symbol's, `getTypeOfSymbol`: a narrowed read answers
+    no, since the fix reads the value again later, where nothing narrows it), and for
+    `ArrayOrTuple(n)` every member of that type is an `Array`/`ReadonlyArray` (`isArrayType`)
+    or a tuple whose `fixedLength` holds the `n` elements read (too short: no). Any other
+    member (`any`, `unknown`, a type parameter, an intersection, a subclass, `Iterable`,
+    `ArrayLike`, a `Set`, a string): unknown. The rule asks `ArrayOrTuple` at the member's
+    name and `Unnarrowed` at each link before it (`props` in `props.tags`: a discriminated
+    union of props an early `return` narrowed names another member's type). The facts prove
+    no prop's member an array, so the fallback (no type layer) withholds the fix.
   - `Ask::Checked` and `Ask::Rejected`: the coverage questions (*Host facts*, *Coverage
     through the type layer*).
   <!-- imports:begin -->

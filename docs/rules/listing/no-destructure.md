@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all, or (the parameter, each key bound directly) every use of the function is a direct call with primitive arguments, or every key it takes is a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, a value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded identifier), text children or nothing at the key, no spread, the props never written); a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
+| `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all, or (the parameter, each key bound directly) every use of the function is a direct call with primitive arguments, or every key it takes is a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, a value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded identifier), text children or nothing at the key, no spread, the props never written); a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there; an array pattern (`const [a, , c] = props.tags`: `props.tags[0]`, `props.tags[2]`) only where the type layer proves the value an array (`Ask::ArrayOrTuple` at the member's name, `Ask::Unnarrowed` at each link before it; no rest, no type assertion or annotation; #154): unknown (no type layer) keeps it reported without the fix |
 
 ## check-readme-decisions
 
@@ -33,7 +33,10 @@
   component only this module's tags render (`CheckCx::prop_constancy`): there it holds what
   `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
-  included: `a()`), fixed by reading each member at its uses and removing the declaration. No
+  included: `a()`), fixed by reading each member at its uses and removing the declaration; an
+  array pattern (`const [a, , c] = props.tags`, which iterates) only where the type layer
+  proves the value an array holding those indices (`Ask::ArrayOrTuple`, `Ask::Unnarrowed`,
+  #154; `props.tags[0]` of a `Set` is `undefined`, of a string half a surrogate pair). No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
   `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in

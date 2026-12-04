@@ -64,6 +64,18 @@ do not.
   `lib.*.d.ts` and its parent is `Array` or `ReadonlyArray` (unions of arrays, `readonly`
   arrays, tuples, optional chains included); no for another `map` (a custom collection, a typed
   array); unknown when there is no symbol (`any`, an import of a package that is not installed).
+- `Ask::Unnarrowed` and `Ask::ArrayOrTuple(n)` (no-destructure's array-pattern fix, #154): the
+  type at the token (`getTypesAtPositions`, the read's narrowed type) against the type of the
+  symbol there (`getSymbolsAtPositions`, `getTypeOfSymbol`: its declared type). Another type:
+  no (the read is narrowed; a later read, where nothing narrows, has the declared one). The
+  same: `Unnarrowed` yes; `ArrayOrTuple(n)` yes when every member of the type (a union's, or
+  itself) is an array (`isArrayType`: the standard library's `Array` or `ReadonlyArray`) or a
+  tuple (`isTupleType`) whose target's `fixedLength` is at least `n`; no when a tuple is too
+  short (or has a rest element) for `n`; unknown for any other member (`any`, `unknown`, a type
+  parameter, an intersection, a subclass, `Iterable`, `ArrayLike`, a `Set`, a string). Asked
+  through the file's default project, like the questions above, so an answer is cached under
+  the same key (the closure, the environment, the outside inputs' generation: the project is
+  among `TypeReply::inputs`'s), never the membership one.
 - A file no program can type answers unknown throughout; one no project holds at all (a
   `.tsrx` file no `tsconfig` maps: tsrs refuses the whole snapshot for it) is left out of the
   snapshot, and the rest is opened. An error (a failed request, a session that cannot be

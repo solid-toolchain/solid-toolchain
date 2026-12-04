@@ -41,10 +41,19 @@
 //!   the prop (a new object from the parent) and the member (a store's write). Fixed when the
 //!   declaration is that one pattern of plain properties or elements and every use of its locals
 //!   is a read where the root (`props`) means the same binding: each use reads the member there
-//!   (`address` becomes `props.inbox.address`) and the declaration goes. Not an array pattern
-//!   (`const [first] = props.tags`): it iterates the value, and `props.tags[0]` is the same read
-//!   only over an array, which nothing proves of a prop's member (a `Set` has no `0`, a
-//!   string's is half a surrogate pair; #146).
+//!   (`address` becomes `props.inbox.address`) and the declaration goes. An array pattern
+//!   (`const [first, , third] = props.tags`) iterates the value: `props.tags[0]` is the same read
+//!   only over an array (a `Set` has no `0`, a string's is half a surrogate pair; #146), so its
+//!   fix (each element read at its index, a hole skipped) is offered only when the type layer
+//!   proves it (#154): `Ask::ArrayOrTuple` at the member's name (the declared type of the read
+//!   is an `Array`, a `ReadonlyArray` or a tuple holding every index the pattern reads, and the
+//!   read is not narrowed) and `Ask::Unnarrowed` at each link before it (`props`: a narrowed
+//!   object would change which member's type that is). The facts prove no prop's member an
+//!   array (`Origins::is_array`), so without a type layer (the fallback: every answer unknown)
+//!   the pattern is reported with no fix, as before. Never for a rest (`[...rest]`: a new array
+//!   at each read), a default or a nested pattern, nor a value written with a type assertion
+//!   (`props.tags as string[]`, `props.tags!`) or a declaration with a type annotation: the fix
+//!   would drop what they say of the elements.
 //!
 //! Both fixes keep a call unbound: a called local becomes `(0, props.key)()`, so the callee's
 //! `this` stays `undefined` (`props.key()` would pass the props), and `{show()}` still inserts
@@ -69,7 +78,8 @@ use solid_semantic::evaluation::static_chain;
 
 use super::tracked::read_beyond_once;
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
-use crate::{Check, CheckCx, ComponentFn, Visits};
+use crate::types::{Ask, Elements, Question};
+use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
 
 pub struct NoDestructure;
 
@@ -95,6 +105,11 @@ impl Check for NoDestructure {
         }
     }
 
+    fn needs(&self) -> Needs {
+        // The array pattern's fix asks the type layer (#154).
+        Needs::JSX | Needs::TYPES
+    }
+
     fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
         let mut found = Vec::new();
         Scan {
@@ -102,21 +117,53 @@ impl Check for NoDestructure {
             found: &mut found,
         }
         .component(component);
-        for (span, message, suggestion) in found {
-            cx.report(span, message, suggestion.into_iter().collect());
+        for found in found {
+            match found.fix {
+                Fix::None => cx.report(found.span, found.message, Vec::new()),
+                Fix::Offered(suggestion) => cx.report(found.span, found.message, vec![suggestion]),
+                // The same report whatever the answers; the fix only when they prove it.
+                Fix::Asked(suggestion, questions) => {
+                    let plain = cx.diagnostic(found.span, found.message.clone(), Vec::new());
+                    let fixed = cx.diagnostic(found.span, found.message, vec![suggestion]);
+                    cx.ask(questions, Some(fixed), Some(plain.clone()), Some(plain));
+                }
+            }
         }
     }
 }
 
 struct Scan<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
-    found: &'s mut Vec<(Span, String, Option<Suggestion>)>,
+    found: &'s mut Vec<Found>,
+}
+
+/// A report, and its fix.
+struct Found {
+    span: Span,
+    message: String,
+    fix: Fix,
+}
+
+enum Fix {
+    None,
+    Offered(Suggestion),
+    /// Offered only when the type layer answers yes to every question (an array pattern's).
+    Asked(Suggestion, Vec<Question>),
+}
+
+impl From<Option<Suggestion>> for Fix {
+    fn from(suggestion: Option<Suggestion>) -> Self {
+        suggestion.map_or(Fix::None, Fix::Offered)
+    }
 }
 
 /// A prop's value destructured in the body.
 struct Member<'b, 'a> {
     statement: &'b Statement<'a>,
     declaration: &'b VariableDeclaration<'a>,
+    declarator: &'b VariableDeclarator<'a>,
+    /// The value, its TypeScript wrappers left out.
+    member: &'b StaticMemberExpression<'a>,
     pattern: &'b BindingPattern<'a>,
     /// The value as written (`props.inbox`), its root and the root's name.
     source: &'a str,
@@ -145,7 +192,11 @@ impl<'a> Scan<'_, '_, 'a> {
                     return;
                 }
                 let fix = self.fix(parameter, pattern, component);
-                self.found.push((pattern.span, PARAMETER.to_owned(), fix));
+                self.found.push(Found {
+                    span: pattern.span,
+                    message: PARAMETER.to_owned(),
+                    fix: fix.into(),
+                });
             }
             BindingPattern::BindingIdentifier(_) => self.body(component, statements),
             _ => {}
@@ -295,14 +346,14 @@ impl<'a> Scan<'_, '_, 'a> {
                             && self.read_beyond_once(component, &declarator.id)
                             && !self.constant_pattern(pattern, Some(symbol), component) =>
                     {
-                        self.found.push((
-                            pattern.span,
-                            format!(
+                        self.found.push(Found {
+                            span: pattern.span,
+                            message: format!(
                                 "Destructuring `{}` reads each prop once, when the component runs, which breaks Solid's reactivity: use property access instead (`{}.name`), or `splitProps`/`omit` to pass a group on",
                                 object.name, object.name
                             ),
-                            None,
-                        ));
+                            fix: Fix::None,
+                        });
                     }
                     (
                         Expression::StaticMemberExpression(member),
@@ -322,6 +373,8 @@ impl<'a> Scan<'_, '_, 'a> {
                         members.push(Member {
                             statement,
                             declaration,
+                            declarator,
+                            member,
                             pattern: &declarator.id,
                             source: self.cx.text(init),
                             root: symbol,
@@ -391,7 +444,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     .and_then(|property| static_key(&property.key))
                     .map(|key| format!("{}{}", member.source, member_access(key))),
                 // Array destructuring iterates: an index read is the same only over an array,
-                // which nothing proves of a prop's member (a `Set`, a string, #146).
+                // which only the type layer proves (#146, #154); the message does not advise it.
                 _ => None,
             };
             let read = access.map_or_else(String::new, |access| format!(" (`{access}`)"));
@@ -400,15 +453,32 @@ impl<'a> Scan<'_, '_, 'a> {
                 source = member.source
             );
             let fix = self.member_fix(component, member);
-            self.found.push((member.pattern.span(), message, fix));
+            self.found.push(Found {
+                span: member.pattern.span(),
+                message,
+                fix,
+            });
         }
     }
 
     /// Each use of the pattern's locals reading the member there, and the declaration removed.
-    fn member_fix(
+    /// An array pattern's fix is asked ([`Fix::Asked`], see [`Scan::array_questions`]).
+    fn member_fix(&self, component: ComponentFn<'_, 'a>, member: &Member<'_, 'a>) -> Fix {
+        let mut questions = None;
+        let Some(suggestion) = self.member_suggestion(component, member, &mut questions) else {
+            return Fix::None;
+        };
+        match questions {
+            Some(questions) => Fix::Asked(suggestion, questions),
+            None => Fix::Offered(suggestion),
+        }
+    }
+
+    fn member_suggestion(
         &self,
         component: ComponentFn<'_, 'a>,
         member: &Member<'_, 'a>,
+        questions: &mut Option<Vec<Question>>,
     ) -> Option<Suggestion> {
         if member.declaration.declarations.len() != 1 || self.reads_arguments(component) {
             return None;
@@ -432,10 +502,36 @@ impl<'a> Scan<'_, '_, 'a> {
                     );
                 }
             }
-            // `const [first] = props.tags` iterates the value: `props.tags[0]` is the same read
-            // only over an array (a `Set` has no `0`, a string's `[0]` is half a surrogate pair,
-            // TypeScript rejects both: #146). Neither the facts (`Origins::is_array` proves no
-            // prop's member) nor a type question prove a prop's member an array: no fix.
+            // `const [first, , third] = props.tags` iterates the value: `props.tags[0]` is the
+            // same read only over an array (a `Set` has no `0`, a string's `[0]` is half a
+            // surrogate pair, TypeScript rejects both: #146), which the facts never prove of a
+            // prop's member (`Origins::is_array`): the type layer is asked (#154). Over an array,
+            // the iterator reads `x[i]` for each `i` in turn: an element is what its index
+            // reads, and a hole's read binds nothing. A rest makes a new array: no fix.
+            BindingPattern::ArrayPattern(pattern) => {
+                if pattern.rest.is_some() {
+                    return None;
+                }
+                let mut bound = false;
+                for (index, element) in pattern.elements.iter().enumerate() {
+                    match element {
+                        None => {}
+                        Some(BindingPattern::BindingIdentifier(local)) => {
+                            bound = true;
+                            accesses.insert(
+                                local.symbol_id.get()?,
+                                (format!("{}[{index}]", member.source), false),
+                            );
+                        }
+                        Some(_) => return None,
+                    }
+                }
+                if !bound {
+                    return None;
+                }
+                let elements = Elements::new(u32::try_from(pattern.elements.len()).ok()?)?;
+                *questions = Some(self.array_questions(member, elements)?);
+            }
             _ => return None,
         }
         let scoping = &self.cx.facts.scoping;
@@ -451,6 +547,44 @@ impl<'a> Scan<'_, '_, 'a> {
             "",
         ));
         Some(Suggestion::new("Read each member where it is used", edits))
+    }
+
+    /// The questions an array pattern's fix needs answered yes (#154): the value is written as
+    /// a plain chain (`props.tags`: no type assertion, no type annotation on the declaration,
+    /// whose element types the fix would drop), [`Ask::ArrayOrTuple`] for the pattern's
+    /// `elements` at the member's name, and [`Ask::Unnarrowed`] at each link before it, the
+    /// root included. `None`: not such a chain, no fix.
+    fn array_questions(
+        &self,
+        member: &Member<'_, 'a>,
+        elements: Elements,
+    ) -> Option<Vec<Question>> {
+        let declarator = member.declarator;
+        if declarator.type_annotation.is_some()
+            || declarator.definite
+            || !matches!(&declarator.init, Some(Expression::StaticMemberExpression(init)) if std::ptr::eq(&**init, member.member))
+        {
+            return None;
+        }
+        let mut questions = vec![Question::new(
+            Ask::ArrayOrTuple(elements),
+            member.member.property.span,
+        )];
+        let mut object = &member.member.object;
+        loop {
+            solid_kernel::work::tick();
+            match object {
+                Expression::StaticMemberExpression(inner) if !inner.optional => {
+                    questions.push(Question::new(Ask::Unnarrowed, inner.property.span));
+                    object = &inner.object;
+                }
+                Expression::Identifier(root) => {
+                    questions.push(Question::new(Ask::Unnarrowed, root.span));
+                    return Some(questions);
+                }
+                _ => return None,
+            }
+        }
     }
 
     /// Whether `component` is a `function` whose code reads its `arguments`: `arguments[0]` is

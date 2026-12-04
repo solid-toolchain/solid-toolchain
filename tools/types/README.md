@@ -39,7 +39,10 @@ crate or a `unicode-id-start` older than 1.4).
   `tests/no_react_specific_props.rs` and `tests/prefer_for.rs`: those rules against
   `typescript@7.0.2`'s verdicts (TS2322 on `className`/`htmlFor`/`key`, the first undeclared
   attribute only; a custom collection's `.map` never reported, a typed signal's array only
-  with the type layer).
+  with the type layer). `tests/no_destructure.rs` (#154): the array-pattern fix only where
+  tsrs proves an array or a tuple holding the indices read, unnarrowed (not a `Set`, a string, a
+  union with one, a subclass, `Iterable`, a narrowed read or props object), every fix offered
+  run through the fix gate's type half (`crates/solid_fuzz/typecheck.cjs`, Node).
 - `solid_typed`: the binaries `solid-check` and `solid-lsp` (`link()`, then
   `solid_check_cli::main` / `solid_lsp::main`), the builds to use. It runs those crates' test
   files (`crates/solid_check_cli/tests/cli.rs`, `crates/solid_lsp/tests/{protocol,measure}.rs`)

@@ -1896,3 +1896,211 @@ fn a_snapshot_condition_fix_would_change_nothing() {
         results[1].differences
     );
 }
+
+/// A type layer that answers each question from a table, by the question's spelling and its
+/// token's text (`answer`): what `typed_offers` hands the project.
+struct Canned<F: Fn(&str, &str) -> solid_compile::check::types::Answer>(F);
+
+impl<F: Fn(&str, &str) -> solid_compile::check::types::Answer> solid_project::TypeOracle
+    for Canned<F>
+{
+    fn identity(&self) -> String {
+        "canned".to_owned()
+    }
+
+    fn answer(
+        &mut self,
+        batch: &solid_project::TypeBatch,
+    ) -> Result<solid_project::TypeReply, String> {
+        Ok(solid_project::TypeReply {
+            answers: batch
+                .requests
+                .iter()
+                .map(|request| {
+                    Some(
+                        request
+                            .questions
+                            .iter()
+                            .map(|question| {
+                                (self.0)(
+                                    &question.ask.as_str(),
+                                    &request.text
+                                        [question.span.start as usize..question.span.end as usize],
+                                )
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+            ..solid_project::TypeReply::default()
+        })
+    }
+}
+
+/// #154: the reproduction `no-destructure-member-<name>.tsx` (`crates/solid_fuzz/fixes`), and
+/// the fixes `solid/no-destructure` offers on it through a project host whose type layer
+/// answers `answer` (the binding's `check` has no type layer: it never offers the array
+/// pattern's fix, so the gate's own run cannot see it). Each offer is the gate's, in the
+/// families the rule's object-pattern fix is offered in.
+fn typed_offers(
+    name: &str,
+    answer: impl Fn(&str, &str) -> solid_compile::check::types::Answer,
+) -> (Case, Vec<Offer>) {
+    let file = format!("no-destructure-member-{name}.tsx");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixes")
+        .join(&file);
+    let source = std::fs::read_to_string(&path).expect("the reproduction");
+    let rules = solid_project::Checks {
+        rules: vec![solid_compile::RuleSetting::new(
+            solid_compile::check::rule("solid/no-destructure").expect("the rule"),
+            solid_kernel::Severity::Warning,
+        )],
+        ..solid_project::Checks::default()
+    };
+    let mut project =
+        solid_project::Project::with_checks(solid_project::RelativeResolver::default(), rules);
+    let at = path.to_string_lossy().into_owned();
+    project.update_many([(at.as_str(), source.as_str())]);
+    let id = project.graph().file(&at).expect("the module");
+    let batch = project.type_plan();
+    let reply = solid_project::TypeOracle::answer(&mut Canned(answer), &batch);
+    project.apply_types(&batch, reply);
+    let model = offer(
+        "function Tags(props: { tags: { a: string } }) {\n  const { a } = props.tags;\n  return <b>{a}</b>;\n}\n",
+        "solid/no-destructure",
+        "Read each member where it is used",
+    )
+    .1;
+    let diagnostics = project.diagnostics(id);
+    let offers = diagnostics
+        .iter()
+        .flat_map(|diagnostic| {
+            diagnostic.suggestions.iter().map(|suggestion| Offer {
+                rule: "solid/no-destructure".to_owned(),
+                diagnostic: diagnostic.message.clone(),
+                fix: suggestion.message.clone(),
+                edits: suggestion
+                    .edits
+                    .iter()
+                    .map(|edit| fixes::Edit {
+                        start: edit.span.start as usize,
+                        end: edit.span.end as usize,
+                        replacement: edit.replacement.clone(),
+                    })
+                    .collect(),
+                families: model.families.clone(),
+                task: model.task.clone(),
+                reports: diagnostics.len(),
+            })
+        })
+        .collect();
+    let case = Case {
+        key: format!("crates/solid_fuzz/fixes/{file}"),
+        check_js: Some(false),
+        input: Input {
+            path: path.clone(),
+            filename: file,
+            source,
+            kind: InputKind::Jsx,
+        },
+    };
+    (case, offers)
+}
+
+/// The gate's three halves on one offer: the static half, the runtime half (which must
+/// render the original: `rendered`), then the type half (TypeScript accepts every
+/// reproduction).
+fn gated(case: &Case, offer: &Offer, rendered: bool) -> Option<Failure> {
+    match verdict(case, offer) {
+        Verdict::Pass => panic!("{}: the fix changes no code", case.key),
+        Verdict::Fail(failure) => return Some(failure),
+        Verdict::Run => {
+            let pair = fixes::Pair {
+                case: case.clone(),
+                offer: offer.clone(),
+            };
+            let (mut results, stats) = fixes::run_pairs(&[pair], 1);
+            if let Some(failure) = results.remove(0) {
+                return Some(failure);
+            }
+            assert_eq!(
+                stats.rendered,
+                usize::from(rendered),
+                "{}: {stats:?}",
+                case.key
+            );
+        }
+    }
+    let fixed = offer.apply(&case.input.source);
+    match fixes::typecheck(&[(case, vec![fixed])]).remove(0).remove(0) {
+        fixes::Typed::Accepted => None,
+        fixes::Typed::Rejected(error) => Some(Failure::Types { error }),
+        fixes::Typed::NotCompared => panic!("TypeScript rejects {}", case.key),
+    }
+}
+
+/// #154: what tsrs answers on the reproductions (`tools/types/solid_types_tsrs/tests/
+/// no_destructure.rs` holds the real type layer to it): the props object read unnarrowed, and
+/// the member an array or a tuple holding the indices read only for `tuple` and `array`.
+fn tsrs_answer(name: &'static str) -> impl Fn(&str, &str) -> solid_compile::check::types::Answer {
+    use solid_compile::check::types::Answer;
+    move |ask, _| match ask {
+        "unnarrowed" => Answer::Yes,
+        _ if ask.starts_with("array-or-tuple:") && matches!(name, "tuple" | "array") => Answer::Yes,
+        _ => Answer::Unknown,
+    }
+}
+
+/// #154: `solid/no-destructure`'s array-pattern fix, offered where the type layer proves an
+/// array (a tuple holding the indices read, a hole skipped; an array), keeps its contract (the
+/// same first render, the reads at their uses) and TypeScript's verdict; over a `Set`, a string
+/// or a union with a `Set` it is not offered. Offered there regardless of the types (every
+/// answer yes: the rule before #146), each fails the gate: the reproductions are its witnesses.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn an_array_pattern_fix_keeps_its_contract_where_the_types_prove_an_array() {
+    use solid_compile::check::types::Answer;
+    for name in ["tuple", "array"] {
+        let (case, offers) = typed_offers(name, tsrs_answer(name));
+        assert_eq!(offers.len(), 1, "{name}: {offers:?}");
+        let fixed = offers[0].apply(&case.input.source);
+        assert!(
+            fixed.contains("props.entry[2]") || fixed.contains("props.tags[1]"),
+            "{fixed}"
+        );
+        let failure = gated(&case, &offers[0], true);
+        assert!(failure.is_none(), "{name}: {failure:?}\n{fixed}");
+        // The binding (no type layer) offers nothing there.
+        assert!(
+            fixes::offers(
+                &case,
+                &fixes::fix_tasks(),
+                &fixes::one_rule("solid/no-destructure")
+            )
+            .is_empty(),
+            "{name}"
+        );
+    }
+    for name in ["set", "string", "union"] {
+        let (case, offers) = typed_offers(name, tsrs_answer(name));
+        assert!(offers.is_empty(), "{name}: {offers:?}");
+        let (case_all, offers) = typed_offers(name, |_, _| Answer::Yes);
+        assert_eq!(case_all.input.source, case.input.source);
+        assert_eq!(offers.len(), 1, "{name}");
+        let failure = gated(&case, &offers[0], true)
+            .unwrap_or_else(|| panic!("{name}: the unproven fix passes the gate"));
+        eprintln!("{name}: {}", failure.describe());
+        // And TypeScript rejects it over a `Set` (no index signature: TS7053).
+        let fixed = offers[0].apply(&case.input.source);
+        let typed = fixes::typecheck(&[(&case, vec![fixed])])
+            .remove(0)
+            .remove(0);
+        eprintln!("{name}: types {typed:?}");
+        assert_eq!(
+            matches!(typed, fixes::Typed::Rejected(_)),
+            name != "string",
+            "{name}: {typed:?}"
+        );
+    }
+}

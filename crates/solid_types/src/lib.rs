@@ -75,6 +75,17 @@
 //! - [`Ask::Any`]: the type at the token (a spread's identifier, or a member's name) has the
 //!   `any` flag: yes; another type: no; no type: unknown.
 //!
+//! - [`Ask::Unnarrowed`] and [`Ask::ArrayOrTuple`]: the type at the token
+//!   (`getTypesAtPositions`: the read's type, narrowed where control flow narrows it) and the
+//!   type of the symbol there (`getSymbolsAtPositions`, then `getTypeOfSymbol`: the type its
+//!   declaration gives it; a union's synthetic member for an object of a union type). Another
+//!   type (by id): no, the read is narrowed. The same: [`Ask::Unnarrowed`] yes; for
+//!   [`Ask::ArrayOrTuple`], every member of that type (of its union, or itself) is an array
+//!   (`isArrayType`: a reference to the standard library's `Array` or `ReadonlyArray`) or a
+//!   tuple (`isTupleType`) whose target's `fixedLength` holds the elements asked: yes; a tuple
+//!   too short: no; any other member (`any`, `unknown`, a type parameter, an intersection, a
+//!   `Set`, a string, an error's type): unknown. No symbol or no type there: unknown.
+//!
 //! For the other questions, `any` (an untyped value, an import of a package that is not
 //! installed) is unknown, not no: nothing is disproven, so the rule's fast-facts result stands.
 //!
@@ -810,7 +821,172 @@ impl TsrsOracle {
                 };
             }
         }
+        self.declared(
+            snapshot,
+            &project,
+            path,
+            questions,
+            &positions,
+            &mut answers,
+        );
         answers
+    }
+
+    /// [`Ask::Unnarrowed`] and [`Ask::ArrayOrTuple`] for the file's questions: the type at each
+    /// token (`getTypesAtPositions`, the read's narrowed type) and its symbol's
+    /// (`getSymbolsAtPositions`, then `getTypeOfSymbol`, the declared type) asked in one
+    /// request each for all of them. The same type (by id): not narrowed. A failed request
+    /// leaves them unknown.
+    fn declared(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        path: &str,
+        questions: &[Question],
+        positions: &[Option<u32>],
+        answers: &mut [Answer],
+    ) {
+        let indices: Vec<usize> = (0..questions.len())
+            .filter(|&index| {
+                matches!(questions[index].ask, Ask::Unnarrowed | Ask::ArrayOrTuple(_))
+                    && positions[index].is_some()
+            })
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let at: Vec<u32> = indices
+            .iter()
+            .filter_map(|&index| positions[index])
+            .collect();
+        let params =
+            json!({ "snapshot": snapshot, "project": project, "file": path, "positions": at });
+        let Ok(Value::Array(types)) = self.call("getTypesAtPositions", params.clone()) else {
+            return;
+        };
+        let Ok(Value::Array(symbols)) = self.call("getSymbolsAtPositions", params) else {
+            return;
+        };
+        for ((&index, read), symbol) in indices.iter().zip(&types).zip(&symbols) {
+            solid_kernel::work::tick();
+            answers[index] =
+                self.declared_type(snapshot, project, questions[index].ask, read, symbol);
+        }
+    }
+
+    /// One [`Ask::Unnarrowed`] or [`Ask::ArrayOrTuple`]: `read` is the type at the token,
+    /// `symbol` the symbol there.
+    fn declared_type(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        ask: Ask,
+        read: &Value,
+        symbol: &Value,
+    ) -> Answer {
+        let (Some(read), Some(reference)) = (
+            read.get("id").and_then(Value::as_u64),
+            symbol
+                .get("reference")
+                .filter(|reference| !reference.is_null()),
+        ) else {
+            // No type or no symbol there (`any` read through, an unresolved import).
+            return Answer::Unknown;
+        };
+        let Ok(declared) = self.call(
+            "getTypeOfSymbol",
+            json!({ "snapshot": snapshot, "project": project, "symbol": reference }),
+        ) else {
+            return Answer::Unknown;
+        };
+        let Some(id) = declared.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        // Narrowed here: a later read, where nothing narrows, sees another type.
+        if id != read {
+            return Answer::No;
+        }
+        match ask {
+            Ask::Unnarrowed => Answer::Yes,
+            Ask::ArrayOrTuple(elements) => {
+                self.array_or_tuple(snapshot, project, &declared, elements.get())
+            }
+            _ => Answer::Unknown,
+        }
+    }
+
+    /// [`Ask::ArrayOrTuple`] of a type response: every member (of a union, or the type itself)
+    /// is an `Array` or `ReadonlyArray` (`isArrayType`: the standard library's own, as
+    /// TypeScript tells them) or a tuple whose target's `fixedLength` (its leading required
+    /// and optional elements) is at least `elements`. A short tuple: no. Any other member
+    /// (`any`, `unknown`, a type parameter, an intersection, a `Set`, a string): unknown.
+    fn array_or_tuple(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        ty: &Value,
+        elements: u32,
+    ) -> Answer {
+        const ANY: u64 = 1;
+        const UNKNOWN: u64 = 2;
+        const UNION: u64 = 1 << 27;
+        let (Some(id), flags) = (
+            ty.get("id").and_then(Value::as_u64),
+            ty.get("flags").and_then(Value::as_u64).unwrap_or(0),
+        ) else {
+            return Answer::Unknown;
+        };
+        if flags & (ANY | UNKNOWN) != 0 {
+            return Answer::Unknown;
+        }
+        let members = if flags & UNION != 0 {
+            let Ok(Value::Array(members)) = self.call(
+                "getTypesOfType",
+                json!({ "snapshot": snapshot, "project": project, "objectId": id }),
+            ) else {
+                return Answer::Unknown;
+            };
+            members
+        } else {
+            vec![ty.clone()]
+        };
+        if members.is_empty() {
+            return Answer::Unknown;
+        }
+        let mut answer = Answer::Yes;
+        for member in &members {
+            solid_kernel::work::tick();
+            let Some(id) = member.get("id").and_then(Value::as_u64) else {
+                return Answer::Unknown;
+            };
+            let flags = member.get("flags").and_then(Value::as_u64).unwrap_or(0);
+            if flags & (ANY | UNKNOWN) != 0 {
+                return Answer::Unknown;
+            }
+            if member.get("isTupleType") == Some(&Value::Bool(true)) {
+                let Ok(target) = self.call(
+                    "getTargetOfType",
+                    json!({ "snapshot": snapshot, "project": project, "objectId": id }),
+                ) else {
+                    return Answer::Unknown;
+                };
+                let Some(fixed) = target.get("fixedLength").and_then(Value::as_u64) else {
+                    return Answer::Unknown;
+                };
+                if fixed < u64::from(elements) {
+                    answer = Answer::No;
+                }
+                continue;
+            }
+            match self.call(
+                "isArrayType",
+                json!({ "snapshot": snapshot, "project": project, "type": id }),
+            ) {
+                Ok(Value::Bool(true)) => {}
+                _ => return Answer::Unknown,
+            }
+        }
+        answer
     }
 
     /// [`Ask::Rejected`] for the file's questions (see the crate documentation): the file's

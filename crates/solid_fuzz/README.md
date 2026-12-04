@@ -158,7 +158,9 @@ web build's run shows a difference):
   would close both.
 - Rules whose fixes only a project host offers (`solid/imports`, `solid/removed-api`'s
   `equalFn`) never offer them through the binding's `check`, so the gate does not reach them:
-  `solid_equiv/tests/imports.rs` and `removed_api.rs` hold those fixes.
+  `solid_equiv/tests/imports.rs` and `removed_api.rs` hold those fixes. Nor fixes only the
+  type layer's answers offer (`solid/no-destructure`'s array pattern, #154): `tests/fixes.rs`
+  runs those through a project host with canned answers (below, after FP-ND1).
 - A user's `data-hk` attribute is left out with the runtime's hydration keys, and a function's
   text (`fn.toString()`) reads as `[function]` (fable-pr50).
 
@@ -234,6 +236,21 @@ a fix that keeps the program):
   does nothing (a later handler logs `1`, not `0`).
 - `no-destructure-member-set.tsx` (FP-ND1): `const [first] = props.tags` became
   `props.tags[0]`, `undefined` on a `Set` (and TS7053).
+
+#154 brought the array pattern's fix back where the type layer proves an array
+(`Ask::ArrayOrTuple`, `Ask::Unnarrowed`). The binding's `check` has no type layer, so the gate's
+own run never sees that fix; `tests/fixes.rs`
+(`an_array_pattern_fix_keeps_its_contract_where_the_types_prove_an_array`) offers it through a
+project host whose type layer answers what tsrs answers on the reproductions
+(`tools/types/solid_types_tsrs/tests/no_destructure.rs` holds tsrs to it, and runs every fix the
+real type layer offers through `typecheck.cjs`), and runs the three halves on each offer:
+
+- `no-destructure-member-tuple.tsx` (`[label, , count]` of a `[string, boolean, number]`, a hole
+  skipped) and `no-destructure-member-array.tsx` (`string[]`): offered, and pass.
+- `no-destructure-member-set.tsx`, `no-destructure-member-string.tsx` (`"\u{1F600}ok"`: the
+  pattern binds the emoji, `[0]` a lone surrogate) and `no-destructure-member-union.tsx`
+  (`string[] | Set<string>`): not offered (unknown); offered regardless of the answers, each
+  fails the runtime half (and, but for the string, TS7053).
 
 `prefer-for-index-in-jsx.tsx` is the control: the index read where the compiler tracks it, a
 row the list keeps shows its new index, and the fix passes `after_events`.

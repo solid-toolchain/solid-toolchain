@@ -675,3 +675,88 @@ fn a_dynamic_import_does_not_make_a_module() {
     p.update("/p/module.ts", "declare var MODULE: string;\nexport {};\n");
     assert!(!p.wants_types());
 }
+
+/// #154: `solid/no-destructure`'s array-pattern fix hangs on `array-or-tuple:<n>` and
+/// `unnarrowed`, answers that read no program membership: kept in the disk cache under the
+/// file's key (the environment, the outside inputs' generation, its text) with its closure, so
+/// a second process shows the fix without asking, and an edit of the module declaring the
+/// props' type (in the closure) asks again.
+#[test]
+fn an_array_pattern_fix_persists_in_the_disk_cache() {
+    struct Answering(Rc<RefCell<Vec<String>>>);
+    impl TypeOracle for Answering {
+        fn identity(&self) -> String {
+            "answering".to_owned()
+        }
+        fn answer(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
+            Ok(TypeReply {
+                answers: batch
+                    .requests
+                    .iter()
+                    .map(|request| {
+                        Some(
+                            request
+                                .questions
+                                .iter()
+                                .map(|question| {
+                                    self.0.borrow_mut().push(question.ask.as_str().into_owned());
+                                    Answer::Yes
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                ..TypeReply::default()
+            })
+        }
+    }
+    let props = "export type Props = { tags: string[] };\n";
+    let tags = "import type { Props } from './props';\nexport function Tags(props: Props) {\n  const [first] = props.tags;\n  return <b>{first}</b>;\n}\n";
+    let files = [("/p/props.ts", props), ("/p/tags.tsx", tags)];
+    let fixes = |project: &Project<RelativeResolver>| {
+        let file = project.graph().file("/p/tags.tsx").unwrap();
+        project
+            .diagnostics(file)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect::<Vec<_>>()
+    };
+    let store = Arc::new(MemoryStore::new());
+    let mut first = Project::with_checks(RelativeResolver::default(), Checks::default());
+    first.set_store(Some(store.clone()));
+    first.update_many(files);
+    first.set_type_env(7);
+    // The fallback: reported, no fix.
+    assert_eq!(fixes(&first), [0]);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let batch = first.type_plan();
+    let reply = Answering(asked.clone()).answer(&batch);
+    first.apply_types(&batch, reply);
+    assert_eq!(*asked.borrow(), ["array-or-tuple:1", "unnarrowed"]);
+    assert_eq!(fixes(&first), [1]);
+
+    // A second process: from the cache, nothing asked.
+    let mut second = Project::with_checks(RelativeResolver::default(), Checks::default());
+    second.set_store(Some(store.clone()));
+    second.update_many(files);
+    second.set_type_env(7);
+    let batch = second.type_plan();
+    assert!(batch.requests.is_empty());
+    // Both questions, from the cache.
+    assert_eq!(batch.from_cache, 2);
+    second.apply_types(&batch, Ok(TypeReply::default()));
+    assert_eq!(fixes(&second), [1]);
+
+    // The props' type edited (in the closure): asked again.
+    let mut third = Project::with_checks(RelativeResolver::default(), Checks::default());
+    third.set_store(Some(store));
+    third.update_many([
+        (
+            "/p/props.ts",
+            "export type Props = { tags: Set<string> };\n",
+        ),
+        files[1],
+    ]);
+    third.set_type_env(7);
+    assert_eq!(third.type_plan().requests.len(), 1);
+}

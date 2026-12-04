@@ -30,6 +30,26 @@ pub enum Ask {
     /// Whether the member name at the span (`map` in `items.map(...)`) is the `map` method of
     /// the standard library's `Array` or `ReadonlyArray`: the receiver is an array.
     ArrayMap,
+    /// Whether the value read at the token (an identifier, or a member's name: `tags` in
+    /// `props.tags`) is an array that holds its first `n` elements at the indices `0..n`: the
+    /// read is not narrowed (its type is the one its declaration gives it, the type of the
+    /// token's symbol: a later read, where nothing narrows, has it too), and every member of
+    /// that type is the standard library's `Array` or `ReadonlyArray` (`T[]`, `readonly T[]`,
+    /// `Array<T>`: TypeScript's own `isArrayType`, so no subclass, typed array, `ArrayLike` or
+    /// `Iterable`) or a tuple whose first `n` elements are fixed (required or optional: its
+    /// `fixedLength` is at least `n`, so no rest or variadic element sits at an index read).
+    /// Yes then: `x[i]` reads what `const [..] = x` binds at `i` (rule: no-destructure, for
+    /// its array-pattern fix). No: a narrowed read, or a tuple too short (or with a rest
+    /// element) for `n`. Unknown otherwise: no type layer, `any`, `unknown`, a type parameter,
+    /// an intersection, a union with any other member, a `Set`, a string, a type error.
+    ArrayOrTuple(Elements),
+    /// Whether the read at the token (an identifier, or a member's name) is not narrowed: its
+    /// type is the one its declaration gives it (the type of the token's symbol), so a later
+    /// read of the same name sees that type too. Asked at the links of a chain before the
+    /// member an [`Ask::ArrayOrTuple`] is asked about (`props` in `props.tags`): a member's
+    /// declared type is read in its object's type, which a narrowed object (a discriminated
+    /// union of props an early `return` narrowed) would change.
+    Unnarrowed,
     /// Whether TypeScript accepts a function as the value of the JSX attribute whose name is
     /// at the span (an identifier name, not a namespaced one): the attribute's contextual
     /// type is absent (a hyphenated name the element's attributes do not declare, or no JSX
@@ -140,6 +160,7 @@ impl Ask {
         std::borrow::Cow::Borrowed(match self {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
+            Ask::Unnarrowed => "unnarrowed",
             Ask::AcceptsFunction => "accepts-function",
             Ask::Any => "any",
             Ask::Checked => "checked",
@@ -158,6 +179,9 @@ impl Ask {
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
+            }
+            Ask::ArrayOrTuple(elements) => {
+                return std::borrow::Cow::Owned(format!("array-or-tuple:{}", elements.get()));
             }
         })
     }
@@ -199,6 +223,7 @@ impl Ask {
         match name {
             "accessor" => Some(Ask::Accessor),
             "array-map" => Some(Ask::ArrayMap),
+            "unnarrowed" => Some(Ask::Unnarrowed),
             "accepts-function" => Some(Ask::AcceptsFunction),
             "any" => Some(Ask::Any),
             "checked" => Some(Ask::Checked),
@@ -214,6 +239,14 @@ impl Ask {
             "loaded:client" => Some(Ask::Loaded(Build::Client)),
             "loaded:server" => Some(Ask::Loaded(Build::Server)),
             "rendered" => Some(Ask::Rendered),
+            _ if name.starts_with("array-or-tuple:") => {
+                let count = &name["array-or-tuple:".len()..];
+                // One spelling per question: no sign, no leading zero.
+                if count.starts_with(['+', '0']) {
+                    return None;
+                }
+                Elements::new(count.parse().ok()?).map(Ask::ArrayOrTuple)
+            }
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -275,6 +308,21 @@ impl Rename {
     }
 }
 // removed-api:end
+
+/// How many elements an [`Ask::ArrayOrTuple`] reads: the indices `0..n`, `n` at least 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Elements(u32);
+
+impl Elements {
+    /// `n` elements; `None` for none.
+    pub fn new(n: u32) -> Option<Elements> {
+        (n > 0).then_some(Elements(n))
+    }
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
 
 /// The diagnostic codes an [`Ask::Rejected`] asks about: one to [`Codes::MAX`] of them, sorted,
 /// without duplicates (so a question has one spelling and one hash).
@@ -573,6 +621,9 @@ mod tests {
         for ask in [
             Ask::Accessor,
             Ask::ArrayMap,
+            Ask::ArrayOrTuple(super::Elements::new(1).unwrap()),
+            Ask::ArrayOrTuple(super::Elements::new(12).unwrap()),
+            Ask::Unnarrowed,
             Ask::AcceptsFunction,
             Ask::Any,
             Ask::Checked,
@@ -602,6 +653,13 @@ mod tests {
             "rejected:1,2,3,4,5,6,7,8,9",
             "rejected:2454,",
             "rejected 2454",
+            "array-or-tuple:",
+            "array-or-tuple:0",
+            "array-or-tuple:01",
+            "array-or-tuple:+1",
+            "array-or-tuple:-1",
+            "array-or-tuple:1,2",
+            "array-or-tuple:4294967296",
             "this-accepted",
         ] {
             assert_eq!(Ask::parse(spelling), None, "{spelling}");

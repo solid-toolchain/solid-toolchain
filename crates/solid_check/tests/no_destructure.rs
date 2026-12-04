@@ -436,3 +436,112 @@ fn rendered_functions_are_components_whatever_their_name() {
         assert_none(RULE, source);
     }
 }
+
+/// The questions an array pattern's fix asks (#154), each `ask token`.
+fn questions(pending: &[solid_check::types::Pending], source: &str) -> Vec<String> {
+    pending
+        .iter()
+        .flat_map(|case| &case.questions)
+        .map(|question| {
+            format!(
+                "{} {}",
+                question.ask.as_str(),
+                &source[question.span.start as usize..question.span.end as usize]
+            )
+        })
+        .collect()
+}
+
+/// #154: an array pattern of a prop's value is fixed (each element read at its index, a hole
+/// skipped) only where the type layer proves the value an array holding those indices, read
+/// unnarrowed: `array-or-tuple:<elements>` at the member's name, `unnarrowed` at each link
+/// before it. Reported the same, with the same message, whatever the answers.
+#[test]
+fn an_array_pattern_fixed_where_the_types_prove_an_array() {
+    use solid_check::types::{Answer, Ask};
+    let source = "function Tags(props: { tags: string[] }) {\n  const [first, , third] = props.tags;\n  return <b title={third}>{first}</b>;\n}";
+    let yes = |_: Ask, _: &str| Answer::Yes;
+    let (diagnostics, pending) = check_typed(RULE, source, yes);
+    assert_eq!(
+        questions(&pending, source),
+        ["array-or-tuple:3 tags", "unnarrowed props"]
+    );
+    assert_eq!(spans(source, &diagnostics), ["[first, , third]"]);
+    let after = diagnostics[0].suggestions[0].apply(source);
+    assert_eq!(
+        after,
+        "function Tags(props: { tags: string[] }) {\n  return <b title={props.tags[2]}>{props.tags[0]}</b>;\n}"
+    );
+    assert!(check(RULE, &after).is_empty(), "{after}");
+    let message = diagnostics[0].message.clone();
+    // Any answer short of yes: the same report, no fix.
+    for (ask, answer) in [
+        (Ask::Unnarrowed, Answer::No),
+        (Ask::Unnarrowed, Answer::Unknown),
+        (
+            Ask::ArrayOrTuple(solid_check::types::Elements::new(3).unwrap()),
+            Answer::No,
+        ),
+        (
+            Ask::ArrayOrTuple(solid_check::types::Elements::new(3).unwrap()),
+            Answer::Unknown,
+        ),
+    ] {
+        let (diagnostics, _) = check_typed(RULE, source, |asked, _| {
+            if asked == ask { answer } else { Answer::Yes }
+        });
+        assert_eq!(spans(source, &diagnostics), ["[first, , third]"], "{ask:?}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{ask:?} {answer:?}");
+        assert_eq!(diagnostics[0].message, message);
+    }
+    // No type layer (the fallback): reported, no fix.
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
+    assert_eq!(diagnostics[0].message, message);
+    // A deeper chain asks at every link; `merge`'s props object is the root.
+    for (source, asked, fixed) in [
+        (
+            "function Tags(props: { inbox: { tags: string[] } }) {\n  const [first] = props.inbox.tags;\n  return <b>{first}</b>;\n}",
+            vec![
+                "array-or-tuple:1 tags",
+                "unnarrowed inbox",
+                "unnarrowed props",
+            ],
+            "{props.inbox.tags[0]}",
+        ),
+        (
+            "import { merge } from 'solid-js';\nfunction Tags(_props: { tags?: string[] }) {\n  const props = merge({ tags: [] as string[] }, _props);\n  const [first, second] = props.tags;\n  return <b>{first}{second}</b>;\n}",
+            vec!["array-or-tuple:2 tags", "unnarrowed props"],
+            "{props.tags[0]}{props.tags[1]}",
+        ),
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, yes);
+        assert_eq!(questions(&pending, source), asked, "{source}");
+        let after = diagnostics[0].suggestions[0].apply(source);
+        assert!(after.contains(fixed), "{after}");
+    }
+}
+
+/// #154: the forms the fix does not reach ask nothing, and get no fix even where every answer
+/// would be yes: a rest (a new array at each read), a default, a nested pattern, nothing bound,
+/// a type assertion or a non-null assertion on the value, a type annotation on the
+/// declaration (the fix would drop what they say of the elements), two declarators.
+#[test]
+fn an_array_pattern_the_fix_does_not_reach() {
+    use solid_check::types::Answer;
+    for source in [
+        "function A(props: { v: string[] }) { const [a, ...rest] = props.v; return <i>{a}{rest.length}</i>; }",
+        "function A(props: { v: string[] }) { const [a = 'x'] = props.v; return <i>{a}</i>; }",
+        "function A(props: { v: string[][] }) { const [[a]] = props.v; return <i>{a}</i>; }",
+        "function A(props: { v: unknown[] }) { const [a] = props.v as string[]; return <i>{a}</i>; }",
+        "function A(props: { v?: string[] }) { const [a] = props.v!; return <i>{a}</i>; }",
+        "function A(props: { v: unknown[] }) { const [a]: string[] = props.v as string[]; return <i>{a}</i>; }",
+        "function A(props: { v: string[] }) { const [a] = props.v, b = 1; return <i>{a}{b}</i>; }",
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, |_, _| Answer::Yes);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        assert!(questions(&pending, source).is_empty(), "{source}");
+    }
+}
