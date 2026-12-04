@@ -816,3 +816,35 @@ fn derived_functions() {
         assert!(f.snapshot(name).is_none(), "{name}");
     }
 }
+
+#[test]
+fn called_in_place() {
+    let f = facts(
+        "export function A(props) {\n  const t = (() => {\n    const a = props.a;\n    const inner = (function () { const b = props.b; return b; })();\n    return a;\n  })();\n  (() => { const c = props.c; })();\n  const v = (() => props.v)();\n  const w = (() => props.w * 2)();\n  const later = cond ? (() => { const d = props.d; return d; })() : 0;\n  const lazy = async () => { const e = props.e; };\n  const g = (function* () { const h = props.h; })();\n  const argued = ((k) => props.k)(1);\n  return <i />;\n}",
+    );
+    for name in ["a", "b", "c", "v"] {
+        let snapshot = f.snapshot(name).expect(name);
+        assert_eq!(snapshot.source, Source::Props, "{name}");
+        assert_eq!(snapshot.inline, Inline::Exact, "{name}");
+    }
+    let w = f.snapshot("w").expect("w");
+    assert_eq!(w.inline, Inline::Unproven(Unsafe::Computed));
+    // Not run with the body (a branch, a function not called, a generator), or not the value
+    // form (an argument).
+    for name in ["d", "e", "h", "argued", "t", "inner"] {
+        assert!(f.snapshot(name).is_none(), "{name}");
+    }
+}
+
+/// A named `function` expression that refers to its name can call itself again later (a polling
+/// loop): its block is not run once, with the body (opus-pr7 B1). One that never refers to its
+/// name is.
+#[test]
+fn called_in_place_named_function() {
+    let f = facts(
+        "export function A(props) {\n  (function tick(n) {\n    const id = props.id;\n    setTimeout(() => { log(id); if (n < 3) tick(n + 1); }, 20);\n  })(0);\n  (function once() { const label = props.label; })();\n  return <i />;\n}",
+    );
+    assert!(f.snapshot("id").is_none());
+    let label = f.snapshot("label").expect("label");
+    assert_eq!(label.source, Source::Props);
+}

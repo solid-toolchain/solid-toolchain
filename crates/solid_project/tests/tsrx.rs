@@ -283,6 +283,54 @@ fn an_expression_code_block_in_jsx_is_tracked_and_not_reported() {
     assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
 }
 
+/// A code block in a component's setup (`const title = @{ ... }`) lowers to a function called in
+/// place there: it runs once, with the body, so a `const` it reads a prop into is stale where its
+/// JSX shows it (the case a block in JSX is not) and where a timer reads it later, reported on
+/// the authored file with a fix that reads the prop there, which compiles as TSRX and clears it.
+#[test]
+fn a_code_block_in_setup_is_read_once() {
+    let path = "/src/title.tsrx";
+    let source = "export function Title(props) @{
+  const title = @{ const label = props.name; <span>{label}</span> };
+  const later = @{ const id = props.id; setTimeout(() => log(id), 5); <b /> };
+  const n = (() => props.n)();
+  <h1 data-n={n}>{title}{later}</h1>
+}
+";
+    let p = checked(&[(path, source)]);
+    assert_eq!(
+        reported(&p, path),
+        pairs(&[
+            ("solid/reactivity", "label"),
+            ("solid/reactivity", "id"),
+            ("solid/reactivity", "n")
+        ])
+    );
+    let file = id(&p, path);
+    let mut fixed = source.to_owned();
+    let mut diagnostics = p.diagnostics(file);
+    diagnostics.sort_by_key(|diagnostic| std::cmp::Reverse(diagnostic.span.start));
+    let mut offered = 0;
+    for diagnostic in diagnostics {
+        if let Some(fix) = diagnostic.suggestions.first() {
+            fixed = fix.apply(&fixed);
+            offered += 1;
+        }
+    }
+    assert_eq!(offered, 3);
+    assert_eq!(
+        fixed,
+        source
+            .replace("{label}", "{props.name}")
+            .replace("log(id)", "log(props.id)")
+            .replace("data-n={n}", "data-n={props.n}")
+    );
+    let checks = Checks::default();
+    assert!(solid_compile::transform(&fixed, &tsrx_compile(&checks, path)).is_ok());
+    let p = checked(&[(path, &fixed)]);
+    assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
+}
+
 #[test]
 fn a_switch_discriminant_is_reported_once() {
     // `kind` holds a prop's value and is read in the `@switch` discriminant, which the lowering

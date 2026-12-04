@@ -15,7 +15,8 @@
 //!   its fix (the first suggestion) reads the source there. The capture is stale and the fix is
 //!   fresh: `NEW` never shows in the original's runs, and shows in the fixed one's (the fresh
 //!   client, the hydrating client); the first render is the same (the DOM at mount, the server's
-//!   markup, plain and hydratable, and what hydration reuses of it); and the fixed program logs
+//!   markup, plain and hydratable, but for the hydration keys' numbers, and what hydration
+//!   reuses of it, each program's client on its own server's HTML); and the fixed program logs
 //!   no error and no console output the original does not (the development build's
 //!   `STRICT_READ_UNTRACKED` warnings and `PENDING_ASYNC_UNTRACKED_READ` errors included).
 //! - **Reported, without a fix**: the capture is stale as above against the read written at the
@@ -351,6 +352,9 @@ enum Runs {
     FirstRender,
     /// B runs differently somewhere: no read at the use is the same program.
     Differs,
+    /// A shows the write (the code that reads the capture runs again and reads the source
+    /// again): not stale, nothing to report.
+    Fresh,
     /// The development build logs this diagnostic for B and not for A (an error or a warning):
     /// why no fix is offered. Production says nothing of it.
     Development(&'static str),
@@ -714,6 +718,180 @@ const EXTRAS: &[Extra] = &[
     },
 ];
 
+/// Functions called in place (an IIFE at the top level of `Probe`'s body; its value form): run
+/// once with the body, so their `const`s are captures like the body's, reported and fixed as
+/// the body's are, in JSX too. A fix there can make an element dynamic and so renumber the
+/// later hydration keys, as Solid's own compiler does for the same source: each program is
+/// judged against its own server (#102), as a fix check is. And the ones that run again
+/// (written in JSX, in a handler, a named `function` that calls itself): silent.
+const IN_PLACE: &[Extra] = &[
+    in_place(
+        "a block's const in its JSX",
+        r#"const t = (() => { const id = props.p; return <b>{ID}</b>; })();
+  return <i>{t}</i>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block's const in its handler",
+        r#"const icon = <i />;
+  const t = (() => { const id = props.p; return <button onClick={() => log("read " + ID)}>{icon}</button>; })();
+  return t;"#,
+        "props.p",
+        Rule::Fixed("this event handler runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a function block's const in a timer",
+        r#"(function () { const id = s(); setTimeout(() => log("read " + ID), 5); })();
+  return <i />;"#,
+        "s()",
+        Rule::Fixed("this timer callback runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block's const in a memo",
+        r#"const t = (() => { const id = props.p; const m = createMemo(() => "m:" + ID); return <i>{m()}</i>; })();
+  return <p>{t}</p>;"#,
+        "props.p",
+        Rule::Fixed("this computation re-runs only on what it tracks"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a block in a block, a store",
+        r#"const t = (() => { const u = (() => { const id = st.v; return <b>{ID}</b>; })(); return <i>{u}</i>; })();
+  return <p>{t}</p>;"#,
+        "st.v",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a value called in place, a memo",
+        r#"const id = (() => mm())();
+  return <i title={ID}>{ID}</i>;"#,
+        "mm()",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a value called in place, computed",
+        r#"const id = (() => "c:" + s())();
+  return <button onClick={() => log("read " + ID)}>x</button>;"#,
+        r#"("c:" + s())"#,
+        Rule::Unfixed("this event handler runs later"),
+        Runs::StaleFresh,
+    ),
+    // #102's shapes: JSX created before the returned JSX, its later keys renumbered by the fix.
+    in_place(
+        "a block's const as a component's prop",
+        r#"const Label = (p) => <b>{p.text}</b>;
+  const t = (() => { const id = props.p; return <span><Label text={ID} /><i /></span>; })();
+  return <p>{t}<i /></p>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a body const in a value block's JSX",
+        r#"const id = props.p;
+  const t = (() => <b>{ID}</b>)();
+  return <i>{t}<i /></i>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a body const in a block's JSX",
+        r#"const id = props.p;
+  const t = (() => { const u = <b>{ID}</b>; return <span>{u}<i /></span>; })();
+  return <p>{t}<i /></p>;"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    // opus-pr7 B1: a named `function` that calls itself again later (a polling loop) reads the
+    // source again; the capture shows the write.
+    in_place(
+        "a named function that calls itself",
+        r#"(function tick(n) { const id = s(); setTimeout(() => { log("read " + ID); if (n < 3) tick(n + 1); }, 20); })(0);
+  return <i />;"#,
+        "s()",
+        Rule::Silent,
+        Runs::Fresh,
+    ),
+    in_place(
+        "a block in JSX",
+        r#"return <p>{(() => { const id = props.p; return <b>{ID}</b>; })()}</p>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+    in_place(
+        "a value called in place in JSX",
+        r#"return <p>{(() => { const id = (() => props.p)(); return ID; })()}</p>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+    in_place(
+        "a block in a handler",
+        r#"return <button onClick={() => (() => { const id = props.p; log("read " + ID); })()}>x</button>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+];
+
+const fn in_place(
+    name: &'static str,
+    body: &'static str,
+    read: &'static str,
+    rule: Rule,
+    runs: Runs,
+) -> Extra {
+    Extra {
+        name,
+        declare: "",
+        writes: "",
+        body,
+        read,
+        app: APP,
+        rule,
+        runs,
+    }
+}
+
+/// `.tsrx` code blocks (`Probe`'s body a TSRX component body, `@{ … }`): one in setup lowers to a
+/// function called in place there (stale; B is the rule's fix, the read at the use, as
+/// `solid_project`'s `tests/tsrx.rs` asserts); one in JSX is re-run by its insert (silent: the
+/// same).
+const TSRX: &[Extra] = &[
+    in_place(
+        "a code block in setup",
+        r#"const t = @{ const id = props.p; <b>{ID}</b> };
+  <i>{t}</i>"#,
+        "props.p",
+        Rule::Fixed("this JSX shows it once"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a code block in setup, a timer",
+        r#"const t = @{ const id = s(); setTimeout(() => log("read " + ID), 5); <b /> };
+  <i>{t}</i>"#,
+        "s()",
+        Rule::Fixed("this timer callback runs later"),
+        Runs::StaleFresh,
+    ),
+    in_place(
+        "a code block in JSX",
+        r#"<p>{@{ const id = props.p; <b>{ID}</b> }}</p>"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Same,
+    ),
+];
+
 fn rule(source: &str) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
@@ -739,31 +917,90 @@ fn rule(source: &str) -> Vec<Diagnostic> {
     )
 }
 
-fn input(name: &str, source: &str) -> Input {
+fn input(name: &str, source: &str, tsrx: bool) -> Input {
+    let (extension, kind) = if tsrx {
+        ("tsrx", InputKind::Tsrx)
+    } else {
+        ("jsx", InputKind::Jsx)
+    };
     Input {
-        path: format!("stale-captures/{name}.jsx").into(),
-        filename: format!("{name}.jsx"),
+        path: format!("stale-captures/{name}.{extension}").into(),
+        filename: format!("{name}.{extension}"),
         source: source.to_owned(),
-        kind: InputKind::Jsx,
+        kind,
     }
 }
 
 /// `source` (side A) against `other` (side B), as one case.
-fn pair(name: &str, source: &str, other: &str) -> CaseInput {
-    let mut case = CaseInput::single(input(name, source));
-    case.variants = Some([[None, None], [Some(input(name, other)), None]]);
+fn pair(name: &str, source: &str, other: &str, tsrx: bool) -> CaseInput {
+    let mut case = CaseInput::single(input(name, source, tsrx));
+    case.variants = Some([[None, None], [Some(input(name, other, tsrx)), None]]);
     case
 }
 
-/// Every entry of the runs whose name starts with `run`.
+/// Every entry of the runs whose name starts with `run`. Of a side's hydrations, only its own:
+/// its client on its own server's HTML (the first of that side's hydrations, numbered `#n` in
+/// the order they ran; the worker's A→B and B→A runs come after). One program's client on the
+/// other's HTML is no program anyone runs: a fix that makes an element dynamic renumbers the
+/// later hydration keys, as Solid's own compiler does (#102).
 fn entries<'l>(logs: &'l serde_json::Value, run: &str) -> Vec<&'l str> {
-    logs.as_object()
+    let order = |name: &str| {
+        name.rsplit_once(" #")
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+            .unwrap_or(usize::MAX)
+    };
+    let runs = logs
+        .as_object()
         .into_iter()
         .flatten()
-        .filter(|(name, _)| name.starts_with(run))
+        .filter(|(name, _)| name.starts_with(run));
+    let own = run
+        .starts_with("hydrate ")
+        .then(|| runs.clone().map(|(name, _)| order(name)).min())
+        .flatten();
+    runs.filter(|(name, _)| own.is_none_or(|own| order(name) == own))
         .flat_map(|(_, lines)| lines.as_array().into_iter().flatten())
         .filter_map(|line| line.as_str())
         .collect()
+}
+
+/// `text` with its hydration keys' values (`_hk="…"`, `data-hk="…"`, escaped quotes included)
+/// read as `#`: what renders, not how the keys are numbered.
+fn keyless(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = ["_hk=", "data-hk="]
+        .iter()
+        .filter_map(|key| rest.find(key).map(|at| (at, key.len())))
+        .min()
+    {
+        let (at, len) = at;
+        out.push_str(&rest[..at + len]);
+        rest = &rest[at + len..];
+        let quote = ["\\\"", "\"", "&quot;"]
+            .into_iter()
+            .find(|quote| rest.starts_with(quote));
+        let end = match quote {
+            Some(quote) => rest[quote.len()..]
+                .find(quote)
+                .map_or(rest.len(), |end| quote.len() * 2 + end),
+            None => rest
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len()),
+        };
+        out.push('#');
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn keyless_reads_hydration_keys_as_hash() {
+    assert_eq!(
+        keyless(r#"<p _hk="0-1"><b data-hk=2>x</b><i _hk=\"3\"></i><s _hk=&quot;4&quot;></s></p>"#),
+        r#"<p _hk=#><b data-hk=#>x</b><i _hk=#></i><s _hk=#></s></p>"#
+    );
 }
 
 /// The first entry starting with `prefix` of the runs whose name starts with `run`.
@@ -776,6 +1013,9 @@ fn first<'l>(logs: &'l serde_json::Value, run: &str, prefix: &str) -> Option<&'l
 /// One case: what the rule must say, what the runs must show, the two programs.
 struct Case {
     name: String,
+    /// A `.tsrx` module (`TSRX`): its rule verdict is `solid_project`'s `tests/tsrx.rs`, whose
+    /// fix is side B written here.
+    tsrx: bool,
     rule: Rule,
     runs: Runs,
     original: String,
@@ -800,6 +1040,7 @@ fn cases() -> Vec<Case> {
             };
             cases.push(Case {
                 name: format!("{} / {}", probe.name, source.name),
+                tsrx: false,
                 rule,
                 runs,
                 original: module(source, probe, "id"),
@@ -807,17 +1048,29 @@ fn cases() -> Vec<Case> {
             });
         }
     }
-    for extra in EXTRAS {
+    let tsrx = TSRX.iter().map(|extra| (extra, true));
+    for (extra, tsrx) in EXTRAS
+        .iter()
+        .chain(IN_PLACE)
+        .map(|extra| (extra, false))
+        .chain(tsrx)
+    {
         let module = |written: &str| {
-            whole(
+            let module = whole(
                 extra.declare,
                 extra.writes,
                 &extra.body.replace("ID", written),
                 extra.app,
-            )
+            );
+            if tsrx {
+                module.replacen("function Probe(props) {", "function Probe(props) @{", 1)
+            } else {
+                module
+            }
         };
         cases.push(Case {
             name: extra.name.to_owned(),
+            tsrx,
             rule: extra.rule,
             runs: extra.runs,
             original: module("id"),
@@ -831,6 +1084,9 @@ fn cases() -> Vec<Case> {
 /// written by hand where the rule offers none.
 fn checked(case: &Case, failures: &mut Vec<String>) -> String {
     let name = &case.name;
+    if case.tsrx {
+        return case.other.clone();
+    }
     let found = rule(&case.original);
     let messages = || {
         found
@@ -917,6 +1173,7 @@ fn agree(build: Build, backend: &str) {
             &format!("case-{}", inputs.len()),
             &case.original,
             &other,
+            case.tsrx,
         ));
     }
     let results = run_in(&inputs, &config, build);
@@ -997,8 +1254,8 @@ fn verdict(case: &Case, build: Build, result: &CaseResult, failures: &mut Vec<St
             ("server", "html "),
             ("hydrate", "hydration "),
         ] {
-            let a = first(logs, &format!("{run} a:"), prefix);
-            let b = first(logs, &format!("{run} b:"), prefix);
+            let a = first(logs, &format!("{run} a:"), prefix).map(keyless);
+            let b = first(logs, &format!("{run} b:"), prefix).map(keyless);
             if a != b {
                 failures.push(format!(
                     "{name}: the first render differs ({run}): {a:?} / {b:?}"
@@ -1073,6 +1330,16 @@ fn verdict(case: &Case, build: Build, result: &CaseResult, failures: &mut Vec<St
                 failures.push(format!("{name}: the read at the use runs the same"));
             }
         }
+        Runs::Fresh => {
+            for run in ["client a:dom", "hydrate a:domH"] {
+                if !shows_new(run) {
+                    failures.push(format!(
+                        "{name}: {run} never shows NEW\n{:?}",
+                        entries(logs, run)
+                    ));
+                }
+            }
+        }
         Runs::Development(code) => {
             if build == Build::Development {
                 let count = |side: &str| {
@@ -1103,8 +1370,8 @@ fn stale_captures_agree_with_the_development_build() {
     let mut modules = Vec::new();
     for (index, case) in cases.iter().enumerate() {
         let other = checked(case, &mut failures);
-        modules.push((format!("{index}a"), dev(&case.original)));
-        modules.push((format!("{index}b"), dev(&other)));
+        modules.push((format!("{index}a"), dev(&case.original), case.tsrx));
+        modules.push((format!("{index}b"), dev(&other), case.tsrx));
     }
     let ran = run_dev(&modules);
     for (index, case) in cases.iter().enumerate() {
@@ -1164,6 +1431,9 @@ fn stale_captures_agree_with_the_development_build() {
                 }
             }
             Runs::Clean => clean(&mut failures),
+            // This runner runs the timers pending at the disposal once, not the ones they set:
+            // a loop's later rounds are the production harness's to show.
+            Runs::Fresh => {}
             // The first render and the harness's differences are the harness's to show.
             Runs::FirstRender | Runs::Differs => {}
             // With this runner's synchronous flush a pending source may have settled when
@@ -1223,13 +1493,14 @@ struct DevRun {
 }
 
 /// The development build's runs (`runner/dev_writes.cjs`), one per module.
-fn run_dev(cases: &[(String, String)]) -> Vec<DevRun> {
+fn run_dev(cases: &[(String, String, bool)]) -> Vec<DevRun> {
     let backend = Backend::parse("ours+dev=true").unwrap();
     let input: Vec<serde_json::Value> = cases
         .iter()
-        .map(|(key, source)| {
+        .map(|(key, source, tsrx)| {
+            let file = if *tsrx { "probe.tsrx" } else { "probe.jsx" };
             let probe = backend
-                .compile(key, "probe.jsx", source, Mode::Dom)
+                .compile(key, file, source, Mode::Dom)
                 .unwrap_or_else(|error| panic!("{key}: {error}"));
             serde_json::json!({ "key": key, "probe": probe })
         })

@@ -721,7 +721,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
   its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value
   computed from such reads with operators, literals and constants only (`props.size ?? "md"`,
-  `count() * 2`). Reported where it is stale: used as a whole value in a tracked JSX position
+  `count() * 2`); the same for the top-level `const`s of a function the body calls in place at
+  its top level (an IIFE, a `.tsrx` code block in setup; not one in JSX or in a closure) and for
+  `const x = (() => expression)()`. Reported where it is stale: used as a whole value in a tracked JSX position
   (not in a function there, an event handler, a `ref`, a spread), in the own code of a
   computation (a compute function, a derived signal's function, a native element's function
   child: `Settled::tracking`), or in code that runs after the body (`Timing::after`: a native

@@ -59,6 +59,14 @@
 //! (`{label}` becomes `{full()}`), and the fix is offered only when the body is one proven
 //! source's read (`Inline::Exact`): calling it again runs that read and nothing else.
 //!
+//! **Functions called in place** (an IIFE at the top level of the body, a `.tsrx` code block in
+//! setup, `const title = @{ … }`, which lowers to one): the function runs once, with the body,
+//! so its own top-level `const`s are snapshots like the body's, and so is a `const` holding
+//! `(() => expression)()`, which holds `expression` read once. They are reported, and fixed, as
+//! above. One written in JSX (`{@{ … }}`, `{(() => …)()}`), in a handler or any other closure,
+//! on a branch, runs again when that does, and so can a named `function` expression that calls
+//! itself: never followed.
+//!
 //! Destructuring the props object or a prop's value (`const { a } = props.inbox`) is
 //! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
 //! and it reports the pattern once rather than each use.
