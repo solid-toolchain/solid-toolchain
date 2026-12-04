@@ -173,7 +173,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unshadowed global and `.trim()` of a string fold; any other call is `Dynamic(Source::Call)`,
   never "a string". `Values::leaves` lists the operands of `&&`, `||`, `??`, `?:` and `,` that
   can be the result, each with the kinds of values it can be it as (`Admits`), a leaf the
-  operators select away dropped; `Values::each_leaf` hands each one out with its expression. `values::keys(object, value)` lists an object literal's
+  operators select away dropped; `Values::each_leaf` hands each one out with its expression.
+  `Values::prefix` is the known start of every string an expression produces (a template's
+  quasis and known substitutions up to the first unknown one, a `+` after a string, a
+  candidate `const`'s, through each): `` `javascript:${code}` `` starts with `javascript:`;
+  kept by node, linear, the order of questions changes no answer (`tests/prefix.rs`). `values::keys(object, value)` lists an object literal's
   definitions in source order, each key named as JavaScript names it (a computed key's through
   `value`, the constants' answer, asked only for a computed key; `KeyName::Unknown` with its
   reason, `Unkeyed`), with its kind, where the text of a value written as a literal is, and

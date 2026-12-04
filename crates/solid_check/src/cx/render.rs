@@ -168,6 +168,18 @@ impl<'c> Render<'c> {
         self.facts.writers(self.plans, node, mode)
     }
 
+    /// The namespace the HTML parser creates the native element at `node` in, in `mode`
+    /// (`solid_plan::effective::RenderFacts::namespace`: a DOM template's from its root's
+    /// wrapper down; the server's markup's from a root whose own tag decides it); `None` when
+    /// not decided, or where the parser makes no element of the tag.
+    pub fn namespace(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+    ) -> Option<solid_html::namespace::Namespace> {
+        self.facts.namespace(self.plans, node, mode)
+    }
+
     /// The props of the component element at `node` (`solid_plan::effective::ComponentProps`):
     /// per name, the entries that write it, the winner, and the spreads and `__proto__` that
     /// may supply it.

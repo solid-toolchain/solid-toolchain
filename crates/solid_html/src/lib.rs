@@ -5,7 +5,9 @@
 //!
 //! Nothing here reads the syntax tree: each function takes the names and values it decides on.
 
+pub mod namespace;
 mod properties;
+pub mod url;
 pub mod validate;
 
 pub use properties::{

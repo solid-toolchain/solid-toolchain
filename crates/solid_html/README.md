@@ -13,7 +13,7 @@ Leaf (above the kernel). Reads no syntax tree.
 ## Depends on / Used by
 
 - **Depends on:** `solid_kernel` (plus html5ever, markup5ever_rcdom).
-- **Used by:** `solid_plan`, `solid_emit_dom`, `solid_emit_ssr`.
+- **Used by:** `solid_plan`, `solid_emit_dom`, `solid_emit_ssr`, `solid_check`.
 
 ## Key types and entry points
 
@@ -21,6 +21,13 @@ Leaf (above the kernel). Reads no syntax tree.
   `escape_text_value`, `escape_attribute`, `normalize_attribute_value`: `src/lib.rs`.
 - Stateful properties, Babel's special case for them and the attribute dedupe after it (generic
   over each mode's attribute type, `NamedAttribute`): `src/properties.rs`.
+- `namespace` (`src/namespace.rs`): the namespace the HTML parser gives an element from its tag
+  and its parent's (foreign content, breakout tags, integration points, where no element is
+  made); `url` (`src/url.rs`): the WHATWG URL parser's scheme of a string or a known start
+  (`is_javascript_url`, `scheme_prefix`), what markup makes of a value (`markup_value`), the URL
+  sinks by element and namespace (`url_attribute`, `url_property`), the spellings Solid's JSX
+  types declare (`typed_url_attribute`, checked with `tsc` 6.0.3 and 7.1), where following a
+  URL runs it (`runs_url`). `tests/url.rs`.
 - `validate`: port of the Babel plugin's `isInvalidMarkup` (re-parses the template with
   html5ever and compares), with its compile error: `src/validate.rs`.
 
@@ -32,5 +39,5 @@ Leaf (above the kernel). Reads no syntax tree.
 
 ## Tests
 
-Unit tests in `src/validate.rs`: `cargo test -p solid_html`. Escaping and wrappers are covered
+Unit tests in `src/validate.rs` and `tests/url.rs`: `cargo test -p solid_html`. Escaping and wrappers are covered
 by `solid_diff` (snapshot) and the host's fixture suites (`packages/compiler/__tests__`).

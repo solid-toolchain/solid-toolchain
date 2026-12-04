@@ -207,6 +207,7 @@ use std::cell::OnceCell;
 use oxc_span::Span;
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
+use solid_html::namespace::{Namespace, child_namespace, root_namespace};
 
 pub mod dom;
 mod fact;
@@ -290,6 +291,8 @@ struct ElementFacts {
     merged_style: bool,
     emitted: Option<bool>,
     rendered: Option<bool>,
+    /// The namespace the parser creates it in ([`RenderFacts::namespace`]).
+    namespace: Option<Namespace>,
 }
 
 /// The select an element sits in, in the same server template (the server emitter's own
@@ -316,6 +319,11 @@ struct Context {
     /// In SVG or MathML content, not at an integration point: the HTML parser breaks out of it
     /// at an HTML element.
     foreign: bool,
+    /// The namespace the parser gives the element walked into ([`RenderFacts::namespace`]),
+    /// decided by its parent; at a template root, decided by the element itself.
+    namespace: Option<Namespace>,
+    /// Inside an HTML `form`: the parser makes no element of a nested `form` start tag.
+    in_form: bool,
 }
 
 /// What a root's elements may do to its tree (see [`RenderFacts::in_root_tree`]), with the
@@ -491,6 +499,27 @@ impl RenderFacts {
             .and_then(|element| element.rendered)
     }
 
+    /// The namespace the HTML parser creates the planned native element at `node` in, in
+    /// `mode` (`solid_html::namespace`): on a fresh client (`Mode::Dom`, a universal renderer's)
+    /// its template's, from the root's wrapper (`solid_html::xml_wrapper`, its static `xmlns`)
+    /// down through each parent as the tree builder decides it (foreign content, breakout
+    /// start tags, integration points); in the server's markup (SSR, hydratable SSR, and what a
+    /// hydrating client adopts), which is parsed where a caller writes it, the same from a root
+    /// whose own tag decides it whatever it is written in (a breakout tag: HTML), and nothing
+    /// below a root that does not. `None` when not decided that way (`font` in foreign
+    /// content, children of `annotation-xml`), where the parser makes no element of the start
+    /// tag (inside an HTML `textarea`, `script`, `style`, `title`, `select`, `option`,
+    /// `noscript`, `iframe`, ...; a `form` in an HTML `form` of the same template), and for a
+    /// node that is not a planned element. The premise is the root's markup parsed as written,
+    /// as for every other answer of these facts: whether the tree is built so (an HTML element
+    /// in foreign content breaks out of it) is [`Reasons::MARKUP`] and the family's facts.
+    pub fn namespace(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<Namespace> {
+        self.mode(plans, mode)
+            .elements
+            .get(&node)
+            .and_then(|element| element.namespace)
+    }
+
     /// The backend's verdicts on the element at `node` in `mode`, in source order: only on an
     /// element the mode emits.
     pub fn verdicts(&self, plans: &Plans, node: NodeId, mode: Mode) -> &[Verdict] {
@@ -580,6 +609,8 @@ impl RenderFacts {
                 inert: false,
                 select: Select::None,
                 foreign: false,
+                namespace: None,
+                in_form: false,
             };
             let scan = &mut scans[family];
             // A root the mode emits in an attribute value of its parent's elements.
@@ -673,6 +704,21 @@ impl RenderFacts {
                 let foreign = context.foreign
                     || matches!(tag, "svg" | "math")
                     || (context.template_root && solid_html::xml_wrapper(tag, None).is_some());
+                // A DOM template is parsed in its wrapper; the server's markup (and what a
+                // hydrating client adopts) where a caller writes it, which the module does not
+                // see: only a breakout tag is decided there.
+                let namespace = if context.template_root {
+                    if markup {
+                        child_namespace(None, "", tag)
+                    } else {
+                        Some(root_namespace(tag, element.xmlns.as_deref()))
+                    }
+                } else {
+                    context.namespace
+                };
+                let namespace = namespace.filter(|namespace| {
+                    !(context.in_form && *namespace == Namespace::Html && tag == "form")
+                });
                 if context.emitted != Some(false) && !incompatible {
                     self.scan_element(element, &effective, mode, context, scan);
                 }
@@ -822,6 +868,10 @@ impl RenderFacts {
                         _ => None,
                     };
                     let child_foreign = foreign && !fact::integration_point(tag);
+                    let child_namespace = match child {
+                        PlanNode::Element(child) => child_namespace(namespace, tag, &child.tag),
+                        _ => None,
+                    };
                     // A server writes an insert's or a component's markup into the parent's
                     // markup, which the HTML parser may rearrange (a block closes a `p`, an
                     // `li` an `li`, an `a` an `a`, a `tr` a `td`; in foreign content, an HTML
@@ -841,6 +891,9 @@ impl RenderFacts {
                         inert: context.inert || tag == "template",
                         select,
                         foreign: child_foreign,
+                        namespace: child_namespace,
+                        in_form: context.in_form
+                            || (tag == "form" && namespace == Some(Namespace::Html)),
                     };
                     self.walk(child, mode, context, facts, dropped, scan);
                 }
@@ -857,6 +910,7 @@ impl RenderFacts {
                         merged_style,
                         emitted: public_emitted,
                         rendered: public_rendered,
+                        namespace,
                     },
                 );
             }

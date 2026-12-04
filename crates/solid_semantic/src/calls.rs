@@ -1392,6 +1392,8 @@ pub struct Calls {
     runs: Vec<Runs>,
     /// The host attests its bundler ([`Host::bundled`]).
     bundled: bool,
+    /// Solid's transform compiles the module's JSX ([`Calls::solid_jsx`]).
+    solid_jsx: bool,
 }
 
 impl Calls {
@@ -1572,6 +1574,14 @@ impl Calls {
     /// is its URL). Never in an opaque module.
     pub fn bundled(&self) -> bool {
         self.bundled && !self.opaque
+    }
+
+    /// Whether Solid's transform compiles the module's JSX, as the host attests it
+    /// ([`Host::solid_jsx`]) and the module does not override it: no `@jsx…` pragma in a
+    /// comment, no redirected `@solidjs/web`. (An opaque module's JSX is still the
+    /// transform's: `eval` changes no compile.)
+    pub fn solid_jsx(&self) -> bool {
+        self.solid_jsx
     }
 
     /// Whether a member read of `symbol` is a plain data read (FACTS2 D; see the module
@@ -4349,6 +4359,7 @@ impl Walk<'_> {
             bounds,
             runs,
             bundled: host.bundled,
+            solid_jsx: host.solid_jsx,
         }
     }
 }
