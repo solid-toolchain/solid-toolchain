@@ -63,6 +63,20 @@ fn reactivity_keeps_every_report_the_fact_does_not_prove() {
     ] {
         assert_eq!(reported(REACTIVITY, &label(tags)), 1, "{why}");
     }
+    // A tag counts whether or not it runs (a dead branch is no proof).
+    assert_eq!(
+        reported(
+            REACTIVITY,
+            &label("{false && <Label text={p.x} />}<Label text=\"a\" />")
+        ),
+        1
+    );
+    // JSX that is not Solid's (a pragma): no render site is proven.
+    let source = format!(
+        "/** @jsxImportSource preact */\n{}",
+        label("<Label text=\"a\" />")
+    );
+    assert_eq!(reported(REACTIVITY, &source), 1);
     // Exported: another module's tags are not seen.
     let source = "export function Label(props) {\n  const text = props.text;\n  return <b>{text}</b>;\n}\nexport const App = () => <Label text=\"a\" />;\n";
     assert_eq!(reported(REACTIVITY, source), 1);
