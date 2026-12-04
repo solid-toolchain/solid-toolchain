@@ -38,7 +38,13 @@ use crate::jsx::JsxFacts;
 /// declaration, an expression or an arrow) that holds JSX of its own (not only in nested
 /// functions), and that is not
 ///
-/// - named with a lowercase initial (its declaration's or its declarator's name: `renderRow`),
+/// - named with a lowercase initial (its declaration's or its declarator's name: `renderRow`,
+///   or the key of the object literal property it is the value of: `{ control: () => <b /> }`;
+///   a named function expression's own PascalCase name keeps it a candidate). Such a property
+///   stays a candidate where it may be handed to code that renders it: its key names a
+///   component (`component`, `errorComponent`: it contains `component`, in any case), or its
+///   object literal is passed directly to a call (`createFileRoute(…)({ errorComponent: … })`,
+///   which a router renders as a component),
 /// - a render prop (directly in a JSX expression container: `{item => <li />}`),
 /// - a callback (an argument of a call whose callee is not a PascalCase identifier:
 ///   `items.map(item => <li />)`, `createMemo(() => <div />)`; `HOC(() => <div />)` stays a
@@ -110,13 +116,17 @@ pub struct Finder {
     /// the function looked for is near the top.
     contexts: Vec<(NodeId, Parent)>,
     frames: Vec<Frame>,
+    /// The properties (`key: value`) of the object literals passed directly to a call, not
+    /// entered yet: a lowercase key there does not make the value a helper.
+    passed: FxHashSet<NodeId>,
 }
 
 /// The context a function is found in, from its parent node.
 #[derive(Clone, Copy)]
 enum Parent {
-    /// A declarator binding a name with a lowercase initial.
-    LowercaseDeclarator,
+    /// A declarator binding a name with a lowercase initial, or an object literal's property
+    /// whose key (written, not computed) has one.
+    LowercaseName,
     JsxContainer,
     /// A class member or an object method, getter or setter.
     Member,
@@ -141,6 +151,20 @@ fn pascal(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_uppercase())
 }
 
+/// `expression` without parentheses and type assertions.
+fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
 /// The node id of `expression` when it is a function.
 fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
     match expression {
@@ -152,8 +176,8 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
 
 impl Finder {
     /// Whether the finder reads `kind`: functions and arrows, JSX elements and fragments,
-    /// declarators, calls, JSX expression containers, methods, class fields and object
-    /// properties. [`Finder::enter`] and [`Finder::leave`] ignore every other node.
+    /// declarators, calls, JSX expression containers, methods, class fields, object methods and
+    /// object properties. [`Finder::enter`] and [`Finder::leave`] ignore every other node.
     pub fn reads(kind: AstKind<'_>) -> bool {
         matches!(
             kind,
@@ -167,6 +191,7 @@ impl Finder {
                 | AstKind::MethodDefinition(_)
                 | AstKind::PropertyDefinition(_)
                 | AstKind::ObjectMethodProperty(_)
+                | AstKind::ObjectProperty(_)
         )
     }
 
@@ -189,7 +214,22 @@ impl Finder {
                     (&declarator.id, &declarator.init)
                     && lowercase(&id.name)
                 {
-                    self.context(init, Parent::LowercaseDeclarator);
+                    self.context(init, Parent::LowercaseName);
+                }
+            }
+            AstKind::ObjectProperty(property) => {
+                let name = match &property.key {
+                    PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
+                    PropertyKey::StaticStringLiteral(key) => key.value.as_str(),
+                    _ => None,
+                };
+                let passed = self.passed.remove(&property.node_id());
+                if !passed
+                    && name.is_some_and(|name| {
+                        lowercase(name) && !name.to_ascii_lowercase().contains("component")
+                    })
+                {
+                    self.context(&property.value, Parent::LowercaseName);
                 }
             }
             AstKind::CallExpression(call) => {
@@ -197,6 +237,17 @@ impl Finder {
                 let pascal = matches!(&call.callee, Expression::Identifier(id) if pascal(&id.name));
                 for argument in &call.arguments {
                     if let Some(argument) = argument.as_expression() {
+                        if let Expression::ObjectExpression(object) = without_types(argument) {
+                            self.passed
+                                .extend(object.properties.iter().filter_map(|property| {
+                                    match property {
+                                        ObjectPropertyKind::ObjectProperty(property) => {
+                                            Some(property.node_id())
+                                        }
+                                        _ => None,
+                                    }
+                                }));
+                        }
                         self.context(argument, Parent::Argument { pascal });
                     }
                 }
@@ -252,7 +303,7 @@ impl Finder {
             // An argument of a PascalCase call (a HOC); never the callee (an IIFE runs where it
             // is written, in whatever evaluates it).
             Some(Parent::Argument { pascal }) => pascal,
-            Some(Parent::LowercaseDeclarator) => own_name.is_some_and(|name| !lowercase(name)),
+            Some(Parent::LowercaseName) => own_name.is_some_and(|name| !lowercase(name)),
             None => true,
         } && !own_name.is_some_and(lowercase);
         self.frames.push(Frame {

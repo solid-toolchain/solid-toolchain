@@ -514,13 +514,16 @@ every one tested reported and not reported, every fix applied and re-checked):
 <!-- rule-list:architecture-rules begin: generated from docs/rules/listing/ by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 - `solid/components-return-once`: an early `return` in a component; a final `return` of a
   ternary or logical expression (not when only conditions that never change decide it,
-  the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+  the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
+  `import.meta.env.NAME`), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
-  functions holding JSX of their own, not lowercase-named, render props, callbacks of a
+  functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
+  literal property's key: `{ control: () => <b /> }`, unless the key names a component or the
+  object is passed directly to a call, `createFileRoute(…)({ errorComponent })`), render props, callbacks of a
   non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three), nor
   functions only ever called directly at the top of a JSX child the compiler re-evaluates
   (`components::ReRendered`: their body runs again with every change it reads).

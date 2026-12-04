@@ -295,8 +295,8 @@ impl<'a> Scan<'_, '_, 'a> {
             };
             let read = access.map_or_else(String::new, |access| format!(" (`{access}`)"));
             let message = format!(
-                "Destructuring `{}` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `{name}` never sees a new value. Read the member where it is used{read}",
-                member.source
+                "Destructuring `{source}` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `{name}` keeps the member read then, and never sees a new `{source}` from the parent nor a member replaced on it. Read the member where it is used{read}",
+                source = member.source
             );
             let fix = self.member_fix(component, member);
             self.found.push((member.pattern.span(), message, fix));

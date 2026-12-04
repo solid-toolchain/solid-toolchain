@@ -15,7 +15,9 @@
 //!
 //! Not reported: a return decided by conditions whose value never changes (the evaluation
 //! fact's `Reruns::No(Settled::Constant)`, `CheckCx::reruns`: `typeof window`, `isServer`, a
-//! `const` literal, a member of closed data nothing writes), an early return inside `if`s only, each test such a condition, or a final
+//! `const` literal, a member of closed data nothing writes; or the build's environment,
+//! `import.meta.env.NAME` or a `const` holding it, and `!`, `&&`, `||`, `??` and comparisons
+//! over these: [`never_changes`]), an early return inside `if`s only, each test such a condition, or a final
 //! conditional whose every test (a ternary chain's, a logical's left) is one. There is no other
 //! branch to decide: moved into JSX, the condition would be read once too (a runtime oracle saw
 //! the same DOM both ways). A loop, a `switch` or a `try` around an early return decides at run
@@ -88,9 +90,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 _ => None,
             });
         let cx = self.cx;
-        // The evaluation fact (FACTS2 E): a test whose value is the same whenever the component
-        // runs.
-        let never_changes = |test: &Expression<'_>| cx.reruns(test).constant();
+        let never_changes = |test: &Expression<'_>| never_changes(cx, test);
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
@@ -367,6 +367,65 @@ impl<'a> Scan<'_, '_, 'a> {
             vec![Edit::new(span, format!("<>{{{text}}}</>"))],
         )
     }
+}
+
+/// Whether `test`'s value is the same whenever the component runs: the evaluation fact's
+/// `Settled::Constant` (FACTS2 E), or `!`, `&&`, `||`, `??` and comparisons (`===`, `!==`, and
+/// `==`/`!=` with a `null` side: no conversion) over operands that are such tests or reads of the
+/// build's environment: `import.meta.env.NAME`, or a `const` holding one
+/// (`solid_semantic::origins::environment_read`, `Origins::environment`). The bundler gives
+/// each one value per build; nothing at run time decides it again.
+fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
+    if cx.reruns(test).constant() {
+        return true;
+    }
+    // No read of the environment, nothing more to decide (and nothing to walk).
+    if !cx.source().contains("import.meta.env") {
+        return false;
+    }
+    let mut work = vec![test];
+    while let Some(expression) = work.pop() {
+        solid_kernel::work::tick();
+        let expression = expression.without_parentheses();
+        let expression = match expression {
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => expression,
+        };
+        match expression {
+            Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
+                work.push(&unary.argument);
+            }
+            Expression::LogicalExpression(logical) => {
+                work.push(&logical.left);
+                work.push(&logical.right);
+            }
+            Expression::BinaryExpression(binary)
+                if matches!(
+                    binary.operator,
+                    BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                ) || (matches!(
+                    binary.operator,
+                    BinaryOperator::Equality | BinaryOperator::Inequality
+                ) && (binary.left.is_null() || binary.right.is_null())) =>
+            {
+                work.push(&binary.left);
+                work.push(&binary.right);
+            }
+            _ if solid_semantic::origins::environment_read(expression) => {}
+            Expression::Identifier(identifier)
+                if identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                    .is_some_and(|symbol| cx.origins().environment(symbol)) => {}
+            _ if cx.reruns(expression).constant() => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// What renders nothing: `null`, `false`, `""`, or an empty fragment.

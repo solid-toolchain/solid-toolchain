@@ -33,6 +33,10 @@
 //! such an expression (`const flag = true`). A parameter, a `let`, another import or a global's
 //! value may hold a snapshot of a reactive read (or is undeclared here), so it is not one.
 //!
+//! And [`Origins::environment`]: a `const` never written whose initializer is a read of the
+//! build's environment, [`environment_read`] (`import.meta.env.VITE_ID`, through type
+//! assertions and parentheses): the bundler's value for this build, the same at every read.
+//!
 //! A type assertion (`x as T`, `<T>x`) gives a value the asserted type: it is known only when
 //! that type is written as an array type (`T[]`, a tuple, `readonly` either) or `as const` on
 //! an array. Anything else (a call's result, a member read, a parameter, an import) is not
@@ -101,6 +105,8 @@ pub struct Origins {
     constants: FxHashSet<SymbolId>,
     /// The accessors nothing can write ([`Origins::constant_accessor`]).
     constant_accessors: FxHashSet<SymbolId>,
+    /// The `const`s holding a read of the build's environment ([`Origins::environment`]).
+    environment: FxHashSet<SymbolId>,
 }
 
 /// Whether a binding is known to be one of Solid's accessors, known not to be one, or not known.
@@ -126,6 +132,7 @@ impl Origins {
             constant_arrays: FxHashSet::default(),
             constants: FxHashSet::default(),
             constant_accessors: FxHashSet::default(),
+            environment: FxHashSet::default(),
         };
         collect.visit_program(program);
         let Collect {
@@ -134,6 +141,7 @@ impl Origins {
             constant_arrays,
             constants,
             constant_accessors,
+            environment,
             ..
         } = collect;
         for (&symbol, &own) in &declared {
@@ -171,6 +179,7 @@ impl Origins {
             constant_arrays,
             constants,
             constant_accessors,
+            environment,
         }
     }
 
@@ -227,6 +236,12 @@ impl Origins {
         self.constants.contains(&symbol)
     }
 
+    /// Whether `symbol` is a `const` never written whose initializer is a read of the build's
+    /// environment ([`environment_read`]: `const id = import.meta.env.VITE_ID`).
+    pub fn environment(&self, symbol: SymbolId) -> bool {
+        self.environment.contains(&symbol)
+    }
+
     /// Whether `expression`'s value is known to be an array (see the module documentation):
     /// an array literal; `Array.from(…)`, `Array.of(…)`, `Array(n)`, `new Array(n)`,
     /// `Object.keys/values/entries(…)` of the globals; `filter`, `map`, `slice`, `concat`,
@@ -266,6 +281,7 @@ struct Collect<'s> {
     constant_arrays: FxHashSet<SymbolId>,
     constants: FxHashSet<SymbolId>,
     constant_accessors: FxHashSet<SymbolId>,
+    environment: FxHashSet<SymbolId>,
 }
 
 impl Collect<'_> {
@@ -378,6 +394,9 @@ impl<'a> Visit<'a> for Collect<'_> {
             // In source order: a `const` read before its declaration is not known yet.
             if constant && never_changes(self.scoping, self.imports, &self.constants, init) {
                 self.constants.insert(symbol);
+            }
+            if constant && environment_read(without_types(init)) {
+                self.environment.insert(symbol);
             }
             let declared = match &declarator.type_annotation {
                 None => Declared {
@@ -540,6 +559,25 @@ fn without_values<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<
 
 /// `expression` without every TypeScript wrapper and parentheses (assertions included): what
 /// the runtime evaluates.
+/// Whether `expression` reads one entry of the build's environment: `import.meta.env.NAME`
+/// (a static name; `import.meta` names the module itself, nothing shadows it). A bundler
+/// replaces it with this build's value (Vite's `import.meta.env.VITE_*`, `MODE`, `DEV`, `PROD`,
+/// `SSR`), so it is the same at every read. Not `import.meta.env` itself (an object code may
+/// change), a deeper chain, a computed key, an optional chain, nor `import.meta`'s other
+/// members (`url` names the module; `hot` is a live handle).
+pub fn environment_read(expression: &Expression<'_>) -> bool {
+    let Expression::StaticMemberExpression(entry) = expression else {
+        return false;
+    };
+    if entry.optional {
+        return false;
+    }
+    let Expression::StaticMemberExpression(env) = &entry.object else {
+        return false;
+    };
+    !env.optional && env.property.name == "env" && matches!(env.object, Expression::ImportMeta(_))
+}
+
 fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
     loop {
         expression = match expression {

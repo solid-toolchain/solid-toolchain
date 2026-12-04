@@ -2,13 +2,13 @@
 
 ## check-readme
 
-| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
+| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`; the build's environment, `import.meta.env.NAME` or a `const` holding it) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
 
 ## check-readme-decisions
 
 | `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition) | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with |
 | `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
-| `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, `typeof` of a host's own global (`window`, `document`, `process`, …), `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes |
+| `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, `typeof` of a host's own global (`window`, `document`, `process`, …), `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes; also the build's environment (`import.meta.env.NAME`, or a `const` holding it: `Origins::environment`) and `!`, `&&`, `||`, `??` and comparisons over these |
 
 ## check-readme-facts
 
@@ -22,13 +22,16 @@
 
 - `solid/components-return-once`: an early `return` in a component; a final `return` of a
   ternary or logical expression (not when only conditions that never change decide it,
-  the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+  the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
+  `import.meta.env.NAME`), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
-  functions holding JSX of their own, not lowercase-named, render props, callbacks of a
+  functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
+  literal property's key: `{ control: () => <b /> }`, unless the key names a component or the
+  object is passed directly to a call, `createFileRoute(…)({ errorComponent })`), render props, callbacks of a
   non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three), nor
   functions only ever called directly at the top of a JSX child the compiler re-evaluates
   (`components::ReRendered`: their body runs again with every change it reads).

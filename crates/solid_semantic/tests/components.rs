@@ -126,7 +126,7 @@ fn the_finder_reads_only_its_nodes() {
             }
         }
     }
-    let source = "export default (p, r) => <a>{(x) => <b />}</a>;\nconst o = { m() { return <i />; }, f: () => <u /> };\nclass K { g = () => <s />; }\nconst row = function Row() { return HOC(() => <q />); };\nxs.map((x) => <li />);";
+    let source = "export default (p, r) => <a>{(x) => <b />}</a>;\nconst o = { m() { return <i />; }, f: () => <u />, F: () => <v /> };\ncall({ f: () => <w /> });\nclass K { g = () => <s />; }\nconst row = function Row() { return HOC(() => <q />); };\nxs.map((x) => <li />);";
     let allocator = Allocator::default();
     let document = Document::new(source, "test.tsx");
     let module = solid_syntax::parse(&allocator, &document).unwrap();
@@ -134,7 +134,8 @@ fn the_finder_reads_only_its_nodes() {
     let mut only = Only(Finder::default(), Vec::new());
     only.visit_program(&module.program);
     assert_eq!(only.1, ComponentShapes::find(&module.program).spans());
-    assert_eq!(only.1.len(), 3);
+    // `F`, and `f` in the object passed to a call: a lowercase key elsewhere is a helper.
+    assert_eq!(only.1.len(), 4);
 }
 
 /// Many server functions and many queries: each query is a binary search over the outermost
