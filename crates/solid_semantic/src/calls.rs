@@ -242,6 +242,10 @@
 //! `<Dynamic>` or `createComponent`). An exported function rendered in another module is
 //! `Unknown` here: the reverse query over importers' uses is not built (FACTS.md G).
 //!
+//! [`Calls::function_use`] goes further for the component list (`function_use`'s
+//! documentation): a render by `<Dynamic component>`, `createComponent` or a member tag of a
+//! followed `const` object, calls with fresh arguments, and rows (`.map`, `<For>`, `mapArray`).
+//!
 //! # Bindings
 //!
 //! [`Calls::uses`] lists every value use of any binding, classified ([`UseKind`]). A member
@@ -261,6 +265,10 @@ use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::{ImportKind, Imports};
+
+mod function_use;
+
+pub use function_use::FunctionUse;
 
 /// One of Solid 2's primitives (2.0.4), recognized by import ([`Calls::primitive`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1438,6 +1446,9 @@ pub struct Calls {
     bundled: bool,
     /// Solid's transform compiles the module's JSX ([`Calls::solid_jsx`]).
     solid_jsx: bool,
+    /// How each function is used ([`Calls::function_use`]), by `FnId`; empty when nothing is
+    /// decided (an opaque module).
+    function_uses: Vec<FunctionUse>,
 }
 
 impl Calls {
@@ -1453,6 +1464,8 @@ impl Calls {
         let mut walk = Walk {
             scoping,
             imports,
+            source: program.source_text,
+            recorder: function_use::Recorder::default(),
             script: !program.source_type.is_module(),
             host: Host {
                 solid_jsx: host.solid_jsx && !pragma && !host.redirected.contains("@solidjs/web"),
@@ -1632,6 +1645,17 @@ impl Calls {
     /// transform's: `eval` changes no compile.)
     pub fn solid_jsx(&self) -> bool {
         self.solid_jsx
+    }
+
+    /// How the function at `node` (a `Function` or an `ArrowFunctionExpression`) is used:
+    /// rendered by a proven Solid render site, only called with fresh arguments, only handed
+    /// out as a row renderer, or escaping (see `function_use`'s documentation for what each
+    /// needs proven). Nothing is decided in an opaque module, nor for a node that is no
+    /// function of it. Constant time.
+    pub fn function_use(&self, node: NodeId) -> FunctionUse {
+        self.function(node)
+            .and_then(|id| self.function_uses.get(id.index()).copied())
+            .unwrap_or_default()
     }
 
     /// Whether a member read of `symbol` is a plain data read (FACTS2 D; see the module
@@ -2082,6 +2106,13 @@ struct CallRecord {
     /// ([`Scheduled::Microtask`]) or, with `new`, an observer ([`Scheduled::Observer`]): the
     /// host runs its first argument later, in that role.
     host: Option<Scheduled>,
+    /// Its arguments are fresh ([`function_use::fresh_arguments`]), asked only for a callee
+    /// that is an identifier or a one-level member of one.
+    fresh: bool,
+    /// The callee is a static member named `map`.
+    map: bool,
+    /// The callee is `o.k`, `o` an identifier: `k`'s span.
+    key: Option<Span>,
 }
 
 struct RawUse {
@@ -2156,6 +2187,10 @@ impl Flow {
 struct Walk<'s> {
     scoping: &'s Scoping,
     imports: &'s Imports,
+    /// The module's text: object keys are matched by it ([`function_use`]).
+    source: &'s str,
+    /// The positions [`function_use`] reads that a use's kind does not tell apart.
+    recorder: function_use::Recorder,
     /// A script, not a module: its top-level bindings are shared with other scripts.
     script: bool,
     host: Host,
@@ -2918,7 +2953,7 @@ impl Walk<'_> {
                 .classify_reference(identifier, UseKind::Call { call: node }, Some(index))
                 .map_or(Callee::Other, Callee::Symbol),
             Expression::StaticMemberExpression(member) => {
-                match self.classify(&member.object, UseKind::MethodCall, None) {
+                match self.classify(&member.object, UseKind::MethodCall, Some(index)) {
                     Some(object) => match self.imports.get(object) {
                         Some(import) if import.is_namespace() => Callee::Namespace(
                             SolidPrimitive::exported(&import.source, &member.property.name),
@@ -2963,6 +2998,18 @@ impl Walk<'_> {
                 .as_expression()
                 .is_some_and(|argument| not_a_function(argument))
         });
+        let (fresh, map, key) = match strip(callee) {
+            Expression::Identifier(_) => (function_use::fresh_arguments(arguments), false, None),
+            Expression::StaticMemberExpression(member) => {
+                let direct = matches!(strip(&member.object), Expression::Identifier(_));
+                (
+                    direct && function_use::fresh_arguments(arguments),
+                    !arguments.is_empty() && member.property.name == "map",
+                    direct.then_some(member.property.span),
+                )
+            }
+            _ => (false, false, None),
+        };
         let null_first = arguments.first().is_some_and(|argument| {
             argument.as_expression().is_some_and(|argument| {
                 matches!(unparenthesized(argument), Expression::NullLiteral(_))
@@ -2999,6 +3046,9 @@ impl Walk<'_> {
                 }
                 _ => None,
             },
+            fresh,
+            map,
+            key,
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -3172,6 +3222,9 @@ impl<'a> Visit<'a> for Walk<'_> {
                     if let Some(symbol) = id.symbol_id.get() {
                         self.classify(init, UseKind::Alias(symbol), None);
                         self.pend(init, Pending::Bound(symbol));
+                        if self.scoping.symbol_flags(symbol).is_const_variable() {
+                            self.recorder.object(symbol, init);
+                        }
                         if let Some(shape) = self.data_shape(init) {
                             self.data.insert(symbol, shape);
                         }
@@ -3482,10 +3535,16 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
         let name = &element.opening_element.name;
-        if let Some((component, resolved)) = self.solid_component(name) {
+        let proven = self.solid_component(name);
+        if let Some((component, resolved)) = proven {
             self.components
                 .push((element.node_id(), component, resolved));
         }
+        let proven = proven
+            .filter(|(_, resolved)| *resolved)
+            .map(|(component, _)| component);
+        self.recorder.opening = proven;
+        self.recorder.children(proven, &element.children);
         let component = match name {
             JSXElementName::IdentifierReference(identifier) => {
                 SolidComponent::named(&identifier.name)
@@ -3681,6 +3740,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 self.classify_reference(identifier, UseKind::Tag { component }, None);
             }
             JSXElementName::MemberExpression(member) => {
+                self.recorder.tag(member);
                 let mut object = &member.object;
                 while let JSXMemberExpressionObject::MemberExpression(inner) = object {
                     object = &inner.object;
@@ -3695,6 +3755,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         // what it renders depends on Solid's internals, which a bundler may replace).
         let foreign = std::mem::take(&mut self.opening_foreign);
         let receiver = std::mem::take(&mut self.opening_receiver);
+        let opening = self.recorder.opening.take();
         self.flow.props += foreign;
         let saved_receiver = self.receiver;
         if foreign == 1 {
@@ -3712,6 +3773,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             let Some(value) = container.expression.as_expression() else {
                 continue;
             };
+            self.recorder.attribute(opening, attribute, value);
             let handler = native
                 && match &attribute.name {
                     JSXAttributeName::Identifier(name) => crate::jsx::is_event_name(&name.name),
@@ -4319,12 +4381,38 @@ impl Walk<'_> {
         // ([`Scheduled::Handler`]): `handled` and `other` record which uses it has.
         let mut handled = vec![false; functions.len()];
         let mut other = vec![false; functions.len()];
+        // How each function is used (`function_use`), classified on the same pass.
+        let proven_primitive = |node: NodeId| {
+            primitives
+                .get(&node)
+                .filter(|call| call.proven)
+                .map(|call| call.primitive)
+        };
+        let graph = function_use::Graph {
+            source: self.source,
+            by_node: &self.by_node,
+            primitive: &proven_primitive,
+            solid_jsx: host.solid_jsx,
+        };
+        let mut derive = function_use::Derive::new(&self.recorder, functions.len());
         for (index, raw) in self.uses.iter().enumerate() {
             solid_kernel::work::tick();
+            let call = raw.link.map(|link| &self.calls[link as usize]);
             let Some(&id) = bindings.get(&canonical(raw.symbol)) else {
+                if derive.is_object(raw.symbol) {
+                    derive.object(&graph, raw.symbol, raw.used.kind, raw.used.span, call);
+                }
                 continue;
             };
             let used = raw.used;
+            // A tag naming the function's own binding (not an alias), under Solid's JSX.
+            let own_tag = matches!(used.kind, UseKind::Tag { component: true })
+                && host.solid_jsx
+                && bindings.get(&raw.symbol) == Some(&id)
+                && scoping
+                    .symbol_flags(raw.symbol)
+                    .intersects(SymbolFlags::Function | SymbolFlags::ConstVariable);
+            derive.binding(&graph, id, used.kind, used.span, call, own_tag);
             let handler = used.kind == UseKind::JsxAttribute
                 && self.handler_uses.binary_search(&(index as u32)).is_ok();
             if handler {
@@ -4352,14 +4440,7 @@ impl Walk<'_> {
                         escape(&mut functions, id, Escape::Reassigned);
                     }
                 }
-                // A tag naming the function's own binding (not an alias), under Solid's JSX.
-                UseKind::Tag { component: true }
-                    if host.solid_jsx
-                        && bindings.get(&raw.symbol) == Some(&id)
-                        && scoping
-                            .symbol_flags(raw.symbol)
-                            .intersects(SymbolFlags::Function | SymbolFlags::ConstVariable) =>
-                {
+                UseKind::Tag { component: true } if own_tag => {
                     sites.push(Site {
                         from: used.from,
                         to: id,
@@ -4385,6 +4466,7 @@ impl Walk<'_> {
                 UseKind::Other => escape(&mut functions, id, Escape::Other),
             }
         }
+        let function_uses = derive.finish(&graph, opaque);
         for (index, slot) in later.iter_mut().enumerate() {
             if handled[index] && !other[index] && slot.is_none() {
                 *slot = Some(Scheduled::Handler);
@@ -4811,6 +4893,7 @@ impl Walk<'_> {
             runs,
             bundled: host.bundled,
             solid_jsx: host.solid_jsx,
+            function_uses,
         }
     }
 }

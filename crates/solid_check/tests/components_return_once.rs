@@ -319,3 +319,24 @@ fn lowercase_object_properties_are_not_components() {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
 }
+
+/// L1 and #109 (`solid_semantic::calls::FunctionUse`): how a function is used decides before its
+/// name. A row renderer (`.map`, a `<For>` child) or a function only called with fresh arguments
+/// runs per call, so its early return is evaluated each time; a lowercase key a member tag or a
+/// `<Dynamic component>` renders is a component, run once.
+#[test]
+fn uses_decide_before_names() {
+    for source in [
+        "function Row(item) { if (!item.label) return null; return <li>{item.label}</li>; }\nexport function List(props) { return <ul>{props.items.map(Row)}</ul>; }",
+        "import { For } from 'solid-js';\nconst forms = { Compiled: (item) => { if (!item.label) return null; return <li>{item.label}</li>; } };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
+        "function Card(props) { if (!props.title) return null; return <h1>{props.title}</h1>; }\nexport const node = Card({ title: 'static' });",
+    ] {
+        assert_none(RULE, source);
+    }
+    for source in [
+        "const rows = { item: (props) => { if (!props.label) return null; return <li>{props.label}</li>; } };\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
+        "import { Dynamic } from '@solidjs/web';\nconst icons = { close: (props) => { if (!props.size) return null; return <svg width={props.size} />; } };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}

@@ -201,8 +201,14 @@ what guarantees a check is read-only.
 - `ComponentFn`: a component handed to the `component` hook: a function the facts layer finds
   component-shaped (`solid_semantic::components`, `ComponentShapes` re-exported:
   eslint-plugin-solid's rule, narrowed: they hold JSX of their own; not lowercase-named, render
-  props, callbacks of a non-PascalCase call, IIFEs, methods or class fields), decided by its
-  `Finder` on the shared walk (the nodes `Finder::reads`, nothing walked twice); not one the
+  props, callbacks of a non-PascalCase call, IIFEs, methods or class fields; how the function is
+  used decides first where the call graph sees it, `Calls::function_use`: rendered by Solid,
+  a component whatever its name; every use a call with fresh arguments or a row renderer, no
+  component), found by its `Finder::leave_shape` on the shared walk: each function that may be a
+  component goes to the `component` hooks with its shape (`components::Shape`), and its uses
+  decide (`Shape::decide`) only when a hook reported something, so the call graph is built for
+  a report, not for every function with JSX; a lowercase binding is handed over only where the
+  module imports `Dynamic` or `createComponent` from Solid (`components::renderers`) (the nodes `Finder::reads`, nothing walked twice); not one the
   facts layer finds re-rendered (`components::ReRendered`: never a tag, never exported, only
   ever called directly at the top of a JSX child the compiler re-evaluates, where its body runs
   again with every change it reads).

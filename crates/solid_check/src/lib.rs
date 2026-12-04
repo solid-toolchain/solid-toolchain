@@ -509,7 +509,8 @@ pub fn run_typed(
         && runner.calls.is_empty())
     {
         let components = !runner.components.is_empty();
-        model::walk_module(module, components, &mut runner);
+        let renderers = components && solid_semantic::components::renderers(shared.imports(module));
+        model::walk_module(module, components, renderers, &mut runner);
     }
     out.diagnostics
         .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
@@ -538,13 +539,26 @@ struct Runner<'r, 'c, 'a> {
 }
 
 impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
-    fn component(&mut self, component: ComponentFn<'_, 'a>) {
+    fn component(
+        &mut self,
+        component: ComponentFn<'_, 'a>,
+        shape: solid_semantic::components::Shape,
+    ) {
         // Shaped like a component, but only ever called where the compiler re-evaluates it:
         // its body runs again on every change it reads, which no component rule assumes.
         let rerendered = self.shared.rerendered(self.module, self.facts);
         if rerendered.contains(component.node_id()) {
             return;
         }
+        // The checks run first, into the output, and the function's uses decide only when one
+        // of them said something (`Shape::decide`: the call graph is built then, not for every
+        // function with JSX): a function its uses show is no component keeps none of it, and
+        // one excluded by its name only keeps it only when its uses show a render.
+        let marks = (
+            self.out.diagnostics.len(),
+            self.out.pending.len(),
+            self.out.imported.len(),
+        );
         for setting in &self.components {
             let mut cx = context(
                 self.module,
@@ -556,6 +570,34 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.out,
             );
             setting.check.component(&mut cx, component);
+        }
+        if marks
+            == (
+                self.out.diagnostics.len(),
+                self.out.pending.len(),
+                self.out.imported.len(),
+            )
+        {
+            return;
+        }
+        let Some(setting) = self.components.first() else {
+            return;
+        };
+        let used = context(
+            self.module,
+            self.facts,
+            self.plans,
+            self.options,
+            self.shared,
+            setting,
+            self.out,
+        )
+        .calls()
+        .function_use(component.node_id());
+        if !shape.decide(used) {
+            self.out.diagnostics.truncate(marks.0);
+            self.out.pending.truncate(marks.1);
+            self.out.imported.truncate(marks.2);
         }
     }
 

@@ -287,14 +287,84 @@ fn a_parameter_named_props_and_a_string_key() {
 }
 
 /// A component-shaped function called directly can still receive a reactive props object (an
-/// accessor-bearing literal): destructuring it reads once, so the diagnostic stays (PR #36
-/// review §6; the call-site props proof that would justify skipping it does not exist).
+/// accessor-bearing literal, or a props object passed on): destructuring it reads once, so the
+/// diagnostic stays (PR #36 review §6).
 #[test]
 fn called_directly_with_reactive_props_still_reports() {
     for source in [
         "import { createSignal } from 'solid-js';\nfunction Card({ value }) { return <p>{value}</p>; }\nfunction App() { const [n, setN] = createSignal(1); const node = Card({ get value() { return n(); } }); return node; }",
-        "function Toast({ msg }) { return <div>{msg}</div>; }\nexport function App() { return <button onClick={() => Toast({ msg: 'x' })}>x</button>; }",
+        "function Card({ title }) { return <h1>{title}</h1>; }\nexport function Outer(props) { return Card(props); }",
+        "function Card({ title }) { return <h1>{title}</h1>; }\nexport function Outer(props) { return Card({ ...props }); }",
+        // Called with a fresh literal, and also rendered or passed on.
+        "function Card({ title }) { return <h1>{title}</h1>; }\nexport const a = Card({ title: 'x' });\nexport const b = <Card title={t()} />;",
+        "function Card({ title }) { return <h1>{title}</h1>; }\nexport const a = Card({ title: 'x' });\nexport const b = wrap(Card);",
     ] {
         assert_eq!(spans(source, &check(RULE, source)).len(), 1, "{source}");
+    }
+}
+
+/// L1 (`facts-gaps.md`): a function every use of which is visible, and none a render, is no
+/// component: called directly with fresh arguments (an object literal of plain values: the
+/// call-site proof PR #36 asked for), or handed out as a row renderer (`.map`, a `<For>` child,
+/// `mapArray`), which receives an item, not props. Solid 2.0.4 renders each the same with and
+/// without the destructuring (`solid_equiv/tests/function_use.rs`).
+#[test]
+fn functions_never_rendered_are_not_components() {
+    for source in [
+        // A direct call, never a tag (reported with a fix before).
+        "function Card({ title }) { return <h1>{title}</h1>; }\nexport const node = Card({ title: 'static' });",
+        "function Toast({ msg }) { return <div>{msg}</div>; }\nexport function App() { return <button onClick={() => Toast({ msg: 'x' })}>x</button>; }",
+        // A `.map` callback.
+        "import { createSignal } from 'solid-js';\nfunction Row({ label }) { return <li>{label}</li>; }\nexport function List() { const [items] = createSignal([{ label: 'a' }]); return <ul>{items().map(Row)}</ul>; }",
+        // A `<For>` child under a PascalCase key (#109's `dynamic-tag.bench.tsx` shape).
+        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
+        "import { For } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
+        "import { Repeat } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { return <ul><Repeat count={3}>{Row}</Repeat></ul>; }",
+        "import { mapArray } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { const rows = mapArray(() => props.items, Row); return <ul>{rows()}</ul>; }",
+        // Rows and calls together.
+        "function Row({ label }) { return <li>{label}</li>; }\nexport const first = Row({ label: 'a' });\nexport function List(props) { return <ul>{props.items.map(Row)}</ul>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // Not every use visible, or a render: the shape rule, as before.
+    for source in [
+        // Exported.
+        "export function Row({ label }) { return <li>{label}</li>; }\nexport function List(props) { return <ul>{props.items.map(Row)}</ul>; }",
+        // `<For>` not proven Solid's (a local component of that name).
+        "const For = (props) => props.children;\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
+        // The object is passed on whole: anything may render its members.
+        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nregister(forms);\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
+        // Unused: nothing shows how it is used.
+        "function Card({ title }) { return <h1>{title}</h1>; }",
+        // The TanStack column's `cell`: the object goes to another module, which renders it
+        // (`flexRender` calls `createComponent`): it escapes, and the shape rule keeps it.
+        "const helper = createColumnHelper();\nexport const columns = [helper.accessor('name', { cell: ({ getValue }) => <b>{getValue()}</b> })];",
+    ] {
+        assert_eq!(spans(source, &check(RULE, source)).len(), 1, "{source}");
+    }
+}
+
+/// #109: a function a proven Solid render site renders is a component whatever its name or
+/// position: a lowercase key used as a member tag, or given to `<Dynamic component>`. Solid
+/// 2.0.4 keeps the destructured value of `<rows.item />` stale
+/// (`solid_equiv/tests/function_use.rs`).
+#[test]
+fn rendered_functions_are_components_whatever_their_name() {
+    for source in [
+        "const rows = { item: ({ label }) => <li>{label}</li> };\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
+        "import { Dynamic } from '@solidjs/web';\nconst icons = { close: ({ size }) => <svg width={size} /> };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+        "import { Dynamic } from '@solidjs/web';\nconst close = ({ size }) => <svg width={size} />;\nexport function Button(props) { return <Dynamic component={close} size={props.size} />; }",
+        "import { createComponent } from 'solid-js';\nconst renderRow = ({ label }) => <li>{label}</li>;\nexport function List(props) { return createComponent(renderRow, { get label() { return props.label; } }); }",
+    ] {
+        assert_eq!(spans(source, &check(RULE, source)).len(), 1, "{source}");
+    }
+    // Not proven: `Dynamic` from elsewhere, a key written twice, an object that escapes.
+    for source in [
+        "import { Dynamic } from './dynamic';\nconst icons = { close: ({ size }) => <svg width={size} /> };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+        "const rows = { item: ({ label }) => <li>{label}</li>, item: ({ label }) => <p>{label}</p> };\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
+        "const rows = { item: ({ label }) => <li>{label}</li> };\nexport { rows };\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
+        "const rows = { item: ({ label }) => <li>{label}</li> };\nrows.item = other;\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
+    ] {
+        assert_none(RULE, source);
     }
 }

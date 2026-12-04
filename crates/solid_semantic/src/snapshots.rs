@@ -811,9 +811,15 @@ impl Timing {
         premises: Premises,
     ) -> Timing {
         let count = calls.functions().len();
-        let premise = placements::premise(placements.components());
+        // The components, their uses deciding first (`Component::is_component`).
+        let components: Vec<&placements::Component> = placements
+            .components()
+            .iter()
+            .filter(|found| found.is_component(calls))
+            .collect();
+        let premise = placements::premise(components.iter().copied());
         let mut component = vec![false; count];
-        for found in placements.components() {
+        for found in components {
             if let Some(id) = calls.function(found.node) {
                 component[id.index()] = true;
             }

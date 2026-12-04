@@ -395,8 +395,9 @@ their values), and with `refresh` the refresh pass's `components` (signature, de
 computed before the normalization, which changes a component's print, or in the same analysis
 when the module has nothing to normalize), and with `component_shapes` (1.1) the
 `component_shapes`: each function shaped like a component, the lint rules' definition
-(`solid_semantic::components`, decided by its `Finder` on the table walk itself: free without
-the option, and within noise of it with it; not the refresh pass's set, see D6). Queries by
+(`solid_semantic::components`, decided by its `Finder` on the table walk itself, its uses first
+where the call graph sees them, `Calls::function_use`, built for the first function with JSX of
+its own under `Host::SOLID`: free without the option; not the refresh pass's set, see D6). Queries by
 position: `expression_at`, `element_at`, `identifier_at`, `component_at`,
 `component_shape_at`, `expressions_in`, `reads_in`, `tracked_reads`. The host
 exports `solidjs_compiler::analyze` (`AnalyzeOptions { compile, refresh, component_shapes }`,

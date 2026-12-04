@@ -3423,3 +3423,254 @@ fn escaped_sources_leave_the_module() {
 fn use_size_is_pinned() {
     assert_eq!(std::mem::size_of::<solid_semantic::calls::Use>(), 40);
 }
+
+// ---- How a function is used (`Calls::function_use`) -------------------------------------------
+
+impl Facts {
+    /// The use of the function whose header holds the first `marker` (`function Row`), or else
+    /// of the first function literal written after it (`item:`, `Row =`).
+    fn used(&self, marker: &str) -> solid_semantic::FunctionUse {
+        let at = self
+            .source
+            .find(marker)
+            .unwrap_or_else(|| panic!("no {marker}")) as u32;
+        let holding = self.calls.enclosing(at + marker.len() as u32);
+        let id = if holding != FnId::MODULE && self.calls.get(holding).span.start <= at {
+            holding
+        } else {
+            self.calls
+                .ids()
+                .find(|&id| self.calls.get(id).span.start >= at)
+                .unwrap_or_else(|| panic!("no function after {marker}"))
+        };
+        let node = self.calls.get(id).node.expect("a function");
+        self.calls.function_use(node)
+    }
+}
+
+/// Which use each position is, and the component decision it gives.
+#[test]
+fn function_uses() {
+    let decided = |source: &str, marker: &str| facts(source).used(marker).component();
+    let solid = "import { For, Repeat, mapArray, createComponent } from 'solid-js';\nimport { Dynamic } from '@solidjs/web';\n";
+    // Rendered: a tag naming its binding, a member tag of a followed object, `<Dynamic
+    // component>`, `createComponent`.
+    for (source, marker) in [
+        (
+            "const row = (p) => <i />;\nconst App = () => <Row />;\nconst Row = row;\n<row />;",
+            "const row =",
+        ),
+        (
+            "function Row(p) { return <i />; }\n<Row />;\nwrap(Row);",
+            "Row",
+        ),
+        (
+            "const rows = { item: (p) => <i /> };\n<rows.item />;",
+            "item:",
+        ),
+        (
+            "const icons = { close: (p) => <i /> };\n<Dynamic component={icons.close} />;",
+            "close:",
+        ),
+        (
+            "const close = (p) => <i />;\n<Dynamic component={close} />;",
+            "close =",
+        ),
+        (
+            "const row = (p) => <i />;\ncreateComponent(row, {});",
+            "row =",
+        ),
+    ] {
+        let source = format!("{solid}{source}");
+        if marker == "const row =" {
+            // An alias's tag is not the binding's own: not proven.
+            assert_eq!(decided(&source, marker), None, "{source}");
+        } else {
+            assert_eq!(decided(&source, marker), Some(true), "{source}");
+        }
+    }
+    // Every use seen, none a render: not a component.
+    for (source, marker) in [
+        (
+            "function Row(p) { return <i />; }\nRow({ a: 1, b: x(), m() {} });\nRow();\nRow('s', 2, null, `t`);",
+            "Row",
+        ),
+        (
+            "function Row(p) { return <i />; }\nxs.map(Row);\nys().map(Row);",
+            "Row",
+        ),
+        (
+            "const Row = (p) => <i />;\n<For each={xs}>{Row}</For>;\n<Repeat count={2}>{Row}</Repeat>;",
+            "Row =",
+        ),
+        ("const Row = (p) => <i />;\nmapArray(xs, Row);", "Row ="),
+        (
+            "const forms = { Compiled: (p) => <i />, title: 'x' };\n<For each={xs}>{forms.Compiled}</For>;\nif (forms.title) go();",
+            "Compiled:",
+        ),
+        (
+            "const rows = { item: (p) => <i /> };\nrows.item({ a: 1 });",
+            "item:",
+        ),
+        (
+            "function Row(p) { return <i />; }\nRow({ a: 1 });\ntypeof Row;",
+            "Row",
+        ),
+    ] {
+        let source = format!("{solid}{source}");
+        assert_eq!(decided(&source, marker), Some(false), "{source}");
+    }
+    // Undecided: the shape rule keeps deciding.
+    for (source, marker) in [
+        // Unused, exported, passed on, aliased, stored, written.
+        ("function Row(p) { return <i />; }", "Row"),
+        ("export function Row(p) { return <i />; }\nRow({});", "Row"),
+        (
+            "function Row(p) { return <i />; }\nRow({});\nwrap(Row);",
+            "Row",
+        ),
+        (
+            "function Row(p) { return <i />; }\nconst Alias = Row;\nAlias({});",
+            "Row",
+        ),
+        (
+            "function Row(p) { return <i />; }\nconst o = { Row };\nRow({});",
+            "Row",
+        ),
+        // Arguments that are not fresh: a getter, a spread, a variable, `__proto__`.
+        (
+            "function Row(p) { return <i />; }\nRow({ get a() { return s(); } });",
+            "Row",
+        ),
+        (
+            "function Row(p) { return <i />; }\nRow({ ...props });",
+            "Row",
+        ),
+        ("function Row(p) { return <i />; }\nRow(props);", "Row"),
+        ("function Row(p) { return <i />; }\nRow(...args);", "Row"),
+        (
+            "function Row(p) { return <i />; }\nRow({ __proto__: base });",
+            "Row",
+        ),
+        ("function Row(p) { return <i />; }\nnew Row({});", "Row"),
+        // A `.map` argument that is not the callback; `new`.
+        ("function Row(p) { return <i />; }\nxs.map(f, Row);", "Row"),
+        // `<For>` and `<Dynamic>` not proven Solid's.
+        (
+            "const Row = (p) => <i />;\n<Each each={xs}>{Row}</Each>;",
+            "Row =",
+        ),
+        // Objects: passed whole, written, spread, a method, a computed key, a repeated key, an
+        // export, a deeper chain, a member passed elsewhere.
+        (
+            "const rows = { item: (p) => <i /> };\n<rows.item />;\nuse(rows);",
+            "item:",
+        ),
+        (
+            "const rows = { item: (p) => <i /> };\n<rows.item />;\nrows.item = f;",
+            "item:",
+        ),
+        (
+            "const rows = { ...base, item: (p) => <i /> };\n<rows.item />;",
+            "item:",
+        ),
+        (
+            "const rows = { item: (p) => <i />, m() {} };\n<rows.item />;",
+            "item:",
+        ),
+        (
+            "const rows = { item: (p) => <i />, [k]: 1 };\n<rows.item />;",
+            "item:",
+        ),
+        (
+            "const rows = { item: (p) => <i />, item: (p) => <b /> };\n<rows.item />;",
+            "item:",
+        ),
+        (
+            "export const rows = { item: (p) => <i /> };\n<rows.item />;",
+            "item:",
+        ),
+        (
+            "const rows = { item: (p) => <i /> };\n<rows.item.x />;",
+            "item:",
+        ),
+        (
+            "const rows = { item: (p) => <i /> };\nwrap(rows.item);",
+            "item:",
+        ),
+        (
+            "let rows = { item: (p) => <i /> };\n<rows.item />;",
+            "item:",
+        ),
+    ] {
+        let source = format!("{solid}{source}");
+        assert_eq!(decided(&source, marker), None, "{source}");
+    }
+    // An opaque module decides nothing; `Dynamic` from `solid-js` is `undefined`.
+    assert_eq!(
+        decided(
+            &format!("{solid}function Row(p) {{ return <i />; }}\n<Row />;\neval('');"),
+            "Row"
+        ),
+        None
+    );
+    assert_eq!(
+        decided(
+            "import { Dynamic } from 'solid-js';\nconst c = (p) => <i />;\n<Dynamic component={c} />;",
+            "c ="
+        ),
+        None
+    );
+    // Under another JSX transform (a pragma), no tag is proven Solid's.
+    assert_eq!(
+        decided(
+            "/** @jsx h */\nconst rows = { item: (p) => <i /> };\n<rows.item />;",
+            "item:"
+        ),
+        None
+    );
+}
+
+/// The use classification is linear: n functions under one object's keys, each rendered and
+/// called by key; one key repeated n times; one function called and mapped n times. Counted
+/// work (`solid_kernel::work`), never timed.
+#[test]
+fn function_uses_are_linear() {
+    for (name, shape) in [
+        (
+            "object keys",
+            (|n: usize| {
+                let keys: String = (0..n).map(|i| format!("k{i}: (p) => <i />, ")).collect();
+                let tags: String = (0..n)
+                    .map(|i| format!("<rows.k{i} />;\nrows.k{i}({{}});\n"))
+                    .collect();
+                format!("const rows = {{ {keys} }};\n{tags}")
+            }) as fn(usize) -> String,
+        ),
+        ("repeated key", |n: usize| {
+            let keys: String = (0..n).map(|_| "k: (p) => <i />, ").collect();
+            let tags: String = (0..n).map(|_| "<rows.k />;\n").collect();
+            format!("const rows = {{ {keys} }};\n{tags}")
+        }),
+        ("calls and rows", |n: usize| {
+            let uses: String = (0..n)
+                .map(|i| format!("Row({{ v: {i} }});\nxs.map(Row);\n"))
+                .collect();
+            format!("function Row(p) {{ return <i />; }}\n{uses}")
+        }),
+    ] {
+        scaling::assert_linear(
+            &format!("Calls::function_use, {name}"),
+            2_000,
+            |n| parsed(format!("{}\nexport {{}};", shape(n))),
+            |module| {
+                Calls::find(
+                    module.program,
+                    &module.scoping,
+                    &module.imports,
+                    Host::SOLID,
+                )
+            },
+        );
+    }
+}
