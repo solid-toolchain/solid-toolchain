@@ -266,8 +266,9 @@ fn reported(source: &str, hydratable: Known<bool>) -> bool {
     );
     // Unchecked (`// @ts-nocheck`): nothing is asked; an unknown answer reports nothing.
     let pending = checked.pending.iter().filter(|case| {
-        case.resolve(|_| solid_check::types::Answer::Unknown)
-            .is_some()
+        !case
+            .resolve(|_| solid_check::types::Answer::Unknown)
+            .is_empty()
     });
     !checked.diagnostics.is_empty() || pending.count() > 0
 }

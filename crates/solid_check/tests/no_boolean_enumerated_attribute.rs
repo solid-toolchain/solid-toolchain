@@ -97,9 +97,7 @@ fn run(setup: &Setup, source: &str) -> (Vec<Diagnostic>, usize) {
                 other => panic!("asked {other:?}"),
             }
         });
-        if let Some(diagnostic) = resolved {
-            diagnostics.push(diagnostic.clone());
-        }
+        diagnostics.extend(resolved.iter().cloned());
     }
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
     (diagnostics, asked)
