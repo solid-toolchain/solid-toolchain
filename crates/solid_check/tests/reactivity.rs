@@ -690,11 +690,15 @@ fn unchanged_values_not_reported() {
         "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ user: { name: 'a' } });\nexport const write = () => setTable((d) => { d.user.name = 'b'; });\nexport function Probe() { const user = table.user; return <button onClick={() => log(user)} />; }",
         "import { createStore, createMemo, untrack } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe(p) { const id = p.id; const m = createMemo(() => table.fixed && untrack(() => id)); return <i>{m()}</i>; }",
         "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(() => { s(); return 'FIXED'; }); const same = m(); return <button onClick={() => log(same)}>{same}</button>; }",
-        "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(async () => { await 0; return s(); }); const late = m(); return <button onClick={() => log(late)} />; }",
         "import { createSignal, createStore } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const [made] = createStore((d) => { d.n = s(); }, { n: '' }); const n = made.n; const { n: m } = made; return <i>{n}{m}</i>; }",
     ] {
         assert_none(RULE, source);
     }
+    // An async memo that reads its source only after its `await` never runs again: `late` is
+    // no stale capture. The read itself is the after-`await` kind's report, and the only one.
+    let source = "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(async () => { await 0; return s(); }); const late = m(); return <button onClick={() => log(late)} />; }";
+    assert_eq!(after_await(source), ["s()"]);
+    assert_eq!(check(RULE, source).len(), 1);
     // The same shapes at a path the module writes.
     for source in [
         "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe() { const n = table.n; return <i>{n}</i>; }",
@@ -1245,4 +1249,98 @@ fn a_let_eval_may_write_not_reported() {
         RULE,
         r#"export function A(props) { let id = props.id; return <button onClick={() => { eval("id = 1"); log(id); }}>x</button>; }"#,
     );
+}
+
+/// The after-`await` kind's reports in `source`: each read's text.
+fn after_await(source: &str) -> Vec<String> {
+    check(RULE, source)
+        .iter()
+        .filter(|diagnostic| diagnostic.message.contains("is read after an `await`"))
+        .map(|diagnostic| {
+            assert!(
+                diagnostic.suggestions.is_empty(),
+                "no fix: {}",
+                diagnostic.message
+            );
+            source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+        })
+        .collect()
+}
+
+const AWAIT_PRELUDE: &str = "import { createSignal, createMemo, createEffect, createRenderEffect, createStore } from 'solid-js';\nconst [s, setS] = createSignal(1);\nconst [k] = createSignal(1);\nconst [st, setSt] = createStore({ v: 1, w: 1 });\nconst mm = createMemo(() => s() + 1);\nexport const write = () => { setS(2); setSt((d) => { d.v = 2; }); };\n";
+
+#[test]
+fn reads_after_await_reported() {
+    let source = format!(
+        "{AWAIT_PRELUDE}export function Data(props) {{
+  const data = createMemo(async () => {{
+    const response = await fetch('/api');
+    if (response.ok) return s() + props.suffix;
+    return st.v + mm() + (await response.json())[props.key];
+  }});
+  createEffect(async () => {{ await null; return s(); }}, (v) => console.log(v));
+  createRenderEffect(async function () {{ await 1; return props.p; }}, (v) => console.log(v));
+  return <p>{{data()}}</p>;
+}}
+export const App = () => <Data />;"
+    );
+    assert_eq!(
+        after_await(&source),
+        [
+            "s()",
+            "props.suffix",
+            "st.v",
+            "mm()",
+            "props.key",
+            "s()",
+            "props.p"
+        ]
+    );
+    let message = &check(RULE, &source)[0].message;
+    assert_eq!(
+        message,
+        "`s()` is read after an `await`: Solid tracks an async memo's reads only until its first `await`, so this read does not make the memo run again when it changes. Read it before the first `await` (or wrap it in `untrack()` if a one-time value is meant)"
+    );
+}
+
+#[test]
+fn reads_after_await_not_reported() {
+    let silent = [
+        // Read before the `await` too, by name: tracked there.
+        "const m = createMemo(async () => { const a = s(); await null; return a + s(); });",
+        "const m = createMemo(async () => { await fetch(props.url); return props.suffix; });",
+        "const m = createMemo(async () => { await new Promise((r) => setTimeout(r, s())); return s(); });",
+        // Before the `await`, or in the awaited statement.
+        "const m = createMemo(async () => { const a = s(); await null; return a; });",
+        "const m = createMemo(async () => { const r = await load(s()); return r; });",
+        // An `await` not every run evaluates first, or in an expression: not followed.
+        "const m = createMemo(async () => { if (props.x) await null; return s(); });",
+        "const m = createMemo(async () => { try { await null; } catch {} return s(); });",
+        "const m = createMemo(async () => (await null, s()));",
+        "const m = createMemo(async () => { const a = await null, b = s(); return b; });",
+        // Not the computation's own code: a callback, JSX, a nested function.
+        "const m = createMemo(async () => { await null; return [1].map(() => s()); });",
+        "const m = createMemo(async () => { await null; return () => props.p; });",
+        "const m = createMemo(async () => { await null; return <b>{props.p}</b>; });",
+        // Written, not read; a method of the props (a handler); an unchanging source; a store
+        // path nothing writes.
+        "const m = createMemo(async () => { await null; props.onDone(); return k() + st.w; });",
+        "const m = createMemo(async () => { await null; props.p = 1; delete props.q; return 1; });",
+        // Not a computation: no tracking to lose.
+        "const run = async () => { await null; return s() + props.p; };",
+        "createEffect(async () => { await null; return s(); });",
+        "const m = createMemo(async function* () { await null; yield s(); });",
+        "const r = untrack(async () => { await null; return s(); });",
+        // A function given by name: not followed.
+        "const f = async () => { await null; return s(); }; const m = createMemo(f);",
+    ];
+    for body in silent {
+        let source = format!(
+            "{AWAIT_PRELUDE}import {{ untrack }} from 'solid-js';\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+        );
+        assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
+    }
+    // Not Solid's `createMemo`.
+    let source = "const createMemo = (f) => f;\nconst [s] = [() => 1];\nexport const m = createMemo(async () => { await null; return s(); });";
+    assert_eq!(after_await(source), Vec::<String>::new());
 }
