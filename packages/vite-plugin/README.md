@@ -388,6 +388,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/prefer-structured-class`
 - `solid/reactivity`
 - `solid/removed-api`
+- `solid/require-async-server-function`
 - `solid/self-closing-comp`
 - `solid/style-prop`
 - `solid/valid-use-server`

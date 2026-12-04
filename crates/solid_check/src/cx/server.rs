@@ -2,11 +2,14 @@
 //! [`CheckCx::server_code`]; the server-function pass's own verdicts on it, for the hosts that
 //! run no such pass: [`CheckCx::server_captures`] (its capture check),
 //! [`CheckCx::server_module`] (a module-level directive file's exports and error) and
-//! [`CheckCx::misplaced_directives`] (the directive's text where no directive can be).
+//! [`CheckCx::misplaced_directives`] (the directive's text where no directive can be);
+//! the functions the server-function pass extracts
+//! (`solid_semantic::server::extracted`): [`CheckCx::server_functions`].
 
 use std::cell::OnceCell;
 
 use oxc_span::Span;
+use oxc_syntax::node::NodeId;
 use solid_semantic::Scoping;
 use solid_semantic::modes::Modes;
 use solid_semantic::server::{CaptureError, ServerFacts};
@@ -20,6 +23,7 @@ pub(crate) struct Cells {
     captures: OnceCell<Vec<CaptureError>>,
     module: OnceCell<Option<ServerFacts>>,
     misplaced: OnceCell<Result<Vec<Span>, TooDeep>>,
+    extracted: OnceCell<Vec<NodeId>>,
 }
 
 impl Shared {
@@ -103,6 +107,17 @@ impl<'c> CheckCx<'c, '_> {
             .as_ref()
             .map(Vec::as_slice)
             .map_err(|error| *error)
+    }
+
+    /// The functions the server-function pass extracts under `directive`
+    /// (`solid_semantic::server::extracted`: the pass's own sites), sorted by `NodeId`, computed
+    /// on first use. `directive` is the host's (`RenderConfig::server_directive`), one per
+    /// module.
+    pub fn server_functions(&self, directive: &str) -> &[NodeId] {
+        self.shared
+            .server
+            .extracted
+            .get_or_init(|| solid_semantic::server::extracted(self.module, directive))
     }
 }
 

@@ -753,6 +753,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   check-only host (`CheckCx::host_compiles`: a compile reports its own error) and where
   TypeScript reports no TS2322 in the attribute (`Ask::Rejected`). Nothing without a project
   host for the imports, nothing for an unknown or universal output.
+- `solid/require-async-server-function`: a function the server-function pass extracts
+  (`server::extracted`, the slot `CheckCx::server_functions`), not `async`, whose every
+  `return` gives a value that is never a Promise (syntax only, no types), where TypeScript has
+  no expected return type to check them against; the message states the client's call under
+  the default runtime only (`docs/rules/require-async-server-function.md`).
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,
   "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
   the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
