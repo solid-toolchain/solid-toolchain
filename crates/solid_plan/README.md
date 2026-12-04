@@ -68,6 +68,11 @@ Analysis: above `solid_semantic`, below the emitters.
   is the module documentation: `src/effective/`. `solid_diff/tests/render_facts.rs` holds the
   facts to the DOM and SSR output, `solid_equiv/tests/render_facts.rs` to the runtime on the
   review cases.
+- `RenderFacts::namespace(plans, node, mode)`: the namespace the HTML parser creates a planned
+  element in (`solid_html::namespace`), a DOM template's from its root's wrapper down, the
+  server's markup's from a root whose own tag decides it (a breakout tag), `None` where the
+  parser makes no element (inside a `textarea`, a nested `form`). `tests/namespaces.rs`; held
+  to the runtime's `namespaceURI` by `solid_equiv/tests/jsx_no_script_url.rs`.
 <!-- writers:begin -->
 - `effective::Writers` (`RenderFacts::writers(plans, node, mode)`), FACTS2 W: per element,
   mode and `Sink` (an attribute by spelling, the class, a class token, the style, a style

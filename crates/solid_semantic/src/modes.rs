@@ -158,6 +158,18 @@ impl Run {
         }
     }
 
+    /// Whether it may run in this build, for a question whose premise is "may": [`Run::Runs`],
+    /// and a condition on runtime data ([`Why::Data`]), on data that may correlate with the
+    /// build ([`Why::Entangled`]) or on the environment ([`Why::Environment`]: `location`,
+    /// `document`, `import.meta.env`), none of which proves it never runs. `false` for
+    /// [`Run::Never`], a fold that rests on replaceable built-ins and a module too deep.
+    pub fn may_run(self) -> bool {
+        matches!(
+            self,
+            Run::Runs | Run::Unknown(Why::Data(_) | Why::Entangled(_) | Why::Environment(_))
+        )
+    }
+
     /// The order the meet and the join follow: `Never` below anything unknown, a data
     /// condition above the other reasons, `Runs` on top.
     fn rank(self) -> u8 {

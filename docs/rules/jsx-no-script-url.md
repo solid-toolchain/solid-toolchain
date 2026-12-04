@@ -1,0 +1,119 @@
+# `jsx-no-script-url`
+
+A security rule (`crates/solid_check/src/rules/jsx_no_script_url.rs`), eslint-plugin-solid's id,
+`error` in every preset, no options, no fix. Rebuilt on the facts of #50, #68 and #76: mode
+reachability (`CheckCx::reach`), the render facts' writers, writes, emission and namespaces
+(`Render::writers`, `Render::effective`, `Render::emitted`, `Render::namespace`), the printed
+text (`print`), the constants' result leaves and known starts (`Values::each_leaf`,
+`Values::prefix`), the call graph's JSX identity (`Calls::solid_jsx`), the coverage fact and
+TypeScript's verdict on the attribute (`Ask::Rejected`). It reads no syntax a fact answers.
+
+```tsx
+<a href="javascript:void(0)">                     // reported
+<a href="jav&#x09;ascript:go()">                  // reported: the compiler decodes the tab
+<a href={" \u0001\tjava\tscr\nipt:go()"}>         // reported: the URL parser strips and removes them
+const S = "java"; <a href={`${S}script:x`}>       // reported: the constants fold it
+<a href={`javascript:${code}`}>                   // reported: its known start decides the scheme
+<a href={"javascript:" + code}>                   // reported
+<a href={c ? "javascript:a()" : "/"}>             // reported: a result leaf is one
+<a prop:href={"\0javascript:x"}>                  // reported: a property keeps U+0000, the URL parser strips it
+<form action=…> <button formaction=…> <iframe src=…> <q cite=…> <svg><use href=…/></svg>
+let s = "javascript:x"; <a href={s}>              // reported: the compiler folds a `let` nothing writes
+
+// Not reported:
+<a href={"\0javascript:x"}>                       // markup turns U+0000 into U+FFFD
+<a href="java&Tab;script:x">                      // the compiler does not decode `&Tab;`
+<a href=" java\tscript:x">                        // a JSX string holds no escapes: a backslash
+<a HREF="javascript:x">                           // TypeScript's TS2322 (reported where it does not check the file)
+<a href="/" href="javascript:x">                  // TypeScript's TS17001 (same)
+<svg><iframe src="javascript:x"/></svg>           // an SVG `iframe`: no URL
+<div><use href="javascript:x"/></div>             // an HTML `use`: no URL
+<a href="javascript:x" {...rest}>                 // a spread may replace it
+<a href="javascript:x" prop:href="/">             // two writers: the DOM and the server keep different ones
+if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // neither build renders it
+<a href={String("javascript:x")}>                 // a replaceable built-in proves nothing
+<Link to="javascript:x" />                        // a component's prop (not a fact yet)
+import { U } from "./urls"; <a href={U} />        // an import (the summaries carry no constant)
+```
+
+## What is reported, fact by fact
+
+The premise is security parity: the program writes a `javascript:` URL into an attribute the
+browser treats as a URL, in a build that may render it. Each step is a fact:
+
+| Step | Fact | What it decides |
+| --- | --- | --- |
+| Identity | `Calls::solid_jsx` | Solid's transform compiles the JSX (no `@jsx…` pragma, no redirected `@solidjs/web`) |
+| Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
+| Build | `CheckCx::reach` (M) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where `Run::may_run` (runtime data, entangled data and environment reads may render) |
+| Emitted | `Render::emitted` | the mode emits the element |
+| Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
+| Final writer | `Render::writers` | the attribute is the sink's winner; nothing else on the element may write it (a `ref` aside: it runs after the attributes are written) |
+| Text | the render facts' write, `print`, `Values::prefix` | a folded value parsed as markup; a known run-time value printed by Solid 2.0.4's table; a known start that decides the scheme |
+| Scheme | `solid_html::url::{is_javascript_url, scheme_prefix}` | the WHATWG URL parser's scheme: leading C0 controls and spaces stripped, tabs and newlines removed, ASCII case-insensitive |
+
+The namespace fact (`RenderFacts::namespace`) is new with this rule: a DOM template is parsed
+in its root's wrapper (`xml_wrapper`, an `xmlns`), then each parent decides its children
+(foreign content, breakout tags, integration points; no element inside an HTML `textarea`,
+`select`, `script`..., nor a `form` in a `form`). The server's markup is parsed where a caller
+writes it, which the module does not see: only a root whose own tag decides it (a breakout tag,
+HTML wherever it is) and what is below it has a namespace there. So `<a href>` returned by a
+component is judged in the DOM's template, which is what a fresh client builds; the server's
+markup of the same root is not judged.
+
+The known start (`Values::prefix`) is new too: the constants' answer for a string whose start
+is known when the rest is not (a template's quasis and known substitutions up to the first
+unknown one, a `+` after a string, through `const`s), kept by node and computed in one pass
+over the question's parts.
+
+## TypeScript (D12)
+
+Reported only where TypeScript accepts the attribute, or does not check the file:
+
+- In a file TypeScript may check, only the spellings Solid's JSX types declare as a string
+  (`typed_url_attribute`: 56 element and spelling pairs, every one accepted by `tsc` 6.0.3 and
+  7.1-beta; `HREF`, `formAction`, `xlink:href`, `prop:formaction`, SVG `href` on `script`,
+  `animate`, `mpath`, `<image src>` rejected by both), and a name written once (TS17001).
+- Then through the gate on TS2322 at the attribute: a value TypeScript types `string` by
+  construction (a string, a template, a `+` from a string, a conditional of those) is reported
+  unless TypeScript is known to reject it; any other value (a name, an assertion) only where it
+  is known to accept it, so with no type layer nothing there (`"javascript:x" as unknown as
+  number` is TypeScript's error, not the rule's).
+- In a file TypeScript does not check (`// @ts-nocheck`, JavaScript the coverage fact says no
+  program checks), every spelling that lands in the sink (a case variant on an HTML element).
+
+## Runtime agreement
+
+`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 73 probes with this compiler and
+renders them with Solid 2.0.4 in jsdom: the fresh DOM, the server's markup as the parser builds
+it (the hydrating client's container before hydration) and the hydrated DOM. Every attribute is
+read with its element's `namespaceURI` and parsed by Node's `URL`: a reported probe holds a
+`javascript:` URL in a URL sink in at least one run; a silent safe probe in none; a silent missed
+probe (a documented false negative) in one. The reviews' reproducers and the implementer
+checklist's probes are among them.
+
+## Not reported (false negatives by design)
+
+- A component's prop forwarded to a URL attribute: whether the props object stays unwritten
+  (`arguments`, a method's `this`, an alias) is not a fact yet.
+- An imported constant: the module summaries carry no constant (`values::Outside`).
+- A spread on the element; two writers of the sink (`href` beside `prop:href`, either order);
+  a value written at run time beside a property (the hydrating client keeps the property's).
+- The server's markup of a root whose tag does not decide its namespace (an `isServer`-only
+  `<a href>` returned as a root).
+- A value whose scheme only a dynamic part decides; a fold that rests on a replaceable
+  built-in; a getter or a `toString` that returns one; a `let` something writes.
+
+## Cost
+
+One pass over each element's attributes against a word list (no allocation, nothing asked
+for an element with no candidate), then the value gates: a string written in place is judged
+with no fact, any other value through the constants alone (result leaves and starts, kept by
+node). Only a value that may be a script URL asks for the call graph's identity, the render
+facts (planned once per module, on first use), a hash lookup per mode for the sink's writers
+and the mode facts' binary search. The corpus gate's total moves by +0.043% against main on
+the same machine (macOS: main +0.211%, this branch +0.254% over the Linux baseline). Linear:
+`tests/jsx_no_script_url.rs::linear` (many URL attributes, many attributes on one element, a
+long concatenation, a template of many substitutions, a chain of `const`s) and the catalog's
+`script-url-*` shapes (elements, a template, repeated attributes, a `const` chain, components
+forwarding a prop, imports).

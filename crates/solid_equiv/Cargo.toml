@@ -56,6 +56,8 @@ oxc_ast_visit.workspace = true
 oxc_span.workspace = true
 oxc_syntax.workspace = true
 rustc-hash.workspace = true
+# `tests/jsx_no_script_url.rs`: the URL sink catalog (spec data) the runs are judged by.
+solid_html.workspace = true
 solid_kernel.workspace = true
 solid_plan.workspace = true
 solid_semantic.workspace = true

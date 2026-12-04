@@ -556,6 +556,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
+- `solid/jsx-no-script-url` (security): on a native element a web renderer lays out, a
+  `javascript:` URL (the WHATWG parser's scheme) that the element's own attributes leave in a
+  URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build the mode
+  facts do not rule out; the value from the compiler's folded text, the printed text of a
+  constant, or the constants' known start (`Values::prefix`). No fix; nothing TypeScript
+  rejects; not a component's prop nor an imported constant.
 - `solid/no-innerhtml` (security): on a native element a web renderer lays out, `innerHTML`
   (or `prop:innerHTML`) whose value is not proven to be text the program writes (the text
   fact, `solid_semantic::written`: the constants' result leaves and closed data; anything

@@ -22,6 +22,7 @@ const RULES = [
   // imports:begin
   "solid/imports",
   // imports:end
+  "solid/jsx-no-script-url",
   "solid/no-destructure",
   "solid/no-innerhtml", // rule: no-innerhtml
   // no-invalid-server-capture: begin
@@ -138,6 +139,7 @@ export function List(props) {
         // imports:begin
         "solid/imports": "warn",
         // imports:end
+        "solid/jsx-no-script-url": "warn",
         "solid/no-destructure": "warn",
         "solid/no-innerhtml": "warn", // rule: no-innerhtml
         "solid/no-invalid-server-capture": "warn",
@@ -166,6 +168,7 @@ export function List(props) {
         // imports:begin
         "solid/imports": "warn",
         // imports:end
+        "solid/jsx-no-script-url": "warn",
         "solid/no-destructure": "warn",
         "solid/no-innerhtml": "warn", // rule: no-innerhtml
         "solid/no-invalid-server-capture": "warn",

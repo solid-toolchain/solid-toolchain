@@ -371,6 +371,12 @@ leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, w
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
 CSS engine: `SOLID_EQUIV_BROWSER=<path to a Chromium>` (headless, `--dump-dom`; without the
 variable it checks nothing and says so: jsdom knows no alias, no escape and few shorthands);
+`tests/jsx_no_script_url.rs`: `solid/jsx-no-script-url`'s verdicts against Solid 2.0.4: each
+probe's every attribute, its element's `namespaceURI` and the protocol Node's `URL` parses it
+to, in the fresh DOM, the server's markup (the hydrating client's container before it hydrates)
+and the hydrated DOM: a reported probe holds a `javascript:` URL in a URL sink, a silent safe
+one holds none, a silent missed one is a documented false negative (the reviews' reproducers
+and the implementer checklist's B and C probes among them);
 `tests/no_innerhtml.rs`: `solid/no-innerhtml`'s verdicts against Solid 2.0.4 (DOM, SSR,
 hydratable SSR, hydration): a payload routed through every source the module does not write
 reaches the fresh DOM, the server's markup and the hydrated DOM exactly where "dangerous" is

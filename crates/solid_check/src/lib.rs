@@ -58,6 +58,7 @@ pub use rules::NoUnassignedVars;
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
+pub use rules::JsxNoScriptUrl;
 pub use rules::NoInnerhtml;
 pub use rules::NoRestatedDefaultOptions; // rule: no-restated-default-options
 pub use rules::NoSingleArgCreateEffect; // rule: no-single-arg-create-effect
@@ -155,12 +156,13 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 17] = [
+pub static RULES: [&dyn Check; 18] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     // imports:begin
     &rules::Imports,
     // imports:end
+    &JsxNoScriptUrl,
     &NoDestructure,
     &NoInnerhtml, // rule: no-innerhtml
     // no-invalid-server-capture: begin

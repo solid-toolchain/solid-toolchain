@@ -681,6 +681,14 @@ pub struct Values {
     builtin_asked: RefCell<FxHashSet<NodeId>>,
     /// The computed strings last handed out, in one string each.
     handed: RefCell<Handed>,
+    /// The known start of each candidate `const` whose value is not a known string, by
+    /// symbol ([`Values::prefix`]): folded once while finding, only when an initializer whose
+    /// value is not a known string is a template or a `+` (otherwise empty). Only the starts
+    /// are kept, never the initializers' translation.
+    const_starts: FxHashMap<SymbolId, Text>,
+    /// The known starts given, by node (`None`: none), for every node of every expression a
+    /// [`Values::prefix`] question translated.
+    started: RefCell<FxHashMap<NodeId, Option<Text>>>,
 }
 
 impl Values {
@@ -740,6 +748,8 @@ impl Values {
             builtin_bindings: FxHashSet::default(),
             builtin_asked: RefCell::default(),
             handed: RefCell::default(),
+            const_starts: FxHashMap::default(),
+            started: RefCell::default(),
         };
         if let Some(hook) = outside {
             for (symbol, import) in imports.iter() {
@@ -772,6 +782,21 @@ impl Values {
         // Only a module that writes one of the built-in operations in a `const` pays this.
         if walk.builtins {
             values.builtin_bindings = builtin_bindings(&walk.ir, &walk.roots);
+        }
+        // The initializers' known starts are folded only where one may have a start the value
+        // does not give (a template or a `+` whose value is not a known string).
+        let starts = walk.roots.iter().any(|(symbol, root)| {
+            matches!(
+                walk.ir[*root as usize],
+                Node::Template(..) | Node::Binary(BinaryOperator::Addition, ..)
+            ) && values
+                .bindings
+                .get(symbol)
+                .is_none_or(|fold| known_strings(fold).is_none())
+        });
+        if starts {
+            values.const_starts =
+                const_starts(&walk.ir, &walk.roots, &values.imported, &values.bindings);
         }
         values.globals = globals;
         values
@@ -818,6 +843,8 @@ impl Values {
                 bindings: Some(&self.builtin_bindings),
                 ..Builtins::default()
             },
+            started: None,
+            hits: Vec::new(),
         };
         let root = translate.expression(expression);
         let names = translate.names;
@@ -843,6 +870,103 @@ impl Values {
         folds[root as usize]
             .clone()
             .into_value(&mut self.handed.borrow_mut())
+    }
+
+    /// The known start of every string `expression` produces (FACTS2 P, known starts): `Some(p)`
+    /// when, whenever it produces a value, that value is a string starting with `p`; the whole
+    /// string when the constants know it ([`Values::of`]: `Known`, or the longest common start
+    /// of a `OneOf` of strings). `None` when it may produce something that is not a string, or
+    /// no start is known. What gives a start beyond the value's own:
+    ///
+    /// - a template literal: its first quasi, then each substitution the constants know (a
+    ///   primitive, as `ToString` writes it) and the quasi after it, up to the first
+    ///   substitution they do not know (whose own known start, when it has one, is appended
+    ///   last): `` `javascript:${code}` `` starts with `javascript:`;
+    /// - `a + b` with `a` a string of known start (`a + b` is then `a` followed by `b`'s
+    ///   `ToString`): `a`'s start, or, when the constants know `a` whole, `a` followed by
+    ///   `b`'s known start; with `a` a primitive the constants know and `b` a string of known
+    ///   start, `a`'s `ToString` followed by `b`'s start;
+    /// - a read of a candidate `const` whose initializer has one (declared before the read's
+    ///   own declaration in the module's walk order; a later one has none).
+    ///
+    /// Nothing else (a conditional or logical operator whose sides are not both known
+    /// strings, a call, a member read) has a start beyond its value's: the result leaves
+    /// ([`Values::leaves`]) are the operands it may produce, each with its own start. A start
+    /// is at most [`MAX_TEXT`] bytes (a longer one is cut at the last part that fits). The
+    /// premise is the constants' own (the module documentation): an ES module, no `eval`.
+    ///
+    /// Kept by node, every part of the expression included, the same whichever is asked first;
+    /// one fold of the expression's untranslated parts, and one pass over them in order (a
+    /// part's start from its operands'), so asking about every expression of the module is
+    /// linear in the module, as for [`Values::of`].
+    pub fn prefix(&self, scoping: &Scoping, expression: &Expression<'_>) -> Option<Arc<str>> {
+        if self.opaque {
+            return None;
+        }
+        let node = expression.node_id();
+        if let Some(start) = self.started.borrow().get(&node) {
+            let start = start
+                .clone()
+                .or_else(|| self.asked.borrow().get(&node).and_then(fold_start));
+            return start.map(|text| text.into_arc(&mut self.handed.borrow_mut()));
+        }
+        let mut ir = Vec::new();
+        let asked = self.asked.borrow();
+        let started = self.started.borrow();
+        let builtin_asked = self.builtin_asked.borrow();
+        let mut translate = Translate {
+            scoping,
+            globals: &self.globals,
+            early: &self.early,
+            parameters: &self.parameters,
+            ir: &mut ir,
+            asked: Some(&asked),
+            names: Vec::new(),
+            builtins: Builtins {
+                asked: Some(&builtin_asked),
+                bindings: Some(&self.builtin_bindings),
+                ..Builtins::default()
+            },
+            started: Some(&started),
+            hits: Vec::new(),
+        };
+        let root = translate.expression(expression);
+        let names = translate.names;
+        let hits = translate.hits;
+        let (found, leaves) = (translate.builtins.found, translate.builtins.leaves);
+        drop(asked);
+        drop(builtin_asked);
+        let folds = fold_all(&ir, &self.imported, &self.bindings);
+        // The starts the parts answered by an earlier question carry.
+        let mut known: FxHashMap<u32, Text> = FxHashMap::default();
+        for (index, node) in &hits {
+            if let Some(Some(start)) = started.get(node) {
+                known.insert(*index, start.clone());
+            }
+        }
+        drop(started);
+        let starts = starts_all(&ir, &folds, &known, &self.const_starts);
+        if found {
+            let relies = relies(&ir, &leaves, |symbol| {
+                self.builtin_bindings.contains(&symbol)
+            });
+            let mut builtin_asked = self.builtin_asked.borrow_mut();
+            for (index, node) in &names {
+                if relies[*index as usize] {
+                    builtin_asked.insert(*node);
+                }
+            }
+        }
+        let mut asked = self.asked.borrow_mut();
+        let mut started = self.started.borrow_mut();
+        for (index, node) in names {
+            asked.insert(node, folds[index as usize].clone());
+            started.insert(node, starts[index as usize].clone());
+        }
+        starts[root as usize]
+            .clone()
+            .or_else(|| fold_start(&folds[root as usize]))
+            .map(|text| text.into_arc(&mut self.handed.borrow_mut()))
     }
 
     /// Whether the answer [`Values::of`] gave for `expression` (asked before; a part of an
@@ -1217,6 +1341,8 @@ impl<'a> Visit<'a> for Walk<'_> {
                     asked: None,
                     names: Vec::new(),
                     builtins: Builtins::default(),
+                    started: None,
+                    hits: Vec::new(),
                 };
                 let root = translate.expression(init);
                 self.builtins |= translate.builtins.found;
@@ -1350,6 +1476,12 @@ struct Translate<'t> {
     asked: Option<&'t FxHashMap<NodeId, Fold>>,
     /// The node of each expression translated, by its index in `ir` (while answering).
     names: Vec<(u32, NodeId)>,
+    /// While answering a [`Values::prefix`] question: the starts given, by node. A part is then
+    /// answered from memory only when both its value and its start are kept.
+    started: Option<&'t FxHashMap<NodeId, Option<Text>>>,
+    /// The parts answered from memory, by their index in `ir` (while answering a
+    /// [`Values::prefix`] question).
+    hits: Vec<(u32, NodeId)>,
 }
 
 /// A step of the translation's explicit stack.
@@ -1391,8 +1523,14 @@ impl Translate<'_> {
                         continue;
                     };
                     let id = expression.node_id();
-                    if let Some(value) = asked.get(&id) {
+                    if let Some(value) = asked
+                        .get(&id)
+                        .filter(|_| self.started.is_none_or(|started| started.contains_key(&id)))
+                    {
                         let index = self.push(Node::Value(value.clone()));
+                        if self.started.is_some() {
+                            self.hits.push((index, id));
+                        }
                         if self
                             .builtins
                             .asked
@@ -2238,6 +2376,14 @@ impl Text {
     }
 
     /// The characters, in one string (shared when the text is one piece).
+    /// The text in one string, through `handed` for a join.
+    fn into_arc(self, handed: &mut Handed) -> Arc<str> {
+        match self {
+            Text::Leaf(text) => text,
+            Text::Join(join) => handed.flat(join),
+        }
+    }
+
     fn flat(&self) -> Arc<str> {
         match self {
             Text::Leaf(leaf) => leaf.clone(),
@@ -2896,6 +3042,179 @@ impl Engine<'_> {
             None => Ok(Fold::Dynamic(Source::Binding)),
         }
     }
+}
+
+/// The strings a fold holds, when every one of its items is a string.
+fn known_strings(fold: &Fold) -> Option<Vec<&Text>> {
+    fold.items()?
+        .iter()
+        .map(|item| match item {
+            Item::Prim(Prim::String(text)) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The longest start every one of `texts` shares (at a character boundary).
+fn common_start(texts: &[&Text]) -> Text {
+    let mut first = String::new();
+    texts[0].write(&mut first);
+    let mut end = first.len();
+    let mut other = String::new();
+    for text in &texts[1..] {
+        other.clear();
+        text.write(&mut other);
+        let (a, b) = (&first.as_bytes()[..end], other.as_bytes());
+        let shared = a.len().min(b.len());
+        // One may start with the other (`first_difference` needs them to differ).
+        end = if a[..shared] == b[..shared] {
+            shared
+        } else {
+            first_difference(a, b)
+        };
+    }
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    Text::from(&first[..end])
+}
+
+/// The start a fold alone gives: the whole string, or the common start of a few.
+fn fold_start(fold: &Fold) -> Option<Text> {
+    let texts = known_strings(fold)?;
+    match texts.as_slice() {
+        [one] => Some((*one).clone()),
+        _ => Some(common_start(&texts)),
+    }
+}
+
+/// The parts, in order, cut at the last that fits in [`MAX_TEXT`].
+fn start_concat(parts: Vec<Part>) -> Text {
+    let mut text = Text::from("");
+    for part in parts {
+        match Text::concat([Part::Text(text.clone()), part]) {
+            Some(longer) => text = longer,
+            None => break,
+        }
+    }
+    text
+}
+
+/// The known start of `node`, the `index`-th of a translation, beyond what its fold gives
+/// ([`fold_start`]), from its operands' folds and starts (before it: an operand's start is its
+/// entry in `starts`, else its fold's) and the candidate `const`s' (`binding`):
+/// [`Values::prefix`]. `None` where the fold gives it, or nothing does.
+fn start_of(
+    node: &Node,
+    index: usize,
+    folds: &[Fold],
+    starts: &[Option<Text>],
+    binding: impl Fn(SymbolId) -> Option<Text>,
+) -> Option<Text> {
+    if known_strings(&folds[index]).is_some() {
+        return None;
+    }
+    let whole = |at: u32| match &folds[at as usize] {
+        Fold::One(Item::Prim(Prim::String(text))) => Some(text.clone()),
+        _ => None,
+    };
+    let start = |at: u32| {
+        starts[at as usize]
+            .clone()
+            .or_else(|| fold_start(&folds[at as usize]))
+    };
+    match node {
+        Node::Binding(symbol) => binding(*symbol),
+        Node::Binary(BinaryOperator::Addition, left, right) => {
+            let right_start = start(*right);
+            if let Some(left_text) = whole(*left) {
+                // A string followed by `right`'s `ToString`.
+                let mut parts = vec![Part::Text(left_text)];
+                parts.extend(right_start.map(Part::Text));
+                return Some(start_concat(parts));
+            }
+            if let Some(left_start) = start(*left) {
+                return Some(left_start);
+            }
+            // A primitive followed by a string.
+            match (&folds[*left as usize], right_start) {
+                (Fold::One(Item::Prim(prim)), Some(right_start)) => {
+                    Some(start_concat(vec![prim.to_part(), Part::Text(right_start)]))
+                }
+                _ => None,
+            }
+        }
+        Node::Template(quasis, substitutions) => {
+            let mut parts = vec![Part::Text(quasis.first()?.clone()?)];
+            for (substitution, quasi) in substitutions.iter().zip(quasis.iter().skip(1)) {
+                match &folds[*substitution as usize] {
+                    Fold::One(Item::Prim(prim)) => parts.push(prim.to_part()),
+                    _ => {
+                        parts.extend(start(*substitution).map(Part::Text));
+                        break;
+                    }
+                }
+                match quasi {
+                    Some(quasi) => parts.push(Part::Text(quasi.clone())),
+                    None => break,
+                }
+            }
+            Some(start_concat(parts))
+        }
+        _ => None,
+    }
+}
+
+/// The candidate `const`s' known starts ([`Values::prefix`]), by symbol: one fold of their
+/// initializers and one pass over them in order.
+fn const_starts(
+    ir: &[Node],
+    roots: &[(SymbolId, u32)],
+    imported: &FxHashMap<SymbolId, Fold>,
+    bindings: &FxHashMap<SymbolId, Fold>,
+) -> FxHashMap<SymbolId, Text> {
+    let folds = fold_all(ir, imported, bindings);
+    let roots: FxHashMap<u32, SymbolId> = roots
+        .iter()
+        .map(|(symbol, root)| (*root, *symbol))
+        .collect();
+    let mut found: FxHashMap<SymbolId, Text> = FxHashMap::default();
+    let mut starts: Vec<Option<Text>> = Vec::with_capacity(ir.len());
+    for (index, node) in ir.iter().enumerate() {
+        solid_kernel::work::tick();
+        let start = start_of(node, index, &folds, &starts, |symbol| {
+            found.get(&symbol).cloned()
+        });
+        if let Some(symbol) = roots.get(&(index as u32))
+            && let Some(start) = &start
+        {
+            found.insert(*symbol, start.clone());
+        }
+        starts.push(start);
+    }
+    found
+}
+
+/// Every node's known start in a question's `ir` ([`Values::prefix`]), in order: a part
+/// answered from memory (`known`, by index) keeps its start.
+fn starts_all(
+    ir: &[Node],
+    folds: &[Fold],
+    known: &FxHashMap<u32, Text>,
+    bindings: &FxHashMap<SymbolId, Text>,
+) -> Vec<Option<Text>> {
+    let mut starts: Vec<Option<Text>> = Vec::with_capacity(ir.len());
+    for (index, node) in ir.iter().enumerate() {
+        solid_kernel::work::tick();
+        let start = match known.get(&(index as u32)) {
+            Some(start) => Some(start.clone()),
+            None => start_of(node, index, folds, &starts, |symbol| {
+                bindings.get(&symbol).cloned()
+            }),
+        };
+        starts.push(start);
+    }
+    starts
 }
 
 fn pop(stack: &mut Vec<Fold>) -> Fold {
