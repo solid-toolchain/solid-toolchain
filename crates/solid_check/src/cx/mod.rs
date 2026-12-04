@@ -19,6 +19,7 @@ mod server;
 mod show;
 mod snapshots;
 mod styles;
+mod templates;
 mod types;
 mod values;
 mod written;
@@ -29,6 +30,7 @@ pub use render::{Render, Unbuilt, Unrendered};
 pub use retained::Unused;
 pub use show::Unlowered;
 pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
+pub use templates::{InvalidTemplate, Layout, LayoutRefused, Unlaid};
 
 /// What several rules derive from the tree, computed once on first use: one field per file of
 /// this module. One per module and generation: a host keeps it beside the tree, the facts and
@@ -55,4 +57,16 @@ pub struct Shared {
     prototypes: prototypes::Cells,
     written: written::Cells,
     snapshots: snapshots::Cells,
+    templates: templates::Cells,
+}
+
+impl Shared {
+    /// The slots, with the host's emitter layout for the template verdicts
+    /// ([`CheckCx::invalid_templates`](crate::CheckCx::invalid_templates)).
+    pub fn with_layout(layout: Layout) -> Self {
+        Self {
+            templates: templates::Cells::with_layout(layout),
+            ..Self::default()
+        }
+    }
 }

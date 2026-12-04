@@ -1,0 +1,288 @@
+//! `solid/validate-jsx-nesting`: the compile's template validation under the rule's id. In a
+//! check-only host (`check`) it reports each template the mode's `validate` refuses, with the
+//! validator's markup and what the parser makes of it; a transform with the rule on reports its
+//! own `solid/invalid-markup` alone (one owner per problem). What an attribute may keep, what no
+//! build renders, inserted elements and universal output are silent.
+
+use solid_compile::check::{CheckOptions, RuleSetting, check};
+use solid_compile::{
+    Diagnostic, DomOptions, Generate, Severity, SsrOptions, TransformOptions, UniversalOptions,
+    transform_with_checks,
+};
+
+const RULE: &str = "solid/validate-jsx-nesting";
+
+fn dom(hydratable: bool) -> DomOptions<'static> {
+    DomOptions {
+        module_name: "@solidjs/web",
+        hydratable,
+        context_to_custom_elements: true,
+        omit_quotes: true,
+        omit_attribute_spacing: true,
+        inline_styles: true,
+        omit_nested_closing_tags: false,
+        omit_last_closing_tag: true,
+        validate: true,
+        wrap_conditionals: true,
+        effect_wrapper: Some("effect"),
+        dev: false,
+        delegate_events: true,
+        delegated_events: &[],
+        memo_wrapper: Some("memo"),
+        binding_names: false,
+        location_base: None,
+        component_names: false,
+    }
+}
+
+fn ssr(hydratable: bool) -> SsrOptions<'static> {
+    SsrOptions {
+        module_name: "@solidjs/web",
+        hydratable,
+        validate: true,
+        wrap_conditionals: true,
+        memo_wrapper: Some("memo"),
+        component_names: false,
+        location_base: None,
+        hoist_props: true,
+        dev: false,
+    }
+}
+
+/// A web output mode, by name.
+type Web = (&'static str, fn() -> Generate<'static>);
+
+const WEB: [Web; 4] = [
+    ("dom", || Generate::Dom(dom(false))),
+    ("dom-hydratable", || Generate::Dom(dom(true))),
+    ("ssr", || Generate::Ssr(ssr(false))),
+    ("ssr-hydratable", || Generate::Ssr(ssr(true))),
+];
+
+fn options<'o>(generate: Generate<'o>, built_ins: &'o [String]) -> TransformOptions<'o> {
+    TransformOptions {
+        host: Default::default(),
+        server_directive: Some("use server"),
+        filename: Some("input.tsx"),
+        require_import_source: None,
+        tsrx: false,
+        source_map: false,
+        static_marker: "@static",
+        built_ins,
+        lower_show: true,
+        generate,
+        passes: Default::default(),
+    }
+}
+
+fn rules(severity: Severity) -> [RuleSetting; 1] {
+    [RuleSetting::new(
+        solid_compile::check::rule(RULE).expect("the rule"),
+        severity,
+    )]
+}
+
+fn reports(source: &str, transform: &TransformOptions<'_>) -> Vec<Diagnostic> {
+    check(
+        source,
+        &CheckOptions::new(transform, &rules(Severity::Warning)),
+    )
+    .unwrap_or_else(|error| panic!("{}: {source}", error.message))
+    .into_iter()
+    .filter(|diagnostic| diagnostic.code == RULE)
+    .collect()
+}
+
+/// The source each report covers, in `mode`.
+fn reported(source: &str, mode: Generate<'_>) -> Vec<String> {
+    let built_ins = solid_compile::default_built_ins();
+    reports(source, &options(mode, &built_ins))
+        .iter()
+        .map(|diagnostic| {
+            source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn reports_what_every_web_mode_refuses() {
+    let cases = [
+        (
+            "export const A = () => <p><div>x</div></p>;",
+            "<p><div>x</div></p>",
+            "it reads `<p><div>#text</div></p>` as `<p></p><div>#text</div><p></p>`",
+        ),
+        (
+            "export const A = () => <a href=\"/\"><span><a href=\"/b\">y</a></span></a>;",
+            "<a href=\"/\"><span><a href=\"/b\">y</a></span></a>",
+            "it reads `<a><span><a>#text</a></span></a>` as `<a><span></span></a><a>#text</a>`",
+        ),
+        (
+            "export const A = () => <table><tr><td>1</td></tr></table>;",
+            "<table><tr><td>1</td></tr></table>",
+            "it reads `<table><tr><td>#text</td></tr></table>` as `<table><tbody><tr><td>#text</td></tr></tbody></table>`",
+        ),
+        (
+            "export const A = () => <ul><li><p><ul><li><p><div /></p></li></ul></p></li></ul>;",
+            "<ul><li><p><ul><li><p><div /></p></li></ul></p></li></ul>",
+            "",
+        ),
+    ];
+    let built_ins = solid_compile::default_built_ins();
+    for (name, generate) in WEB {
+        for (source, at, message) in cases {
+            let found = reports(source, &options(generate(), &built_ins));
+            assert_eq!(found.len(), 1, "{name}: {source}: {found:?}");
+            let span = found[0].span;
+            assert_eq!(
+                &source[span.start as usize..span.end as usize],
+                at,
+                "{name}"
+            );
+            assert!(
+                found[0]
+                    .message
+                    .starts_with("The HTML parser does not keep this template as written: "),
+                "{}",
+                found[0].message
+            );
+            if name == "dom" && !message.is_empty() {
+                assert!(found[0].message.ends_with(message), "{}", found[0].message);
+            }
+        }
+    }
+}
+
+/// Each template is reported where the compile reports it: every refused template of a module,
+/// each at its root, components and fragments between them.
+#[test]
+fn every_refused_template_at_its_root() {
+    let source = "import { Show } from 'solid-js';\nexport const A = () => <main><p><div /></p><Show when={x}><table><tr /></table></Show><ul><li /></ul></main>;\nexport const B = () => <><p><p /></p><i /></>;\n";
+    for (name, generate) in WEB {
+        assert_eq!(
+            reported(source, generate()),
+            [
+                "<main><p><div /></p><Show when={x}><table><tr /></table></Show><ul><li /></ul></main>",
+                "<table><tr /></table>",
+                "<p><p /></p>"
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// One owner: a transform with the rule on, at any level, reports the compile's own
+/// `solid/invalid-markup` and never the rule.
+#[test]
+fn a_transform_reports_the_compile_error_alone() {
+    let built_ins = solid_compile::default_built_ins();
+    let source = "export const A = () => <p><div /></p>;\n";
+    for (name, generate) in WEB {
+        for severity in [Severity::Warning, Severity::Error] {
+            let Err(error) = transform_with_checks(
+                source,
+                &options(generate(), &built_ins),
+                None,
+                &rules(severity),
+            ) else {
+                panic!("{name}: compiled");
+            };
+            assert_eq!(error.code, "solid/invalid-markup", "{name}");
+        }
+    }
+    // A module the server accepts and the DOM refuses (sol-pr26 P1 3: one Vite server's SSR
+    // environment): the server's transform reports nothing, whatever a DOM compile would.
+    let textarea =
+        "export const A = (p: { a: string; b: string }) => <textarea>{p.a}{p.b}</textarea>;\n";
+    {
+        let Ok(output) = transform_with_checks(
+            textarea,
+            &options(Generate::Ssr(ssr(false)), &built_ins),
+            None,
+            &rules(Severity::Error),
+        ) else {
+            panic!("the server refuses it");
+        };
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    }
+}
+
+/// What the rule leaves out (opus/sol-pr26's findings among them).
+#[test]
+fn silent_where_the_parser_may_keep_it_or_nothing_renders_it() {
+    let silent = [
+        // Valid nesting.
+        "export const A = () => <ul><li><p><b>x</b></p></li></ul>;",
+        "export const A = () => <table><tbody><tr><td /></tr></tbody></table>;",
+        // Inserted elements: each template is valid (sol-pr26 P1 2's shapes).
+        "export const A = () => <p>{false && <div>Dead</div>}</p>;",
+        "export const A = () => <p>{true ? \"Live\" : <div>Dead</div>}</p>;",
+        "const props: { children?: string } = { children: \"Live\" };\nexport const A = () => <p children={<div>Ignored</div>} {...props} />;",
+        "import { isServer } from '@solidjs/web';\nexport const A = () => <p>{!isServer && <div>Client</div>}</p>;",
+        "export const A = (c: boolean) => <p>{c && <div />}</p>;",
+        // An attribute decides the parse, which the validator strips (sol-pr26 P1 4).
+        "export const A = () => <math><annotation-xml encoding=\"text/html\"><div>Live</div></annotation-xml></math>;",
+        "export const A = () => <math><annotation-xml encoding=\"text/html\">{true && <div>Live</div>}</annotation-xml></math>;",
+        "export const A = () => <table><input type=\"hidden\" /></table>;",
+        // Another JSX runtime: no HTML template.
+        "/** @jsxImportSource preact */\nexport const A = () => <p><div /></p>;",
+        "/** @jsx h */\nimport { h } from 'preact';\nexport const A = () => <p><div /></p>;",
+        // Through a component.
+        "const C = (p: any) => p.children;\nexport const A = () => <p><C><div /></C></p>;",
+        // No build renders it: a function nothing calls, a branch the client never takes.
+        "export {};\nfunction Unused() { return <p><div /></p>; }",
+        "import { isServer } from '@solidjs/web';\nexport const A = () => (isServer ? <p><div /></p> : <i />);",
+    ];
+    for source in silent {
+        for (name, generate) in WEB {
+            let built_ins = solid_compile::default_built_ins();
+            // The client never takes a server branch; the server always does.
+            if source.contains("isServer ?") && name.starts_with("ssr") {
+                assert_eq!(reported(source, generate()).len(), 1, "{name}: {source}");
+                continue;
+            }
+            assert!(
+                reports(source, &options(generate(), &built_ins)).is_empty(),
+                "{name}: {source}"
+            );
+        }
+    }
+}
+
+/// Universal output lays out no HTML template: silent, as its compile is.
+#[test]
+fn silent_for_universal_output() {
+    let universal = Generate::Universal(UniversalOptions {
+        module_name: "./renderer.mjs",
+        effect_wrapper: Some("effect"),
+        memo_wrapper: Some("memo"),
+        wrap_conditionals: true,
+    });
+    assert!(reported("export const A = () => <p><div /></p>;", universal).is_empty());
+}
+
+/// The modes differ, and the rule follows the host's: a `<textarea>`'s two holes are DOM
+/// markers the parser makes text of (the DOM refuses it), while the plain server writes them as
+/// escaped text (it accepts it; the hydratable server marks them too); only a hydratable client keeps a document shell the plain DOM
+/// refuses for its implied `<head>`.
+#[test]
+fn follows_the_mode() {
+    let textarea =
+        "export const A = (p: { a: string; b: string }) => <textarea>{p.a}{p.b}</textarea>;";
+    let shell = "export const A = () => <html><body><div /></body></html>;";
+    let expect = [
+        ("dom", 1, 1),
+        ("dom-hydratable", 1, 0),
+        ("ssr", 0, 1),
+        ("ssr-hydratable", 1, 1),
+    ];
+    for ((name, generate), (expected, textareas, shells)) in WEB.into_iter().zip(expect) {
+        assert_eq!(name, expected);
+        assert_eq!(
+            reported(textarea, generate()).len(),
+            textareas,
+            "{name} textarea"
+        );
+        assert_eq!(reported(shell, generate()).len(), shells, "{name} shell");
+    }
+}

@@ -5,23 +5,40 @@
 
 use solid_scaling::shapes;
 
-/// Shapes with a Solid 1.x attribute form on a native element: every web compile refuses them
-/// with `solid/removed-attribute` (the universal one compiles them as written), and the check
-/// workload reports each form from the render facts' verdicts, which is what they measure.
-const REFUSED_BY_WEB_COMPILES: [&str; 1] = ["siblings/removed-native-attributes@nocheck"];
+/// Shapes every web compile refuses (the universal one compiles them as written), each with the
+/// refusal's text, and the check workload reports from the compiler's verdicts, which is what
+/// they measure: a Solid 1.x attribute form on a native element (`solid/removed-attribute`),
+/// templates the HTML parser does not keep as written (`solid/invalid-markup`,
+/// `solid/validate-jsx-nesting`).
+const REFUSED_BY_WEB_COMPILES: [(&str, &str); 3] = [
+    (
+        "siblings/removed-native-attributes@nocheck",
+        "was removed in Solid 2.0",
+    ),
+    (
+        "siblings/misnested-children@module",
+        "The HTML provided is malformed",
+    ),
+    (
+        "siblings/misnested-templates@module",
+        "The HTML provided is malformed",
+    ),
+];
 
-fn compile(source: &str, refused: bool) -> Result<(), String> {
+fn compile(source: &str, refused: Option<&str>) -> Result<(), String> {
     use solid_scaling::workloads::Workload;
     for workload in Workload::ALL {
         if workload == Workload::Check {
             let reports = workload.run(source);
-            if refused && reports == 0 {
+            if refused.is_some() && reports == 0 {
                 return Err("check: nothing reported".to_owned());
             }
             std::hint::black_box(reports);
-        } else if refused && workload != Workload::Universal {
+        } else if let Some(reason) = refused
+            && workload != Workload::Universal
+        {
             match workload.compile(source) {
-                Err(error) if error.contains("was removed in Solid 2.0") => {}
+                Err(error) if error.contains(reason) => {}
                 Err(error) => return Err(format!("{}: {error}", workload.name())),
                 Ok(_) => return Err(format!("{}: compiles", workload.name())),
             }
@@ -47,7 +64,11 @@ fn every_shape_compiles() {
         let n = shape.pattern().n();
         for size in [1, n, 2 * n, 4 * n] {
             let source = shape.source(size);
-            let refused = REFUSED_BY_WEB_COMPILES.contains(&shape.name().as_str());
+            let name = shape.name();
+            let refused = REFUSED_BY_WEB_COMPILES
+                .iter()
+                .find(|(refused, _)| *refused == name)
+                .map(|(_, reason)| *reason);
             let result = std::thread::Builder::new()
                 .stack_size(256 << 20)
                 .spawn(move || compile(&source, refused))

@@ -56,6 +56,9 @@ pub struct JsxFacts {
     extents: Extents,
     /// Whether a `this` lies inside JSX: otherwise no root replaces one.
     this_in_jsx: bool,
+    /// Whether a template of the module's native elements may be one the HTML parser rebuilds
+    /// (`solid_html::validate::Nesting`, over the JSX tree).
+    may_restructure: bool,
 }
 
 /// The nodes whose subtrees hold JSX, each with the last node of its subtree that holds JSX;
@@ -103,6 +106,14 @@ impl JsxFacts {
         self.this_in_jsx
     }
 
+    /// Whether a template built of the module's native elements may be one the HTML parser
+    /// rebuilds (`solid_html::validate::Nesting` over the JSX tree): `false` when every one
+    /// certainly round-trips, which a template validation then need not lay out. A tag-level
+    /// superset: `true` says nothing.
+    pub fn may_restructure(&self) -> bool {
+        self.may_restructure
+    }
+
     pub fn len(&self) -> usize {
         self.answered
     }
@@ -130,10 +141,12 @@ pub(crate) fn analyze(
         namespaces: namespace_imports(&module.program),
         stack: Vec::new(),
         jsx_depth: 0,
+        nesting: solid_html::validate::Nesting::default(),
         facts: JsxFacts::default(),
         unadjusted: FxHashMap::default(),
     };
     collector.visit_program(&module.program);
+    collector.facts.may_restructure = collector.nesting.may_restructure();
     // Recorded as each subtree was left: sorted by node for lookups.
     collector.facts.extents.0.sort_unstable();
     collector.facts
@@ -151,6 +164,17 @@ fn is_jsx_structure(kind: AstKind<'_>) -> bool {
             | AstKind::JSXExpressionContainer(_)
             | AstKind::JSXSpreadChild(_)
     )
+}
+
+/// A native element's tag as written (`None` for a component, a member or `this` tag); for a
+/// namespaced one (`svg:rect`) `":"`, a tag [`solid_html::validate::Nesting`] never settles.
+fn native_tag<'e>(element: &'e JSXElement<'_>) -> Option<&'e str> {
+    match &element.opening_element.name {
+        JSXElementName::Identifier(name) => Some(name.name.as_str()),
+        JSXElementName::NamespacedName(_) => Some(":"),
+        _ => None,
+    }
+    .filter(|_| !is_component_tag(&element.opening_element.name))
 }
 
 /// The locals of `import * as name` declarations.
@@ -226,6 +250,8 @@ struct Collector<'m, 'a> {
     stack: Vec<Bits>,
     /// How many JSX roots enclose the current node; only nodes inside one are recorded.
     jsx_depth: u32,
+    /// The native elements' nesting, for [`JsxFacts::may_restructure`].
+    nesting: solid_html::validate::Nesting,
     facts: JsxFacts,
     /// Answers before the namespace rule, for the nodes it changed.
     unadjusted: FxHashMap<NodeId, Bits>,
@@ -235,7 +261,22 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
         match kind {
-            AstKind::JSXElement(_) | AstKind::JSXFragment(_) => self.jsx_depth += 1,
+            AstKind::JSXElement(element) => {
+                self.jsx_depth += 1;
+                // Once a template may restructure, the tracker reads nothing more.
+                if !self.nesting.may_restructure()
+                    && let Some(tag) = native_tag(element)
+                {
+                    let xmlns = || {
+                        element.opening_element.attributes.iter().any(|attribute| {
+                            matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                                if attribute.is_identifier("xmlns"))
+                        })
+                    };
+                    self.nesting.enter(tag, !element.children.is_empty(), xmlns);
+                }
+            }
+            AstKind::JSXFragment(_) => self.jsx_depth += 1,
             AstKind::ThisExpression(_) if self.jsx_depth > 0 => self.facts.this_in_jsx = true,
             _ => {}
         }
@@ -312,6 +353,12 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 last,
                 ..contribution
             });
+        }
+        if let AstKind::JSXElement(element) = kind
+            && !self.nesting.may_restructure()
+            && let Some(tag) = native_tag(element)
+        {
+            self.nesting.leave(tag);
         }
         if matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_)) {
             self.jsx_depth -= 1;

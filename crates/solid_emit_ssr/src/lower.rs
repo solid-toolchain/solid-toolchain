@@ -332,7 +332,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             return Ok(());
         }
         match solid_html::validate::markup_error(self.source, element.span, &html) {
-            Some(error) => self.emitter.invalid_template(error),
+            Some(error) => self.emitter.invalid_template(error, html),
             None => Ok(()),
         }
     }
