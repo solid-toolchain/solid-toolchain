@@ -35,10 +35,12 @@
 //!
 //! - [`Ask::Rejected`]: the file's semantic diagnostics (`getSemanticDiagnostics`, asked once per
 //!   file and program whatever the number of such questions) in every program known to hold it
-//!   (its default project, and each configured project of the snapshot whose source files hold
-//!   it: the batch's universe, `TypeBatch::programs`, opens every config a program can be
-//!   opened from) hold one of the codes with its start (UTF-16, `pos`) in the question's span,
-//!   in any of them: yes. None in any, and the programs asked are all that can hold the file
+//!   that judges it (its default project, and each configured project of the snapshot whose
+//!   source files hold it: the batch's universe, `TypeBatch::programs`, opens every config a
+//!   program can be opened from; of those, only the ones the workspace's builds type-check,
+//!   `ProgramConfigs::run`, when the scripts tell: a catch-all root config no build runs, with
+//!   no `jsx`, does not veto what the file's own program accepts) hold one of the codes with
+//!   its start (UTF-16, `pos`) in the question's span, in any of them: yes. None in any, and the programs asked are all that can hold the file
 //!   (the universe complete for every program, `ProgramConfigs::decides_all`, each of its
 //!   configs opened and listed): no (a file TypeScript does not check reports none). Any doubt
 //!   (no universe, a config not opened, a failed request): unknown.
@@ -763,11 +765,16 @@ impl TsrsOracle {
         if asked.is_empty() {
             return;
         }
-        // The programs to ask: the default project, then every other one holding the file.
+        // The programs to ask: the default project, then every other one holding the file that
+        // judges it (one the builds type-check: a catch-all config no build runs cannot veto
+        // what the file's own program accepts).
         let mut projects: Vec<Value> = vec![project.clone()];
         if let Some(holders) = holders {
             for id in holders.held.get(&config_key(path)).into_iter().flatten() {
                 solid_kernel::work::tick();
+                if !holders.judges(id, project) {
+                    continue;
+                }
                 let id = Value::String(id.clone());
                 if !projects.contains(&id) {
                     projects.push(id);
@@ -784,7 +791,10 @@ impl TsrsOracle {
         let all = programs.is_some_and(|programs| programs.decides_all(path))
             && holders.is_some_and(|holders| {
                 !holders.doubt
-                    && !holders.untracked
+                    && !holders
+                        .untracked
+                        .iter()
+                        .any(|id| holders.judges(id, project))
                     && project.as_str().is_some_and(|id| {
                         (id == INFERRED_PROJECT && !editor_may_differ)
                             || holders.listed.contains(id)
@@ -903,6 +913,9 @@ impl TsrsOracle {
             doubt: self.open_failed || programs.is_none(),
             ..Holders::default()
         };
+        let run: Option<FxHashSet<String>> = programs
+            .and_then(|programs| programs.run.as_ref())
+            .map(|run| run.iter().map(|config| config_key(config)).collect());
         let by_config: FxHashMap<&str, &str> = self
             .projects
             .iter()
@@ -917,6 +930,13 @@ impl TsrsOracle {
                 }
             }
         }
+        index.run = run.map(|run| {
+            by_config
+                .iter()
+                .filter(|(config, _)| run.contains(**config))
+                .map(|(_, id)| (*id).to_owned())
+                .collect()
+        });
         let mut ids: Vec<String> = by_config.values().map(|id| (*id).to_owned()).collect();
         ids.sort_unstable();
         for id in ids {
@@ -928,7 +948,9 @@ impl TsrsOracle {
                         let key = key.clone();
                         // A program reading a file the host does not track may hold a file
                         // through it unseen: no span is proven unreported.
-                        index.untracked |= untracked(&key, tracked);
+                        if untracked(&key, tracked) {
+                            index.untracked.insert(id.clone());
+                        }
                         index.held.entry(key).or_default().push(id.clone());
                     }
                 }
@@ -1234,7 +1256,9 @@ impl TsrsOracle {
                 (question.ask == Ask::Checked
                     && membership.as_ref().is_some_and(|index| index.untracked))
                     || (question.ask.rejected_codes().is_some()
-                        && holders.as_ref().is_some_and(|index| index.untracked))
+                        && holders
+                            .as_ref()
+                            .is_some_and(|index| !index.untracked.is_empty()))
             });
             if volatile {
                 reply.volatile.insert(reply.answers.len());
@@ -1343,8 +1367,20 @@ struct Holders {
     /// No universe, a program config not opened, or a listing failed: no span is proven
     /// unreported.
     doubt: bool,
-    /// Some program reads a file the host does not track ([`untracked`]).
-    untracked: bool,
+    /// The ids of the projects that read a file the host does not track ([`untracked`]).
+    untracked: FxHashSet<String>,
+    /// The ids of the projects the workspace's builds type-check
+    /// (`solid_project::ProgramConfigs::run`): with a file's default project, its judges.
+    /// `None`: every project judges.
+    run: Option<FxHashSet<String>>,
+}
+
+impl Holders {
+    /// Whether the project `id` judges a file whose default project is `default`: its default
+    /// project, or one a build type-checks (every one when that cannot be told).
+    fn judges(&self, id: &str, default: &Value) -> bool {
+        default.as_str() == Some(id) || self.run.as_ref().is_none_or(|run| run.contains(id))
+    }
 }
 
 /// Whether a program's source file (`key`, [`config_key`]) is one the host does not track: a

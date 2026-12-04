@@ -388,6 +388,15 @@ pub struct ProgramConfigs {
     /// search was complete and certain ([`ProgramConfigs::complete`]'s conditions) and no command
     /// line runs a compiler with an option that changes what it reports.
     pub programs_complete: bool,
+    /// Of [`ProgramConfigs::programs`], those the workspace's builds type-check: what its
+    /// `package.json` scripts' compilers run (`tsc -p`, `tsc -b` with every config its
+    /// references reach, a plain `tsc`'s nearest `tsconfig.json`), sorted. With the file's
+    /// default project (the one an editor reports from), they are the programs that judge a
+    /// file for [`solid_check::types::Ask::Rejected`]: another program holding it (a catch-all
+    /// root config no build runs, with no `jsx`) cannot veto it. `None` when the scripts cannot
+    /// tell (none runs a compiler, one runs it in another directory or with a path that may
+    /// expand, a task runner's file names one): every program judges.
+    pub run: Option<Vec<String>>,
     /// The cache directories the search skipped, normalized with a trailing `/`: their
     /// configs were not read, so a file there is never proven unchecked.
     pub caches: Vec<String>,

@@ -107,6 +107,7 @@ impl Resolver for Universe {
             complete,
             programs: vec!["/p/tsconfig.json".to_owned()],
             programs_complete: complete,
+            run: None,
             caches: Vec::new(),
             digest: u128::from(self.digest.load(Ordering::Relaxed)),
             inferred: *self.inferred.lock().unwrap(),

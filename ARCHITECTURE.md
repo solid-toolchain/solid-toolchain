@@ -2719,6 +2719,21 @@ compiles of a module still share an entry).
     attribute (at the name, or at the value for some types: `() => string`), as its gate
     (`report_where_accepted`) or, for a string written in place, its non-gate form; held by
     `tests/no_innerhtml.rs`, whose rows also hold that it asks no type of the value.
+  - **Which programs judge a file (#103).** `Ask::Rejected` reads the file's default project
+    and every other program holding it that the workspace's builds type-check
+    (`ProgramConfigs::run`): what the `package.json` scripts' compilers run, read as a shell
+    splits them (`solid_resolve`'s `scripts`: `&&`, `||`, `;`, `|` and redirections end a
+    command, so `tsc -b && echo ok` builds `.` alone; double quotes are read; `pnpm run
+    "/^dev:.*/"` runs nothing itself), `tsc -p X`, `tsc -b X Y` with every config their
+    references reach, and a plain `tsc`'s nearest `tsconfig.json` upward. A program no build
+    runs (codeimage's catch-all root `tsconfig.json`, with no `include` and no `jsx`) holds
+    the file but cannot veto it. When the scripts cannot tell (no script runs a compiler, one
+    runs it after a `cd` or under a package manager's `--dir`/`--filter`/`-r`, a path that may
+    expand, a response or source file, a task runner's file such as nx's `project.json`
+    naming a compiler), every program judges, as before. A program is opened only from a
+    file: a path a script names that is no file, or a JSON file naming `compilerOptions` only
+    through an escape elsewhere (smail's `package.json`), is none. Not read: CI files,
+    Makefiles, a compiler typed by hand.
   - **Invalidation.** `Ask::Rejected` answers live with the file's other answers (closure,
     signatures, environment). An `Ask::Checked` answer also depends on every import edge into
     the file and on the universe: in a process, every file's membership answers become
