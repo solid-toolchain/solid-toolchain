@@ -280,8 +280,6 @@ conformance/solid/packages/web/test/class-binding.spec.tsx:11:13 solid/no-unused
 conformance/solid/packages/web/test/class-binding.spec.tsx:22:13 solid/no-unused-signal
 conformance/solid/packages/web/test/consistency/c19-claim-reads-snapshot.spec.tsx:339:13 solid/no-unused-signal
 conformance/solid/packages/web/test/dynamic-namespace.spec.tsx:147:13 solid/no-destructure
-conformance/solid/packages/web/test/dynamic-tag.bench.tsx:63:14 solid/no-destructure
-conformance/solid/packages/web/test/dynamic-tag.bench.tsx:68:13 solid/no-destructure
 conformance/solid/packages/web/test/dynamic-tag.bench.tsx:73:13 solid/no-destructure
 conformance/solid/packages/web/test/effect-dispatched-event-strict-read-4235.spec.tsx:26:9 solid/no-unused-signal
 conformance/solid/packages/web/test/effect-dispatched-event-strict-read-4235.spec.tsx:102:11 solid/no-unused-signal
@@ -376,7 +374,6 @@ conformance/solid/packages/web/test/server/dynamic-static.spec.tsx:137:11 solid/
 conformance/solid/packages/web/test/server/falsy-spread-ssr-4937.spec.tsx:15:9 solid/no-unused-signal
 conformance/solid/packages/web/test/server/frame-live-holes-chat.spec.tsx:99:10 solid/prefer-for
 conformance/solid/packages/web/test/server/live-attr-escalated-root.spec.tsx:55:23 solid/style-prop
-conformance/solid/packages/web/test/server/live-hole-latched-4023.spec.tsx:78:26 solid/reactivity
 conformance/solid/packages/web/test/server/live-hole-slots.spec.tsx:105:12 solid/prefer-for
 conformance/solid/packages/web/test/server/live-hole-slots.spec.tsx:180:12 solid/prefer-for
 conformance/solid/packages/web/test/server/search-results.bench.tsx:40:9 solid/no-unused-signal
