@@ -254,9 +254,9 @@ fn untracked_and_unreachable_reads_are_not_evidence() {
         "{PRELUDE}const OFF = false;\nconst q1 = untrack(() => read());\nconst q2 = OFF && read();\nconst q3 = OFF ? read() : 'x';\nconst q4 = () => read();\nconst q5 = untrack(read);\n"
     ));
     assert_eq!(a.get("q1"), Reruns::No(Settled::Snapshot));
-    assert_eq!(a.get("q2"), Reruns::No(Settled::Constant));
-    assert_eq!(a.get("q3"), Reruns::No(Settled::Constant));
-    assert_eq!(a.get("q4"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q2"), Reruns::No(Settled::Invariant));
+    assert_eq!(a.get("q3"), Reruns::No(Settled::Invariant));
+    assert_eq!(a.get("q4"), Reruns::No(Settled::Invariant));
     assert_eq!(a.get("q5"), Reruns::No(Settled::Snapshot));
     // A local `untrack` is not Solid's: not proven.
     let a = answers(
@@ -271,7 +271,7 @@ fn leaves_that_subscribe_to_nothing_are_no() {
         "{PRELUDE}const NAME = 'x';\nconst flag = isServer;\nconst t = 'a b';\nlet changing = 1;\nfunction f(p) {{ const q7 = p; const q8 = `${{p}}`; return 1; }}\nconst q1 = `btn ${{NAME}}`;\nconst q2 = typeof window === 'undefined';\nconst q3 = flag ? NAME : undefined;\nconst q4 = String(t).trim() + t.trim() + t.length;\nconst q5 = ['a', NAME, null].filter(Boolean).join(' ');\nconst q6 = changing;\nconst q9 = `${{changing}}`;\nconst q10 = !changing;\n"
     ));
     for name in ["q1", "q2", "q3", "q4", "q5"] {
-        assert_eq!(a.get(name), Reruns::No(Settled::Constant), "{name}");
+        assert_eq!(a.get(name), Reruns::No(Settled::Invariant), "{name}");
     }
     // Read as a whole value, a binding runs no code; converted, it may be an object.
     assert_eq!(a.get("q6"), Reruns::No(Settled::Snapshot));
@@ -307,12 +307,12 @@ fn opaque_modules_keep_only_the_leaves_that_need_no_module_fact() {
     let a = answers(
         "const NAME = 'x';\nlet v = 1;\neval('v = 2');\nconst q1 = typeof window === 'undefined';\nconst q2 = v;\nconst q3 = NAME + '!';\nconst q4 = NAME;",
     );
-    assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q1"), Reruns::No(Settled::Invariant));
     assert!(matches!(a.get("q2"), Reruns::Unknown(why) if why.kind == Undecided::Opaque));
     // A constant read as a whole; converted, only what the constants fold is a primitive, and
     // an opaque module's constants fold nothing.
     assert!(matches!(a.get("q3"), Reruns::Unknown(why) if why.kind == Undecided::Opaque));
-    assert_eq!(a.get("q4"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q4"), Reruns::No(Settled::Invariant));
 }
 
 /// The const objects of #33's review rounds (rev5 B2, rev6 B1/B2, sol3's alias): closed data
@@ -566,12 +566,12 @@ const q20 = [untrack(read)].join(' ');
     assert_eq!(kind("q7"), Undecided::Converted);
     assert_eq!(kind("q8"), Undecided::Converted);
     assert_eq!(kind("q9"), Undecided::Converted);
-    assert_eq!(a.get("q10"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q10"), Reruns::No(Settled::Invariant));
     assert_eq!(kind("q11"), Undecided::Converted);
     assert_eq!(kind("q12"), Undecided::Other);
-    assert_eq!(a.get("q13"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q13"), Reruns::No(Settled::Invariant));
     // Not converted: holding a conversion method runs nothing.
-    assert_eq!(a.get("q14"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q14"), Reruns::No(Settled::Invariant));
     assert_eq!(a.get("q15"), Reruns::No(Settled::Snapshot));
     for name in ["q16", "q17", "q18", "q19", "q20"] {
         assert_eq!(kind(name), Undecided::Converted, "{name}");
@@ -587,7 +587,7 @@ fn a_constant_object_is_not_a_constant_text() {
     let a = answers(&format!(
         "{PRELUDE}const hk = {{ toString: () => String(read()) }};\nconst flag = isServer;\nconst fn1 = () => 1;\nconst fn2 = () => 2;\nfn2.toString = () => String(read());\nconst q1 = hk;\nconst q2 = `${{hk}}`;\nconst q3 = [hk].join(' ');\nconst q4 = hk + '';\nconst q5 = `${{flag}}`;\nconst q6 = `${{fn1}}`;\nconst q7 = `${{fn2}}`;\nconst q8 = flag ? 'a' : 'b';\n"
     ));
-    assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q1"), Reruns::No(Settled::Invariant));
     for name in ["q2", "q3", "q4", "q5", "q6", "q7"] {
         assert!(
             matches!(a.get(name), Reruns::Unknown(why) if why.kind == Undecided::Converted),
@@ -595,7 +595,7 @@ fn a_constant_object_is_not_a_constant_text() {
             a.get(name)
         );
     }
-    assert_eq!(a.get("q8"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q8"), Reruns::No(Settled::Invariant));
 }
 
 /// A store's proxy tracks a read of an own or absent key; it hands out what its target
@@ -620,6 +620,62 @@ fn a_stores_inherited_members_are_not_evidence() {
     assert!(matches!(a.get("q8"), Reruns::Unknown(_)));
 }
 
+/// #149: a `const` the constants know only as a choice (`Value::OneOf`) holds the value its
+/// initializer chose when it ran. Reading it again gives that value (`Settled::Fixed`: it never
+/// changes, `Reruns::never_changes`), but what chose it may have changed since: it is
+/// `Settled::Invariant` only when its initializer is (`Origins::constant`). It used to be
+/// `Invariant` whatever chose it, so `const ok = !props.user; if (ok) return null` was a
+/// condition that never changes.
+#[test]
+fn a_choice_is_fixed_not_invariant() {
+    let a = answers(&format!(
+        "{PRELUDE}const PICK = typeof window === 'undefined' ? 'server' : 'client';
+const ON = isServer ? 1 : 2;
+const ONE = 'x';
+const dev = import.meta.env.MODE === 'development';
+const chosen = read() === 1;
+const q1 = PICK;
+const q2 = ON === 1;
+const q3 = ONE;
+const q4 = dev;
+const q5 = chosen;
+const q6 = chosen ? 'a' : 'b';
+const q7 = `${{chosen}}`;
+const q8 = !chosen && ONE;
+function Card(props) {{
+  const ok = !props.user;
+  const big = props.n > 1;
+  const label = props.wide ? 'wide' : 'w';
+  const q9 = ok;
+  const q10 = big ? 'b' : 's';
+  const q11 = label.length;
+  const q12 = typeof ok;
+  const name = props.name;
+  const q13 = name;
+  return null;
+}}
+"
+    ));
+    // Chosen by what never changes: invariant.
+    for name in ["q1", "q2", "q3"] {
+        assert_eq!(a.get(name), Reruns::No(Settled::Invariant), "{name}");
+        assert!(
+            a.get(name).invariant() && a.get(name).never_changes(),
+            "{name}"
+        );
+    }
+    // Chosen by a signal's read, a prop, the build's environment (which the rule that needs it
+    // asks itself: `Origins::environment`): the value never changes, its source may.
+    for name in ["q4", "q5", "q6", "q7", "q8", "q9", "q10", "q11", "q12"] {
+        assert_eq!(a.get(name), Reruns::No(Settled::Fixed), "{name}");
+        assert!(!a.get(name).invariant(), "{name}");
+        assert!(a.get(name).never_changes(), "{name}");
+    }
+    // A `const` the constants do not know at all: a snapshot, as before.
+    assert_eq!(a.get("q13"), Reruns::No(Settled::Snapshot));
+    assert!(!a.get("q13").never_changes());
+}
+
 /// `typeof` of a global runs its accessor when a module defined one on the global object: only
 /// the hosts' own globals are whether they exist.
 #[test]
@@ -632,10 +688,10 @@ const q4 = typeof process !== 'undefined' && typeof requestAnimationFrame;
 let local = 1;
 const q5 = typeof local;",
     );
-    assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
-    assert_eq!(a.get("q2"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q1"), Reruns::No(Settled::Invariant));
+    assert_eq!(a.get("q2"), Reruns::No(Settled::Invariant));
     assert!(matches!(a.get("q3"), Reruns::Unknown(why) if why.kind == Undecided::Global));
-    assert_eq!(a.get("q4"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q4"), Reruns::No(Settled::Invariant));
     assert_eq!(a.get("q5"), Reruns::No(Settled::Snapshot));
 }
 
@@ -786,7 +842,7 @@ export const all = [o.x[read()], store.a.b[read()], [read()].filter(Boolean).fil
             .unwrap_or_else(|| panic!("{wanted}"))
             .1
     };
-    assert_eq!(of("o.x"), Reruns::No(Settled::Constant));
+    assert_eq!(of("o.x"), Reruns::No(Settled::Invariant));
     assert_eq!(yes(of("o.x[read()]")), Some(Tracked::Accessor));
     assert_eq!(yes(of("store.a")), Some(Tracked::Store));
     assert_eq!(yes(of("store.a.b[read()]")), Some(Tracked::Store));
@@ -801,7 +857,7 @@ fn closed_members_are_not_evidence() {
     let a = answers(&format!(
         "{PRELUDE}const o = {{ on: true, label: 'x' }} as const;\nconst w = {{ on: true }};\nexport const flip = () => {{ w.on = !w.on; }};\nconst q1 = 'base ' + (o.on ? 'on' : '');\nconst q2 = [o.label, w.on && 'x'].join(' ');\nconst q3 = `${{o.label}} ${{read() ? 'a' : ''}}`;\n"
     ));
-    assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q1"), Reruns::No(Settled::Invariant));
     assert_eq!(a.get("q2"), Reruns::No(Settled::Snapshot));
     assert_eq!(yes(a.get("q3")), Some(Tracked::Accessor));
 }
@@ -818,7 +874,7 @@ fn stylesheet_imports_need_the_bundler_premise() {
         a.data("styles"),
         Data::Closed(closed) if closed.origin == DataOrigin::Stylesheet
     ));
-    assert_eq!(a.get("q"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q"), Reruns::No(Settled::Invariant));
 }
 
 /// A store or a rendered component's props is open data: its reads are tracked.
@@ -881,7 +937,7 @@ fn asking_every_expression_is_linear() {
     }
     let prelude = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(0);\nexport const write = () => setA(1);\n";
     type Shape = (&'static str, fn(usize) -> String);
-    let shapes: [Shape; 12] = [
+    let shapes: [Shape; 13] = [
         // PR #68 review, finding 7: each `.filter(Boolean)` walked its whole receiver chain.
         ("chained filters", |n| {
             format!(
@@ -949,6 +1005,19 @@ fn asking_every_expression_is_linear() {
                 write!(source, ".m{index}").unwrap();
             }
             source.push_str("];\n");
+            source
+        }),
+        // #149: each choice's binding answered from the constants and the origins, its
+        // `.length` from the binding's answer.
+        ("many chosen consts", |n| {
+            let mut source = String::new();
+            for index in 0..n {
+                writeln!(
+                    source,
+                    "const c{index} = a() === {index};\nconst s{index} = c{index} ? 'ab' : 'c';\nexport const q{index} = s{index}.length + (c{index} ? `${{s{index}}}` : '');"
+                )
+                .unwrap();
+            }
             source
         }),
         ("many const objects", |n| {

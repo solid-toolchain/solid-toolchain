@@ -19,6 +19,14 @@
 //!   the component writes its own prop (directly, through `Object.assign`, or a helper it hands
 //!   the props object to: opus-pr151 B1). The sides differ:
 //!   side A keeps `"OLD"` (or the branch taken first).
+//! - #149: a `const` holding one of two values chosen from a prop (`Settled::Fixed`) decides a
+//!   return as a snapshot (reported: the sides differ; no fix is offered), and never changes
+//!   once passed on to a tag, behind a getter too (dropped). A `const` declared outside the
+//!   component, or over closed data or a constant prop, never changes during its life
+//!   (dropped).
+//!
+//! Where the rule offers a fix, side B is that fix (`FIX`: each suggestion, applied), never a
+//! program written beside it (#149 B3).
 //!
 //! `solid/no-module-scope-reactive-primitive` does not ask the fact: a constant prop written
 //! into module-scope state still leaks between requests (`no_module_scope_reactive_primitive.rs`,
@@ -52,6 +60,9 @@ struct Probe {
     /// that a new crossed difference still fails (opus-pr159 S1).
     crossed: &'static [(&'static str, &'static str, &'static str)],
 }
+
+/// A probe's side B that is the rule's own fix on side A: each suggestion it makes, applied.
+const FIX: &str = "<the rule's fix>";
 
 /// The module's signal, written once by the harness's timer, and shown by `App`.
 const SIGNAL: &str = r#"import { createSignal, merge } from "solid-js";
@@ -381,9 +392,7 @@ export const App = () => <div><Box>OLD</Box><Box>x</Box><Box off={false} />{t()}
         once: r#"function Box(props) { if (props.children === "NEW") return <s>gone</s>; return <u>shown</u>; }
 export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
 "#,
-        live: r#"function Box(props) { return <>{props.children === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
-export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
-"#,
+        live: FIX,
         reported: true,
         crossed: &[],
     },
@@ -554,6 +563,229 @@ export const App = () => <div><View label={t()} /></div>;
         reported: false,
         crossed: &[],
     },
+    // #149: a `const` holding one of two values chosen from a prop (`Settled::Fixed`) is a
+    // snapshot as a condition (reported: the rule offers no fix, #149 B3, so side B is the
+    // source moved into JSX by hand), and never changes once passed on, even behind a getter
+    // (dropped: each read evaluates it to the same value).
+    Probe {
+        name: "fixed-choice-early-return",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const on = props.v === "NEW"; if (on) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "fixed-choice-passed-on",
+        rule: "solid/components-return-once",
+        once: r#"const CFG = { on: true };
+function Box(props) { if (props.on) return <s>gone</s>; return <u>shown</u>; }
+function Mid(p) { const on = p.v === "NEW"; return <Box on={on && CFG.on} />; }
+export const App = () => <div><Mid v={t()} />{t()}</div>;
+"#,
+        live: r#"const CFG = { on: true };
+function Box(props) { return <>{props.on ? <s>gone</s> : <u>shown</u>}</>; }
+function Mid(p) { const on = p.v === "NEW"; return <Box on={on && CFG.on} />; }
+export const App = () => <div><Mid v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    // #149 B1/B2 (review of #157): a `const` that never changes during the component's life is
+    // not reported, as its inline form is not: one declared outside the component (whatever it
+    // was read from), one over closed data nothing writes, one over a prop constant at every
+    // render site. Side B is the condition moved into JSX by hand: the sides never differ.
+    Probe {
+        name: "module-choice",
+        rule: "solid/components-return-once",
+        once: r#"const PICK = t() === "OLD";
+function Box() { if (PICK) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"const PICK = t() === "OLD";
+function Box() { return <>{PICK ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "closed-data-alias",
+        rule: "solid/components-return-once",
+        once: r#"const CFG = { n: 2 };
+function Box() { const big = CFG.n > 1; if (big) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"const CFG = { n: 2 };
+function Box() { return <>{CFG.n > 1 ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "const-prop-alias",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const missing = !props.user; if (missing) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box user="ann" />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{!props.user ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box user="ann" />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    // #149 review round 2: reports the alias look-through grants (`Evidence::aliases`), each
+    // stale under Solid 2.0.4, with no fix offered (side B is the source moved into JSX by hand).
+    Probe {
+        name: "alias-long-chain",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const c0 = props.v; const c1 = c0; const c2 = c1; const c3 = c2; const c4 = c3; const c5 = c4; const c6 = c5; const c7 = c6; const c8 = c7; const c9 = c8; const c10 = c9; const c11 = c10; const c12 = c11; const c13 = c12; const c14 = c13; const c15 = c14; const c16 = c15; const c17 = c16; const ok = c17 === "NEW"; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-loop",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { while (true) { const v = props.v; const ok = v === "NEW"; if (ok) return <s>gone</s>; break; } return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-untrack",
+        rule: "solid/components-return-once",
+        once: r#"import { untrack } from "solid-js";
+function Box(props) { const v = untrack(() => props.v); const ok = v === "NEW"; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-narrow-c",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const u = props.user; const ok = u !== undefined; if (!ok) return null; return <b>{u.name}</b>; }
+export const App = () => <div><Box user={t() === "NEW" ? undefined : { name: "a" }} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.user !== undefined ? <b>{props.user.name}</b> : null}</>; }
+export const App = () => <div><Box user={t() === "NEW" ? undefined : { name: "a" }} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-narrow-e",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const v = props.v; const isStr = typeof v === "string"; return isStr ? <b>{v.toUpperCase()}</b> : <i>{v.toFixed(1)}</i>; }
+export const App = () => <div><Box v={t() === "NEW" ? 1.5 : "s"} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{typeof props.v === "string" ? <b>{props.v.toUpperCase()}</b> : <i>{props.v.toFixed(1)}</i>}</>; }
+export const App = () => <div><Box v={t() === "NEW" ? 1.5 : "s"} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    // #149 review round 2, R1/R2: not reported, as their inline forms are not: a truthiness the
+    // constants settle through a `const`, a memo that re-runs to the same value. No difference.
+    Probe {
+        name: "settled-alias-force",
+        rule: "solid/components-return-once",
+        once: r#"const FORCE = true;
+function Box(props) { const v = props.v; const ok = v || FORCE; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"const FORCE = true;
+function Box(props) { return <>{props.v || FORCE ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "settled-snapshot-force",
+        rule: "solid/components-return-once",
+        once: r#"const FORCE = true;
+function Box(props) { const ok = props.v || FORCE; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"const FORCE = true;
+function Box(props) { return <>{props.v || FORCE ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "settled-alias-template",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const n = props.v; const label = `Hi ${n}`; if (!label) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{!`Hi ${props.v}` ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "memo-same-inline",
+        rule: "solid/components-return-once",
+        once: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); if (m() === "x") return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); return <>{m() === "x" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "memo-same-block",
+        rule: "solid/components-return-once",
+        once: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); { const v = m(); if (v === "x") return <s>gone</s>; } return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); return <>{m() === "x" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "memo-same-untrack",
+        rule: "solid/components-return-once",
+        once: r#"import { createMemo, untrack } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); const v = untrack(() => m()); if (v === "x") return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); return <>{m() === "x" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
 ];
 
 /// The rule `id` on `source`, a TSX module compiled for the DOM, with no type layer.
@@ -599,25 +831,65 @@ fn pair(name: &str, source: &str, other: &str) -> CaseInput {
 #[ignore = "needs Node and `pnpm install`"]
 fn prop_constancy_agrees_with_the_runtime() {
     let mut failures = Vec::new();
-    let sources: Vec<(String, String)> = PROBES
-        .iter()
-        .map(|probe| {
-            // A pragma stays the file's first line.
-            let module = |source: &'static str| match source.strip_prefix("// @ts-nocheck\n") {
-                Some(rest) => format!("// @ts-nocheck\n{SIGNAL}{rest}"),
-                None => format!("{SIGNAL}{source}"),
-            };
-            (module(probe.once), module(probe.live))
-        })
-        .collect();
-    for (probe, (once, _)) in PROBES.iter().zip(&sources) {
-        let found = rule(probe.rule, once);
+    // A pragma stays the file's first line.
+    let module = |source: &'static str| match source.strip_prefix("// @ts-nocheck\n") {
+        Some(rest) => format!("// @ts-nocheck\n{SIGNAL}{rest}"),
+        None => format!("{SIGNAL}{source}"),
+    };
+    // Each pair to run: a probe's side A against its side B, or, where side B is the rule's own
+    // fix (`FIX`), against each suggestion the rule makes, applied (#149 B3: a fix is held to
+    // what it does, not to a program written beside it).
+    struct Run {
+        name: String,
+        reported: bool,
+        crossed: &'static [(&'static str, &'static str, &'static str)],
+        once: String,
+        live: String,
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for probe in PROBES {
+        let once = module(probe.once);
+        let found = rule(probe.rule, &once);
         if found.is_empty() == probe.reported {
             failures.push(format!(
                 "{}: expected {}, got {found:#?}",
                 probe.name,
                 if probe.reported { "a report" } else { "none" }
             ));
+        }
+        let suggestions: Vec<_> = found.iter().flat_map(|found| &found.suggestions).collect();
+        if probe.live == FIX {
+            if suggestions.is_empty() {
+                failures.push(format!(
+                    "{}: side B is the rule's fix, and it has none",
+                    probe.name
+                ));
+            }
+            for (index, suggestion) in suggestions.iter().enumerate() {
+                runs.push(Run {
+                    name: format!("{}#{index}", probe.name),
+                    reported: probe.reported,
+                    crossed: probe.crossed,
+                    live: suggestion.apply(&once),
+                    once: once.clone(),
+                });
+            }
+        } else {
+            // A side B written by hand is the source moved into JSX where the rule offers no
+            // fix: a fix it offers must be the side B run.
+            if probe.rule == "solid/components-return-once" && !suggestions.is_empty() {
+                failures.push(format!(
+                    "{}: the rule offers a fix: run it as side B (`FIX`)",
+                    probe.name
+                ));
+            }
+            runs.push(Run {
+                name: probe.name.to_owned(),
+                reported: probe.reported,
+                crossed: probe.crossed,
+                live: module(probe.live),
+                once,
+            });
         }
     }
     let ours = Backend::parse("ours").unwrap();
@@ -631,12 +903,11 @@ fn prop_constancy_agrees_with_the_runtime() {
         dump: true,
         progress: false,
     };
-    let cases: Vec<CaseInput> = PROBES
+    let cases: Vec<CaseInput> = runs
         .iter()
-        .zip(&sources)
-        .map(|(probe, (once, live))| pair(probe.name, once, live))
+        .map(|probe| pair(&probe.name.replace('#', "-fix"), &probe.once, &probe.live))
         .collect();
-    for (probe, result) in PROBES.iter().zip(run(&cases, &config)) {
+    for (probe, result) in runs.iter().zip(run(&cases, &config)) {
         if result.crash.is_some() {
             failures.push(format!("{}: crashed: {:?}", probe.name, result.crash));
             continue;

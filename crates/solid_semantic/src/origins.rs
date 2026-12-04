@@ -287,8 +287,9 @@ impl Origins {
 
     /// Whether `symbol` is a `const` never written whose initializer never changes after it is
     /// first read (see the module documentation): what the evaluation fact's
-    /// `Settled::Constant` reads for a binding the constants do not fold
-    /// ([`crate::evaluation`]).
+    /// `Settled::Invariant` reads for a binding the constants do not know as one value
+    /// ([`crate::evaluation`]: one they know only as a choice, `Value::OneOf`, is invariant
+    /// only when this holds).
     pub fn constant(&self, symbol: SymbolId) -> bool {
         self.constants.contains(&symbol)
     }

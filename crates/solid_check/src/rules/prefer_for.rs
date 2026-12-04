@@ -196,9 +196,10 @@ fn re_evaluated_with_jsx(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> b
 /// is no reactive source. One of:
 ///
 /// - an array literal of constants, or a `const` holding one (`Origins::constant_array`); an
-///   array (`Origins::is_array`) the evaluation fact settles as constant
-///   (`Reruns::No(Settled::Constant)`: a `const` never written holding an array literal, closed
-///   data): iterating an array runs no getter of its own;
+///   array (`Origins::is_array`) whose value the evaluation fact proves never changes
+///   (`Reruns::never_changes`: a `const` never written holding an array literal, closed data,
+///   a `const` holding one of several arrays chosen once, #149): iterating an array runs no
+///   getter of its own;
 /// - a fresh array the realm's built-ins make in place (`Origins::built_array`): an array
 ///   literal whose elements read nothing (`Reruns::No`) and whose spreads iterate such a list;
 ///   `Array(n)`, `new Array(n)`, `Array.of(…)` of values that read nothing; `Array.from(x)` (no
@@ -220,7 +221,7 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
         // The evaluation fact settles which value a binding holds, not what reading it
         // runs: only an array (no accessor of its own) is iterated without running code.
         if origins.constant_array(scoping, list)
-            || (origins.is_array(scoping, list) && cx.reruns(list).constant())
+            || (origins.is_array(scoping, list) && cx.reruns(list).never_changes())
         {
             continue;
         }

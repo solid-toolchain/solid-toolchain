@@ -9,17 +9,21 @@
 //! one, but a `do … while`'s first pass and a loop over an array literal run whatever they
 //! hold); a final `return cond ? a : b`, `return cond && a` or `return a || b` whose first test
 //! (the logical's left) is one. A condition changes when it reads, whenever it is evaluated, a
-//! source that changes (the evaluation fact's `Reruns::Yes`: an accessor's call, a memo's, a
-//! store's member, whose writer the module shows; through a proven `untrack(fn)` too, read once
+//! source that changes (the evaluation fact's `Reruns::Yes`: an accessor's call, a store's
+//! member, whose writer the module shows, a memo's whose value `Timing::changes` shows changes,
+//! not one that re-runs to the same value, #149; through a proven `untrack(fn)` too, read once
 //! there), or, under the props premise (Solid's contract: a parent may pass any prop as a
 //! getter), a member of the component's props at a key not constant at every render site
 //! (`CheckCx::props_member_constant`), a snapshot of such a read (a `const` holding it,
-//! `Captures::snapshot`), or a local an object pattern of a prop binds; through operators,
+//! `Captures::snapshot`, or a `const` the component initializes from such a condition read
+//! once, `const ok = u !== undefined` over `const u = props.user`: [`Evidence::aliases`],
+//! #149), or a local an object pattern of a prop binds; through operators,
 //! members, calls and literals evaluated whenever the condition is. Not reported (audit 3, item
 //! 8, "Unknown stays silent"): a condition nothing shows can change (`matchMedia(…).matches`,
 //! `localStorage`, a module `let`, an imported context or flag, a global: it may hold the same
 //! value forever, and the branch taken is then the only one); a truthiness settled whatever
-//! the unknown parts hold ([`settled`]: `x && false`, `x || FORCE`, `[s()]`, `typeof x`); a
+//! the unknown parts hold ([`settled_at`]: `x && false`, `x || FORCE`, `[s()]`, `typeof x`;
+//! through a `const` of the component's too, `const ok = props.v || FORCE`, #149); a
 //! branch the constants never take; a return a finalizer that always completes abruptly
 //! overrides; a function only ever called directly with primitives, or (per-prop constancy,
 //! #159) used only as the rows of a `const` list of constants (`ROWS.map(Row)`, `<For
@@ -43,6 +47,11 @@
 //! itself, so nothing runs between them: the pair becomes `return <Show when={cond}
 //! fallback={b}>a</Show>;` or `return <>{cond ? a : b}</>;`. Any other early return has no fix
 //! (what runs between it and the final return would run conditionally in the original).
+//!
+//! No fix where the condition reads a binding holding a snapshot as a whole
+//! ([`Evidence::stale`]: `const ok = !props.user`, `({ on }) => …`): in JSX it reads the same
+//! snapshot, so the fix would change nothing at run time and only silence the report (#149).
+//! The report stands: the source it was read from is what to move into JSX.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -57,6 +66,7 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{SolidPrimitive, Tracked};
+use solid_semantic::evaluation::Reruns;
 use solid_semantic::snapshots::Captures;
 
 use crate::built_ins::BuiltIns;
@@ -164,7 +174,7 @@ impl<'a> Scan<'_, '_, 'a> {
             if last.is_none_or(|last| last.span != span) {
                 let suggestions = if early == 1 {
                     self.props(component);
-                    self.guard(statements, last, span, scope)
+                    self.guard(statements, last, span, scope, &evidence)
                 } else {
                     Vec::new()
                 };
@@ -181,15 +191,29 @@ impl<'a> Scan<'_, '_, 'a> {
                 if !evidence.decides(&conditional.test) {
                     return;
                 }
-                self.props(component);
-                self.conditional(conditional, scope)
+                let mut tests = vec![&conditional.test];
+                let mut next = &conditional.alternate;
+                while let Expression::ConditionalExpression(inner) = next {
+                    tests.push(&inner.test);
+                    next = &inner.alternate;
+                }
+                if evidence.stale(&tests) {
+                    Vec::new()
+                } else {
+                    self.props(component);
+                    self.conditional(conditional, scope)
+                }
             }
             Expression::LogicalExpression(logical) => {
                 if !evidence.decides(&logical.left) {
                     return;
                 }
-                self.props(component);
-                self.logical(logical, scope)
+                if evidence.stale(&[&logical.left]) {
+                    Vec::new()
+                } else {
+                    self.props(component);
+                    self.logical(logical, scope)
+                }
             }
             _ => return,
         };
@@ -233,6 +257,7 @@ impl<'a> Scan<'_, '_, 'a> {
         last: Option<&ReturnStatement<'a>>,
         early: Span,
         scope: Option<ScopeId>,
+        evidence: &Evidence<'_, '_, 'a, '_>,
     ) -> Vec<Suggestion> {
         let Some(last) = last else {
             return Vec::new();
@@ -251,7 +276,7 @@ impl<'a> Scan<'_, '_, 'a> {
         else {
             return Vec::new();
         };
-        if guard.alternate.is_some() {
+        if guard.alternate.is_some() || evidence.stale(&[&guard.test]) {
             return Vec::new();
         }
         let early_return = match &guard.consequent {
@@ -506,6 +531,17 @@ struct Evidence<'s, 'c, 'a, 'f> {
     /// read (`None`: the parameter's own pattern, `({ on }) => …`): a prop's value read once.
     /// Sorted, on first use.
     destructured: OnceCell<Vec<(SymbolId, &'f str, Option<SymbolId>)>>,
+    /// The `const`s the component's own run initializes that the captures hold no snapshot
+    /// of (a plain binding with an initializer, in its body, not in a function inside it:
+    /// `const ok = u !== undefined` over `const u = props.user`), each with whether its
+    /// initializer, read once there, is proven able to change ([`Evidence::changes`], the
+    /// `const`s declared before followed the same way; #149). On first use, in source order,
+    /// each initializer walked once.
+    aliases: OnceCell<FxHashMap<SymbolId, bool>>,
+    /// [`Evidence::consts`], on first use.
+    consts: OnceCell<Vec<(SymbolId, &'f Expression<'a>)>>,
+    /// [`Evidence::truthiness`], on first use.
+    truthiness: OnceCell<FxHashMap<SymbolId, bool>>,
 }
 
 impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
@@ -516,6 +552,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             captures: OnceCell::new(),
             premise: OnceCell::new(),
             destructured: OnceCell::new(),
+            aliases: OnceCell::new(),
+            consts: OnceCell::new(),
+            truthiness: OnceCell::new(),
         }
     }
 
@@ -533,10 +572,10 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     }
 
     /// Whether `test`, an `if`'s or a final conditional's test, decides differently once
-    /// the component ran: its truthiness is not settled ([`settled`]: `x && false`,
+    /// the component ran: its truthiness is not settled ([`settled_at`]: `x && false`,
     /// `x || FORCE`, `[s()]`, a folded `const`), and [`Evidence::changes`].
     fn decides(&self, test: &Expression<'_>) -> bool {
-        settled(self.cx, test).is_none() && self.changes(test)
+        self.settled(test).is_none() && self.changes(test)
     }
 
     /// Whether `expression`'s value is proven able to change: it reads, whenever it is
@@ -552,11 +591,21 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// not constant at every render site. The props premise does not hold of a function only
     /// ever called directly with primitives. One walk of the expression.
     fn changes(&self, expression: &Expression<'_>) -> bool {
+        self.changes_in(expression, None)
+    }
+
+    /// [`Evidence::changes`]; `building`: [`Evidence::aliases`] while it is built (the
+    /// `const`s declared before, in source order).
+    fn changes_in(
+        &self,
+        expression: &Expression<'_>,
+        building: Option<&FxHashMap<SymbolId, bool>>,
+    ) -> bool {
         let cx = self.cx;
-        if cx.reruns(expression).is_yes() {
+        if self.changing_read(expression) {
             return true;
         }
-        let truthy = |node: &Expression<'_>| settled(cx, node);
+        let truthy = |node: &Expression<'_>| self.settled(node);
         let mut work = vec![expression];
         while let Some(node) = work.pop() {
             solid_kernel::work::tick();
@@ -567,7 +616,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 Expression::CallExpression(_)
                     | Expression::StaticMemberExpression(_)
                     | Expression::ComputedMemberExpression(_)
-            ) && cx.reruns(node).is_yes()
+            ) && self.changing_read(node)
             {
                 return true;
             }
@@ -635,11 +684,10 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                                 .and_then(|reference| {
                                     cx.facts.scoping.get_reference(reference).symbol_id()
                                 })
-                                .is_some_and(|symbol| {
-                                    matches!(
-                                        cx.calls().tracked(symbol),
-                                        Some(Tracked::Accessor | Tracked::Memo)
-                                    ) && cx.calls().changes(symbol)
+                                .is_some_and(|symbol| match cx.calls().tracked(symbol) {
+                                    Some(Tracked::Accessor) => cx.calls().changes(symbol),
+                                    Some(Tracked::Memo) => self.memo_changes(symbol),
+                                    _ => false,
                                 }) =>
                         {
                             return true;
@@ -682,7 +730,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                         .reference_id
                         .get()
                         .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
-                        && (self.snapshot(symbol) || self.destructured(symbol))
+                        && (self.snapshot(symbol)
+                            || self.destructured(symbol)
+                            || self.alias(symbol, building))
                     {
                         return true;
                     }
@@ -691,6 +741,227 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             }
         }
         false
+    }
+
+    /// Whether a fix that moves `tests` into JSX would still read a value the component's run
+    /// fixed: a binding read as a whole (not the object of a member read, nor `k in o`'s
+    /// object, not a callee, not a global, which may be an accessor) that is a snapshot of a
+    /// changing read or a prop's local ([`Evidence::snapshot`], [`Evidence::destructured`]:
+    /// `const ok = !props.user`, `({ on }) => …`), or a member read of such a snapshot holding
+    /// a primitive (`kind.length`). In JSX it reads the same value, so the fix would change
+    /// nothing at run time and only silence the report (#149 B3): no fix. The report stands:
+    /// the source it was read from is what to move into JSX.
+    fn stale(&self, tests: &[&Expression<'_>]) -> bool {
+        let cx = self.cx;
+        let snapshot = |identifier: &IdentifierReference<'_>| {
+            identifier
+                .reference_id
+                .get()
+                .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                .is_some_and(|symbol| {
+                    self.snapshot(symbol) || self.destructured(symbol) || self.alias(symbol, None)
+                })
+        };
+        let mut work: Vec<&Expression<'_>> = tests.to_vec();
+        while let Some(expression) = work.pop() {
+            solid_kernel::work::tick();
+            match super::unwrap_ts(expression) {
+                Expression::Identifier(identifier) => {
+                    if snapshot(identifier) {
+                        return true;
+                    }
+                }
+                Expression::UnaryExpression(unary) => work.push(&unary.argument),
+                Expression::LogicalExpression(logical) => {
+                    work.push(&logical.left);
+                    work.push(&logical.right);
+                }
+                // `k in o` reads `o`'s keys again, as a member read does.
+                Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::In => {
+                    work.push(&binary.left);
+                }
+                Expression::BinaryExpression(binary) => {
+                    work.push(&binary.left);
+                    work.push(&binary.right);
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    work.push(&conditional.test);
+                    work.push(&conditional.consequent);
+                    work.push(&conditional.alternate);
+                }
+                Expression::SequenceExpression(sequence) => {
+                    work.extend(sequence.expressions.iter());
+                }
+                Expression::TemplateLiteral(template) => {
+                    work.extend(template.expressions.iter());
+                }
+                Expression::AssignmentExpression(assignment) => work.push(&assignment.right),
+                // The call runs again; its arguments are read again.
+                Expression::CallExpression(call) => work.extend(
+                    call.arguments
+                        .iter()
+                        .filter_map(|argument| argument.as_expression()),
+                ),
+                // A member read reads its object's member again (a store's, a props getter),
+                // unless the object is a snapshot the constants know as a primitive.
+                expression @ match_member_expression!(Expression) => {
+                    let mut object = expression;
+                    while let Some(member) = object.as_member_expression() {
+                        solid_kernel::work::tick();
+                        if let MemberExpression::ComputedMemberExpression(computed) = member {
+                            work.push(&computed.expression);
+                        }
+                        object = super::unwrap_ts(member.object());
+                    }
+                    if let Expression::Identifier(identifier) = object
+                        && identifier
+                            .reference_id
+                            .get()
+                            .and_then(|reference| {
+                                cx.facts.scoping.get_reference(reference).symbol_id()
+                            })
+                            .is_some_and(|symbol| {
+                                matches!(
+                                    cx.values().binding(symbol),
+                                    Some(solid_semantic::Value::OneOf(_))
+                                )
+                            })
+                        && snapshot(identifier)
+                    {
+                        return true;
+                    }
+                }
+                // Literals, functions, JSX: nothing read.
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether `expression` is a proven tracked read of a source whose value changes: the
+    /// evaluation fact's `Reruns::Yes`, but a memo's call only when its value is shown to change
+    /// ([`Evidence::memo_changes`]: a memo that re-runs to the same value, `createMemo(() => {
+    /// s(); return "x"; })`, changes nothing, as `Captures` holds of a snapshot of it; #149).
+    fn changing_read(&self, expression: &Expression<'_>) -> bool {
+        match self.cx.reruns(expression) {
+            Reruns::Yes(evidence) if evidence.kind == Tracked::Memo => {
+                self.memo_changes(evidence.symbol)
+            }
+            Reruns::Yes(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the value of the memo `symbol` changes (`Timing::changes`: its function re-runs
+    /// on a read its result is computed from).
+    fn memo_changes(&self, symbol: SymbolId) -> bool {
+        let cx = self.cx;
+        cx.timing()
+            .is_some_and(|timing| timing.changes(cx.settled(), symbol))
+    }
+
+    /// `symbol` is a `const` the component initializes whose initializer is proven able to
+    /// change ([`Evidence::aliases`]).
+    fn alias(&self, symbol: SymbolId, building: Option<&FxHashMap<SymbolId, bool>>) -> bool {
+        let aliases = match building {
+            Some(building) => building,
+            None => self.aliases(),
+        };
+        aliases.get(&symbol).copied().unwrap_or(false)
+    }
+
+    /// The `const`s the component's own run initializes: a plain binding with an initializer,
+    /// in its body or a block of it, never in a function inside it; in source order. On first
+    /// use (one visit of each statement).
+    fn consts(&self) -> &[(SymbolId, &'f Expression<'a>)] {
+        self.consts.get_or_init(|| {
+            // The body's statements and the blocks in them, never a function's: one visit of
+            // each statement, in source order.
+            let mut found: Vec<(SymbolId, &'f Expression<'a>)> = Vec::new();
+            let mut work: Vec<&'f Statement<'a>> =
+                self.component.statements().iter().rev().collect();
+            while let Some(statement) = work.pop() {
+                solid_kernel::work::tick();
+                match statement {
+                    Statement::VariableDeclaration(declaration)
+                        if declaration.kind == VariableDeclarationKind::Const =>
+                    {
+                        for declarator in &declaration.declarations {
+                            if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                                && let Some(symbol) = id.symbol_id.get()
+                                && let Some(init) = &declarator.init
+                            {
+                                found.push((symbol, init));
+                            }
+                        }
+                    }
+                    Statement::BlockStatement(block) => work.extend(block.body.iter().rev()),
+                    Statement::IfStatement(statement) => {
+                        work.extend(&statement.alternate);
+                        work.push(&statement.consequent);
+                    }
+                    Statement::LabeledStatement(statement) => work.push(&statement.body),
+                    Statement::TryStatement(statement) => {
+                        if let Some(finalizer) = &statement.finalizer {
+                            work.extend(finalizer.body.iter().rev());
+                        }
+                        if let Some(handler) = &statement.handler {
+                            work.extend(handler.body.body.iter().rev());
+                        }
+                        work.extend(statement.block.body.iter().rev());
+                    }
+                    Statement::SwitchStatement(statement) => {
+                        for case in statement.cases.iter().rev() {
+                            work.extend(case.consequent.iter().rev());
+                        }
+                    }
+                    Statement::ForStatement(statement) => work.push(&statement.body),
+                    Statement::ForInStatement(statement) => work.push(&statement.body),
+                    Statement::ForOfStatement(statement) => work.push(&statement.body),
+                    Statement::WhileStatement(statement) => work.push(&statement.body),
+                    Statement::DoWhileStatement(statement) => work.push(&statement.body),
+                    _ => {}
+                }
+            }
+            found
+        })
+    }
+
+    /// The truthiness each of the component's `const`s ([`Evidence::consts`]) has whatever its
+    /// unknown parts hold ([`settled_at`] of its initializer, the `const`s declared before read
+    /// the same way): `const ok = props.v || FORCE` is always truthy, as the test written in
+    /// place is (#149). On first use, in source order, each initializer once.
+    fn truthiness(&self) -> &FxHashMap<SymbolId, bool> {
+        self.truthiness.get_or_init(|| {
+            let mut settled = FxHashMap::default();
+            for &(symbol, init) in self.consts() {
+                if let Some(truthy) = settled_at(self.cx, init, SETTLED_DEPTH, Some(&settled)) {
+                    settled.insert(symbol, truthy);
+                }
+            }
+            settled
+        })
+    }
+
+    /// [`settled_at`], through the component's `const`s ([`Evidence::truthiness`]).
+    fn settled(&self, test: &Expression<'_>) -> Option<bool> {
+        settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()))
+    }
+
+    fn aliases(&self) -> &FxHashMap<SymbolId, bool> {
+        self.aliases.get_or_init(|| {
+            let found = self.consts();
+            let captures = self.captures();
+            let mut decided = FxHashMap::default();
+            for &(symbol, init) in found {
+                if captures.snapshot(symbol).is_some() {
+                    continue;
+                }
+                let changes = self.changes_in(init, Some(&decided));
+                decided.insert(symbol, changes);
+            }
+            decided
+        })
     }
 
     /// `call` is Solid's `untrack`, proven (`Calls::primitive`).
@@ -925,7 +1196,7 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
     }
 }
 
-/// The deepest an expression is followed for [`settled`]: past it, not settled.
+/// The deepest an expression is followed for [`settled_at`]: past it, not settled.
 const SETTLED_DEPTH: usize = 32;
 
 /// The truthiness `test` has whatever its unknown parts hold, when it has one: the constants'
@@ -935,18 +1206,30 @@ const SETTLED_DEPTH: usize = 32;
 /// truthy: an array, object, function, class or regular expression literal, `new`, `typeof`,
 /// a template with text; `void` always falsy. Followed [`SETTLED_DEPTH`] deep (a worklist is
 /// not needed: each level is one node).
-fn settled(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> Option<bool> {
-    settled_at(cx, test, SETTLED_DEPTH)
-}
-
-fn settled_at(cx: &CheckCx<'_, '_>, test: &Expression<'_>, depth: usize) -> Option<bool> {
+///
+/// `bindings`: the truthiness of the component's `const`s ([`Evidence::truthiness`]), read
+/// where `test` is one of them as a whole (#149: `const ok = props.v || FORCE; if (ok)` is as
+/// settled as `if (props.v || FORCE)`).
+fn settled_at(
+    cx: &CheckCx<'_, '_>,
+    test: &Expression<'_>,
+    depth: usize,
+    bindings: Option<&FxHashMap<SymbolId, bool>>,
+) -> Option<bool> {
     solid_kernel::work::tick();
     let test = super::unwrap_ts(test.without_parentheses());
     if let Some(truthy) = cx.values().of(&cx.facts.scoping, test).truthy() {
         return Some(truthy);
     }
+    if let Expression::Identifier(identifier) = test {
+        return identifier
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .and_then(|symbol| bindings?.get(&symbol).copied());
+    }
     let depth = depth.checked_sub(1)?;
-    let at = |node: &Expression<'_>| settled_at(cx, node, depth);
+    let at = |node: &Expression<'_>| settled_at(cx, node, depth, bindings);
     match test {
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::LogicalNot => at(&unary.argument).map(|truthy| !truthy),
@@ -1186,8 +1469,7 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
 
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
         self.visit_expression(&statement.test);
-        let cx = self.evidence.cx;
-        let truthy = settled(cx, &statement.test);
+        let truthy = self.evidence.settled(&statement.test);
         let changes = truthy.is_none() && self.evidence.changes(&statement.test);
         self.condition(changes, |this| {
             if truthy != Some(false) {

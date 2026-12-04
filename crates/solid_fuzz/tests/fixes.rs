@@ -1791,3 +1791,108 @@ fn a_fix_typescript_rejects_fails() {
         [[fixes::Typed::NotCompared]]
     );
 }
+
+const SNAPSHOT_CONST: &str = "fixes/components-return-once-snapshot-const.tsx";
+
+/// #149 B3 (review of #157): `const missing = !props.user; if (missing) return …` holds a
+/// snapshot. `<Show when={missing}>` or `<>{missing ? … : …}</>` reads the same snapshot: the
+/// first render is the same (the rule's contract), and so is every later one, so such a fix
+/// changes nothing at run time and only silences the report. The rule offers none there (it did
+/// before; the reproduction is in `fixes/`, so the gate runs whatever it offers).
+#[test]
+fn a_snapshot_condition_gets_no_fix() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT_CONST),
+    )
+    .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/components-return-once"),
+    );
+    assert!(
+        offers.is_empty(),
+        "{:?}",
+        offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+    );
+}
+
+/// The runtime half of [`a_snapshot_condition_gets_no_fix`], under Solid 2.0.4 (`solid_equiv`:
+/// client, SSR, hydration), the prop written once the first render settles: the fix the rule
+/// used to offer shows no difference from the original in any scenario (it changes nothing);
+/// the source moved into JSX does differ (the report is true).
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_snapshot_condition_fix_would_change_nothing() {
+    use solid_equiv::{Backend, CaseInput, Config, run};
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT_CONST),
+    )
+    .expect("the reproduction");
+    let timed = source.replace(
+        "      <button onClick={() => setUser(undefined)}>clear</button>\n",
+        "",
+    ) + "setTimeout(() => setUser(undefined));\n";
+    let branches = "  if (missing) return <i>nobody</i>;\n  return <b>someone</b>;";
+    assert!(timed.contains(branches));
+    let old_fix = timed.replace(
+        branches,
+        "  return <>{missing ? <i>nobody</i> : <b>someone</b>}</>;",
+    );
+    let moved = timed.replace(
+        &format!("  const missing = !props.user;\n{branches}"),
+        "  return <>{!props.user ? <i>nobody</i> : <b>someone</b>}</>;",
+    );
+    assert_ne!(moved, timed);
+    let pair = |name: &str, other: &str| {
+        let input = |source: &str| Input {
+            path: format!("fixes/{name}.tsx").into(),
+            filename: format!("{name}.tsx"),
+            source: source.to_owned(),
+            kind: InputKind::Jsx,
+        };
+        let mut case = CaseInput::single(input(&timed));
+        case.variants = Some([[None, None], [Some(input(other)), None]]);
+        case
+    };
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 2,
+        save_a: None,
+        normalize_keys: true,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let results = run(
+        &[
+            pair("snapshot-old-fix", &old_fix),
+            pair("snapshot-moved", &moved),
+        ],
+        &config,
+    );
+    for result in &results {
+        assert!(result.crash.is_none(), "{:?}", result.crash);
+        assert_eq!(
+            result.stats["rendered"].as_bool(),
+            Some(true),
+            "{}",
+            result.stats
+        );
+    }
+    assert!(
+        results[0].differences.is_empty(),
+        "the old fix: {:?}",
+        results[0].differences
+    );
+    assert!(
+        results[1]
+            .differences
+            .iter()
+            .any(|difference| difference.category == "dom"),
+        "moved into JSX: {:?}",
+        results[1].differences
+    );
+}

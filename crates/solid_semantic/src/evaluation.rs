@@ -67,12 +67,35 @@
 //!   constants read as whole values); a binding's read is `Unknown` (`with` may resolve it to
 //!   a getter), and nothing is closed or tracked.
 //!
-//! [`Settled::Constant`] narrows `No`: every leaf's value is the same whenever the expression
-//! is evaluated (a literal; a binding the constants fold; a `const` never written whose
-//! initializer is such an expression, [`Origins::constant`], read as a whole value; a Solid
-//! import; closed data no code writes; the three globals; `typeof` of a host's global), so the
-//! expression's value never changes. Any other `No` is [`Settled::Snapshot`]: nothing
-//! subscribes, but a leaf may hold a value read once (`const name = props.name`).
+//! How settled a `No` is ([`Settled`]) is a question about **time**: may a later evaluation of
+//! the expression give another value? Three levels, each narrowing the one before:
+//!
+//! - [`Settled::Invariant`]: every leaf's value is the same whenever the expression is
+//!   evaluated, and so is everything that value was computed from (a literal; a binding the
+//!   constants know as one value, [`Value::Known`]; a `const` never written whose initializer
+//!   is such an expression, [`Origins::constant`], read as a whole value; a Solid import;
+//!   closed data no code writes; the three globals; `typeof` of a host's global). A condition
+//!   of these decided once is decided for good ([`Reruns::invariant`]).
+//! - [`Settled::Fixed`]: every leaf's value is the same whenever the expression is evaluated,
+//!   but a leaf is a `const` never written that the constants know only as a choice
+//!   ([`Value::OneOf`]: `const ok = !props.user` holds `true` or `false`), made when its
+//!   initializer ran, an initializer this fact does not prove invariant (#149). Reading the
+//!   binding again gives the same value; evaluating its initializer again may not. This fact
+//!   does not follow a binding's initializer (only [`Origins::constant`]'s syntactic proof
+//!   makes such a binding `Invariant`), so `Fixed` does not say the source changes
+//!   (`const big = CONFIG.n > 1` over closed data is `Fixed`): a caller that needs to know
+//!   asks of the initializer itself (`solid/components-return-once` does, with its props,
+//!   context and environment premises). A value handed on (a prop, a context's member) never
+//!   changes for its reader ([`Reruns::never_changes`]).
+//! - [`Settled::Snapshot`]: nothing subscribes, and nothing more is proven: a leaf may hold a
+//!   value read once (`const name = props.name`), or be a binding that may be written (a
+//!   `let`, a parameter).
+//!
+//! **No level means a value known when compiling.** `typeof window` and `isServer` are
+//! invariant, and differ between the server and the client; a [`Settled::Fixed`] binding is
+//! one of several values. A caller that needs the value (a branch decided, a guard known true
+//! or false) asks the constants ([`Values::of`]: [`Value::known`], [`Value::truthy`], which
+//! agree only when every candidate does), never this fact.
 //!
 //! The core rests on the realm's built-ins being intact (`Object.prototype`,
 //! `Array.prototype.join`, `String`, the hosts' own globals), as [`Calls`] and [`Values`] do.
@@ -123,9 +146,20 @@ impl Reruns {
         matches!(self, Reruns::No(_))
     }
 
-    /// `No` with [`Settled::Constant`]: the value never changes.
-    pub fn constant(self) -> bool {
-        self == Reruns::No(Settled::Constant)
+    /// `No`, [`Settled::Invariant`]: the value never changes over time, nor does anything it
+    /// was computed from, so a condition decided by it once is decided for good. Not a value
+    /// known when compiling (`typeof window` is invariant): for the value, ask the constants
+    /// ([`Values::of`]).
+    pub fn invariant(self) -> bool {
+        self == Reruns::No(Settled::Invariant)
+    }
+
+    /// `No`, [`Settled::Fixed`] or [`Settled::Invariant`]: a later evaluation gives the same
+    /// value, though what chose it may have changed since (`const ok = !props.user`). What a
+    /// reader of a value handed on needs (a prop's, a context member's), and what a condition
+    /// needs of a binding initialized before it runs; not a value known when compiling.
+    pub fn never_changes(self) -> bool {
+        matches!(self, Reruns::No(Settled::Fixed | Settled::Invariant))
     }
 }
 
@@ -139,13 +173,22 @@ pub struct Evidence {
     pub symbol: SymbolId,
 }
 
-/// How settled a [`Reruns::No`] value is.
+/// How settled a [`Reruns::No`] value is: over time, not at compile time (see the module
+/// documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Settled {
-    /// A leaf may hold a value read once (a `const` of a prop's value, a parameter).
+    /// Nothing more is proven: a leaf may hold a value read once (a `const` of a prop's
+    /// value), or be a binding that may be written (a `let`, a parameter).
     Snapshot,
-    /// Every leaf's value is the same whenever the expression is evaluated.
-    Constant,
+    /// The value never changes: every leaf's is the same whenever the expression is
+    /// evaluated, but a leaf is a `const` the constants know only as a choice made when its
+    /// initializer ran (`const ok = !props.user`: `true` or `false`), an initializer this fact
+    /// does not prove invariant (it does not follow one: see the module documentation).
+    Fixed,
+    /// The value never changes, nor does anything it was computed from. Not a value known
+    /// when compiling: `typeof window` and `isServer` are invariant and differ between builds;
+    /// for the value, ask the constants ([`Values::of`]).
+    Invariant,
 }
 
 /// Why [`Reruns::Unknown`]: the first leaf not decided, in evaluation order.
@@ -291,7 +334,7 @@ fn conditional(answer: Reruns) -> Reruns {
 /// else `No`, as settled as the least settled.
 fn combine(answers: impl IntoIterator<Item = Reruns>) -> Reruns {
     let mut unknown = None;
-    let mut settled = Settled::Constant;
+    let mut settled = Settled::Invariant;
     for answer in answers {
         match answer {
             Reruns::Yes(_) => return answer,
@@ -678,7 +721,7 @@ impl Walk<'_, '_> {
             | Expression::RegExpLiteral(_)
             | Expression::FunctionExpression(_)
             | Expression::ArrowFunctionExpression(_) => {
-                return self.leaf(keep, Reruns::No(Settled::Constant), done);
+                return self.leaf(keep, Reruns::No(Settled::Invariant), done);
             }
             Expression::Identifier(identifier) => {
                 let answer = self.identifier(identifier, converted);
@@ -704,7 +747,7 @@ impl Walk<'_, '_> {
                         .binary_search(&identifier.name.as_str())
                         .is_ok()
                     {
-                        Reruns::No(Settled::Constant)
+                        Reruns::No(Settled::Invariant)
                     } else {
                         self.identifier(identifier, false)
                     };
@@ -998,27 +1041,38 @@ impl Walk<'_, '_> {
         };
         let Some(symbol) = self.inputs.scoping.get_reference(reference).symbol_id() else {
             return if matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity") {
-                Reruns::No(Settled::Constant)
+                Reruns::No(Settled::Invariant)
             } else {
                 unknown(span, Undecided::Global)
             };
         };
         let inputs = self.inputs;
         if inputs.imports.from_solid(symbol) {
-            return Reruns::No(Settled::Constant);
+            return Reruns::No(Settled::Invariant);
         }
-        let known = matches!(
-            inputs.values.binding(symbol),
-            Some(Value::Known(_) | Value::OneOf(_))
-        );
+        match inputs.values.binding(symbol) {
+            // The one value the constants know it holds, whatever ran before.
+            Some(Value::Known(_)) => return Reruns::No(Settled::Invariant),
+            // One of several values the constants know (reading or converting it runs no
+            // code), chosen when its initializer ran: invariant only when that initializer is
+            // (#149: `const ok = !props.user` is `true` or `false`, chosen by the prop).
+            Some(Value::OneOf(_)) => {
+                return Reruns::No(if inputs.origins.constant(symbol) {
+                    Settled::Invariant
+                } else {
+                    Settled::Fixed
+                });
+            }
+            _ => {}
+        }
         // A `const` whose initializer never changes may still hold an object (`{ toString }`):
-        // constant as a whole value, not when converted.
-        if known || (!converted && inputs.origins.constant(symbol)) {
-            return Reruns::No(Settled::Constant);
+        // invariant as a whole value, not when converted.
+        if !converted && inputs.origins.constant(symbol) {
+            return Reruns::No(Settled::Invariant);
         }
         if let Some(unwritten) = self.closed(symbol) {
             return Reruns::No(if unwritten {
-                Settled::Constant
+                Settled::Invariant
             } else {
                 Settled::Snapshot
             });
@@ -1033,7 +1087,7 @@ impl Walk<'_, '_> {
             return unknown(span, Undecided::Converted);
         }
         if inputs.origins.constant(symbol) {
-            return Reruns::No(Settled::Constant);
+            return Reruns::No(Settled::Invariant);
         }
         Reruns::No(Settled::Snapshot)
     }
@@ -1142,7 +1196,7 @@ impl Walk<'_, '_> {
                 Data::Closed(closed) => Reruns::No(if closed.written {
                     Settled::Snapshot
                 } else {
-                    Settled::Constant
+                    Settled::Invariant
                 }),
                 Data::Open(kind @ Tracked::Store) if self.own_key(&link) => {
                     let span = Span::new(identifier.span.start, span.end);
@@ -1158,9 +1212,13 @@ impl Walk<'_, '_> {
                 // A store's inherited member, or a key not known.
                 Data::Open(_) => unknown(span, Undecided::Member),
                 Data::Unknown(_) => {
-                    // A namespace's member (`S.isServer`) is an export of Solid.
-                    if inputs.imports.from_solid(symbol) || link.length {
-                        Reruns::No(Settled::Constant)
+                    if inputs.imports.from_solid(symbol) {
+                        // A namespace's member (`S.isServer`) is an export of Solid.
+                        Reruns::No(Settled::Invariant)
+                    } else if link.length {
+                        // A string's `.length` the constants know: as settled as the binding
+                        // it is read from (one of several strings is `Fixed`, #149).
+                        self.identifier(identifier, false)
                     } else {
                         unknown(span, Undecided::Member)
                     }

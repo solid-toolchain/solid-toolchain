@@ -242,7 +242,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 BindingPattern::BindingIdentifier(_) => true,
                 BindingPattern::AssignmentPattern(assignment) => {
                     matches!(assignment.left, BindingPattern::BindingIdentifier(_))
-                        && cx.reruns(&assignment.right).constant()
+                        && cx.reruns(&assignment.right).never_changes()
                 }
                 _ => false,
             };
