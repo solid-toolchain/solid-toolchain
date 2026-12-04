@@ -263,9 +263,10 @@ impl<'a> Visit<'a> for Candidates<'_> {
         if tag.contains('-') || !tag.starts_with(|c: char| c.is_ascii_lowercase()) {
             return;
         }
-        // A universal renderer's element: its `createElement` receives the props as written
+        // A universal renderer's element (the output mode's, or, the mode unknown, a name no
+        // HTML, SVG or MathML element has): its `createElement` receives the props as written
         // (a function prop is the renderer's to read), not an attribute the DOM writes.
-        if self.options.universal_tag(tag) || self.options.host.render.dom_tag(tag) == Some(false) {
+        if self.options.universal_tag(tag) || self.options.host.render.may_be_universal(tag) {
             return;
         }
         let custom = element.attributes.iter().any(|attribute| {

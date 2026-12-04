@@ -13,8 +13,9 @@
 //!   (`solid-check`, the language server), a server build renders the exported holder (below)
 //!   for each request: the report is gated on `Ask::Rendered` at the holder, which the
 //!   project's build fact answers from its module graph (`solid_project::builds`'s per-request
-//!   render: from an SSR entry's exported handler calling `@solidjs/web`'s renderer, through
-//!   the tags each rendered function's run evaluates), and unknown leaves silent. Loading the
+//!   render: from an SSR entry's one rendering export, `render` or the default one, calling
+//!   `@solidjs/web`'s renderer in code its runs reach, through the tags each rendered
+//!   function's run evaluates), and unknown leaves silent. Loading the
 //!   module is not enough (the entry may only read a constant from it), and a render the
 //!   entry's evaluation runs happens once per process, not per request (#147). A Node build
 //!   with no server render serves no requests: silent.
@@ -85,7 +86,7 @@ pub struct NoModuleScopeReactivePrimitive;
 pub(crate) const RULE: crate::RuleMeta =
     crate::RuleMeta::new(&NoModuleScopeReactivePrimitive, crate::Presets::strict(2));
 
-const MESSAGE: &str = "This signal is created once at the module's top level, and a component the server renders writes it: on the server every request shares it, so one request's data is seen by the next. Create it inside the component, or share it through a context provider";
+const MESSAGE: &str = "This signal is created once at the module's top level, and a component the server renders writes it: the server keeps the module, and so this signal, for every render it runs (each request, or each page it prerenders), so one render's data is seen by the next. Create it inside the component, or share it through a context provider";
 
 impl Check for NoModuleScopeReactivePrimitive {
     fn rule(&self) -> &'static str {

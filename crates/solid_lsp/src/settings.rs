@@ -190,6 +190,10 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         None => {}
     }
     config.overlay(over);
+    // `render.generate` unset: the first root's Vite config may declare Solid's output mode.
+    if let Some(root) = roots.first() {
+        config.with_vite_output(Path::new(root));
+    }
     problems.append(&mut config.warnings);
     let resolve = match &settings.resolve {
         Ok(over) => config.resolve.overridden_by(over),

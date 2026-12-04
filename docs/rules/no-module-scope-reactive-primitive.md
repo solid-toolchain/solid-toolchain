@@ -3,11 +3,12 @@
 An SSR-correctness rule (`crates/solid_check/src/rules/no_module_scope_reactive_primitive.rs`),
 eslint-plugin-solid's id, `error` in `solid/v2-strict`. Built on facts only: the host's build,
 the call graph (primitive identity, setter uses, when a function runs, a component's tags), the
-mode facts (M) and the constants. No fact added.
+mode facts (M) and the constants; in a project host, the build fact's per-request render
+(`solid_project::builds`, `Ask::Rendered`).
 
-On the server a module is evaluated once and serves every request: a signal created at its top
-level is one value for all of them. What one request's render writes there, the next request
-(or a concurrent one) reads.
+On the server a module is evaluated once and serves every render the process runs (each
+request, or each page a build prerenders): a signal created at its top level is one value for
+all of them. What one render writes there, the next (or a concurrent one) reads.
 
 ```jsx
 // view.jsx, compiled for the server build (an SSR compile)
@@ -27,12 +28,27 @@ what the facts prove, and is silent elsewhere:
 
 - **Where**: an SSR compile (the host's `module_build` is the server's and `server_render` is
   true; the Vite plugin's server environment), or, in a project host (`solid-check`, the
-  language server), a module the build fact (`solid_project::builds`, `Ask::Loaded`) proves a
-  server build that renders loads: from the SSR entries a Vite app's config names as written
-  (`build.ssr`, or `environments.ssr.build`'s input) that call `@solidjs/web`'s `renderToString`
-  or `renderToStream`, over the imports every bundler keeps. Unknown is silent: an SSR entry
-  given only on the command line (`vite build --ssr`) or loaded by a custom server
-  (`ssrLoadModule`) is not read.
+  language server), an export the build fact proves a server build renders per request
+  (`solid_project::builds`'s per-request render, the `Ask::Rendered` gate at the export holding
+  the tag, #147). Loading the module is not enough: a server entry that only reads a constant
+  from it renders nothing of it. The roots are the SSR entries a Vite app's config names as
+  written (`build.ssr`, or `environments.ssr.build`'s input) whose one exported function that
+  calls `@solidjs/web`'s `renderToString` or `renderToStream` is exported as `render` or as
+  the default export (what a server or an adapter calls); only render calls a run of it
+  reaches count (not after a `return`, not under a constant-false test or an environment
+  guard such as `typeof window`; a branch some requests take does). From the tree its callback
+  returns, a component renders when a run evaluates its tag: the root, a native element's
+  children (not a void element's: the server output drops them), a `{<X />}` container; then
+  that component's export, and the tags its own returned tree evaluates, over the imports
+  every bundler keeps. Unknown is silent:
+  - an entry that also renders at its top level (a script or a prerender: once per process),
+    or with more than one exported function that renders, or whose rendering export has
+    another name;
+  - a branch (`{a && <X />}`), a component's children (`<Layout><X /></Layout>`, `<Show>`), an
+    attribute value, a local or namespace component (`<ns.X />`), `<Dynamic>`, `lazy`, a
+    re-export (`export { X } from`), a binding something reassigns;
+  - an SSR entry given only on the command line (`vite build --ssr`) or loaded by a custom
+    server (`ssrLoadModule`).
 - **What**: a proven `createSignal(value)` (not a derived signal, which is a memo on the
   server), in the standard tuple shape, in the module's own body, where M proves the server
   build runs it. Not `createStore`: Solid 2.0.4's server setter takes only a draft function (a
@@ -40,8 +56,9 @@ what the facts prove, and is silent elsewhere:
 - **Written**: its setter's only use is a call by name, with one argument that is a parameter
   or a member read (props), in the body of a component this module renders by a tag (and
   nothing else runs), at a point M proves the server build runs; one of those tags M proves
-  runs in the server build, directly in an export. Premise: the export is rendered by the
-  server for each request, and props can differ between requests.
+  runs in the server build, directly in an export. Premise (an SSR compile, which has no
+  graph): the export is rendered by the server for each request; and props can differ
+  between renders.
 - **Host**: the Vite plugin forwards another plugin's `resolveId` hook as an opaque alias (it
   may redirect `solid-js`), and a compile of a test runner's file (by its path) knows no
   server render: silent in both.
@@ -60,6 +77,10 @@ No fix: moving state into a component or a context provider is a design change.
   Vite SSR app's server entry renders (`build.ssr`, `renderToString` from `@solidjs/web`),
   checked by the project host with no configuration: reported exactly where the SSR compile
   reports (each a leak above), and nothing when the entry renders with no Solid 2 renderer.
+- `crates/solid_project/tests/builds.rs`: the per-request render fact (#147): a module the
+  server only loads for a constant, a top-level render, a void element's children, dead code
+  and environment guards in the handler, other rendering or dead exports, export aliases (a
+  linear test), and an edit on the render path.
 - `crates/solid_compile/tests/check_analysis.rs`: reported by an SSR compile's checks, not a DOM
   compile's.
 - Corpus (5,385 files) through an SSR compile's checks: 0 reports. The real top-level signals
@@ -72,4 +93,4 @@ An updater (`set(c => c + 1)`), a constant value, any value but a parameter or a
 export (sol-pr11: the component between is not proven to run), a store, a write in a nested function, an
 effect or a flow's children, a writer exported or rendered from another module, state created
 through a helper or an IIFE, code after a `switch` on data (M), and every project-host module
-the build fact does not prove a rendering server build loads.
+whose holder the build fact does not prove a server build renders per request (above).

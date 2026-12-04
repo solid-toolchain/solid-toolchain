@@ -182,6 +182,8 @@ fn not_a_native_element_the_dom_output_lays_out() {
     }
     let source = unchecked("const a = <mesh onclick={() => {}} />;");
     assert!(check_with(RULE, &source, true).is_empty());
+    // A DOM compile (`check_with`'s): `<mesh>` is an `HTMLUnknownElement`, reported. The
+    // output mode unknown: `a_host_s_universal_output`.
     assert_eq!(check_with(RULE, &source, false).len(), 1);
 }
 
@@ -189,7 +191,8 @@ fn not_a_native_element_the_dom_output_lays_out() {
 /// option, which a project's analysis never sets): under `"universal"` every native element is
 /// the custom renderer's, whose `createElement` receives `{ onDoubleClick: h }` as written (a
 /// Three-style renderer uses React's spellings); under `{ dynamic }`, every tag the list leaves
-/// out. No DOM advice, no rename. Unknown output: the DOM's default, reported.
+/// out. No DOM advice, no rename. Unknown output (review of #150, B4): silent on a lower-case
+/// name no HTML, SVG or MathML element has (`mesh`); reported on the DOM's elements.
 #[test]
 fn a_host_s_universal_output() {
     use solid_semantic::host::{Known, OutputMode, RenderConfig};
@@ -232,23 +235,23 @@ fn a_host_s_universal_output() {
         ..RenderConfig::UNKNOWN
     };
     assert_eq!(run(&dynamic), ["onclick={h}"]);
-    for render in [
-        RenderConfig::UNKNOWN,
-        RenderConfig {
-            generate: Known::Known(OutputMode::Dom),
-            ..RenderConfig::UNKNOWN
-        },
-    ] {
-        assert_eq!(
-            run(&render),
-            [
-                "onDoubleClick={h}",
-                "onClickCapture={h}",
-                "onclick={h}",
-                "onclick={h}"
-            ]
-        );
-    }
+    // Unknown output (review of #150, B4): `<mesh>` is no HTML, SVG or MathML element, so
+    // most likely a universal renderer's: silent. `<div>` is the DOM's in any DOM build.
+    assert_eq!(run(&RenderConfig::UNKNOWN), ["onclick={h}"]);
+    // A DOM build, stated: `<mesh>` is an `HTMLUnknownElement` there, its handlers as written.
+    let dom = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(
+        run(&dom),
+        [
+            "onDoubleClick={h}",
+            "onClickCapture={h}",
+            "onclick={h}",
+            "onclick={h}"
+        ]
+    );
 }
 
 #[test]

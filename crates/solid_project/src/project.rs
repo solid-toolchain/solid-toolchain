@@ -257,6 +257,10 @@ pub struct Project<R> {
     /// propagation (any edit may move an entry, an edge or a kept import), and computed again
     /// then only if some file still asks.
     builds: OnceLock<crate::builds::Builds>,
+    /// What the build fact's per-request walk read of each module, by text, kept across its
+    /// computations (`crate::builds::RenderCache`): an edit re-reads only the modules it
+    /// changed.
+    render_cache: std::sync::Mutex<crate::builds::RenderCache>,
     /// The files whose checks ask which builds load them (`Ask::Loaded`, in the cases left to
     /// the summaries and the graph), kept by [`Project::recheck_cross`], which every file
     /// whose checks change passes through: a propagation settles them again without a look at
@@ -302,6 +306,7 @@ impl<R: Resolver> Project<R> {
             signal_origins: FxHashMap::default(),
             resting: FxHashMap::default(),
             builds: OnceLock::new(),
+            render_cache: Default::default(),
             build_readers: FxHashSet::default(),
         }
     }
@@ -1909,22 +1914,26 @@ impl<R: Resolver> Project<R> {
 
     /// [`Project::builds`], computed now (not kept).
     pub fn compute_builds(&self) -> crate::builds::Builds {
-        crate::builds::compute(&self.graph, |file| {
-            let state = self.state(file);
-            crate::builds::FileFacts {
-                summary: state.and_then(|state| state.summary.as_ref()),
-                live_imports: state
-                    .and_then(|state| state.checks.as_ref())
-                    .map_or(&[][..], |checks| checks.live_imports.as_slice()),
-                // Only what is in memory: a warm load reads no file for this (the few configs
-                // and entries the fact reads come from disk then, through the resolver).
-                text: state.and_then(|state| match &state.text {
-                    Text::Read(text) => Some(text.as_str()),
-                    Text::Unread { read, .. } => read.get().and_then(Option::as_deref),
-                    Text::None => None,
-                }),
-            }
-        })
+        crate::builds::compute(
+            &self.graph,
+            |file| {
+                let state = self.state(file);
+                crate::builds::FileFacts {
+                    summary: state.and_then(|state| state.summary.as_ref()),
+                    live_imports: state
+                        .and_then(|state| state.checks.as_ref())
+                        .map_or(&[][..], |checks| checks.live_imports.as_slice()),
+                    // Only what is in memory: a warm load reads no file for this (the few configs
+                    // and entries the fact reads come from disk then, through the resolver).
+                    text: state.and_then(|state| match &state.text {
+                        Text::Read(text) => Some(text.as_str()),
+                        Text::Unread { read, .. } => read.get().and_then(Option::as_deref),
+                        Text::None => None,
+                    }),
+                }
+            },
+            &self.render_cache,
+        )
     }
 
     /// The files whose checks ask which builds load them ([`Project::build_readers`]), sorted.

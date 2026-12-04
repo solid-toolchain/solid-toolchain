@@ -613,6 +613,19 @@ impl Config {
             .collect()
     }
 
+    /// The output mode the Vite config at `root` declares to Solid's plugin, where `render`
+    /// leaves `generate` unset: universal when that config passes Solid's compiler a `generate`
+    /// other than `"dom"` or `"ssr"` (`solid({ solid: { generate: "universal" } })`,
+    /// [`crate::builds::declares_universal`]), which only silences the rules that read the
+    /// output mode (#147). Nothing else is taken from it: unset stays unset.
+    pub fn with_vite_output(&mut self, root: &Path) {
+        if self.render.0.generate.known().is_none()
+            && crate::builds::directory_declares_universal(root)
+        {
+            self.render.0.generate = Known::Known(OutputMode::Universal);
+        }
+    }
+
     /// The project's checks.
     pub fn checks(&self) -> Checks {
         let defaults = Checks::default();

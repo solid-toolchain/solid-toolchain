@@ -11,7 +11,9 @@
 //!   function's run evaluates: the root, and, under a native element (`<main>`, `<div>`) or a
 //!   fragment, its element children, written in place or as a `{<X />}` container's whole
 //!   expression (Solid 2.0.4's server build, in production and development, runs them while it
-//!   renders the parent; a fragment written as a child does not compile). Not a component
+//!   renders the parent; a fragment written as a child does not compile, and is skipped; a
+//!   `{<>…</>}` container is read). Not a void element's children (`<input>`, `<br>`: the
+//!   server's template drops them, and `ssrElement` skips them with a spread). Not a component
 //!   element's children (props the receiving component may never read), not a
 //!   branch (`{a && <X />}`), not an attribute's value.
 //! - **A component tag** is `<Name>` where `Name` resolves to a value import of the module
@@ -23,12 +25,22 @@
 //!   `export { Name as exported }` of a top-level function declaration or a `const` bound to a
 //!   function, whose binding nothing assigns. A re-export (`export { X } from`, `export *`) is
 //!   not followed: unknown.
-//! - **An entry's per-request handlers.** A function it exports (as above) whose own body (not a
-//!   nested function's) calls `@solidjs/web`'s `renderToString` or `renderToStream`, resolved
-//!   through the scopes, with a function written in place as its first argument: that
-//!   function's rendered tags. The server calls the export per request (the premise #139
-//!   states). A call where the module's evaluation runs it (a top-level `renderToString`)
-//!   renders once per process, not per request: nothing.
+//! - **An entry's per-request handler.** The one function the entry exports (as above) whose own
+//!   body (not a nested function's) calls `@solidjs/web`'s `renderToString` or `renderToStream`
+//!   (resolved through the scopes), exported as `render` or as the default export: the names a
+//!   server or an adapter calls (the premise #139 states: it calls it per request). Nothing when
+//!   the module's evaluation calls a renderer (a top-level call renders once per process: a
+//!   script or a prerender, not a handler), when more than one exported function calls one
+//!   (which one the server calls is not read: a dead export would decide), or when the one that
+//!   does has another name. Its render calls count where a run reaches them: its statements
+//!   up to the first that may end the run (a `return` or `throw`, a branch that may, a `try`,
+//!   or a statement not read: a loop, a `switch`, a label); a branch whose test does not fold
+//!   (some requests take it); never one whose test folds to a skipped constant (`if (false)`,
+//!   `false && …`) or reads the environment (`typeof`, `window`, `document`, `globalThis`,
+//!   `self`, `isServer`, `import.meta`: false on the server, or not decided here). With a
+//!   function written in place as its first argument, that function's rendered tags.
+//! - **Each function once.** A function exported under several names (`export { f as a, f as
+//!   b }`) is read once, by its span; the names map to it.
 //!
 //! A module deeper than the checks plan (`solid_check::depth::MAX_PLANNED_DEPTH`) is not read:
 //! unknown.
@@ -56,10 +68,13 @@ pub(super) struct Tag {
 /// What one module renders (see the module documentation).
 #[derive(Debug, Default)]
 pub(super) struct Rendered {
-    /// Each exported function, by its exported name: its span (the function's node, as
-    /// `solid_semantic::calls::FnInfo::span` spells it) and the tags it renders.
-    pub exports: FxHashMap<String, (Span, Vec<Tag>)>,
-    /// The tags an exported function's own render call renders, per request.
+    /// Each exported name: the index of its function in `functions`.
+    pub exports: FxHashMap<String, usize>,
+    /// Each distinct exported function, once whatever the number of names it is exported
+    /// under: its span (the function's node, as `solid_semantic::calls::FnInfo::span` spells
+    /// it) and the tags it renders, each once.
+    pub functions: Vec<(Span, Vec<Tag>)>,
+    /// The tags the entry's per-request handler's render calls render, each once.
     pub handlers: Vec<Tag>,
 }
 
@@ -144,7 +159,13 @@ impl Module<'_> {
                 Node::Element(element) => element,
             };
             match &element.opening_element.name {
-                JSXElementName::Identifier(_) => push_children(&element.children, &mut stack),
+                // A void element's children are never rendered: Solid's server output drops
+                // them (the template is `<input>`, and `ssrElement` skips them with a spread).
+                JSXElementName::Identifier(name) => {
+                    if !solid_html::is_void_element(name.name.as_str()) {
+                        push_children(&element.children, &mut stack);
+                    }
+                }
                 JSXElementName::IdentifierReference(name) => {
                     if let Some(tag) = name
                         .reference_id
@@ -152,7 +173,6 @@ impl Module<'_> {
                         .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
                         .and_then(|symbol| self.imports.get(&symbol))
                     {
-                        // Repeats are kept: the walk visits each export once.
                         tags.push(tag.clone());
                     }
                 }
@@ -196,6 +216,8 @@ fn push_children<'b, 'a>(children: &'b [JSXChild<'a>], stack: &mut Vec<Node<'b, 
 
 /// What the module at `path` (`text`) renders; `None` when it does not parse.
 pub(super) fn rendered(path: &str, text: &str) -> Option<Rendered> {
+    // The parse and the scopes: linear in the text (the meter's view of them).
+    solid_kernel::work::add(text.len());
     let allocator = Allocator::default();
     let source_type = solid_syntax::source_type(path).ok()?;
     let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
@@ -361,43 +383,157 @@ pub(super) fn rendered(path: &str, text: &str) -> Option<Rendered> {
         }
     }
     let module = Module { scoping, imports };
+    // Each distinct function once (`export { f as a, f as b }` is one function), by span.
     let mut out = Rendered::default();
+    let mut bodies: Vec<Body<'_, '_>> = Vec::new();
+    let mut index_of: FxHashMap<Span, usize> = FxHashMap::default();
     for (name, body) in exported {
         solid_kernel::work::tick();
-        if !renderers.is_empty() {
-            let mut calls = RenderCalls {
-                module: &module,
-                renderers: &renderers,
-                depth: 0,
-                tags: &mut out.handlers,
-            };
-            // Its own body, as if at the top level.
-            match body {
-                Body::Function(function) => {
-                    if let Some(statements) = &function.body {
-                        calls.visit_function_body(statements);
-                    }
-                }
-                Body::Arrow(arrow) => calls.visit_arrow_function_body(&arrow.body),
-            }
-        }
-        let mut tags = Vec::new();
-        module.tags(body, &mut tags);
-        out.exports.entry(name).or_insert((body.span(), tags));
+        let index = *index_of.entry(body.span()).or_insert_with(|| {
+            let mut tags = Vec::new();
+            module.tags(body, &mut tags);
+            dedup(&mut tags);
+            out.functions.push((body.span(), tags));
+            bodies.push(body);
+            out.functions.len() - 1
+        });
+        out.exports.insert(name, index);
+    }
+    if !renderers.is_empty() {
+        out.handlers = handlers(program, &module, &renderers, &bodies, &out.exports);
     }
     Some(out)
 }
 
-/// The tags rendered by the functions written in place as the first argument of a call of
-/// one of `renderers` (by binding) in a function's own body, outside any nested function.
-struct RenderCalls<'m, 's, 't> {
+/// Keeps the first of each tag (a set, so the walk pushes each import once per function).
+fn dedup(tags: &mut Vec<Tag>) {
+    let mut seen: rustc_hash::FxHashSet<Tag> = rustc_hash::FxHashSet::default();
+    tags.retain(|tag| {
+        solid_kernel::work::tick();
+        seen.insert(tag.clone())
+    });
+}
+
+/// The tags the entry's per-request handler renders (see the module documentation): its one
+/// exported function that calls a renderer, exported as `render` or as the default export
+/// (the names a server or an adapter calls); the render calls in code its runs reach. Nothing
+/// when the module's evaluation calls a renderer (a script or a prerender, not a handler), or
+/// when more than one exported function calls one (which the server calls is not read).
+fn handlers(
+    program: &oxc_ast::ast::Program<'_>,
+    module: &Module<'_>,
+    renderers: &[SymbolId],
+    bodies: &[Body<'_, '_>],
+    exports: &FxHashMap<String, usize>,
+) -> Vec<Tag> {
+    // Any call of a renderer, in code the module's evaluation runs or not.
+    let mut top = Calls {
+        module,
+        renderers,
+        depth: 0,
+        found: false,
+    };
+    top.visit_program(program);
+    if top.found {
+        return Vec::new();
+    }
+    let mut rendering: Option<usize> = None;
+    for (index, body) in bodies.iter().enumerate() {
+        solid_kernel::work::tick();
+        let mut calls = Calls {
+            module,
+            renderers,
+            depth: 0,
+            found: false,
+        };
+        visit_own(*body, &mut calls);
+        if calls.found {
+            if rendering.is_some() {
+                return Vec::new();
+            }
+            rendering = Some(index);
+        }
+    }
+    let Some(index) = rendering else {
+        return Vec::new();
+    };
+    let handler_name = exports
+        .iter()
+        .any(|(name, &at)| at == index && matches!(name.as_str(), "render" | "default"));
+    if !handler_name {
+        return Vec::new();
+    }
+    let mut reachable = Reachable {
+        module,
+        renderers,
+        tags: Vec::new(),
+    };
+    match bodies[index] {
+        Body::Function(function) => {
+            if let Some(body) = &function.body {
+                reachable.statements(&body.statements);
+            }
+        }
+        Body::Arrow(arrow) => match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => {
+                reachable.statements(&body.statements);
+            }
+            expression => {
+                if let Some(expression) = expression.as_expression() {
+                    reachable.visit_expression(expression);
+                }
+            }
+        },
+    }
+    let mut tags = reachable.tags;
+    dedup(&mut tags);
+    tags
+}
+
+/// Walks `body`'s own body (not its parameters) with `visitor`.
+fn visit_own<'a, V: Visit<'a>>(body: Body<'_, 'a>, visitor: &mut V) {
+    match body {
+        Body::Function(function) => {
+            if let Some(statements) = &function.body {
+                visitor.visit_function_body(statements);
+            }
+        }
+        Body::Arrow(arrow) => visitor.visit_arrow_function_body(&arrow.body),
+    }
+}
+
+/// Whether a call of one of `renderers` (by binding) is written in the code walked, outside
+/// any nested function.
+struct Calls<'m, 's> {
     module: &'m Module<'s>,
     renderers: &'m [SymbolId],
     depth: u32,
-    tags: &'t mut Vec<Tag>,
+    found: bool,
 }
 
-impl<'a> Visit<'a> for RenderCalls<'_, '_, '_> {
+impl Calls<'_, '_> {
+    fn renderer(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        is_renderer(self.module, self.renderers, call)
+    }
+}
+
+/// Whether `call` calls one of `renderers`, by binding.
+fn is_renderer(
+    module: &Module<'_>,
+    renderers: &[SymbolId],
+    call: &oxc_ast::ast::CallExpression<'_>,
+) -> bool {
+    let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+        return false;
+    };
+    callee
+        .reference_id
+        .get()
+        .and_then(|reference| module.scoping.get_reference(reference).symbol_id())
+        .is_some_and(|symbol| renderers.contains(&symbol))
+}
+
+impl<'a> Visit<'a> for Calls<'_, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
@@ -421,21 +557,216 @@ impl<'a> Visit<'a> for RenderCalls<'_, '_, '_> {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        if self.depth == 0
-            && let Expression::Identifier(callee) = call.callee.without_parentheses()
-            && callee
-                .reference_id
-                .get()
-                .and_then(|reference| self.module.scoping.get_reference(reference).symbol_id())
-                .is_some_and(|symbol| self.renderers.contains(&symbol))
+        if self.depth == 0 && self.renderer(call) {
+            self.found = true;
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+}
+
+/// The tags rendered by the render calls a run of the handler reaches (see the module
+/// documentation): its statements up to the first that may end the run (a `return` or `throw`,
+/// a branch, a `try`, or a statement not read: a loop, a `switch`, a label), each branch whose
+/// test does not fold to a constant (some requests take it), never one whose test folds to a
+/// skipped constant or reads the environment (`typeof`, `window`, `document`, `isServer`,
+/// `import.meta`: false on the server, or not decided here). Nested functions are not walked
+/// (a callback runs when its caller decides).
+struct Reachable<'m, 's> {
+    module: &'m Module<'s>,
+    renderers: &'m [SymbolId],
+    tags: Vec<Tag>,
+}
+
+impl Reachable<'_, '_> {
+    /// Walks `list` in order; whether it may end the run.
+    fn statements(&mut self, list: &[Statement<'_>]) -> bool {
+        for statement in list {
+            if self.statement(statement) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Walks the statement; whether it may end the run (so what follows may not run).
+    fn statement(&mut self, statement: &Statement<'_>) -> bool {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::ReturnStatement(statement) => {
+                if let Some(argument) = &statement.argument {
+                    self.visit_expression(argument);
+                }
+                true
+            }
+            Statement::ThrowStatement(statement) => {
+                self.visit_expression(&statement.argument);
+                true
+            }
+            Statement::ExpressionStatement(statement) => {
+                self.visit_expression(&statement.expression);
+                false
+            }
+            Statement::VariableDeclaration(variables) => {
+                for declarator in &variables.declarations {
+                    if let Some(init) = &declarator.init {
+                        self.visit_expression(init);
+                    }
+                }
+                false
+            }
+            Statement::BlockStatement(block) => self.statements(&block.body),
+            Statement::IfStatement(branch) => {
+                self.visit_expression(&branch.test);
+                match truth(&branch.test) {
+                    Some(true) => self.statement(&branch.consequent),
+                    Some(false) => branch
+                        .alternate
+                        .as_ref()
+                        .is_some_and(|alternate| self.statement(alternate)),
+                    None if environment(&branch.test) => true,
+                    None => {
+                        let consequent = self.statement(&branch.consequent);
+                        let alternate = branch
+                            .alternate
+                            .as_ref()
+                            .is_some_and(|alternate| self.statement(alternate));
+                        consequent || alternate
+                    }
+                }
+            }
+            Statement::TryStatement(statement) => {
+                let block = self.statements(&statement.block.body);
+                let handler = statement
+                    .handler
+                    .as_ref()
+                    .is_some_and(|handler| self.statements(&handler.body.body));
+                let finalizer = statement
+                    .finalizer
+                    .as_ref()
+                    .is_some_and(|finalizer| self.statements(&finalizer.body));
+                block || handler || finalizer
+            }
+            Statement::EmptyStatement(_)
+            | Statement::DebuggerStatement(_)
+            | Statement::FunctionDeclaration(_)
+            | Statement::ClassDeclaration(_) => false,
+            // Not read (a loop, a `switch`, a label, a jump): it may end the run.
+            _ => true,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Reachable<'_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+
+    fn visit_conditional_expression(
+        &mut self,
+        conditional: &oxc_ast::ast::ConditionalExpression<'a>,
+    ) {
+        self.visit_expression(&conditional.test);
+        match truth(&conditional.test) {
+            Some(true) => self.visit_expression(&conditional.consequent),
+            Some(false) => self.visit_expression(&conditional.alternate),
+            None if environment(&conditional.test) => {}
+            None => {
+                self.visit_expression(&conditional.consequent);
+                self.visit_expression(&conditional.alternate);
+            }
+        }
+    }
+
+    fn visit_logical_expression(&mut self, logical: &oxc_ast::ast::LogicalExpression<'a>) {
+        use oxc_syntax::operator::LogicalOperator;
+        self.visit_expression(&logical.left);
+        let skipped = match (logical.operator, truth(&logical.left)) {
+            (LogicalOperator::And, Some(false)) | (LogicalOperator::Or, Some(true)) => true,
+            (LogicalOperator::Coalesce, Some(_)) => true,
+            _ => environment(&logical.left),
+        };
+        if !skipped {
+            self.visit_expression(&logical.right);
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        if is_renderer(self.module, self.renderers, call)
             && let Some(first) = call
                 .arguments
                 .first()
                 .and_then(|argument| argument.as_expression())
             && let Some(callback) = Body::of(first)
         {
-            self.module.tags(callback, self.tags);
+            self.module.tags(callback, &mut self.tags);
         }
         oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+}
+
+/// The truth of a test that folds to a constant by its literals alone: `true`, `0`, `""`,
+/// `null`, `void x`, and `!` of one. `undefined` and every other name: not folded (a binding
+/// may shadow it).
+fn truth(expression: &Expression<'_>) -> Option<bool> {
+    match expression.without_parentheses() {
+        Expression::BooleanLiteral(literal) => Some(literal.value),
+        Expression::NumericLiteral(literal) => {
+            Some(literal.value != 0.0 && !literal.value.is_nan())
+        }
+        Expression::StringLiteral(literal) => literal.value.as_str().map(|value| !value.is_empty()),
+        Expression::NullLiteral(_) => Some(false),
+        Expression::UnaryExpression(unary) => match unary.operator {
+            oxc_syntax::operator::UnaryOperator::Void => Some(false),
+            oxc_syntax::operator::UnaryOperator::LogicalNot => {
+                truth(&unary.argument).map(|value| !value)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a test reads the environment the code runs in (`typeof x`, `window`, `document`,
+/// `globalThis`, `self`, `isServer`, `import.meta`): false on the server for a browser guard,
+/// or not decided here; a branch it guards is never claimed.
+fn environment(expression: &Expression<'_>) -> bool {
+    let mut reads = Environment { found: false };
+    reads.visit_expression(expression);
+    reads.found
+}
+
+struct Environment {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Environment {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+        if unary.operator == oxc_syntax::operator::UnaryOperator::Typeof {
+            self.found = true;
+        }
+        oxc_ast_visit::walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        if matches!(
+            identifier.name.as_str(),
+            "window" | "document" | "globalThis" | "self" | "isServer"
+        ) {
+            self.found = true;
+        }
+    }
+
+    fn visit_import_meta(&mut self, _: &oxc_ast::ast::ImportMeta) {
+        self.found = true;
     }
 }

@@ -1400,3 +1400,250 @@ export function render(url) { return renderToString(() => <main><Link0 who={url}
         },
     );
 }
+
+// ---- the review of #150 (opus-pr150) -------------------------------------------------------
+
+/// The app module's reports under the SSR entry `server` (the fixture's `App`).
+fn app_reports(server: &'static str) -> Vec<String> {
+    let project = module_scope_with(server, &[]);
+    reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE)
+}
+
+fn entry(body: &str) -> &'static str {
+    Box::leak(
+        format!(
+            "// @ts-nocheck
+import {{ renderToString, isServer }} from '@solidjs/web';
+import {{ App }} from './App.jsx';
+{body}"
+        )
+        .into_boxed_str(),
+    )
+}
+
+/// B1: a void element's children are never rendered (Solid's server output drops them, with
+/// or without a spread), in place, in a container, or one module down.
+#[test]
+fn a_void_element_s_children_are_not_rendered() {
+    for body in [
+        "export function render(url) { return renderToString(() => <html><body><input><App who={url} /></input></body></html>); }",
+        "export function render(url) { return renderToString(() => <div><br>{<App who={url} />}</br></div>); }",
+        "export function render(url) { const p = {}; return renderToString(() => <img {...p}><App who={url} /></img>); }",
+    ] {
+        assert_eq!(app_reports(entry(body)), Vec::<String>::new(), "{body}");
+    }
+    let shell = "// @ts-nocheck
+import { App } from './App.jsx';
+export default function Shell(props) { return <div><br>{<App who={props.who} />}</br></div>; }";
+    let project = module_scope_with(
+        "// @ts-nocheck
+import { renderToString } from '@solidjs/web';
+import Shell from './Shell.jsx';
+export function render(url) { return renderToString(() => <Shell who={url} />); }",
+        &[("/ssr/src/Shell.jsx", shell)],
+    );
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        Vec::<String>::new()
+    );
+}
+
+/// B2: a render call only counts where a run of the handler reaches it: not after a `return`
+/// or `throw`, not under a test that folds to false, not under an environment guard
+/// (`typeof window`, `isServer`, `import.meta`); a branch some requests take does.
+#[test]
+fn only_render_calls_a_run_reaches() {
+    for body in [
+        "export function render(url) {\n  return renderToString(() => <title>hi</title>);\n  renderToString(() => <App who={url} />);\n}",
+        "export function render(url) {\n  if (false) return renderToString(() => <App who={url} />);\n  return renderToString(() => <title>hi</title>);\n}",
+        "export function render(url) {\n  if (!1) { renderToString(() => <App who={url} />); }\n  return renderToString(() => <title>hi</title>);\n}",
+        "export function render(url) {\n  if (typeof window !== 'undefined') return renderToString(() => <App who={url} />);\n  return renderToString(() => <title>hi</title>);\n}",
+        "export function render(url) {\n  if (!isServer) return renderToString(() => <App who={url} />);\n  return renderToString(() => <title>hi</title>);\n}",
+        "export function render(url) {\n  if (import.meta.env.DEV) return renderToString(() => <App who={url} />);\n  return renderToString(() => <title>hi</title>);\n}",
+        "export function render(url) { return false && renderToString(() => <App who={url} />); }",
+        "export function render(url) { return typeof document === 'object' ? renderToString(() => <App who={url} />) : ''; }",
+        "export function render(url) {\n  throw new Error(url);\n  return renderToString(() => <App who={url} />);\n}",
+        // After a branch that may return (the walk stops there), after a loop (not read).
+        "export function render(url) {\n  if (url) { return ''; }\n  return renderToString(() => <App who={url} />);\n}",
+        "export function render(url) {\n  for (const x of url) { return x; }\n  return renderToString(() => <App who={url} />);\n}",
+    ] {
+        assert_eq!(app_reports(entry(body)), Vec::<String>::new(), "{body}");
+    }
+    let leak = vec!["createSignal('')".to_owned()];
+    for body in [
+        "export function render(url) {\n  if (url === '/profile') return renderToString(() => <App who={url} />);\n  return renderToString(() => <title>hi</title>);\n}",
+        "export function render(url) {\n  if (true) { return renderToString(() => <App who={url} />); }\n}",
+        "export async function render(url) {\n  const data = await Promise.resolve(url);\n  try { return renderToString(() => <App who={data} />); } catch (error) { return ''; }\n}",
+        "export function render(url) { return url ? renderToString(() => <App who={url} />) : ''; }",
+    ] {
+        assert_eq!(app_reports(entry(body)), leak, "{body}");
+    }
+}
+
+/// Should-fix 1: which export the server calls is not read; only the one rendering export,
+/// named `render` or the default export, counts, and none where the entry also renders at its
+/// top level (a script or a prerender) or exports another function that renders.
+#[test]
+fn only_the_entry_s_one_rendering_handler_counts() {
+    for body in [
+        // A dead export renders `App`; the handler renders `<title>`.
+        "export function render(url) { return renderToString(() => <title>hi</title>); }\nexport function legacyRender(url) { return renderToString(() => <App who={url} />); }",
+        "export const html = renderToString(() => <title>hi</title>);\nexport function render(url) { return renderToString(() => <App who={url} />); }",
+        "function dead(url) { return renderToString(() => <App who={url} />); }\nexport function render(url) { return renderToString(() => <title>hi</title>); }\nexport { dead as __unused };",
+        // The one rendering export, under another name.
+        "export function handler(url) { return renderToString(() => <App who={url} />); }",
+    ] {
+        assert_eq!(app_reports(entry(body)), Vec::<String>::new(), "{body}");
+    }
+    // A function that renders nothing beside the handler: the handler counts.
+    assert_eq!(
+        app_reports(entry(
+            "export function helper() { return 1; }\nexport function render(url) { return renderToString(() => <App who={url} />); }\nexport { render as alias };"
+        )),
+        vec!["createSignal('')".to_owned()]
+    );
+}
+
+/// B3: one function exported under n names is walked once, in the entry and in a component
+/// module.
+#[test]
+fn export_aliases_are_linear() {
+    fn sources(n: usize) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = ssr_files()
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), text.to_owned()))
+            .collect();
+        let mut statements = String::new();
+        let mut aliases = String::new();
+        let mut shell_aliases = String::new();
+        for index in 0..n {
+            statements.push_str(&format!("x{index}(); "));
+            aliases.push_str(&format!("render as r{index}, "));
+            shell_aliases.push_str(&format!("Shell as s{index}, "));
+        }
+        files[2].1 = format!(
+            "// @ts-nocheck
+import {{ renderToString }} from '@solidjs/web';
+import Shell from './Shell.jsx';
+export function render(url) {{ {statements}return renderToString(() => <Shell who={{url}} />); }}
+export {{ {aliases}render as default }};"
+        );
+        let mut tags = String::new();
+        for _ in 0..n {
+            tags.push_str("<i />");
+        }
+        files.push((
+            "/ssr/src/Shell.jsx".to_owned(),
+            format!(
+                "// @ts-nocheck
+import {{ App }} from './App.jsx';
+function Shell(props) {{ return <main>{tags}<App who={{props.who}} /></main>; }}
+export {{ {shell_aliases}Shell as default }};"
+            ),
+        ));
+        files
+    }
+    scaling::assert_linear(
+        "the per-request walk over export aliases",
+        50,
+        |n| {
+            let files = sources(n);
+            let borrowed: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str()))
+                .collect();
+            load(&borrowed, &ssr_disk())
+        },
+        |project| {
+            let app = id(project, "/ssr/src/App.jsx");
+            let builds = project.compute_builds();
+            assert_eq!(
+                reported(project, "/ssr/src/App.jsx", MODULE_SCOPE),
+                vec!["createSignal('')"]
+            );
+            builds.answer(app, Build::Server)
+        },
+    );
+}
+
+/// B4: the output mode a Vite config declares to Solid's plugin (`solid({ solid: { generate }
+/// })`): anything but `"dom"` or `"ssr"` reads as universal (which only silences); a config not
+/// read declares nothing.
+#[test]
+fn the_output_mode_a_vite_config_declares() {
+    let declares =
+        |text: &str| solid_project::builds::declares_universal("/app/vite.config.ts", text);
+    for text in [
+        "import { defineConfig } from 'vite';\nimport solid from 'vite-plugin-solid';\nexport default defineConfig({ plugins: [solid({ solid: { generate: 'universal', moduleName: './renderer' } })] });",
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ solid: { generate: 'dynamic' } })] };",
+        "import solid from 'vite-plugin-solid';\nimport other from 'other';\nconst mode = 'universal';\nexport default { plugins: [other(), solid({ solid: { generate: mode } })] };",
+    ] {
+        assert!(declares(text), "{text}");
+    }
+    for text in [
+        "import solid from 'vite-plugin-solid';\nexport default { plugins: [solid({ solid: { generate: 'dom' } })] };",
+        "import solid from 'vite-plugin-solid';\nexport default { plugins: [solid({ ssr: true })] };",
+        "import solid from 'vite-plugin-solid';\nexport default { plugins: [solid()] };",
+        "import other from 'other';\nexport default { plugins: [other({ solid: { generate: 'universal' } })] };",
+        "export default ({ mode }) => ({});",
+    ] {
+        assert!(!declares(text), "{text}");
+    }
+}
+
+/// Should-fix 3: the per-request walk keeps what it read of each module across computations
+/// of the fact, by text: computing it again after an edit elsewhere parses nothing on the
+/// render chain again (only the edited module, when it is on it).
+#[test]
+fn the_render_chain_is_read_once_per_text() {
+    let mut files: Vec<(String, String)> = ssr_files()
+        .into_iter()
+        .map(|(path, text)| (path.to_owned(), text.to_owned()))
+        .collect();
+    files[2].1 = "// @ts-nocheck
+import { renderToString } from '@solidjs/web';
+import Link0 from './chain/link0.jsx';
+export function render(url) { return renderToString(() => <Link0 who={url} />); }"
+        .to_owned();
+    let n = 200;
+    for index in 0..n {
+        files.push((
+            format!("/ssr/src/chain/link{index}.jsx"),
+            if index + 1 < n {
+                format!(
+                    "// @ts-nocheck\nimport Next from './link{}.jsx';\nexport default function Link{index}(props) {{ return <div><Next who={{props.who}} /></div>; }}",
+                    index + 1
+                )
+            } else {
+                "// @ts-nocheck\nimport { App } from '../App.jsx';\nexport default function Last(props) { return <App who={props.who} />; }".to_owned()
+            },
+        ));
+    }
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let mut project = load(&borrowed, &ssr_disk());
+    // Reading the chain again costs at least its text (`rendered::rendered` meters its parse).
+    let chain: u64 = files
+        .iter()
+        .filter(|(path, _)| path.contains("/chain/"))
+        .map(|(_, text)| text.len() as u64)
+        .sum();
+    // An edit far from the chain (whose update settles the fact's readers again): the fact is
+    // computed again, the chain not read again.
+    let (far, _) = solid_kernel::work::counted(|| {
+        project.update(
+            "/ssr/src/lib/server-only.js",
+            "// @ts-nocheck\nexport function logRequest() {}\n",
+        )
+    });
+    assert!(
+        far < chain,
+        "an edit far away {far}, the chain's text {chain}"
+    );
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        vec!["createSignal('')"]
+    );
+}

@@ -392,6 +392,8 @@ fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
     for flag in &args.rules {
         config.set_rule_flag(flag)?;
     }
+    // `render.generate` unset: the root's Vite config may declare Solid's output mode.
+    config.with_vite_output(root);
     Ok(config)
 }
 

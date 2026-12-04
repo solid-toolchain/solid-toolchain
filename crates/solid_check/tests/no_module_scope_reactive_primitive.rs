@@ -318,7 +318,11 @@ fn message() {
         &[solid_check::RuleSetting::new(rule, Severity::Error)],
     );
     assert_eq!(found.len(), 1);
-    assert!(found[0].message.contains("every request shares it"));
+    assert!(
+        found[0]
+            .message
+            .contains("for every render it runs (each request, or each page it prerenders)")
+    );
     assert_eq!(found[0].severity, Severity::Error);
 }
 

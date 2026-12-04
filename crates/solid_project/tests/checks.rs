@@ -277,8 +277,13 @@ export const View = () => (
         vec!["local".to_owned(), "local".to_owned()],
         vec!["count".to_owned(), "count".to_owned()],
     );
-    assert_eq!(with(Known::Unknown), both);
     assert_eq!(with(Known::Known(OutputMode::Dom)), both);
+    // Unknown output (review of #150, B4): `<mesh>` is no HTML, SVG or MathML element, most
+    // likely a universal renderer's: silent there; `<div>` is the DOM's.
+    assert_eq!(
+        with(Known::Unknown),
+        (vec!["local".to_owned()], vec!["count".to_owned()])
+    );
     assert_eq!(
         with(Known::Known(OutputMode::Universal)),
         (Vec::new(), Vec::new())
