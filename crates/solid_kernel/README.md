@@ -23,7 +23,9 @@ Bottom (kernel). Depends on no internal crate.
 
 - `Document`, `Diagnostic` (`error`/`warning`, `with_suggestion`), `Suggestion` (a message and
   `Edit`s, `apply`), `Edit` (`span`, `replacement`), `Diagnostics`, `Severity`: `src/lib.rs`.
-- `print` (one print, one optional source map) and `Printed`; `compose_maps`: `src/lib.rs`.
+- `print` (one print, one optional source map; a tree deeper than `MAX_INDENTED_DEPTH` prints
+  without indentation, so output stays linear in nesting, #143) and `Printed`; `compose_maps`:
+  `src/lib.rs`.
 - `Names`, `Imports`, `Import` (generated names and helper imports shared by every root a pass
   emits): `src/names.rs`.
 - `work` (the work counter: `tick`, `add`, `count`, `counted`; a thread-local count of the

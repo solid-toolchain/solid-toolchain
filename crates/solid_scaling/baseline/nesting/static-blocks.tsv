@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+nesting/static-blocks@top	-149 3090077 -10 96	-149 3090077 -10 96	-149 3196422 -10 100	-153 3097265 -11 103	-153 3097265 -11 103	-149 3090078 -10 96	-161 2730721 -11 265
+nesting/static-blocks@function	-149 3093454 -10 96	-149 3093454 -10 96	-149 3199920 -10 101	-153 3100620 -11 104	-153 3100620 -11 104	-149 3093455 -10 96	-161 2734140 -11 283
+nesting/static-blocks@component-body	-252 3844431 -17 209	-252 3845104 -17 212	-252 3952099 -17 214	-256 3851477 -18 210	-256 3853031 -18 226	-252 3843659 -17 195	-161 3010171 -11 309
+nesting/static-blocks@effect	-149 3097330 -10 96	-149 3097330 -10 96	-149 3203970 -10 101	-153 3104501 -11 104	-153 3104501 -11 104	-149 3097331 -10 96	-161 2747478 -11 277

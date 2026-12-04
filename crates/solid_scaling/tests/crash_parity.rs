@@ -71,11 +71,15 @@ const ENTRY_DEPTHS: [usize; 4] = [2_000, 4_000, 8_000, 16_000];
 
 /// The search's cap: a host that survives this deep with no rule is run there with every rule.
 /// Since every call working on a module runs on a stack sized for it (#54), every host reaches
-/// it, so it bounds the run's time and memory: oxc's semantic analysis is quadratic in some
-/// nestings (#54's first half), and so is a compile's output, whose every line is indented once
-/// per level it nests in (32k nested `<Show>`s print about 2 GB; the compile peaked at 7.5 GB, and
-/// two of those at once were killed for memory on a 16 GB Linux host). [`ENTRY_DEPTHS`]' deepest.
-const CAP: usize = 1 << 14;
+/// it, so it bounds the run's time. Not its memory any more: a compile's output was quadratic in
+/// nesting (every line indented once per level, 7.5 GB for 32k nested `<Show>`s) until #143
+/// bounded the printer's indentation; the full run peaks at 459 MB here. The time: oxc's
+/// semantic analysis is quadratic in nested callbacks (#54's first half), so the full run
+/// (`SOLID_CRASH_PARITY=full`, all 193 nesting shapes, 14 cores) costs 771 CPU-seconds at 16k,
+/// 1,775 at 32k, 8,175 at 64k and 42,606 at 128k. 32k is the deepest that leaves the weekly
+/// run (4 vCPU, beside the whole catalog by instructions, 60 minutes) and the per-PR rotation
+/// their room; every host passes at 128k too.
+const CAP: usize = 1 << 15;
 
 /// A child's exit statuses besides success and an abort: the fixture never reached the render
 /// probe; `check()` and `transform({ checks })` disagree.

@@ -178,18 +178,19 @@ fn main() {
                     cases.len()
                 );
             }
-            let [counters, allocations] = measured;
+            let [counters, allocations, output] = measured;
             gate(
                 &[
                     (Meter::Counters, counters),
                     (Meter::Allocations, allocations),
+                    (Meter::Output, output),
                 ],
                 &args,
             );
         }
         Some("work-shard") => {
             // One process of `work`: the cases `shard`, `shard + shards`, … on one thread (the
-            // coverage counters are the process's), each as its index and its six counts.
+            // coverage counters are the process's), each as its index and its nine counts.
             let shard: usize = value("--shard")
                 .and_then(|at| at.parse().ok())
                 .expect("--shard <i>");
@@ -201,16 +202,11 @@ fn main() {
                 .spawn(move || {
                     let mut lines = String::new();
                     for (at, case) in cases.iter().enumerate().skip(shard).step_by(shards) {
-                        let [counters, allocations] = case.count_exact();
-                        lines += &format!(
-                            "{at}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                            counters[0],
-                            counters[1],
-                            counters[2],
-                            allocations[0],
-                            allocations[1],
-                            allocations[2]
-                        );
+                        lines += &format!("{at}");
+                        for count in case.count_exact().as_flattened() {
+                            lines += &format!("\t{count}");
+                        }
+                        lines.push('\n');
                     }
                     lines
                 })
@@ -637,7 +633,7 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
                             &cases[at],
                             &Growth {
                                 counts,
-                                exact: false,
+                                meter: Meter::Instructions,
                                 n: 0,
                             },
                         );
@@ -664,7 +660,7 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
                 *case,
                 Growth {
                     counts,
-                    exact: false,
+                    meter: Meter::Instructions,
                     n: 0,
                 },
             )
@@ -673,13 +669,13 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
 }
 
 /// The exact meters over `cases`, sharded over `jobs` processes of one thread
-/// (`work-shard`): `[counters, allocations]`, in the order of `cases`.
+/// (`work-shard`): `[counters, allocations, output]`, in the order of `cases`.
 fn work(
     cases: &[Case],
     filter: Option<&str>,
     cover: bool,
     jobs: usize,
-) -> [Vec<(Case, Growth)>; 2] {
+) -> [Vec<(Case, Growth)>; 3] {
     let me = std::env::current_exe().expect("this binary");
     let shards = jobs.clamp(1, cases.len().max(1));
     let children: Vec<std::process::Child> = (0..shards)
@@ -714,18 +710,19 @@ fn work(
                 .split('\t')
                 .map(|field| field.parse().expect("a count"))
                 .collect();
-            let [at, c0, c1, c2, a0, a1, a2] = fields[..] else {
+            let [at, c0, c1, c2, a0, a1, a2, o0, o1, o2] = fields[..] else {
                 panic!("a shard's line: {line}");
             };
-            counts[at as usize] = Some([[c0, c1, c2], [a0, a1, a2]]);
+            counts[at as usize] = Some([[c0, c1, c2], [a0, a1, a2], [o0, o1, o2]]);
         }
     }
-    let counts: Vec<[[u64; 3]; 2]> = counts
+    let counts: Vec<[[u64; 3]; 3]> = counts
         .into_iter()
         .enumerate()
         .map(|(at, counts)| counts.unwrap_or_else(|| panic!("no counts for {}", cases[at].name())))
         .collect();
-    [0, 1].map(|meter| {
+    let meters = [Meter::Counters, Meter::Allocations, Meter::Output];
+    [0, 1, 2].map(|at| {
         cases
             .iter()
             .zip(&counts)
@@ -733,8 +730,8 @@ fn work(
                 (
                     *case,
                     Growth {
-                        counts: counts[meter],
-                        exact: true,
+                        counts: counts[at],
+                        meter: meters[at],
                         n: case.sizes()[0] as u64,
                     },
                 )
@@ -761,14 +758,14 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
     let mut tsv_text = format!("{}\n", report::TSV_HEADER);
     let mut failed = false;
     let baseline = Baseline::committed();
-    // The exact meters' measures, for `--record`'s baseline (counters, allocations).
+    // The baselined meters' measures, for `--record`'s baseline (counters, allocations).
     let mut exact: Vec<&[(Case, Growth)]> = Vec::new();
     for (meter, measured) in meters {
         let meter = *meter;
         let pins = Pins::of(meter);
         let judgement = pins.judge(measured);
-        // The exact meters: every case's curvature against its baseline as well.
-        let (checks, baseline_failures) = if meter.exact() {
+        // The work meters: every case's curvature against its baseline as well.
+        let (checks, baseline_failures) = if meter.baselined() {
             exact.push(measured);
             baseline.judge(meter, measured)
         } else {
@@ -803,7 +800,7 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
         }
         report_text += &report::markdown(&pins, measured, &judgement);
         tsv_text += &report::tsv(&pins, measured, &judgement);
-        if meter.exact() {
+        if meter.baselined() {
             eprintln!(
                 "{}; {}",
                 judgement.summary(meter),

@@ -154,25 +154,56 @@ pub struct Printed {
     pub map: Option<String>,
 }
 
+/// The deepest tree (in oxc AST nodes, nested, as [`print`] receives it) that [`print`] indents.
+/// oxc's printer indents each line by its nesting, so a module `d` levels deep prints `O(d)`
+/// bytes of indentation on each of its `O(d)` lines: output quadratic in the input (issue #143:
+/// 16k nested classes printed past V8's string limit; the official `@solidjs/compiler` prints
+/// the same bytes). A deeper tree prints without indentation: whitespace the printer adds at
+/// line starts (between tokens, and before each line of a multi-line block comment it
+/// re-indents), never inside a string or a template, so the code is the same program and its
+/// map is the printer's own. Within the bound a line's indentation is at most a constant, so the
+/// output is linear either way.
+///
+/// Real code stays well below it, so what it prints is unchanged: the deepest tree printed for
+/// the 3,542 `.tsx`/`.jsx` files of the pinned corpus, under DOM, hydratable SSR and universal,
+/// is 100 nodes. Every nesting shape of the scaling catalog (256 levels and more, each at least
+/// one node) is past it at every measured size, so their output's growth has one form.
+pub const MAX_INDENTED_DEPTH: u32 = 256;
+
 /// Prints a program once. `source_map_path` names the source in the map; `None` prints no map.
 ///
 /// First it parenthesizes the operands oxc's printer writes bare although they would not read
-/// back ([`Parenthesize`]).
+/// back ([`Parenthesize`]), in the same walk measuring the tree's depth: a tree deeper than
+/// [`MAX_INDENTED_DEPTH`] prints without indentation.
 pub fn print<'a>(
     allocator: &'a oxc_allocator::Allocator,
     program: &mut oxc_ast::ast::Program<'a>,
     source_map_path: Option<&str>,
 ) -> Printed {
-    oxc_ast_visit::VisitMut::visit_program(
-        &mut Parenthesize {
-            ast: oxc_ast::builder::AstBuilder::new(allocator),
-        },
-        program,
-    );
+    let mut parenthesize = Parenthesize {
+        ast: oxc_ast::builder::AstBuilder::new(allocator),
+        depth: 0,
+        deepest: 0,
+    };
+    oxc_ast_visit::VisitMut::visit_program(&mut parenthesize, program);
+    let defaults = oxc_codegen::CodegenOptions::default();
+    #[cfg(solid_scaling)]
+    {
+        // The scaling gate's mutant (`work::mutant`): every tree indented, as before #143.
+        if crate::work::mutant("unbounded-indentation") {
+            parenthesize.deepest = 0;
+        }
+    }
+    let indent_width = if parenthesize.deepest > MAX_INDENTED_DEPTH {
+        0
+    } else {
+        defaults.indent_width
+    };
     let build = oxc_codegen::Codegen::new()
         .with_options(oxc_codegen::CodegenOptions {
             source_map_path: source_map_path.map(std::path::PathBuf::from),
-            ..oxc_codegen::CodegenOptions::default()
+            indent_width,
+            ..defaults
         })
         .build(program);
     Printed {
@@ -236,8 +267,14 @@ pub fn compose_maps(outer: &str, inner: &str) -> Option<String> {
 ///
 /// Each such operand is put in a sequence of one expression, which the printer always
 /// parenthesizes there: `(<a />) < b`, `(a < b) > c`, `(e as T) < b`.
+///
+/// The walk also measures the tree's depth for [`print`]'s indentation ([`MAX_INDENTED_DEPTH`]).
 struct Parenthesize<'a> {
     ast: oxc_ast::builder::AstBuilder<'a>,
+    /// The nodes entered and not yet left.
+    depth: u32,
+    /// The most `depth` has been.
+    deepest: u32,
 }
 
 impl<'a> Parenthesize<'a> {
@@ -263,6 +300,12 @@ fn is_jsx(expression: &oxc_ast::ast::Expression<'_>) -> bool {
 impl<'a> oxc_ast_visit::VisitMut<'a> for Parenthesize<'a> {
     fn enter_node(&mut self, _: oxc_ast::AstType) {
         crate::work::tick();
+        self.depth += 1;
+        self.deepest = self.deepest.max(self.depth);
+    }
+
+    fn leave_node(&mut self, _: oxc_ast::AstType) {
+        self.depth -= 1;
     }
 
     fn visit_binary_expression(&mut self, binary: &mut oxc_ast::ast::BinaryExpression<'a>) {

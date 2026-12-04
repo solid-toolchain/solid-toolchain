@@ -151,6 +151,7 @@ fn meter_title(meter: Meter) -> &'static str {
         Meter::Counters => "counters (coverage counters over the whole graph, exact)",
         Meter::Allocations => "allocations (count, exact)",
         Meter::Instructions => "instructions (callgrind, arm64)",
+        Meter::Output => "output (bytes produced, exact)",
     }
 }
 
