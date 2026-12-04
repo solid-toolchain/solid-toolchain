@@ -17,8 +17,8 @@
 //! and packages nothing imports any more are dropped.
 //!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
-//! watched too when it is outside the root) is read again when it is edited, created or
-//! removed, with the `--rule` and resolution flags applied over it as at startup: new levels
+//! watched too when it is outside the root), and the root's Vite config (the output mode it
+//! declares to Solid's plugin), are read again when edited, created or removed, with the `--rule` and resolution flags applied over it as at startup: new levels
 //! recompute every file's results (`Project::set_checks`), and a changed `resolve` section
 //! replaces the resolver (`Project::set_resolver`). A configuration that does not read (bad
 //! JSON, an unknown preset, rule or level, an explicit `--config` removed) is reported on
@@ -134,7 +134,16 @@ pub fn run(
         let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
         let mut take = |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
-                settings_changed |= event.paths.contains(&settings.path);
+                // The configuration file, or the root's Vite config (the output mode it
+                // declares to Solid's plugin, `Config::with_vite_output`).
+                settings_changed |= event.paths.iter().any(|path| {
+                    *path == settings.path
+                        || (path.parent() == Some(root)
+                            && path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(solid_project::builds::is_vite_config_name))
+                });
                 for path in &event.paths {
                     let name = path.to_string_lossy();
                     let resolution = resolution_config(path)

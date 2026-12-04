@@ -21,6 +21,15 @@ would replace, or `onclick` beside it run as well), and not SVG animation events
 the message points to a `ref`). Elsewhere the case is reported without a fix. Server-only code
 is left out by every rule (`CheckCx::report`).
 
+**Universal renderers (#147).** A universal renderer's element (`<mesh onDoubleClick={h}>`
+for a Three-style renderer) receives its props as written: no attribute, no browser event, and
+a renderer may use React's spellings. The rule is silent there: under the compile's
+`universal` option, the project's `render.generate` (`"universal"`, or a tag a `{ dynamic }`
+list leaves out), the output mode the root's Vite config passes Solid's plugin
+(`solid({ solid: { generate: "universal" } })`, read where `render.generate` is unset), and,
+the mode unknown, on a lower-case name without a dash that no HTML, SVG or MathML element has
+(`mesh`, `box`: an `HTMLUnknownElement` in a DOM build).
+
 **TypeScript first.** With `@solidjs/web` 2.0.4's JSX types, in a file TypeScript checks (tsc
 6.0.3): `onclick={fn}`, `onclick="code"`, `onDoubleClick`, `onClickCapture`, `on:click` are
 TS2322 (undeclared), `onClick="code"`/`{5}`/bare/`{null}` TS2322 (not a handler type); a JSX

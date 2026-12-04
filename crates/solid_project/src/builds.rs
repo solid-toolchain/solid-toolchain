@@ -19,8 +19,11 @@
 //! edge reaches is unknown, and its rules are silent.
 //!
 //! For the server build, yes also says the build renders on the server: its entry calls
-//! `@solidjs/web`'s `renderToString` or `renderToStream` (Solid 2.0.4's server renderers),
-//! `no-module-scope-reactive-primitive`'s premise.
+//! `@solidjs/web`'s `renderToString` or `renderToStream` (Solid 2.0.4's server renderers).
+//! Loading a module is not rendering what it exports (an entry may import only a constant from
+//! it), and a render the entry's evaluation runs happens once per process: the module-scope
+//! rule's premise, a component the server renders for each request, is the second answer,
+//! [`Builds::rendered`] (*Per-request render*, below).
 //!
 //! # Entries (the builds' roots, read from a Vite app's own configuration)
 //!
@@ -114,12 +117,50 @@
 //! - "client-only" or "server-only" is never claimed (above), so no unknown edge can make a
 //!   claim wrong: it only leaves its target unknown.
 //!
+//! # Per-request render
+//!
+//! [`Builds::rendered`] answers, for an exported function, whether a server build renders it
+//! for each request (`solid_check`'s `Ask::Rendered`, asked by
+//! `solid/no-module-scope-reactive-primitive`, #147). Yes only on a chain of rendered tags from
+//! an SSR entry's per-request handler, each read by `rendered::rendered` (its documentation
+//! holds the details):
+//!
+//! - **The roots**: in a server entry (*Entries*), its one exported function that calls
+//!   `renderToString` or `renderToStream` (resolved through the module's scopes), exported as
+//!   `render` or as the default export, and its render calls a run reaches (not after a
+//!   `return`, not under a constant-false test or an environment guard: `typeof window`,
+//!   `isServer`; a branch some requests take counts), with a function written in place: the
+//!   tags that function's returned tree renders. The server calls that export per request (the
+//!   premise #139 states). None when the entry also renders at its top level (once per
+//!   process: audit 3's g3 FP-2), or exports another function that renders, or names its one
+//!   rendering export otherwise.
+//! - **A rendered tag** is one a run of its function evaluates: the returned tree's root, and
+//!   the element children of a native element (not a void one: the server drops them) or a
+//!   fragment in it, from a body that returns that tree on every run. Never a branch, a
+//!   component's children, an attribute value. A tag
+//!   names an import (`import App from`, `import { App } from`): that module's export of that
+//!   name, an exported function (a declaration, a `const` bound to one, a default export of
+//!   either, through an export list; never a binding something assigns, never a re-export),
+//!   which is rendered, and its own rendered tags in turn.
+//! - **The edges** are the walk's (*Propagation*): a kept static import naming one project file
+//!   under every host, outside `node_modules`, not into a `"use server"` module.
+//!
+//! The answer is keyed by the function's node span, which the checks' question carries
+//! (`solid_semantic::calls::FnInfo::span`). Anything else is unknown, never no: a module the
+//! server build only loads (audit 3's g3 FP-1, a constant read from it), a component rendered
+//! through a local component, a namespace member or a `<Dynamic>`, an export no tag reaches.
+//!
 //! # Cost
 //!
 //! One walk of the graph per build per app (linear in the edges: each module expanded once per
 //! build), the files' paths matched once to find the apps, one parse of each app's config and
 //! SSR entries, one parse of its `index.html`, and a few small reads on disk per app (its
 //! `package.json`, the config names' existence, the public files the page's scripts name).
+//! The per-request walk reads each module on a rendered chain once (one parse, one scope
+//! build), and keeps what it read by the module's text across computations (`RenderCache`: an
+//! edit re-reads only what it changed); it expands each distinct function once (one exported
+//! under many names is one), and maps each such module's specifiers to their files in one pass
+//! over its imports.
 //! Computed only when a rule asked (`crate::Project`'s `builds`), once per graph change.
 
 use oxc_allocator::Allocator;
@@ -149,11 +190,17 @@ pub(crate) struct FileFacts<'f> {
     pub text: Option<&'f str>,
 }
 
-/// Which builds are proven to load each module ([`Builds::answer`]).
+mod rendered;
+
+/// Which builds are proven to load each module ([`Builds::answer`]), and which exported
+/// functions a server build renders per request ([`Builds::rendered`]).
 #[derive(Debug, Default)]
 pub struct Builds {
     client: FxHashSet<FileId>,
     server: FxHashSet<FileId>,
+    /// The exported functions (by module and the function node's span) a server build's
+    /// per-request render renders (see the module documentation, *Per-request render*).
+    rendered: FxHashSet<(FileId, solid_kernel::Span)>,
     /// The paths outside the project's modules the answers were read from (each app's config
     /// names, `package.json`, `index.html`), and the public directories whose files shadow a
     /// page's scripts: a change there may move an answer ([`Builds::reads`]).
@@ -186,6 +233,17 @@ impl Builds {
             Answer::Unknown
         }
     }
+
+    /// [`Answer::Yes`] when a server build renders, per request, the function `file` exports
+    /// whose node spans `span` (see the module documentation, *Per-request render*);
+    /// [`Answer::Unknown`] otherwise (never no).
+    pub fn rendered(&self, file: FileId, span: solid_kernel::Span) -> Answer {
+        if self.rendered.contains(&(file, span)) {
+            Answer::Yes
+        } else {
+            Answer::Unknown
+        }
+    }
 }
 
 /// One app's entries per build (the server's: those proven to render).
@@ -199,24 +257,44 @@ struct Entries {
 pub(crate) fn compute<'f, R: Resolver>(
     graph: &ModuleGraph<R>,
     facts: impl Fn(FileId) -> FileFacts<'f>,
+    cache: &std::sync::Mutex<RenderCache>,
 ) -> Builds {
     let mut builds = Builds::default();
     let mut walk = Walk {
         graph,
         facts: &facts,
+        cache,
         one_files: FxHashMap::default(),
     };
+    let mut modules = Modules::default();
     for app in apps(graph, &facts, &mut builds) {
         walk.closure(&app.client, Build::Client, &mut builds.client);
         walk.closure(&app.server, Build::Server, &mut builds.server);
+        walk.rendered(&app.server, &mut modules, &mut builds.rendered);
     }
     builds
 }
+
+/// What the per-request walk read of each module, once per computation: what it renders
+/// ([`rendered::rendered`]; `None` when it was not read or does not parse), and the file each
+/// of its specifiers names through a followed edge.
+#[derive(Default)]
+struct Modules {
+    rendered: FxHashMap<FileId, Option<std::sync::Arc<rendered::Rendered>>>,
+    edges: FxHashMap<FileId, FxHashMap<String, Option<FileId>>>,
+}
+
+/// What [`rendered::rendered`] read of each module, kept across computations of the fact (the
+/// project keeps one, [`crate::Project::builds`]): by file, with a digest of its path and text,
+/// so an edit elsewhere (which drops the fact) does not parse the render chain again.
+#[derive(Debug, Default)]
+pub(crate) struct RenderCache(FxHashMap<FileId, (u64, Option<std::sync::Arc<rendered::Rendered>>)>);
 
 /// The walk from a build's entries (see the module documentation, *Propagation*).
 struct Walk<'w, R, F> {
     graph: &'w ModuleGraph<R>,
     facts: &'w F,
+    cache: &'w std::sync::Mutex<RenderCache>,
     /// [`crate::resolve::one_file`] per alias target, asked on disk once per computation.
     one_files: FxHashMap<String, Option<String>>,
 }
@@ -268,6 +346,146 @@ impl<'f, R: Resolver, F: Fn(FileId) -> FileFacts<'f>> Walk<'_, R, F> {
                 }
             }
         }
+    }
+
+    /// Adds to `rendered` every exported function the per-request handlers of the server
+    /// `entries` render, through component tags over followed edges (see the module
+    /// documentation, *Per-request render*).
+    fn rendered(
+        &mut self,
+        entries: &[FileId],
+        modules: &mut Modules,
+        rendered: &mut FxHashSet<(FileId, solid_kernel::Span)>,
+    ) {
+        // `None`: the entry's handlers; else the export by that name.
+        let mut stack: Vec<(FileId, Option<String>)> =
+            entries.iter().map(|&entry| (entry, None)).collect();
+        // Each module's handlers, and each of its functions (by index), expanded once: one
+        // function exported under many names is one function.
+        let mut seen: FxHashSet<(FileId, Option<usize>)> = FxHashSet::default();
+        while let Some((file, export)) = stack.pop() {
+            solid_kernel::work::tick();
+            let Some(module) = self.module(file, modules) else {
+                continue;
+            };
+            let index = match &export {
+                None => None,
+                Some(name) => match module.exports.get(name) {
+                    Some(&index) => Some(index),
+                    None => continue,
+                },
+            };
+            if !seen.insert((file, index)) {
+                continue;
+            }
+            let tags = match index {
+                None => &module.handlers,
+                Some(index) => {
+                    let (span, tags) = &module.functions[index];
+                    rendered.insert((file, *span));
+                    tags
+                }
+            };
+            if tags.is_empty() {
+                continue;
+            }
+            let edges = modules
+                .edges
+                .entry(file)
+                .or_insert_with(|| self.edges(file));
+            for tag in tags {
+                solid_kernel::work::tick();
+                if let Some(&Some(next)) = edges.get(&tag.specifier) {
+                    stack.push((next, Some(tag.imported.clone())));
+                }
+            }
+        }
+    }
+
+    /// What `file` renders ([`rendered::rendered`]), read once per computation, and across
+    /// computations while its text stays the same ([`RenderCache`]); `None` for a package's
+    /// module, a `"use server"` module (its exports are server functions), or one that does
+    /// not read or parse.
+    fn module(
+        &self,
+        file: FileId,
+        modules: &mut Modules,
+    ) -> Option<std::sync::Arc<rendered::Rendered>> {
+        if let Some(known) = modules.rendered.get(&file) {
+            return known.clone();
+        }
+        let graph = self.graph;
+        let facts = self.facts;
+        let read = || {
+            let path = graph.path(file)?;
+            if path.split('/').any(|segment| segment == "node_modules")
+                || facts(file).summary.is_some_and(Summary::server)
+            {
+                return None;
+            }
+            let text = read(graph, facts, path)?;
+            let digest = xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+                ^ xxhash_rust::xxh3::xxh3_64(path.as_bytes()).rotate_left(1);
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let Some((known, answer)) = cache.0.get(&file)
+                && *known == digest
+            {
+                return answer.clone();
+            }
+            let answer = rendered::rendered(path, &text).map(std::sync::Arc::new);
+            cache.0.insert(file, (digest, answer.clone()));
+            answer
+        };
+        let answer = read();
+        modules.rendered.insert(file, answer.clone());
+        answer
+    }
+
+    /// The project file each static import specifier of `file` names through an edge the walk
+    /// follows (kept, naming one file under every host, not under `node_modules`): `None` for
+    /// a specifier one of whose imports is no such edge, or whose imports name two files. One
+    /// pass over the file's imports.
+    fn edges(&mut self, file: FileId) -> FxHashMap<String, Option<FileId>> {
+        let mut edges: FxHashMap<String, Option<FileId>> = FxHashMap::default();
+        let Some(path) = self.graph.path(file) else {
+            return edges;
+        };
+        let facts = (self.facts)(file);
+        let imports: Vec<_> = self.graph.imports(file).collect();
+        // The liveness is the scan of the same text, so the lists match; else none is kept.
+        if facts.live_imports.len() != imports.len() {
+            return edges;
+        }
+        for ((record, target), &live) in imports.into_iter().zip(facts.live_imports) {
+            solid_kernel::work::tick();
+            if record.kind != ImportKind::Import {
+                continue;
+            }
+            let next = match target {
+                Target::File(next)
+                    if live
+                        && self.graph.path(next).is_some_and(|next| {
+                            !next.split('/').any(|segment| segment == "node_modules")
+                        })
+                        && self.names(path, &record.specifier, next) =>
+                {
+                    Some(next)
+                }
+                _ => None,
+            };
+            edges
+                .entry(record.specifier.clone())
+                .and_modify(|found| {
+                    if *found != next {
+                        *found = None;
+                    }
+                })
+                .or_insert(next);
+        }
+        edges
     }
 
     /// Whether `specifier`, written in the file at `importer`, names the project file `target`
@@ -753,17 +971,20 @@ fn resolve_clear(resolve: &ObjectExpression<'_>) -> bool {
     })
 }
 
-/// What the Vite config at `path` (`text`) proves of its app's entries, read as written (see the
-/// module documentation, *Entries*); `None` when its default export is no object literal (or
-/// `defineConfig` from `vite` called with one).
-fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
-    let allocator = Allocator::default();
-    let source_type = solid_syntax::source_type(path).ok()?;
-    let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
+/// What a Vite config's text exports: its default export's object literal, alone or as the one
+/// argument of `defineConfig` imported from `vite`, with the local names of what it imports, by
+/// package and imported name.
+#[allow(clippy::type_complexity)]
+fn config_object<'b, 'a>(
+    program: &'b oxc_ast::ast::Program<'a>,
+) -> Option<(
+    &'b ObjectExpression<'a>,
+    FxHashMap<&'b str, (&'b str, &'b str)>,
+)> {
     // The local names of what the config imports, by package: `defineConfig` from `vite`, and
     // each plugin factory's package.
     let mut imported: FxHashMap<&str, (&str, &str)> = FxHashMap::default();
-    for statement in &module.program.body {
+    for statement in &program.body {
         let Statement::ImportDeclaration(import) = statement else {
             continue;
         };
@@ -790,7 +1011,7 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
             }
         }
     }
-    let config = module.program.body.iter().find_map(|statement| {
+    let config = program.body.iter().find_map(|statement| {
         let Statement::ExportDefaultDeclaration(export) = statement else {
             return None;
         };
@@ -812,6 +1033,91 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
             _ => None,
         }
     })?;
+    Some((config, imported))
+}
+
+/// Whether the Vite config at `path` (`text`) passes Solid's compiler an output mode other than
+/// the DOM's or the server's: a call of Solid's plugin (imported from one of its packages) in
+/// the config's `plugins` array whose options' `solid` object has a `generate` that is not the
+/// string `"dom"` or `"ssr"` (`"universal"`, `"dynamic"`, or a value not written as a literal).
+/// Then the app's native elements may be a universal renderer's: the checks read
+/// [`solid_semantic::host::OutputMode::Universal`], which only silences (`render.generate`
+/// unset in `solid-check.json`; [`crate::config::Config::with_vite_output`]). Anything not read
+/// (a function config, a spread over the options): `false`.
+pub fn declares_universal(path: &str, text: &str) -> bool {
+    let allocator = Allocator::default();
+    let Ok(source_type) = solid_syntax::source_type(path) else {
+        return false;
+    };
+    let Ok(module) = solid_syntax::parse_source(&allocator, text, source_type) else {
+        return false;
+    };
+    let Some((config, imported)) = config_object(&module.program) else {
+        return false;
+    };
+    let Property::Value(Expression::ArrayExpression(plugins)) = property(config, "plugins") else {
+        return false;
+    };
+    plugins.elements.iter().any(|plugin| {
+        solid_kernel::work::tick();
+        let ArrayExpressionElement::CallExpression(call) = plugin else {
+            return false;
+        };
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        if !imported
+            .get(callee.name.as_str())
+            .is_some_and(|(source, _)| SOLID_PLUGINS.contains(source))
+        {
+            return false;
+        }
+        let Some(Expression::ObjectExpression(options)) = call
+            .arguments
+            .first()
+            .and_then(|argument| argument.as_expression())
+            .map(Expression::without_parentheses)
+        else {
+            return false;
+        };
+        let Property::Value(Expression::ObjectExpression(solid)) = property(options, "solid")
+        else {
+            return false;
+        };
+        match property(solid, "generate") {
+            Property::Value(generate) => !matches!(string(generate), Some("dom" | "ssr")),
+            Property::Absent | Property::Unknown => false,
+        }
+    })
+}
+
+/// [`declares_universal`] for the Vite config Vite reads in `directory` (the first of its
+/// default names that exists), read from disk.
+pub fn directory_declares_universal(directory: &std::path::Path) -> bool {
+    VITE_CONFIG_NAMES
+        .iter()
+        .map(|name| directory.join(name))
+        .find(|path| path.is_file())
+        .and_then(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some(declares_universal(&path.to_string_lossy(), &text))
+        })
+        .unwrap_or(false)
+}
+
+/// Whether `name` is one of the config names Vite looks for (`vite.config.ts`, …).
+pub fn is_vite_config_name(name: &str) -> bool {
+    VITE_CONFIG_NAMES.contains(&name)
+}
+
+/// What the Vite config at `path` (`text`) proves of its app's entries, read as written (see the
+/// module documentation, *Entries*); `None` when its default export is no object literal (or
+/// `defineConfig` from `vite` called with one).
+fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
+    let allocator = Allocator::default();
+    let source_type = solid_syntax::source_type(path).ok()?;
+    let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
+    let (config, imported) = config_object(&module.program)?;
     let mut read = ViteConfig::default();
     // Nothing proven: another root, a resolution of Solid's packages or of the project's
     // imports other than Vite's, a plugin that may rewrite the page or the entries.

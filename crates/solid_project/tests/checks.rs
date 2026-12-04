@@ -235,6 +235,65 @@ function Shadow(count) { return <b data-title={count} />; }
     assert!(local(&p, "/src/b.tsx", "solid/no-accessor-as-prop").is_empty());
 }
 
+/// #147 (audit 3, item 5): under the host's `render.generate: "universal"` a native element is
+/// the custom renderer's, whose `createElement` receives the props as written (a function prop
+/// is the renderer's to read, not an attribute): silent, for a local signal and an imported
+/// one. Under `{ dynamic }`, only the tags its list names are the DOM's.
+#[test]
+fn a_universal_renderer_s_elements_take_props_as_written() {
+    use solid_semantic::host::{Known, OutputMode, RenderConfig};
+    let files = [
+        ("/src/state.ts", STATE),
+        (
+            "/src/view.tsx",
+            "import { createSignal } from 'solid-js';
+import { count } from './state';
+const [local] = createSignal(0);
+export const View = () => (
+  <group>
+    <mesh data-count={count} data-local={local} />
+    <div data-count={count} data-local={local} />
+  </group>
+);
+",
+        ),
+    ];
+    let with = |generate: Known<OutputMode>| {
+        let mut project = Project::with_checks(
+            NoChecking,
+            Checks {
+                render: RenderConfig {
+                    generate,
+                    ..Checks::default().render
+                },
+                ..Checks::default()
+            },
+        );
+        project.update_many(files.iter().copied());
+        let local = local(&project, "/src/view.tsx", "solid/no-accessor-as-prop");
+        (local, flagged(&project, "/src/view.tsx"))
+    };
+    let both = (
+        vec!["local".to_owned(), "local".to_owned()],
+        vec!["count".to_owned(), "count".to_owned()],
+    );
+    assert_eq!(with(Known::Known(OutputMode::Dom)), both);
+    // Unknown output (review of #150, B4): `<mesh>` is no HTML, SVG or MathML element, most
+    // likely a universal renderer's: silent there; `<div>` is the DOM's.
+    assert_eq!(
+        with(Known::Unknown),
+        (vec!["local".to_owned()], vec!["count".to_owned()])
+    );
+    assert_eq!(
+        with(Known::Known(OutputMode::Universal)),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(
+        with(Known::Known(OutputMode::Dynamic(vec!["div".to_owned()]))),
+        (vec!["local".to_owned()], vec!["count".to_owned()])
+    );
+}
+
 #[test]
 fn a_use_server_module_and_unknown_imports_are_not_reported() {
     let p = checked(&[

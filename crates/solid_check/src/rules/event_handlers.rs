@@ -7,7 +7,10 @@
 //! name with an upper-case third letter is a listener for `name[2..]` lowercased, whether the
 //! compiler binds it or a spread hands it to the runtime; any other name is written as an
 //! attribute. Reported, on a native element the DOM or SSR output lays out (not a component's
-//! props, not a universal renderer's element):
+//! props, not a universal renderer's element: neither under the compile's `universal` option
+//! nor where the host's `render.generate` is `"universal"` or a `{ dynamic }` list without the
+//! tag, whose renderer receives the props as written; and, the output mode unknown, not on a
+//! lower-case name without a dash that no HTML, SVG or MathML element has, as `<mesh>`):
 //!
 //! - **A function written as an attribute**: `onclick={() => ...}` (a lower-case third letter),
 //!   the value a function or Solid's bound `[handler, data]` form of one, by the tree and the
@@ -113,6 +116,13 @@ impl Check for EventHandlers {
             ),
         });
         if !candidate {
+            return;
+        }
+        // A universal renderer's element (the host's `render.generate`: `"universal"`, a tag
+        // `{ dynamic }` does not list, or, the mode unknown, a name no HTML, SVG or MathML
+        // element has, as `mesh`): its `createElement` receives the props as written. No
+        // attribute, no browser event: the DOM's advice, and a rename, would be wrong there.
+        if cx.render_config().may_be_universal(&tag.name) {
             return;
         }
         // Unknown is read as checked: only what TypeScript would not report. What the file

@@ -2662,3 +2662,72 @@ fn deep_nesting_never_aborts() {
         }
     }
 }
+
+/// #150's review (B4): a universal app states its output mode in its Vite config, not in
+/// `solid-check.json`. `generate` unset there: the root's Vite config passing Solid's plugin
+/// `solid: { generate: "universal" }` silences the DOM advice and fixes on its elements (a
+/// custom renderer receives the props as written), `<div>` included; with `generate: "dom"`
+/// (or none), `<div>` is reported and `<mesh>` (no HTML, SVG or MathML element) is not.
+#[test]
+fn a_vite_config_s_universal_output() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-uni", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("solid-check.json"),
+        r#"{ "extends": "solid/v2-strict", "rules": { "solid/event-handlers": "warn", "solid/no-accessor-as-prop": "warn" } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/scene.jsx"),
+        "// @ts-nocheck\nimport { createSignal } from 'solid-js';\nexport function Scene() {\n  const [count, setCount] = createSignal(0);\n  const h = () => setCount(count() + 1);\n  return <group><mesh onDoubleClick={h} onclick={() => setCount(1)} title={count} /><div onclick={h} data-n={count} /></group>;\n}\n",
+    )
+    .unwrap();
+    let config = |generate: &str| {
+        std::fs::write(
+            dir.join("vite.config.ts"),
+            format!(
+                "import {{ defineConfig }} from 'vite';\nimport solid from 'vite-plugin-solid';\nexport default defineConfig({{ plugins: [solid({{ solid: {{ generate: '{generate}', moduleName: './renderer' }} }})] }});\n"
+            ),
+        )
+        .unwrap();
+    };
+    let reported = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--format", "json", "--no-cache"]);
+        let value: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+        let mut found: Vec<(String, u64)> = value["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|file| file["diagnostics"].as_array().unwrap().clone())
+            .filter(|diagnostic| {
+                matches!(
+                    diagnostic["rule"].as_str(),
+                    Some("solid/event-handlers" | "solid/no-accessor-as-prop")
+                )
+            })
+            .map(|diagnostic| {
+                (
+                    diagnostic["rule"].as_str().unwrap().to_owned(),
+                    diagnostic["column"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    config("universal");
+    assert_eq!(reported(&dir), Vec::<(String, u64)>::new());
+    config("dom");
+    let dom = reported(&dir);
+    // `<div>`'s two (`onclick={h}` at column 90, `count` at 110); nothing on `<mesh>`.
+    assert_eq!(
+        dom,
+        [
+            ("solid/event-handlers".to_owned(), 90),
+            ("solid/no-accessor-as-prop".to_owned(), 110)
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

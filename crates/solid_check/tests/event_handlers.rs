@@ -182,7 +182,76 @@ fn not_a_native_element_the_dom_output_lays_out() {
     }
     let source = unchecked("const a = <mesh onclick={() => {}} />;");
     assert!(check_with(RULE, &source, true).is_empty());
+    // A DOM compile (`check_with`'s): `<mesh>` is an `HTMLUnknownElement`, reported. The
+    // output mode unknown: `a_host_s_universal_output`.
     assert_eq!(check_with(RULE, &source, false).len(), 1);
+}
+
+/// Audit 3, g2 FP-5 (#147): a project host's `render.generate` (not the compile's `universal`
+/// option, which a project's analysis never sets): under `"universal"` every native element is
+/// the custom renderer's, whose `createElement` receives `{ onDoubleClick: h }` as written (a
+/// Three-style renderer uses React's spellings); under `{ dynamic }`, every tag the list leaves
+/// out. No DOM advice, no rename. Unknown output (review of #150, B4): silent on a lower-case
+/// name no HTML, SVG or MathML element has (`mesh`); reported on the DOM's elements.
+#[test]
+fn a_host_s_universal_output() {
+    use solid_semantic::host::{Known, OutputMode, RenderConfig};
+    let source = unchecked(
+        "export function Scene() { const h = () => {}; return <group><mesh onDoubleClick={h} onClickCapture={h} onclick={h} /><div onclick={h} /></group>; }",
+    );
+    let run = |render: &RenderConfig| {
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+        let options = AnalysisOptions {
+            host: solid_semantic::host::Host {
+                render,
+                ..Default::default()
+            },
+            ..AnalysisOptions::default()
+        };
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let check = solid_check::rule(RULE).expect("a rule");
+        let diagnostics = solid_check::run(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        );
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let universal = RenderConfig {
+        generate: Known::Known(OutputMode::Universal),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(run(&universal), Vec::<String>::new());
+    let dynamic = RenderConfig {
+        generate: Known::Known(OutputMode::Dynamic(vec!["div".to_owned()])),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(run(&dynamic), ["onclick={h}"]);
+    // Unknown output (review of #150, B4): `<mesh>` is no HTML, SVG or MathML element, so
+    // most likely a universal renderer's: silent. `<div>` is the DOM's in any DOM build.
+    assert_eq!(run(&RenderConfig::UNKNOWN), ["onclick={h}"]);
+    // A DOM build, stated: `<mesh>` is an `HTMLUnknownElement` there, its handlers as written.
+    let dom = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(
+        run(&dom),
+        [
+            "onDoubleClick={h}",
+            "onClickCapture={h}",
+            "onclick={h}",
+            "onclick={h}"
+        ]
+    );
 }
 
 #[test]

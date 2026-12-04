@@ -563,6 +563,18 @@ impl RenderConfig {
     pub fn dom_tag(&self, tag: &str) -> Option<bool> {
         self.generate.known().map(|mode| mode.dom_tag(tag))
     }
+
+    /// Whether the native element `tag` may be a universal renderer's, whose `createElement`
+    /// receives the props as written (no attribute, no DOM event): the output mode says so
+    /// ([`RenderConfig::dom_tag`] is `false`), or the mode is unknown and `tag` is a lower-case
+    /// name without a dash that is no HTML, SVG or MathML element (`mesh`, `box`: an
+    /// `HTMLUnknownElement` in a DOM build, so a DOM project loses nothing a browser would do).
+    pub fn may_be_universal(&self, tag: &str) -> bool {
+        match self.dom_tag(tag) {
+            Some(dom) => !dom,
+            None => !tag.contains('-') && !solid_html::is_known_element(tag),
+        }
+    }
 }
 
 /// The host's knowledge, as the analysis options carry it to the rules.

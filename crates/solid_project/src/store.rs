@@ -527,7 +527,7 @@ fn process_on_stack(
             ask_redirects: Some(AskRedirects(&resolve)),
             ask_import: Some(AskImport(&imported)),
             ask_component: Some(AskImport(&component)),
-            // The graph's build fact settles `Ask::Loaded` after the checks
+            // The graph's build fact settles `Ask::Loaded` and `Ask::Rendered` after the checks
             // (`crate::rules::settle_imported`).
             answers_loaded: true,
             ..base.host
@@ -833,9 +833,9 @@ fn results(
     let programs = || coverage.get();
     // The project rule reads the lint rules' slots of this generation (`Session::checked`).
     let uses = if collects_uses(&checks.project_rules) {
-        let directive = session.options().server.directive;
+        let options = *session.options();
         let (module, scoping, shared) = session.checked();
-        let candidates = collect_uses(module, scoping, shared, directive, &checks.project_rules);
+        let candidates = collect_uses(module, scoping, shared, options, &checks.project_rules);
         if candidates.is_empty() {
             Vec::new()
         } else {
@@ -898,7 +898,7 @@ fn split(
     let (import_pending, pending): (Vec<Pending>, Vec<Pending>) =
         pending.into_iter().partition(|case| {
             case.questions.iter().any(|question| {
-                matches!(question.ask, solid_check::types::Ask::Loaded(_))
+                question.ask.reads_builds()
                     || imported
                         .binary_search_by_key(&question.span, |token| token.token)
                         .is_ok()

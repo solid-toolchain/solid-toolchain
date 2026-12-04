@@ -10,10 +10,14 @@
 //! - **The server build** (`CheckCx::loads`, `RenderConfig::server_render`): the module is
 //!   compiled for Solid's server build by a host that renders on the server (an SSR compile:
 //!   `generate: "ssr"`, as the Vite plugin's server environment compiles); or, in a project host
-//!   (`solid-check`, the language server), a server build that renders is proven to load it: the
-//!   report is gated on `Ask::Loaded(Build::Server)`, which the project's build fact answers
-//!   from its module graph (`solid_project::builds`: the SSR entries a Vite app's config names,
-//!   rendering with `@solidjs/web`) and unknown leaves silent. A Node build
+//!   (`solid-check`, the language server), a server build renders the exported holder (below)
+//!   for each request: the report is gated on `Ask::Rendered` at the holder, which the
+//!   project's build fact answers from its module graph (`solid_project::builds`'s per-request
+//!   render: from an SSR entry's one rendering export, `render` or the default one, calling
+//!   `@solidjs/web`'s renderer in code its runs reach, through the tags each rendered
+//!   function's run evaluates), and unknown leaves silent. Loading the
+//!   module is not enough (the entry may only read a constant from it), and a render the
+//!   entry's evaluation runs happens once per process, not per request (#147). A Node build
 //!   with no server render serves no requests: silent.
 //! - **Created once, at the top level** (`CheckCx::calls`, built with `CheckCx::solid_host`): a
 //!   proven `createSignal(value)` (`PrimitiveCall::value_first`: not a derived signal, which is
@@ -39,15 +43,17 @@
 //!   never a constant, a call (`a()`, a helper returning it), a function (an updater may
 //!   return the current value) or anything else the facts do not trace.
 //!
-//! Premise (stated, not proven): the exported function holding the tag is rendered by the
-//! server for each request, and a component's props can differ between requests.
+//! Premise (stated, not proven): in an SSR compile, the exported function holding the tag is
+//! rendered by the server for each request (a project host proves it: above); and a
+//! component's props can differ between requests.
 //!
 //! Silent elsewhere, by design: writes in event handlers, refs, effects, timers, nested
 //! functions, exported components (another module renders them), components two tags below
 //! an export, a setter written more than once, updater functions, stores
 //! (their setter takes a draft function; member writes), `createOptimistic`,
 //! `createOptimisticStore`, `createProjection`, state created through a helper or an IIFE, and
-//! every module a project host does not prove a rendering server build loads. A compile of a test runner's file
+//! every holder a project host does not prove a server build renders per request (a module it
+//! only loads, a render once per process). A compile of a test runner's file
 //! (`solid_semantic::host::test_module`, by its path) knows no server render. Nothing is
 //! reported in server-only code (`"use server"` functions). Not a TypeScript error.
 //!
@@ -63,6 +69,7 @@
 
 use oxc_ast::ast::{CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::Span;
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 use solid_semantic::calls::{
@@ -79,7 +86,7 @@ pub struct NoModuleScopeReactivePrimitive;
 pub(crate) const RULE: crate::RuleMeta =
     crate::RuleMeta::new(&NoModuleScopeReactivePrimitive, crate::Presets::strict(2));
 
-const MESSAGE: &str = "This signal is created once at the module's top level, and a component the server renders writes it: on the server every request shares it, so one request's data is seen by the next. Create it inside the component, or share it through a context provider";
+const MESSAGE: &str = "This signal is created once at the module's top level, and a component the server renders writes it: the server keeps the module, and so this signal, for every render it runs (each request, or each page it prerenders), so one render's data is seen by the next. Create it inside the component, or share it through a context provider";
 
 impl Check for NoModuleScopeReactivePrimitive {
     fn rule(&self) -> &'static str {
@@ -87,23 +94,24 @@ impl Check for NoModuleScopeReactivePrimitive {
     }
 
     fn description(&self) -> &'static str {
-        "a signal created once at the top level of a module the server build runs, written by a component the server renders (in an SSR compile, or a module a project's graph proves a rendering server build loads)"
+        "a signal created once at the top level of a module the server build runs, written by a component the server renders (in an SSR compile, or where a project's graph proves the server renders it per request)"
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         // The server build of a host that renders on the server: an SSR compile, or, in a
-        // project host, a module its graph proves a server build that renders loads (asked
-        // after the checks: `Ask::Loaded`).
+        // project host, a holder its graph proves a server build renders per request (asked
+        // after the checks: `Ask::Rendered`).
         let gate = match cx.loads(Build::Server) {
             Loads::Proven if cx.render_config().server_render == Known::Known(true) => false,
             Loads::Asked => true,
             Loads::Proven | Loads::Unproven => return,
         };
-        // Each proven write, by its call's node, with the creation it writes.
-        let mut writes: FxHashMap<NodeId, oxc_span::Span> = FxHashMap::default();
+        // Each proven write, by its call's node, with the creation it writes and the exported
+        // function rendering its component.
+        let mut writes: FxHashMap<NodeId, (Span, Span)> = FxHashMap::default();
         // Each function's answer, asked once: a component's sites are read once whatever the
         // number of writes in it.
-        let mut rendered: FxHashMap<FnId, bool> = FxHashMap::default();
+        let mut rendered: FxHashMap<FnId, Option<Span>> = FxHashMap::default();
         {
             let calls = cx.calls();
             for (_, primitive) in calls.primitive_calls() {
@@ -129,11 +137,13 @@ impl Check for NoModuleScopeReactivePrimitive {
                 let (true, UseKind::Call { call }) = (*symbol == setter, used.kind) else {
                     continue;
                 };
-                let on_server = *rendered
+                let holder = *rendered
                     .entry(used.from)
                     .or_insert_with(|| rendered_on_server(cx, used.from));
-                if on_server && cx.reach(used.span).server == Run::Runs {
-                    writes.insert(call, primitive.span);
+                if let Some(holder) = holder
+                    && cx.reach(used.span).server == Run::Runs
+                {
+                    writes.insert(call, (primitive.span, holder));
                 }
             }
         }
@@ -147,12 +157,15 @@ impl Check for NoModuleScopeReactivePrimitive {
         };
         varying.visit_program(&cx.module.program);
         let mut varying = varying.varying;
-        varying.sort_unstable_by_key(|span| (span.start, span.end));
-        varying.dedup();
-        for created in varying {
+        varying.sort_unstable_by_key(|(span, holder)| (span.start, span.end, holder.start));
+        varying.dedup_by_key(|(span, _)| *span);
+        for (created, holder) in varying {
             if gate {
+                // The server renders the holder per request: proven by the project's graph
+                // (from the SSR entry's per-request render, through rendered tags), not by
+                // the server build loading the module (it may only read a constant there).
                 let diagnostic = cx.diagnostic(created, MESSAGE, Vec::new());
-                cx.report_where_loaded(Build::Server, diagnostic, false);
+                cx.report_where_rendered(holder, diagnostic);
             } else {
                 cx.report(created, MESSAGE, Vec::new());
             }
@@ -160,26 +173,33 @@ impl Check for NoModuleScopeReactivePrimitive {
     }
 }
 
-/// Whether `function` is a component this module renders and that nothing else runs (its every
+/// The exported function (its node's span) rendering `function`, when `function` is a component
+/// this module renders and that nothing else runs (its every
 /// site a tag; `Runs::outside` is not asked: a component an exported one renders is run from
 /// outside through it, which is how a server render reaches it), with a tag proven to run in
 /// the server build where its holder runs, a holder that is an export (another module renders
 /// it: the premise). One step only: a component between the export and the tag is not proven
 /// to run (it may sit in a dead branch, a handler or a detached cycle), so is silent.
-fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> bool {
+fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> Option<Span> {
     let calls = cx.calls();
     let runs = calls.runs(function);
     if function == FnId::MODULE || runs.when != When::Scheduled(Scheduled::Render) {
-        return false;
+        return None;
     }
-    calls.sites(function).iter().any(|site| {
-        solid_kernel::work::tick();
-        site.kind == SiteKind::Callback(Role::Render)
-            && !site.props
-            && site.from != FnId::MODULE
-            && calls.runs(site.from).when == When::Unknown(Unrun::Escapes(Escape::Exported))
-            && cx.reach(site.span).server == Run::Runs
-    })
+    // The first such holder in the source: one question, decided whatever the sites' order.
+    calls
+        .sites(function)
+        .iter()
+        .filter(|site| {
+            solid_kernel::work::tick();
+            site.kind == SiteKind::Callback(Role::Render)
+                && !site.props
+                && site.from != FnId::MODULE
+                && calls.runs(site.from).when == When::Unknown(Unrun::Escapes(Escape::Exported))
+                && cx.reach(site.span).server == Run::Runs
+        })
+        .map(|site| calls.get(site.from).span)
+        .min_by_key(|span| (span.start, span.end))
 }
 
 /// Whether the value written can differ between requests: one the facts trace to a parameter
@@ -197,8 +217,8 @@ fn varies(cx: &CheckCx<'_, '_>, argument: &Expression<'_>) -> bool {
 /// ([`varies`]): one walk of the module.
 struct Arguments<'c, 'w, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
-    writes: &'w FxHashMap<NodeId, oxc_span::Span>,
-    varying: Vec<oxc_span::Span>,
+    writes: &'w FxHashMap<NodeId, (Span, Span)>,
+    varying: Vec<(Span, Span)>,
 }
 
 impl<'a> Visit<'a> for Arguments<'_, '_, '_, '_> {

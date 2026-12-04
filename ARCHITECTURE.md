@@ -620,8 +620,9 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/no-module-scope-reactive-primitive`: a proven `createSignal(value)` (`Calls::primitive`,
   `value_first`, its setter bound) created in the module's own body where the server build runs
   it (`CheckCx::reach`), in an SSR compile (`module_build` the server's, `server_render` true),
-  or in a project host where the build fact proves a rendering server build loads the module
-  (`CheckCx::loads`, the `Ask::Loaded` gate; a test runner's file is silent), whose setter's only use (`Calls::uses`)
+  or in a project host where the build fact proves a server build renders the export holding
+  the tag per request (`CheckCx::loads`, the `Ask::Rendered` gate at that export; loading the
+  module is not enough; a test runner's file is silent), whose setter's only use (`Calls::uses`)
   is a call with a parameter or member read (`CheckCx::value`'s source) in a component this
   module renders by a tag (`Calls::runs`: `Scheduled(Render)`) held directly by an export, at a
   point and from a tag M proves runs in the server build. No fix. One walk of the module, only when a write survives (`Check::run`).

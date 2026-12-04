@@ -195,6 +195,9 @@ struct Candidates<'b> {
     /// The file's coverage as the file decides it alone ([`TypeScope::of_file`]): `None` for
     /// JavaScript with no pragma, whose gates the host's coverage decides ([`Gate::Host`]).
     scope: Option<TypeScope>,
+    /// The analysis's options, for its output mode: a universal renderer's element (the
+    /// `universal` option, or the host's `render.generate`) takes the props as written.
+    options: solid_semantic::AnalysisOptions<'b>,
 }
 
 /// What TypeScript leaves of a candidate's attribute (its [`ImportUse::gate`]).
@@ -258,6 +261,12 @@ impl<'a> Visit<'a> for Candidates<'_> {
         };
         let tag = tag.name.as_str();
         if tag.contains('-') || !tag.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return;
+        }
+        // A universal renderer's element (the output mode's, or, the mode unknown, a name no
+        // HTML, SVG or MathML element has): its `createElement` receives the props as written
+        // (a function prop is the renderer's to read), not an attribute the DOM writes.
+        if self.options.universal_tag(tag) || self.options.host.render.may_be_universal(tag) {
             return;
         }
         let custom = element.attributes.iter().any(|attribute| {
@@ -375,8 +384,9 @@ pub fn collects_uses(rules: &[ProjectRuleSetting]) -> bool {
 /// by name, through the module's import table. [`UseCandidates::resolve`] then keeps those
 /// whose reference resolves to the module's import binding (not a local that shadows it).
 /// Nothing in server-only code (a `"use server"` module has none), under the analysis's server
-/// `directive`. The import table, the server-only code and the file's own coverage are the
-/// lint rules' slots in `shared` (`solid_check::Shared`, for `module` and its `scoping`): never
+/// directive, and nothing on a universal renderer's element (`options`' output mode). The
+/// import table, the server-only code and the file's own coverage are the lint rules' slots in
+/// `shared` (`solid_check::Shared`, for `module` and its `scoping`): never
 /// derived again here. What the host knows of the TypeScript programs that hold the file is
 /// asked only for a use it decides ([`UseCandidates::resolve`],
 /// [`UseCandidates::local_diagnostics`]).
@@ -384,9 +394,10 @@ pub fn collect_uses(
     module: &Module<'_>,
     scoping: &Scoping,
     shared: &Shared,
-    directive: &str,
+    options: solid_semantic::AnalysisOptions<'_>,
     rules: &[ProjectRuleSetting],
 ) -> UseCandidates {
+    let directive = options.server.directive;
     let Some(setting) = rules
         .iter()
         .find(|setting| setting.rule == ProjectRule::NoAccessorAsProp)
@@ -417,6 +428,7 @@ pub fn collect_uses(
         found: Vec::new(),
         locals: Vec::new(),
         scope: shared.file_type_scope(program),
+        options,
     };
     candidates.visit_program(program);
     UseCandidates {
@@ -715,7 +727,7 @@ pub fn settle_imported<R: Resolver>(
     file: FileId,
     cases: &[Pending],
     imported: &[ImportedToken],
-    loaded: &dyn Fn(solid_semantic::host::Build) -> Answer,
+    builds: &dyn Fn(Question) -> Answer,
 ) -> Checked {
     let mut settled = Vec::new();
     let mut pending = Vec::new();
@@ -725,10 +737,10 @@ pub fn settle_imported<R: Resolver>(
     // imports:end
     for case in cases {
         let result = case.settle(|question| {
-            // Which builds load the file: the graph's build fact (`crate::builds`), never the
-            // type layer.
-            if let Ask::Loaded(build) = question.ask {
-                return Some(loaded(build));
+            // Which builds load the file, or render its exports: the graph's build fact
+            // (`crate::builds`), never the type layer.
+            if question.ask.reads_builds() {
+                return Some(builds(*question));
             }
             // imports:begin
             if matches!(

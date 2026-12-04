@@ -483,7 +483,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-browser-globals-in-server-function`](../rules/no-browser-globals-in-server-function.md): only `document`, only where it runs whenever the server function is called; held to Solid 2.0.4's server-function runtime
 - [`no-innerhtml`](../rules/no-innerhtml.md): rebuilt on the text, writers and printed-text facts and TypeScript's verdict on the attribute; its fix held to Solid 2.0.4
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
-- [`no-module-scope-reactive-primitive`](../rules/no-module-scope-reactive-primitive.md): an SSR compile's (or a Vite SSR entry's server build's) top-level signal a server-rendered component writes; call graph, mode facts, the host's build, the project's build fact
+- [`no-module-scope-reactive-primitive`](../rules/no-module-scope-reactive-primitive.md): an SSR compile's (or a Vite SSR entry's per-request render's) top-level signal a server-rendered component writes; call graph, mode facts, the host's build, the project's per-request render fact
 - [`no-restated-default-options`](../rules/no-restated-default-options.md): Solid 2.0.4's defaults table, props and primitive options; fixes held to Solid 2.0.4
 - [`no-single-arg-create-effect`](../rules/no-single-arg-create-effect.md): where the build that runs it throws and TypeScript does not check; the host's build or the project's build fact, the mode facts
 - [`no-store-mutation-outside-setter`](../rules/no-store-mutation-outside-setter.md): narrowed to depth-one writes in client timers (a project host), where no setter can be open; report only

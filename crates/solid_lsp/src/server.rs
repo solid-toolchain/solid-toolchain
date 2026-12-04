@@ -591,7 +591,10 @@ impl Server {
             }
             if self.is_config(&path) {
                 reload = true;
-                continue;
+                // The Vite config is a module the project holds too: updated as one below.
+                if path.ends_with(CONFIG_FILE) {
+                    continue;
+                }
             }
             if (!in_node_modules(&path)
                 && path
@@ -1188,10 +1191,16 @@ impl Server {
         self.affected.extend(self.published.keys().cloned());
     }
 
+    /// The configuration files: the first root's `solid-check.json`, and its Vite config (the
+    /// output mode it declares to Solid's plugin, `Config::with_vite_output`).
     fn is_config(&self, path: &str) -> bool {
-        self.roots
-            .first()
-            .is_some_and(|root| path == format!("{}/{CONFIG_FILE}", root.trim_end_matches('/')))
+        self.roots.first().is_some_and(|root| {
+            path.strip_prefix(root.trim_end_matches('/'))
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|name| {
+                    name == CONFIG_FILE || solid_project::builds::is_vite_config_name(name)
+                })
+        })
     }
 
     fn analysis(&self, path: &str) -> Option<Arc<Analysis>> {

@@ -35,3 +35,12 @@ average 12–17) and peak memory:
 
 (The corpus's warm runs ask a few questions again before and after: 55 → 13.) Codeimage's cold
 run is faster by the 721 questions no longer asked.
+
+## Universal renderers (#147)
+
+A universal renderer's element receives its props as written (a function prop is the
+renderer's to read, never an attribute), so the rule is silent there, as `event-handlers` is:
+under the project's `render.generate` (`"universal"`, or a tag a `{ dynamic }` list leaves
+out), the output mode the root's Vite config passes Solid's plugin (read where
+`render.generate` is unset), and, the mode unknown, on a lower-case name without a dash that
+no HTML, SVG or MathML element has (`<mesh title={count}>`).

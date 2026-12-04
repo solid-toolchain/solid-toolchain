@@ -318,7 +318,11 @@ fn message() {
         &[solid_check::RuleSetting::new(rule, Severity::Error)],
     );
     assert_eq!(found.len(), 1);
-    assert!(found[0].message.contains("every request shares it"));
+    assert!(
+        found[0]
+            .message
+            .contains("for every render it runs (each request, or each page it prerenders)")
+    );
     assert_eq!(found[0].severity, Severity::Error);
 }
 
@@ -457,6 +461,16 @@ fn asked(
                     case.yes.iter().map(|d| text(d.span)).collect::<Vec<_>>(),
                     ["createSignal(null)"]
                 );
+                for question in &case.questions {
+                    // `Ask::Rendered` names the exported function holding the tag.
+                    if question.ask == solid_check::types::Ask::Rendered {
+                        assert!(
+                            text(question.span).starts_with("function App(props)"),
+                            "{}",
+                            text(question.span)
+                        );
+                    }
+                }
                 case.questions.iter().map(|question| question.ask).collect()
             })
             .collect(),
@@ -464,8 +478,9 @@ fn asked(
 }
 
 /// The build fact (`solid_project::builds`): in a project host whose build is unknown only for
-/// want of its module graph, the report is gated on `Ask::Loaded(Build::Server)` (the host
-/// answers yes only for a server build that renders); not where the project says it has no
+/// want of its module graph, the report is gated on `Ask::Rendered` at the exported holder (the
+/// host answers yes only where a server build renders it per request, #147: loading the module
+/// is not enough); not where the project says it has no
 /// server render, nor for a test runner's file, nor a known build that is not the server's.
 #[test]
 fn gated_on_the_project_s_graph() {
@@ -481,7 +496,7 @@ fn gated_on_the_project_s_graph() {
     for render in [&RenderConfig::UNKNOWN, &server_render] {
         assert_eq!(
             asked(render, false, &source),
-            (vec![], vec![vec![Ask::Loaded(Build::Server)]])
+            (vec![], vec![vec![Ask::Rendered]])
         );
     }
     let no_server_render = RenderConfig {
