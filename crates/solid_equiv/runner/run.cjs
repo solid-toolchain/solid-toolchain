@@ -28,7 +28,9 @@ const {
   MARKER,
   markerNames,
   serializeDom,
+  serializeDocument,
   serializeNodes,
+  resetIdentities,
   serializeHtml,
   serializeValue,
   normalizeMessage,
@@ -319,9 +321,16 @@ class Run {
         this.entries.push("error log truncated");
       }
     };
+    // A fix check: the elements `<Portal>`s were given as `mount`, in the order first read
+    // (`snapshot` shows the ones outside the document).
+    this.portalMounts = fixCheck ? new Set() : null;
+    if (fixCheck) resetIdentities();
+    // The document outside the container as the run starts (`snapshot` logs it when it differs).
+    this.outsideBefore = null;
     const runtime = instantiate(env, this.host, text => this.log("order", text), () => this.full, {
       fixCheck,
-      renames
+      renames,
+      onPortalMount: fixCheck ? mount => this.portalMounts.add(mount) : null
     });
     this.runtime = runtime;
     const raw = runtime.raw.solid;
@@ -443,15 +452,28 @@ class Run {
     const renames = this.hydrating ? this.serverRenames : this.attributeRenames;
     const fixCheck = !!this.options.fixCheck;
     this.log("dom", `${label}: ${serializeDom(container, renames, fixCheck)}`);
-    // A fix check: what the run appended to the body after its container, which it appended
-    // last (a `Portal`'s mount: fable-pr50 X2). Linear in what it added (the body keeps every
-    // earlier run's container).
+    // A fix check: the run's document outside its container (`<Portal>` content wherever it
+    // is mounted in the document, `document.title`, what a ref writes on `body` or `<html>`:
+    // fable-pr50 X2, #58) when it is not what it was as the run started, and the detached
+    // trees a `<Portal>` was given as `mount`. Linear in the document (the run's own: a fresh
+    // one per run, host.cjs).
     if (fixCheck) {
-      const outside = [];
-      for (let node = container.nextSibling; node; node = node.nextSibling) outside.push(node);
-      const text = serializeNodes(outside, renames);
-      if (text !== "") this.log("dom", `${label} outside: ${text}`);
+      const text = serializeDocument(this.host.document, container, renames);
+      if (text !== this.outsideBefore) this.log("dom", `${label} outside: ${text}`);
+      const detached = new Set();
+      for (const mount of this.portalMounts) {
+        try {
+          if (mount && typeof mount.getRootNode === "function" && !mount.isConnected) detached.add(mount.getRootNode());
+        } catch {}
+      }
+      if (detached.size > 0) this.log("dom", `${label} detached: ${serializeNodes([...detached], renames)}`);
     }
+  }
+
+  // A fix check: the run's container appended, the document outside it noted as it is.
+  attach(container) {
+    this.host.document.body.appendChild(container);
+    if (this.options.fixCheck) this.outsideBefore = serializeDocument(this.host.document, container, null);
   }
 
   // A fix check's events: every element (the first 64) is clicked, a form control also given
@@ -553,7 +575,7 @@ class Run {
     return this.guard(async () => {
       const web = this.runtime.modules["@solidjs/web"];
       const container = this.host.document.createElement("div");
-      this.host.document.body.appendChild(container);
+      this.attach(container);
       let dispose;
       try {
         dispose = web.render(() => this.app(), container);
@@ -604,7 +626,7 @@ class Run {
       const web = this.runtime.modules["@solidjs/web"];
       this.hydrating = true;
       const container = this.host.document.createElement("div");
-      this.host.document.body.appendChild(container);
+      this.attach(container);
       container.innerHTML = html ?? "";
       const before = [...container.querySelectorAll("*")];
       globalThis._$HY = { events: [], completed: new WeakSet(), r: {}, fe() {} };

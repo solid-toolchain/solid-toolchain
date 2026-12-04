@@ -153,7 +153,22 @@ function describeName(fn) {
 // compiler writes as an attribute, `onclick={fn}`, or a listener Solid binds to an event no
 // browser fires, `onDoubleClick`); `constants` [name, attribute]: the prop `name` given anything
 // else is the attribute `attribute` (a constant a spread hands the runtime as a listener).
-function instrument(runtime, log, isFull, { fixCheck = false, renames = null } = {}) {
+//
+// `onPortalMount` (a fix check): given each element a `<Portal>` reads as its `mount`, so the run
+// can show a detached one's content (run.cjs, `snapshot`).
+function instrument(runtime, log, isFull, { fixCheck = false, renames = null, onPortalMount = null } = {}) {
+  const portal = onPortalMount ? runtime.web?.Portal : undefined;
+  // A `<Portal>`'s props, its `mount` reported as read.
+  const portalProps = props =>
+    props !== null && typeof props === "object"
+      ? new Proxy(props, {
+          get(target, key, receiver) {
+            const value = Reflect.get(target, key, receiver);
+            if (key === "mount" && value !== null && typeof value === "object") onPortalMount(value);
+            return value;
+          }
+        })
+      : props;
   const builtIns = new Set(
     fixCheck
       ? [runtime.solid, runtime.web].flatMap(module => Object.values(module ?? {}).filter(value => typeof value === "function"))
@@ -208,7 +223,10 @@ function instrument(runtime, log, isFull, { fixCheck = false, renames = null } =
     function (Comp, props) {
       if (isFull()) throw new Error("solid-equiv: the run's log is full (a loop that never ends?)");
       if (!builtIns.has(Comp)) log(`component ${describeName(Comp)}`);
-      const result = Reflect.apply(original, this, arguments);
+      const result =
+        portal !== undefined && Comp === portal
+          ? Reflect.apply(original, this, [Comp, portalProps(props), ...[...arguments].slice(2)])
+          : Reflect.apply(original, this, arguments);
       // A fix check: a built-in's result read later (`<Switch>` resolving its `<Match>`) is
       // text when it is an object stub, as the result itself is.
       if (fixCheck && typeof result === "function" && !isStub(result)) {
