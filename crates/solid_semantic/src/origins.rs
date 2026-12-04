@@ -136,13 +136,19 @@ impl Origins {
             constant_accessors,
             ..
         } = collect;
-        for (&symbol, &own) in &declared {
-            if holds.contains_key(&symbol) {
+        // An array through the bindings its initializer names (a cycle is not one), decided
+        // once per symbol: a chain is followed until a binding already decided, and every
+        // binding on it takes the chain's answer (`None` while it is being followed).
+        let mut arrays: FxHashMap<SymbolId, Option<bool>> =
+            FxHashMap::with_capacity_and_hasher(declared.len(), Default::default());
+        let mut chain = Vec::new();
+        for (&symbol, own) in &declared {
+            if holds.contains_key(&symbol) || arrays.contains_key(&symbol) {
                 continue;
             }
-            // An array through the bindings its initializer names (a cycle is not one).
             let mut origin = own.array;
-            let mut seen = vec![symbol];
+            arrays.insert(symbol, None);
+            chain.push(symbol);
             let array = loop {
                 match origin {
                     ArrayOrigin::Known(array) => break array,
@@ -150,17 +156,31 @@ impl Origins {
                         if let Some(known) = holds.get(&next) {
                             break *known == Holds::Array;
                         }
-                        if seen.contains(&next) {
-                            break false;
+                        match arrays.get(&next) {
+                            Some(&Some(decided)) => break decided,
+                            Some(None) => break false,
+                            None => {}
                         }
-                        seen.push(next);
                         match declared.get(&next) {
-                            Some(next) => origin = next.array,
+                            Some(declared) => {
+                                arrays.insert(next, None);
+                                chain.push(next);
+                                origin = declared.array;
+                            }
                             None => break false,
                         }
                     }
                 }
             };
+            for symbol in chain.drain(..) {
+                arrays.insert(symbol, Some(array));
+            }
+        }
+        for (&symbol, own) in &declared {
+            if holds.contains_key(&symbol) {
+                continue;
+            }
+            let array = arrays.get(&symbol).copied().flatten() == Some(true);
             let decided = if array { Some(Holds::Array) } else { own.shape };
             if let Some(decided) = decided {
                 holds.insert(symbol, decided);
