@@ -74,11 +74,14 @@ async function fixture(context, plugins = []) {
         load(id) {
           if (id !== '\0virtual:bridge-cache-probe') return;
           return `let complete;
+            let seen = 0;
             import.meta.hot.on(${JSON.stringify(EVENT)}, () => {
+              seen++;
               complete?.();
               complete = undefined;
             });
-            export const next = () => new Promise(resolve => { complete = resolve; });`;
+            export const next = () => new Promise(resolve => { complete = resolve; });
+            export const invalidations = () => seen;`;
         },
       },
       ...plugins,
@@ -106,6 +109,19 @@ async function fixture(context, plugins = []) {
     manifest,
     css,
     nextInvalidation: () => within(probe.next()),
+    /**
+     * The manifest's assets for KEY from a fetch no invalidation overlapped. The watcher may
+     * report a file the test never edits: on macOS, writing page.css can make chokidar rescan
+     * the root and report page.ts changed, and the plugin rightly invalidates on that. A fetch
+     * an invalidation overlaps is not cached, by design, so such a fetch is made again.
+     */
+    async settled() {
+      for (let attempt = 0; ; attempt++) {
+        const seen = probe.invalidations();
+        const assets = await manifest.resolve(KEY);
+        if (probe.invalidations() === seen || attempt === 5) return assets;
+      }
+    },
     async invalidate() {
       const received = within(probe.next());
       server.environments.ssr.hot.send({ type: 'custom', event: EVENT });
@@ -130,7 +146,7 @@ test(
   'CSS edits invalidate the same isolated manifest instance',
   { timeout: 15000 },
   async (context) => {
-    const { manifest, css, nextInvalidation } = await fixture(context);
+    const { manifest, css, nextInvalidation, settled } = await fixture(context);
     const pending = manifest.resolve(KEY);
     assert.equal(manifest.resolve(KEY), pending);
     const before = await pending;
@@ -140,7 +156,7 @@ test(
     const invalidated = nextInvalidation();
     await writeFile(css, '.probe { width: 36px; }');
     await invalidated;
-    const after = await manifest.resolve(KEY);
+    const after = await settled();
     assert.match(JSON.stringify(after.css), /36px/);
     assert.doesNotMatch(JSON.stringify(after.css), /18px/);
     assert.equal(manifest.resolve(KEY), after);
@@ -156,7 +172,7 @@ test(
     const release = Promise.withResolvers();
     const processed = Promise.withResolvers();
     context.after(() => release.resolve());
-    const { manifest, css, nextInvalidation } = await fixture(context, [
+    const { manifest, css, nextInvalidation, settled } = await fixture(context, [
       {
         name: 'bridge-cache:slow-watch-change',
         async watchChange(file) {
@@ -178,7 +194,7 @@ test(
     release.resolve();
     await within(processed.promise);
     await invalidated;
-    const after = await manifest.resolve(KEY);
+    const after = await settled();
     assert.match(JSON.stringify(after.css), /36px/);
     assert.doesNotMatch(JSON.stringify(after.css), /18px/);
     assert.equal(manifest.resolve(KEY), after);
