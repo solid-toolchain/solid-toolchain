@@ -165,9 +165,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   declaration, never written, a plain identifier, not in
   a TypeScript namespace) answers its initializer's value; a read before its declaration in its
   own function (or of a `const` declared in a `switch` case) is `Unknown`. `let`, `var`,
-  parameters, members, calls, imports (unless an `Outside` hook answers: no host passes
-  one, the module summaries carry no constant yet; the mode facts bind `isServer` per build
-  through it) and globals (unless the hook says what the build fixes: absent, or an object;
+  parameters, members, calls, imports (unless an `Outside` hook answers: a project host
+  answers an exported constant from the module summaries, D8's `const` lines, read as a local
+  `const` of it; the mode facts bind `isServer` per build through it) and globals (unless the hook says what the build fixes: absent, or an object;
   the mode facts bind `window` and `document` in the client build) are `Dynamic` with their
   source. FACTS2 P:
   an array literal of known primitives written in place (at most `MAX_ITEMS`) is

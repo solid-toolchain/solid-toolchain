@@ -72,8 +72,10 @@ DOM, the server's markup and the hydrated DOM under Solid 2.0.4 (rows of
 So the rule asks no type of the value. The constants read through every such wrapper to the
 value itself: `(["<b>x</b>"] as const)[0]` and `H as string` are static with no type layer, and
 an imported `const`, a literal-typed prop or a call typed to return a literal is reported, as
-the plugin reports it. An imported constant is the module summaries' to prove (the
-`ImportedValues` seam of the constants, #73).
+the plugin reports it. An imported constant is the module summaries' to prove (D8's `const`
+lines, through the constants' `Outside` seam, #73): in a project host (the CLI, the language
+server), an exported `const` of the declaring module folded to a string is static, as a local
+one is; any other import is reported.
 
 ## Which fact answers what
 

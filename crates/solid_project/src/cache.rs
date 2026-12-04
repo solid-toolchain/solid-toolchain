@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -446,6 +446,26 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                     out.u8(redirects.bits());
                 }
             }
+            // What the module summaries proved of the imports, when asked: 0, or 1 and each
+            // (specifier, name, answer), the answer in D8's text (`-` for none).
+            match &checks.constants {
+                None => out.u8(0),
+                Some(asked) => {
+                    out.u8(1);
+                    out.uint(asked.len() as u64);
+                    for constant in asked {
+                        out.str(&constant.specifier);
+                        out.str(&constant.name);
+                        match &constant.answer {
+                            None => out.u8(0),
+                            Some(answer) => {
+                                out.u8(1);
+                                out.str(&answer.encode());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     out.u8(u8::from(parsed.script));
@@ -572,6 +592,26 @@ pub(crate) fn decode(
                 1 => Some(solid_semantic::calls::Redirected::from_bits(input.u8()?)?),
                 _ => return None,
             };
+            let constants = match input.u8()? {
+                0 => None,
+                1 => {
+                    let count = input.len()?;
+                    let mut asked = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        asked.push(crate::store::AskedConstant {
+                            specifier: input.str()?.to_owned(),
+                            name: input.str()?.to_owned(),
+                            answer: match input.u8()? {
+                                0 => None,
+                                1 => Some(solid_summary::Constant::decode(input.str()?)?),
+                                _ => return None,
+                            },
+                        });
+                    }
+                    Some(asked)
+                }
+                _ => return None,
+            };
             Some(FileChecks {
                 generation,
                 analyzed,
@@ -590,6 +630,7 @@ pub(crate) fn decode(
                 verdicts: std::sync::Mutex::default(),
                 programs,
                 redirects,
+                constants,
             })
         }
         _ => return None,

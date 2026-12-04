@@ -15,8 +15,9 @@
 //!
 //! Not reported: a return decided by conditions whose value never changes (the evaluation
 //! fact's `Reruns::No(Settled::Constant)`, `CheckCx::reruns`: `typeof window`, `isServer`, a
-//! `const` literal, a member of closed data nothing writes; or the build's environment,
-//! `import.meta.env.NAME` or a `const` holding it, and `!`, `&&`, `||`, `??` and comparisons
+//! `const` literal, a member of closed data nothing writes, an imported `const` a project host's
+//! module summaries prove; or the build's environment, `import.meta.env.NAME` or a `const`
+//! holding it (imported too: `CheckCx::environment`), and `!`, `&&`, `||`, `??` and comparisons
 //! over these: [`never_changes`]), an early return inside `if`s only, each test such a condition, or a final
 //! conditional whose every test (a ternary chain's, a logical's left) is one. There is no other
 //! branch to decide: moved into JSX, the condition would be read once too (a runtime oracle saw
@@ -372,8 +373,8 @@ impl<'a> Scan<'_, '_, 'a> {
 /// Whether `test`'s value is the same whenever the component runs: the evaluation fact's
 /// `Settled::Constant` (FACTS2 E), or `!`, `&&`, `||`, `??` and comparisons (`===`, `!==`, and
 /// `==`/`!=` with a `null` side: no conversion) over operands that are such tests or reads of the
-/// build's environment: `import.meta.env.NAME`, or a `const` holding one
-/// (`solid_semantic::origins::environment_read`, `Origins::environment`). The bundler gives
+/// build's environment: `import.meta.env.NAME`, or a `const` holding one, local or imported
+/// (`solid_semantic::origins::environment_read`, `CheckCx::environment`). The bundler gives
 /// each one value per build; nothing at run time decides it again.
 fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
     if cx.reruns(test).constant() {
@@ -418,7 +419,7 @@ fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
                     .reference_id
                     .get()
                     .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
-                    .is_some_and(|symbol| cx.origins().environment(symbol)) => {}
+                    .is_some_and(|symbol| cx.environment(symbol)) => {}
             _ if cx.reruns(expression).constant() => {}
             _ => return false,
         }

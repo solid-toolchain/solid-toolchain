@@ -443,7 +443,9 @@ fn random_module(rng: &mut Rng, specifiers: &[&str], jsx: bool) -> String {
                 match rng.below(4) {
                     0 => format!("export const {name} = createSignal({salt});\n"),
                     1 => format!("export const [{name}] = createStore({{ v: {salt} }});\n"),
-                    2 => format!("export const {name} = {salt};\n"),
+                    // An array: a value whose numbers a body edit may change (a number literal would be
+                    // an exported constant, D8's `const` line: part of the summary).
+                    2 => format!("export const {name} = [{salt}];\n"),
                     _ => {
                         format!("export function {name}(a, b) {{ return createSignal({salt}); }}\n")
                     }

@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
-use solid_summary::{Binding, ExportKind, Imported, Summary};
+use solid_summary::{Binding, Constant, ExportKind, Imported, Summary};
 
 use crate::graph::{FileId, ModuleGraph, Target};
 use crate::resolve::Resolver;
@@ -290,6 +290,13 @@ struct Exports<'q, R, S> {
     summaries: &'q S,
     nodes: Vec<Node>,
     by_name: rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<String, u32>>,
+    /// Whether a re-export or a star through `specifier` is followed: always, but for
+    /// [`ConstantQuery`], which steps only where every loader resolves as the graph did.
+    follows: fn(&str) -> bool,
+    /// Each file's targets by specifier, built on its first step, when kept
+    /// ([`ConstantQuery`]: a module with n stars is then stepped through in n lookups, not n
+    /// scans of its imports).
+    targets: Option<rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<&'q str, Target>>>,
 }
 
 /// One question: the export `name` of `file`.
@@ -318,7 +325,42 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             summaries,
             nodes: Vec::new(),
             by_name: rustc_hash::FxHashMap::default(),
+            follows: |_| true,
+            targets: None,
         }
+    }
+
+    /// The target of `specifier` in `file`, unresolved where the query does not follow it.
+    fn step(&mut self, file: FileId, specifier: &str) -> Target {
+        if !(self.follows)(specifier) {
+            return Target::Unresolved;
+        }
+        let Some(targets) = &mut self.targets else {
+            return step(self.graph, self.summaries, file, specifier);
+        };
+        let graph = self.graph;
+        let found = targets
+            .entry(file)
+            .or_insert_with(|| {
+                let mut by_specifier = rustc_hash::FxHashMap::default();
+                // The first import of a specifier, as [`target`] finds it.
+                for (record, target) in graph.imports(file) {
+                    solid_kernel::work::tick();
+                    if record.kind != ImportKind::Dynamic {
+                        by_specifier
+                            .entry(record.specifier.as_str())
+                            .or_insert(target);
+                    }
+                }
+                by_specifier
+            })
+            .get(specifier)
+            .copied()
+            .unwrap_or(Target::Unresolved);
+        if found == Target::Unresolved {
+            self.summaries.unresolved(file, specifier);
+        }
+        found
     }
 
     fn node(&mut self, file: FileId, name: &str) -> u32 {
@@ -352,7 +394,7 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             let node = &self.nodes[node as usize];
             (node.file, node.name.clone())
         };
-        let (graph, summaries) = (self.graph, self.summaries);
+        let summaries = self.summaries;
         let Some(summary) = summaries.summary(file) else {
             self.nodes[node as usize].answer = Some(Resolved::Opaque(file));
             return;
@@ -367,7 +409,7 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
                 Binding::ReExport {
                     specifier,
                     imported,
-                } => match (step(graph, summaries, file, specifier), imported) {
+                } => match (self.step(file, specifier), imported) {
                     (Target::File(next), Imported::Namespace) => Resolved::Namespace(next),
                     (Target::File(next), Imported::Name(imported)) => {
                         let next = self.node(next, imported);
@@ -396,7 +438,7 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             return;
         }
         for star in summary.stars() {
-            match step(graph, summaries, file, star) {
+            match self.step(file, star) {
                 Target::File(next) => {
                     let next = self.node(next, &name);
                     self.nodes[node as usize].edges.push(next);
@@ -561,5 +603,73 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
         for &member in members {
             self.nodes[member as usize].on_stack = false;
         }
+    }
+}
+
+/// Whether `specifier` names a file relative to its importer (`./a`, `../a`, `.`, `..`): a path
+/// every loader and bundler resolves by the same rule as the graph (no package `exports`, no
+/// `paths` mapping, no workspace package read as its sources). Anything else (a bare
+/// specifier, an alias, an absolute path) may load another file than the graph's
+/// (`Resolver::runtime_export`, #86).
+pub fn relative_specifier(specifier: &str) -> bool {
+    specifier == "."
+        || specifier == ".."
+        || specifier.starts_with("./")
+        || specifier.starts_with("../")
+}
+
+/// The exported constants an importer reads (ARCHITECTURE.md D8, [`Summary::constant`]), each
+/// (module, name) resolved once per query (one per file, or one per pass over many files).
+///
+/// The import resolves to the declaring module's entry only where the importer's runtime is
+/// sure to link that declaration:
+///
+/// - every step, the import and each re-export on the way, is a relative specifier
+///   ([`relative_specifier`]) the graph resolves to a project file (an unresolved, external or
+///   deferred one is no answer, and a question never loads or works out one);
+/// - the chain ends at a declaration (a re-export by name or an `export *`, followed as the
+///   specification's `ResolveExport` does, [`resolve_export`]); a cycle, a name two stars
+///   provide from different places, or a module with no summary is no answer. A star the query
+///   does not follow adds no answer of its own: if it provided the name too, the import would
+///   be ambiguous and fail to link (no read produces a value);
+/// - the declaring module is no declaration file (its declarations are ambient), and its
+///   summary has a `const` line for the name.
+pub struct ConstantQuery<'q, R, S> {
+    exports: Exports<'q, R, S>,
+}
+
+impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
+    pub fn new(graph: &'q ModuleGraph<R>, summaries: &'q S) -> Self {
+        let mut exports = Exports::new(graph, summaries);
+        exports.follows = relative_specifier;
+        exports.targets = Some(rustc_hash::FxHashMap::default());
+        ConstantQuery { exports }
+    }
+
+    /// What `import { name } from "specifier"` (`"default"` for a default import), written in
+    /// `importer`, reads, when proven.
+    pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
+        solid_kernel::work::tick();
+        if !relative_specifier(specifier) {
+            return None;
+        }
+        let Target::File(file) = self.exports.step(importer, specifier) else {
+            return None;
+        };
+        let Resolved::Export { file, name, kind } = self.exports.resolve(file, name) else {
+            return None;
+        };
+        if kind == ExportKind::Type {
+            return None;
+        }
+        let path = self.exports.graph.path(file)?;
+        if solid_summary::constants::is_declaration_file(path) {
+            return None;
+        }
+        self.exports
+            .summaries
+            .summary(file)?
+            .constant(&name)
+            .cloned()
     }
 }

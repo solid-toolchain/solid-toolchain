@@ -88,10 +88,12 @@
 //!   `use(x); const x = 1`), or reading a `const` declared directly in a `switch` case (a jump
 //!   to a later case skips its initialization). A read inside a function or arrow may run
 //!   before or after the declaration; when it produces a value it is the folded one.
-//! - **Imports** are `Dynamic(Source::Import)`, unless an [`Outside`] answers for the import
-//!   (the module summaries, D8, carry no constant yet: no host passes one; the hook is the seam
-//!   for a summary line `const <name> <literal>`, a format minor bump). The mode facts
-//!   ([`crate::modes`]) answer Solid's `isServer` per build through it.
+//! - **Imports** are `Dynamic(Source::Import)`, unless an [`Outside`] answers for the import:
+//!   a project host answers an exported constant from the module summaries (D8's `const`
+//!   lines, [`Exported`]: an exported `const` of the exporting module whose value its own
+//!   facts fold to a primitive), and a read answers it as a read of a local `const` does
+//!   ([`Values::binding`]). The mode facts ([`crate::modes`]) answer Solid's `isServer` per
+//!   build through it.
 //! - **Globals** the module does not declare are `Dynamic(Source::Global)`, unless an
 //!   [`Outside`] says what the build fixes for one ([`Global`]): absent (`typeof` gives
 //!   `"undefined"`, and a read that produces a value does not exist: it throws) or an object
@@ -645,6 +647,26 @@ pub trait Outside {
     }
 }
 
+/// What a module summary (D8) proves of one export, as a project host hands it to an importer
+/// ([`crate::host::Host::ask_import`]).
+///
+/// The proof is the exporting module's: the export is a `const` declared at its top level
+/// (never `let`, `var`, `declare`, a namespace member or a declaration file's), and a `const`
+/// is never written (an assignment throws), so every read an importer makes either throws
+/// (the export's temporal dead zone, an import cycle) or sees the value its initializer
+/// produced, once. The host proves the other half: the import resolves to that declaration
+/// through the resolver it runs (no `export *` collision, no cycle, no unsure step).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Exported {
+    /// A primitive the exporting module's constants fold its initializer to ([`Value::Known`];
+    /// never an array: an exported object may be changed by any importer).
+    Constant(Const),
+    /// A read of the build's environment (`import.meta.env.MODE`,
+    /// [`crate::origins::environment_read`]): the same at every read of one build, not known
+    /// at compile time ([`crate::origins::Origins::environment`]'s import counterpart).
+    Environment,
+}
+
 /// What a global holds in a build ([`Outside::global`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Global {
@@ -1124,14 +1146,16 @@ impl Values {
         }
     }
 
-    /// The value a candidate `const` holds once initialized (see the module documentation);
-    /// `None` for any other binding.
+    /// The value a candidate `const` holds once initialized (see the module documentation), or
+    /// an import an [`Outside`] answered for (an exported `const` of another module: the same
+    /// proof, made there); `None` for any other binding.
     pub fn binding(&self, symbol: SymbolId) -> Option<Value> {
         if self.opaque {
             return None;
         }
         self.bindings
             .get(&symbol)
+            .or_else(|| self.imported.get(&symbol))
             .map(|fold| decay(fold.clone()).into_value(&mut self.handed.borrow_mut()))
     }
 

@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::facts::Analysis;
 use solid_kernel::{Diagnostic, Suggestion};
-use solid_summary::{Imported, Summary};
+use solid_summary::{Constant, Imported, Summary};
 
 use crate::cache::{self, Cache, Digest, Store};
 use crate::dirty::DirtySet;
@@ -321,11 +321,14 @@ impl<R: Resolver> Project<R> {
         }
         let ask = || self.asked_programs(&path);
         let resolve = || self.graph.resolver().solid_redirects(&path);
+        let id = self.graph.file(&path);
+        let asker = self.constant_asker();
+        let constants = |specifier: &str, name: &str| asker.constant(id, specifier, name);
         let parsed = process(
             &path,
             text,
             self.check_args(),
-            &Coverage::ask(&ask, &resolve),
+            &Coverage::ask(&ask, &resolve).with_constants(&constants, true),
         );
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
@@ -369,12 +372,15 @@ impl<R: Resolver> Project<R> {
             _ => {
                 let ask = || self.asked_programs(&path);
                 let resolve = || self.graph.resolver().solid_redirects(&path);
+                let id = self.graph.file(&path);
+                let asker = self.constant_asker();
+                let constants = |specifier: &str, name: &str| asker.constant(id, specifier, name);
                 (
                     process(
                         &path,
                         text,
                         self.check_args(),
-                        &Coverage::ask(&ask, &resolve),
+                        &Coverage::ask(&ask, &resolve).with_constants(&constants, true),
                     ),
                     false,
                 )
@@ -458,7 +464,10 @@ impl<R: Resolver> Project<R> {
             // The coverage, asked only when a rule needs it.
             let ask = || asker.programs(path, id);
             let resolve = || asker.resolver.solid_redirects(path);
-            let js = &Coverage::ask(&ask, &resolve);
+            // Not answered on the load's threads (the graph is the main thread's): every import
+            // the constants read is recorded, and [`Project::reconstant`] answers them once the
+            // load applied every summary, processing again the files that read a constant.
+            let js = &Coverage::ask(&ask, &resolve).with_constants(&unanswered, false);
             match given {
                 Given::Text(text) => {
                     Loaded::Parsed(cached_process(cache, path, text, args, js), None)
@@ -542,7 +551,8 @@ impl<R: Resolver> Project<R> {
             args?;
             let ask = || asker.programs(path, Some(file));
             let resolve = || asker.resolver.solid_redirects(path);
-            let js = &Coverage::ask(&ask, &resolve);
+            // Answered by [`Project::reconstant`] below, as for a load.
+            let js = &Coverage::ask(&ask, &resolve).with_constants(&unanswered, false);
             Some(match given {
                 Given::Text(text) => (cached_process(cache, path, text, args, js).checks, None),
                 Given::Unread(digest) => {
@@ -588,6 +598,7 @@ impl<R: Resolver> Project<R> {
             }
         }
         let all: Vec<FileId> = self.graph.files().collect();
+        self.reconstant(&all);
         self.recheck_cross(&all);
         for (file, text) in changed {
             if let Some(path) = self.graph.path(file).map(str::to_owned) {
@@ -683,11 +694,14 @@ impl<R: Resolver> Project<R> {
         {
             let ask = || self.asked_programs(&path);
             let resolve = || self.graph.resolver().solid_redirects(&path);
+            let asker = self.constant_asker();
+            let constants =
+                |specifier: &str, name: &str| asker.constant(Some(file), specifier, name);
             let parsed = process(
                 &path,
                 &text,
                 self.check_args(),
-                &Coverage::ask(&ask, &resolve),
+                &Coverage::ask(&ask, &resolve).with_constants(&constants, true),
             );
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
@@ -1137,6 +1151,14 @@ impl<R: Resolver> Project<R> {
         }
     }
 
+    /// The module summaries' answers for one file's processing ([`ConstantAsker`]).
+    fn constant_asker(&self) -> ConstantAsker<'_, R, Stored<'_>> {
+        ConstantAsker {
+            graph: &self.graph,
+            summaries: Stored(&self.files),
+        }
+    }
+
     /// Which project files a checking program holds through imports (for the JavaScript files
     /// only an import can bring into one, `JsPrograms::Imported`): TypeScript builds a program
     /// from the files its config includes ([`Resolver::program_root`]) and every file their
@@ -1249,7 +1271,9 @@ impl<R: Resolver> Project<R> {
         let processed = parallel_map(&inputs, |(_, path, text, js)| {
             let known = || *js;
             let resolve = || resolver.solid_redirects(path);
-            cached_process(cache, path, text, args, &Coverage::ask(&known, &resolve))
+            // Answered by [`Project::reconstant`] below, as for a load.
+            let coverage = Coverage::ask(&known, &resolve).with_constants(&unanswered, false);
+            cached_process(cache, path, text, args, &coverage)
         });
         for ((file, ..), parsed) in inputs.iter().zip(processed) {
             let file = *file;
@@ -1265,8 +1289,83 @@ impl<R: Resolver> Project<R> {
                 update.dirty.files.push(file);
             }
         }
+        self.reconstant(&rechecked);
         self.recheck_cross(&rechecked);
         update
+    }
+
+    /// After the summaries `files` read may have changed (a dependency's edit, a load that
+    /// applied new summaries): each file whose checks read an exported constant
+    /// ([`FileChecks::constants`]) that the summaries now prove otherwise (one appeared,
+    /// changed or went away) is processed again, on every core, under the current answers.
+    /// A summary depends on its text alone, so one round settles every file. The D8 cutoff
+    /// makes the importers of a module whose `const` line changed dirty (its summary's hash
+    /// changed), and the files forwarding it; nothing else can change an answer.
+    fn reconstant(&mut self, files: &[FileId]) {
+        if self.checks.is_none() {
+            return;
+        }
+        // The files whose recorded answers moved, with the current ones: the same text asks
+        // the same imports again, so they are answered here, on this thread (the graph is not
+        // shared with a batch's threads).
+        type Answers = FxHashMap<(String, String), Option<Constant>>;
+        let stale: Vec<(FileId, String, Answers)> = {
+            let stored = Stored(&self.files);
+            // One query for the pass: each (module, name) resolved once.
+            let mut query = query::ConstantQuery::new(&self.graph, &stored);
+            files
+                .iter()
+                .filter_map(|&file| {
+                    let asked = self.state(file)?.checks.as_ref()?.constants.as_ref()?;
+                    let mut moved = false;
+                    let answers: Answers = asked
+                        .iter()
+                        .map(|constant| {
+                            let answer = query.answer(file, &constant.specifier, &constant.name);
+                            moved |= answer != constant.answer;
+                            ((constant.specifier.clone(), constant.name.clone()), answer)
+                        })
+                        .collect();
+                    moved.then(|| Some((file, self.graph.path(file)?.to_owned(), answers)))?
+                })
+                .collect()
+        };
+        if stale.is_empty() {
+            return;
+        }
+        let inputs: Vec<(FileId, String, String, Answers)> = stale
+            .into_iter()
+            .filter_map(|(file, path, answers)| {
+                Some((file, path, self.text(file)?.to_owned(), answers))
+            })
+            .collect();
+        let args = self.check_args();
+        let cache = self.cache.as_ref();
+        let asker = self.coverage_asker();
+        let processed = parallel_map(&inputs, |(file, path, text, answers)| {
+            let file = Some(*file);
+            let ask = || asker.programs(path, file);
+            let resolve = || asker.resolver.solid_redirects(path);
+            let constants = |specifier: &str, name: &str| {
+                answers
+                    .get(&(specifier.to_owned(), name.to_owned()))
+                    .cloned()
+                    .flatten()
+            };
+            let coverage = Coverage::ask(&ask, &resolve).with_constants(&constants, true);
+            cached_process(cache, path, text, args, &coverage)
+        });
+        for ((file, ..), parsed) in inputs.iter().zip(processed) {
+            let file = *file;
+            self.types.candidates.insert(file);
+            let state = self.state_mut(file);
+            // The text and its summary are unchanged: only the checks read the answers.
+            state.checks = parsed.checks;
+            let answers = &state.types.answers;
+            if let Some(checks) = &mut state.checks {
+                checks.resolve(Some(answers));
+            }
+        }
     }
 
     fn check_args(&self) -> Option<CheckArgs<'_>> {
@@ -1450,6 +1549,7 @@ impl<R: Resolver> Project<R> {
                 .all(|state| matches!(state.pending, Pending::None)),
             "every edited file is a root, so the walk summarized it"
         );
+        self.reconstant(&dirty.files);
         self.recheck_cross(&dirty.files);
         self.stale_types(&change);
         let update = Update { change, dirty };
@@ -2273,6 +2373,30 @@ struct CoverageAsker<'p, R> {
     provisional: &'p std::sync::atomic::AtomicBool,
 }
 
+/// The summaries the store holds (the last ones applied).
+struct Stored<'p>(&'p [Option<FileState>]);
+
+impl Summaries for Stored<'_> {
+    fn summary(&self, file: FileId) -> Option<&Summary> {
+        self.0.get(file.index())?.as_ref()?.summary.as_ref()
+    }
+}
+
+/// What the module summaries a store holds prove of a file's imports ([`query::ConstantQuery`]).
+struct ConstantAsker<'p, R, S> {
+    graph: &'p ModuleGraph<R>,
+    summaries: S,
+}
+
+impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
+    /// What `import { name } from "specifier"`, written in `file`, reads: `None` for a file
+    /// the graph does not hold yet (a load's new file: [`Project::reconstant`] asks again once
+    /// the load applied every summary).
+    fn constant(&self, file: Option<FileId>, specifier: &str, name: &str) -> Option<Constant> {
+        query::ConstantQuery::new(self.graph, &self.summaries).answer(file?, specifier, name)
+    }
+}
+
 impl<R: Resolver> CoverageAsker<'_, R> {
     /// See [`Project::programs`]; `file`: the file at `path` in the graph.
     fn programs(&self, path: &str, file: Option<FileId>) -> TypeScope {
@@ -2324,6 +2448,9 @@ fn lookup(
         || checks
             .and_then(|checks| checks.redirects)
             .is_some_and(|redirects| redirects != coverage.redirects())
+        || checks
+            .and_then(|checks| checks.constants.as_ref())
+            .is_some_and(|asked| !coverage.constants_hold(asked))
     {
         return None;
     }
@@ -2407,4 +2534,10 @@ fn reaches_changed<R: Resolver>(
             _ => false,
         }
     })
+}
+
+/// The module summaries' answer on a batch's threads: none yet ([`Project::reconstant`]
+/// answers what was asked once the batch applied every summary).
+fn unanswered(_: &str, _: &str) -> Option<Constant> {
+    None
 }

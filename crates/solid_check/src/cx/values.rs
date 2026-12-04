@@ -4,17 +4,37 @@
 use std::cell::OnceCell;
 
 use oxc_ast::ast::{Expression, JSXAttributeValue, ObjectExpression};
+use oxc_syntax::symbol::SymbolId;
+use solid_semantic::Import;
+use solid_semantic::values::{Exported, Outside, Value};
 
 use crate::CheckCx;
 
 pub(crate) type Cells = OnceCell<solid_semantic::Values>;
 
+/// The host's module summaries as an [`Outside`]: an imported name the host proves an exported
+/// constant reads as that constant ([`Exported::Constant`]); an environment read is no known
+/// value ([`CheckCx::environment`] answers it), and anything else stays `Dynamic(Import)`.
+pub(crate) struct HostImports<'h> {
+    host: &'h solid_semantic::host::Host<'h>,
+}
+
+impl Outside for HostImports<'_> {
+    fn import(&self, import: &Import) -> Option<Value> {
+        match self.host.imported(&import.source, &import.imported)? {
+            Exported::Constant(constant) => Some(Value::Known(constant)),
+            Exported::Environment => None,
+        }
+    }
+}
+
 impl CheckCx<'_, '_> {
     /// The module's constants, folded once (`solid_semantic::values`), computed on first use:
     /// what JavaScript computes for an expression at compile time ([`solid_semantic::Value`]:
     /// `Known`, `OneOf`, `Dynamic` with its source, or `Unknown`), in the confident core the
-    /// module documents. Imports are `Dynamic` (no host passes constants from the module
-    /// summaries yet), and an opaque module (`eval`, a classic script) answers `Unknown`. So
+    /// module documents. Imports are `Dynamic`, but for an exported constant the host's module
+    /// summaries prove ([`CheckCx::imported`]: a project host's D8 `const` lines), which reads as
+    /// a local `const` of that value; an opaque module (`eval`, a classic script) answers `Unknown`. So
     /// does a module deeper than [`MAX_PLANNED_DEPTH`](crate::depth::MAX_PLANNED_DEPTH), as for
     /// [`CheckCx::render`], with the reason [`CheckCx::depth`]: the constants' walk recurses on
     /// the tree, and a rule asks from inside the check's own walk, as deep as the node it checks.
@@ -23,13 +43,41 @@ impl CheckCx<'_, '_> {
             if self.depth().is_err() {
                 return solid_semantic::Values::unknown();
             }
+            let outside = self.outside();
             solid_semantic::Values::find(
                 &self.module.program,
                 &self.facts.scoping,
                 self.imports(),
-                None,
+                outside.as_ref().map(|outside| outside as &dyn Outside),
             )
         })
+    }
+
+    /// The host's answers for the module's imports, as the constants read them: `None` for a
+    /// host with no module summaries.
+    pub(crate) fn outside(&self) -> Option<HostImports<'_>> {
+        self.options.host.ask_import.map(|_| HostImports {
+            host: &self.options.host,
+        })
+    }
+
+    /// What the host's module summaries prove of the import bound to `symbol`
+    /// ([`solid_semantic::host::Host::imported`]): an exported constant or a read of the build's
+    /// environment, or `None` (not an import, a namespace, not proven, or no summaries).
+    pub fn imported(&self, symbol: SymbolId) -> Option<Exported> {
+        let import = self.imports().get(symbol)?;
+        if import.is_namespace() {
+            return None;
+        }
+        self.options.host.imported(&import.source, &import.imported)
+    }
+
+    /// Whether `symbol` holds a read of the build's environment: a local `const` of one
+    /// ([`solid_semantic::Origins::environment`]) or an import of another module's
+    /// ([`CheckCx::imported`]: [`Exported::Environment`]). The same at every read of one build.
+    pub fn environment(&self, symbol: SymbolId) -> bool {
+        self.origins().environment(symbol)
+            || matches!(self.imported(symbol), Some(Exported::Environment))
     }
 
     /// The value of `expression` ([`CheckCx::values`]), kept by node.

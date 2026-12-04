@@ -546,6 +546,12 @@ pub struct Host<'h> {
     /// asked only when a fact needs it ([`Host::redirects`]). `None` for a host with no
     /// resolver of its own (a compile: its bundler's aliases say, [`RenderConfig::aliases`]).
     pub ask_redirects: Option<AskRedirects<'h>>,
+    /// What the module summaries (D8) prove of an import, asked per imported name
+    /// ([`Host::imported`]): a project host resolves `import { name } from "specifier"`
+    /// through its graph and answers the exporting module's `const` line
+    /// ([`crate::values::Exported`]), or `None` (not proven: opaque, as without it). `None`
+    /// for a host with no module summaries (a compile).
+    pub ask_import: Option<AskImport<'h>>,
     /// The module is a test runner's, not the project's build's ([`test_module`]): a project
     /// host says so from the file's path; a compile knows its own build.
     pub test_module: bool,
@@ -567,6 +573,12 @@ impl Host<'_> {
 }
 
 impl Host<'_> {
+    /// What the module summaries prove of the import of `name` (`"default"` for a default
+    /// import) from `specifier` as written ([`Host::ask_import`]); `None` without them.
+    pub fn imported(&self, specifier: &str, name: &str) -> Option<crate::values::Exported> {
+        self.ask_import.and_then(|ask| (ask.0)(specifier, name))
+    }
+
     /// The Solid specifiers that, written in this module, the host's own resolver does not
     /// send to that package's installed copy ([`crate::calls::Redirected`]): a
     /// `tsconfig.json`/`jsconfig.json` `paths` pattern or `baseUrl`, a workspace package or a
@@ -607,6 +619,24 @@ impl PartialEq for AskRedirects<'_> {
 
 impl Eq for AskRedirects<'_> {}
 
+/// A host's answer for one imported name ([`Host::ask_import`]): `(specifier, name)`.
+#[derive(Clone, Copy)]
+pub struct AskImport<'h>(pub &'h dyn Fn(&str, &str) -> Option<crate::values::Exported>);
+
+impl std::fmt::Debug for AskImport<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AskImport")
+    }
+}
+
+impl PartialEq for AskImport<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for AskImport<'_> {}
+
 /// A host's coverage answer, asked on a rule's first use ([`Host::ask_programs`], memoized by
 /// the host).
 #[derive(Clone, Copy)]
@@ -636,6 +666,7 @@ impl Default for Host<'_> {
             ask_programs: None,
             render: &UNKNOWN_RENDER,
             ask_redirects: None,
+            ask_import: None,
             test_module: false,
             compiles: false,
         }

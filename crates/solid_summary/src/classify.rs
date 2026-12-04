@@ -27,7 +27,9 @@ use solid_compile::facts::{ComponentDeclaration, ComponentFact, ElementKind};
 use solid_compile::{AnalyzeOptions, DomOptions, Generate, Passes, RefreshPass, TransformOptions};
 use solid_kernel::Diagnostic;
 
+use crate::constants::exported_constants;
 use crate::{Binding, Export, ExportKind, Imported, Summary};
+use oxc_semantic::Scoping;
 
 /// How deep function bodies (and binding chains) are followed before the rules give up.
 const MAX_NESTING: u32 = 16;
@@ -92,6 +94,7 @@ pub fn summarize(source: &str, path: &str) -> Result<Summary, Diagnostic> {
         source,
         path,
         analysis.as_ref(),
+        None,
     ))
 }
 
@@ -111,12 +114,15 @@ pub fn wants_analysis(source: &str, path: &str) -> bool {
 /// analysis failed or was not run; it is read only when [`wants_analysis`] says so, so a
 /// summary depends on the text and the path alone. `program` may have gone through the
 /// analysis's attribute-value normalization (`a=<b />` read as `a={<b />}`), which no rule here
-/// reads.
+/// reads. `scoping`: the program's scopes, when the caller built them; otherwise they are built
+/// here for a module that exports a candidate constant ([`crate::constants`]), which sets the
+/// tree's scope cells (pass them when the tree's cells are read afterwards).
 pub fn summarize_parsed(
     program: &Program<'_>,
     source: &str,
     path: &str,
     analysis: Option<&solid_compile::facts::Analysis>,
+    scoping: Option<&Scoping>,
 ) -> Summary {
     let evidence = match analysis {
         Some(analysis) if wants_analysis(source, path) => Evidence::of(
@@ -131,7 +137,9 @@ pub fn summarize_parsed(
         ),
         _ => Evidence::default(),
     };
-    Classifier::new(program, evidence).summary()
+    Classifier::new(program, evidence)
+        .summary()
+        .with_constants(exported_constants(program, path, scoping))
 }
 
 /// [`summarize_parsed`] from the check-only analysis (`solid_compile::analyze_for_checks`, under
@@ -142,6 +150,7 @@ pub fn summarize_checked(
     source: &str,
     path: &str,
     analysis: Option<&CheckAnalysis>,
+    scoping: Option<&Scoping>,
 ) -> Summary {
     let evidence = match analysis {
         Some(analysis) if wants_analysis(source, path) => {
@@ -149,7 +158,9 @@ pub fn summarize_checked(
         }
         _ => Evidence::default(),
     };
-    Classifier::new(program, evidence).summary()
+    Classifier::new(program, evidence)
+        .summary()
+        .with_constants(exported_constants(program, path, scoping))
 }
 
 /// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.

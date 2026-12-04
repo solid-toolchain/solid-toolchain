@@ -8,8 +8,9 @@ signal function, store, store function, server function, function, value, type, 
 re-exports and `export *` it forwards (recorded by specifier, resolved later through the
 project graph), which declared exports are *plain* (their type is their declaration's own: a
 function or class declaration, an enum, a `const` with no annotation holding a function,
-class or literal written in place; never an alias such as Solid's `Accessor<T>`), and whether
-the module is a `"use server"` module. Position-free, canonical,
+class or literal written in place; never an alias such as Solid's `Accessor<T>`), its exported
+constants (an exported top-level `const` folded to a bounded primitive, or a read of the
+build's environment: `src/constants.rs`), and whether the module is a `"use server"` module. Position-free, canonical,
 versioned (`major.minor`, a newer major refused), serialized as a small line-oriented text, and
 hashed (FNV-1a 64 of that text) for the project host's early cutoff.
 
@@ -22,21 +23,23 @@ summary per file and resolves the re-exports.
 
 ## Depends on / Used by
 
-- **Depends on:** `solid_compile` (the public facts API only), `solid_syntax`, `solid_kernel`
-  (plus oxc_allocator, oxc_ast, oxc_ast_visit, oxc_syntax, rustc-hash).
+- **Depends on:** `solid_compile` (the public facts API only), `solid_semantic` (the constants'
+  fold and the environment read, for the exported constants), `solid_syntax`, `solid_kernel`
+  (plus oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic, oxc_syntax, rustc-hash).
 - **Used by:** `solid_project`.
 
 ## Key types and entry points
 
 - `summarize(source, path) -> Result<Summary, Diagnostic>`: `src/classify.rs` (the rules, in
   the module documentation and on each `ExportKind` variant). `summarize_parsed(program,
-  source, path, analysis)` is the same on a tree the caller parsed and its D4 analysis under
+  source, path, analysis, scoping)` is the same on a tree the caller parsed and its D4 analysis under
   `analysis_options(path, built_ins)` (read only when `wants_analysis(source, path)`, which
   reads a `.tsrx` file as JSX): the project host's one load per file, a lowered `.tsrx` module
   included.
 - `Summary` (`server`, `exports`, `export(name)`, `stars`, `plain(name)`, `plain_exports`,
-  `forwarded_specifiers`, `hash`, `Summary::new` and `with_plain` for a summary another
-  frontend computes), `Export`, `Binding`
+  `constant(name)`, `constants`, `forwarded_specifiers`, `hash`, `Summary::new`, `with_plain`
+  and `with_constants` for a summary another frontend computes), `Constant` and
+  `constants::is_declaration_file` (`src/constants.rs`: what an entry proves, its bounds), `Export`, `Binding`
   (`Local(kind)`, `ReExport { specifier, imported }`), `Imported` (`Name`, `Namespace`),
   `ExportKind`, `FORMAT_VERSION`: `src/lib.rs`.
 - `Summary::encode`/`Summary::decode`, `DecodeError` (`NewerMajor`, `OlderMajor`, ...), the
