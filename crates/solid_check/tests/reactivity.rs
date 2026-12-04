@@ -818,3 +818,97 @@ fn expected_function_not_through_a_redirected_solid() {
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 }
+
+#[test]
+fn derived_function_called_once() {
+    // The body is one prop's read: fixed to call the function where the local is used.
+    let source = "export function A(props) {\n  const derived = () => props.value;\n  const oops = derived();\n  return <div onClick={() => send(oops)}>{oops}</div>;\n}";
+    assert_eq!(
+        stale(source),
+        pairs(&[("oops", "handler"), ("oops", "jsx")])
+    );
+    let found = check(RULE, source);
+    assert!(
+        found[1].message.contains(
+            "`oops` holds `derived()`, the prop's value when the component ran: this JSX shows it once and never updates. Call `derived()` here, where the compiler tracks it (or name it `initialOops` if a snapshot is meant)"
+        ),
+        "{}",
+        found[1].message
+    );
+    assert_eq!(
+        fixed_all(source),
+        source
+            .replace("send(oops)", "send(derived())")
+            .replace("{oops}</div>", "{derived()}</div>")
+    );
+    assert_none(RULE, &fixed_all(source));
+
+    // A signal, computed: reported, no fix (calling it again runs its operators again).
+    let source = "import { createSignal } from 'solid-js';\nfunction C() {\n  const [count, setCount] = createSignal(0);\n  const doubled = () => count() * 2;\n  const d = doubled();\n  return <p onClick={() => setCount(1)}>{d}</p>;\n}";
+    assert_eq!(fixable(source), (vec![], vec!["d"]));
+    assert!(check(RULE, source)[0].message.contains(
+        "`d` holds `doubled()`, computed from the signal's value when the component ran: this JSX shows it once and never updates. Call `doubled()` here, where the compiler tracks it"
+    ));
+
+    // A shorthand, a memo that changes, a store path written, parenthesized and typed.
+    let source = "import { createSignal, createMemo, createStore } from 'solid-js';\nfunction C(props) {\n  const [n, setN] = createSignal(0);\n  const m = createMemo(() => n() + 1);\n  const [s, set] = createStore({ a: 1 });\n  const fm = (() => m()) as () => number;\n  const fs = () => s.a;\n  const label = () => props.label;\n  const x = fm();\n  const y = fs();\n  const z = label();\n  return <i onClick={() => { setN(1); set('a', 2); }} title={x}>{y}{fn({ z })}</i>;\n}";
+    let (with, without) = fixable(source);
+    assert_eq!(with, ["x", "y", "z"], "{without:?}");
+    assert!(fixed_all(source).contains("{ z: label() }"));
+    assert!(fixed_all(source).contains("title={fm()}>{fs()}"));
+}
+
+#[test]
+fn derived_function_not_reported() {
+    for source in [
+        // Called where it is tracked.
+        "export function A(props) { const d = () => props.v; return <i>{d()}</i>; }",
+        // Not a derived function: a parameter, a block body, async, a declaration, a let.
+        "export function A(props) { const d = (k) => props.v; const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => { return props.v; }; const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { const d = async () => props.v; const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { function d() { return props.v; } const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { let d = () => props.v; const x = d(); return <i>{x}</i>; }",
+        // Declared outside the component.
+        "const d = () => 1; export function A(props) { const x = d(); return <i>{x}</i>; }",
+        // A call with an argument; inside a larger initializer; destructured.
+        "export function A(props) { const d = () => props.v; const x = d(1); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => props.v; const x = d() + 1; return <i>{x}</i>; }",
+        "export function A(props) { const d = () => props.v; const { a } = d(); return <i>{a}</i>; }",
+        // A body reading nothing that changes: a constant, a signal nothing writes, a member
+        // of a prop's value, a call of something else, another derived function.
+        "export function A(props) { const d = () => 1 + 2; const x = d(); return <i>{x}</i>; }",
+        "import { createSignal } from 'solid-js';\nexport function A() { const [s] = createSignal(0); const d = () => s(); const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => props.user.name; const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => fetchIt(); const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => props.v; const e = () => d(); const x = e(); return <i>{x}</i>; }",
+        // Read only on a branch that may not run.
+        "export function A(props) { const d = () => (G ? props.v : 0); const x = d(); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => G && props.v; const x = d(); return <i>{x}</i>; }",
+        // Named as a snapshot: the local, the function, the prop.
+        "export function A(props) { const d = () => props.v; const initialX = d(); return <i>{initialX}</i>; }",
+        "export function A(props) { const initialV = () => props.v; const x = initialV(); return <i>{x}</i>; }",
+        "export function A(props) { const d = () => props.defaultValue; const x = d(); return <i>{x}</i>; }",
+        // Used where nothing re-runs: an initial value, a log.
+        "import { createSignal } from 'solid-js';\nexport function A(props) { const d = () => props.v; const x = d(); const [s] = createSignal(x); console.log(x); return <i>{s()}</i>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn derived_function_no_fix_where_shadowed_or_strict() {
+    // `d` means another binding at the use.
+    let source = "export function A(props) {\n  const d = () => props.v;\n  const x = d();\n  return <For each={props.rows}>{(d) => <i>{x}</i>}</For>;\n}";
+    assert_eq!(fixable(source), (vec![], vec!["x"]));
+    // An effect's callback: a read there is not a plain read.
+    let source = "import { createEffect } from 'solid-js';\nexport function A(props) {\n  const d = () => props.v;\n  const x = d();\n  createEffect(() => props.w, () => log(x));\n  return <i />;\n}";
+    let found = check(RULE, source);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].suggestions.is_empty());
+    assert!(
+        found[0].message.contains("Call `d()` where it is tracked"),
+        "{}",
+        found[0].message
+    );
+}

@@ -94,6 +94,32 @@ const SOURCES: &[Source] = &[
         read: "`#${s()}`",
         fix: false,
     },
+    // Derived functions (`Snapshot::through`): a call of one is read once like its body. The
+    // fix calls it at the use, offered only when the body is one proven source's read.
+    Source {
+        name: "derived function of a prop",
+        declare: "const fp = () => props.p;",
+        read: "fp()",
+        fix: true,
+    },
+    Source {
+        name: "derived function of a store",
+        declare: "const fst = () => st.v;",
+        read: "fst()",
+        fix: true,
+    },
+    Source {
+        name: "derived function of a memo",
+        declare: "const fm = (() => mm());",
+        read: "fm()",
+        fix: true,
+    },
+    Source {
+        name: "derived function, computed",
+        declare: "const fs = () => `#${s()}`;",
+        read: "fs()",
+        fix: false,
+    },
 ];
 
 /// What the rule must say about a probe.

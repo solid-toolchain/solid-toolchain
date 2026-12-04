@@ -788,3 +788,31 @@ fn linear() {
         |source| measure(source),
     );
 }
+
+#[test]
+fn derived_functions() {
+    let f = facts(
+        "import { createSignal, createMemo } from 'solid-js';\nexport function A(props) {\n  const [count, setCount] = createSignal(0);\n  const still = createMemo(() => { count(); return 1; });\n  setCount(1);\n  const full = () => props.a;\n  const twice = () => count() * 2;\n  const deep = () => props.user.name;\n  const flat = () => still();\n  const chained = () => full();\n  const later = () => props.b;\n  const x = full();\n  const y = full();\n  const z = twice();\n  const w = deep();\n  const v = flat();\n  const u = chained();\n  const argued = full(1);\n  const summed = full() + 1;\n  return <i />;\n}",
+    );
+    for name in ["x", "y"] {
+        let snapshot = f.snapshot(name).expect(name);
+        assert_eq!(snapshot.source, Source::Props);
+        assert_eq!(snapshot.inline, Inline::Exact);
+        assert_eq!(snapshot.through, Some(f.symbol("full")));
+        assert_eq!(
+            snapshot.roots,
+            [(snapshot.roots[0].0, Some(f.symbol("full")))]
+        );
+    }
+    let z = f.snapshot("z").expect("z");
+    assert_eq!((z.source, z.derived), (Source::Signal, true));
+    assert_eq!(z.inline, Inline::Unproven(Unsafe::Computed));
+    // A member of a prop's value: declined with the body's reason.
+    assert_eq!(f.unproven("w"), Some(Unproven::Field));
+    // A memo whose value never changes: not a source.
+    assert_eq!(f.source("v"), None);
+    // Not followed: another derived function's call, an argument, a larger initializer.
+    for name in ["u", "argued", "summed", "later"] {
+        assert!(f.snapshot(name).is_none(), "{name}");
+    }
+}

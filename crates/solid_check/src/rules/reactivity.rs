@@ -51,6 +51,14 @@
 //!   component's setup or an effect also calls). There the message says to read the source
 //!   where it is tracked and pass the value on.
 //!
+//! **Derived functions** (eslint-plugin-solid's derived-signal area): a `const` holding a call
+//! of a derived function declared above it in the component's body (`const full = () =>
+//! props.first + props.last; const label = full();`) is a snapshot when `const label = <its
+//! body>` would be one (`Snapshot::through`); its uses are reported where the call would have
+//! been tracked or read the current value, as above. The advice is to call the function there
+//! (`{label}` becomes `{full()}`), and the fix is offered only when the body is one proven
+//! source's read (`Inline::Exact`): calling it again runs that read and nothing else.
+//!
 //! Destructuring the props object or a prop's value (`const { a } = props.inbox`) is
 //! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
 //! and it reports the pattern once rather than each use.
@@ -404,10 +412,19 @@ fn report(
     let strict = matches!(kind, Stale::Later { strict: true, .. });
     // What to do about it: read the source at the use, where that is the same program but for
     // the read; elsewhere, where the read belongs.
+    let verb = if snapshot.through.is_some() {
+        "Call"
+    } else {
+        "Read"
+    };
     let advice = if strict {
         format!(
-            "Read `{read}` where it is tracked (JSX, a memo, an effect's compute function) and pass the value here"
+            "{verb} `{read}` where it is tracked (JSX, a memo, an effect's compute function) and pass the value here"
         )
+    } else if snapshot.through.is_some() && matches!(kind, Stale::Jsx) {
+        format!("Call `{read}` here, where the compiler tracks it")
+    } else if snapshot.through.is_some() {
+        format!("Call `{read}` here")
     } else if snapshot.derived {
         "Compute it here from the current value, or in a memo".to_owned()
     } else if matches!(kind, Stale::Jsx) {
@@ -455,7 +472,7 @@ fn report(
             read.clone()
         };
         Suggestion::new(
-            format!("Read `{read}` here"),
+            format!("{verb} `{read}` here"),
             vec![Edit::new(span, replacement)],
         )
     });
