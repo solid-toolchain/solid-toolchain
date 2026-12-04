@@ -62,7 +62,7 @@ impl CheckCx<'_, '_> {
                 &self.facts.scoping,
                 self.calls(),
                 self.facts.jsx(),
-                &|expression| self.reruns(expression).constant(),
+                &|expression| self.reruns(expression).never_changes(),
             )
         })
     }

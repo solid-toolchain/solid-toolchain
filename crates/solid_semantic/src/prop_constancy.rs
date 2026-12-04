@@ -70,10 +70,11 @@
 //!     (`/*@static*/`) is not honored here: whether a build reads it is an option
 //!     (`staticMarker`) the check may not share, so a marked dynamic expression stays a getter.
 //!   - **Constant**: a string attribute, an attribute without a value (`true`), or an
-//!     expression the evaluation fact answers
-//!     [`Settled::Constant`](crate::evaluation::Settled::Constant) (a literal, a binding the
-//!     constants fold, a module or imported constant, closed data no code writes: the caller's
-//!     `constant`), passed as a getter or not.
+//!     expression whose value the evaluation fact proves never changes
+//!     ([`Reruns::never_changes`](crate::evaluation::Reruns::never_changes): a literal, a
+//!     binding the constants fold, a module or imported constant, closed data no code writes,
+//!     a `const` holding one of several values chosen when it was initialized: the caller's
+//!     `constant`), passed as a getter or not (a getter evaluates it again, to the same value).
 //!
 //!   A `ref` attribute never counts (the compiler passes a function that assigns), nor does an
 //!   element or a fragment given as a value (a getter: each read builds new nodes).
@@ -222,8 +223,8 @@ pub struct PropConstancy {
 impl PropConstancy {
     /// The components' props, over the call graph and one walk of `program`; `jsx` is the
     /// module's JSX facts (whether the compiler passes a value plain), `constant` the evaluation
-    /// fact's [`Settled::Constant`](crate::evaluation::Settled::Constant) for an attribute's
-    /// expression.
+    /// fact's [`Reruns::never_changes`](crate::evaluation::Reruns::never_changes) for an
+    /// attribute's expression.
     pub fn find(
         program: &Program<'_>,
         scoping: &Scoping,

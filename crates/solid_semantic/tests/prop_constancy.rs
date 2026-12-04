@@ -38,7 +38,7 @@ fn constancy(source: &str, name: &str, key: &str) -> (Constancy, Constancy) {
         &scoping,
         &calls,
         analyzed.jsx(),
-        &|expression| evaluation.of(&inputs, expression).constant(),
+        &|expression| evaluation.of(&inputs, expression).never_changes(),
     );
     let at = source
         .find(&format!("/*{name}*/"))
@@ -840,7 +840,7 @@ fn ask_all(source: &str, components: usize, props: usize) {
         &scoping,
         &calls,
         analyzed.jsx(),
-        &|expression| evaluation.of(&inputs, expression).constant(),
+        &|expression| evaluation.of(&inputs, expression).never_changes(),
     );
     for c in 0..components {
         let at = source.find(&format!("/*C{c}*/")).unwrap() as u32;

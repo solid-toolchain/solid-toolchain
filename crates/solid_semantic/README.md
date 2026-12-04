@@ -277,7 +277,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   there a value the compiler writes as a plain data property (`JsxFacts`, the render plan's
   `isDynamic` with tags, the static marker not honored: a keyed `<For>` item, a `<Show keyed>`
   parameter, a forwarded identifier), a constant (the caller's `constant`, the evaluation
-  fact's `Settled::Constant`; a string; no value; text children, or one plain expression
+  fact's `Reruns::never_changes`; a string; no value; text children, or one plain expression
   child) or nothing, with no spread (but of a literal of plain data at static keys: all its
   values when the compiler passes the literal plain, its constant ones otherwise; or of a
   `const` object of constants only this component's tags spread) and no

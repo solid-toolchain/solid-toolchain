@@ -10,6 +10,9 @@ use solid_kernel::Document;
 use solid_semantic::origins::{Accessor, Holds, Origins, Primitive, reads_arguments};
 use solid_semantic::{Imports, build_scoping};
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 struct Probe {
     scoping: Scoping,
     imports: Imports,
@@ -346,4 +349,112 @@ fn import_kinds() {
     ] {
         assert_eq!(ImportKind::of(specifier), kind, "{specifier}");
     }
+}
+
+fn environment(source: &str, name: &str) -> bool {
+    with(source, |_, probe| {
+        probe.origins.environment(symbol(&probe.scoping, name))
+    })
+}
+
+/// `Origins::environment`: a `const` holding a read of the build's environment, or a test of one
+/// that converts nothing (#149: the constants know `import.meta.env.MODE === "development"` only
+/// as `true` or `false`, which the evaluation fact no longer calls invariant;
+/// `components-return-once` asks this instead).
+#[test]
+fn the_build_environment_and_its_tests() {
+    let prelude = "import { isServer } from 'solid-js';\nconst DEBUG = true;\nconst id = import.meta.env.VITE_ID;\n";
+    for init in [
+        "import.meta.env.VITE_ID",
+        "(import.meta.env.VITE_ID as string)",
+        "import.meta.env.MODE === 'development'",
+        "import.meta.env.MODE !== `test`",
+        "!import.meta.env.DEV",
+        "import.meta.env.DEV && !import.meta.env.PROD",
+        "import.meta.env.VITE_X == null",
+        "import.meta.env.VITE_X ?? 'fallback'",
+        "import.meta.env.DEV ? 'dev' : 'prod'",
+        "DEBUG || import.meta.env.DEV",
+        "isServer || import.meta.env.SSR",
+        "id === undefined",
+        "!id",
+    ] {
+        let source = format!("{prelude}const probe = {init};");
+        assert!(environment(&source, "probe"), "{init}");
+    }
+    for init in [
+        // No read of the environment.
+        "DEBUG && !DEBUG",
+        // A conversion, a member of a value, a call, another binding, an undecided global.
+        "import.meta.env.VITE_N > 1",
+        "import.meta.env.VITE_X + ''",
+        "import.meta.env.VITE_X.length",
+        "import.meta.env.DEV && window.x",
+        "import.meta.env.DEV && f()",
+        "import.meta.env.MODE == 'dev'",
+        "import.meta.env.DEV && later",
+        "import.meta.env.DEV && condition",
+        "import.meta.env",
+        "import.meta.env?.DEV === true",
+    ] {
+        let source = format!("{prelude}let later = 1;\nconst f = () => 1;\nconst probe = {init};");
+        assert!(!environment(&source, "probe"), "{init}");
+    }
+    // A shadowed `undefined` is a binding like any other.
+    assert!(!environment(
+        "function f(undefined) { const probe = import.meta.env.VITE_X === undefined; return probe; }",
+        "probe"
+    ));
+    // A `let`, or a `const` written.
+    assert!(!environment(
+        "let probe = import.meta.env.DEV === true;",
+        "probe"
+    ));
+    // Declared after the read: not known yet, in source order.
+    assert!(!environment(
+        "function f() { return probe; }\nconst probe = dev && true;\nconst dev = import.meta.env.DEV;",
+        "probe"
+    ));
+}
+
+/// The environment tests cost one visit of each initializer's operators: a chain of `const`s,
+/// each testing the one before, and one wide test, grow linearly.
+#[test]
+fn environment_tests_cost_linear_work() {
+    scaling::assert_linear(
+        "origins: a chain of environment tests",
+        64,
+        |n| {
+            let mut source = String::from("const e0 = import.meta.env.DEV;\n");
+            for index in 1..=n {
+                source.push_str(&format!(
+                    "const e{index} = !e{} && import.meta.env.MODE === 'm{index}' ? 'a' : null;\n",
+                    index - 1
+                ));
+            }
+            source
+        },
+        |source| {
+            with(source, |_, probe| {
+                probe.origins.environment(symbol(&probe.scoping, "e1"))
+            })
+        },
+    );
+    scaling::assert_linear(
+        "origins: one wide environment test",
+        64,
+        |n| {
+            let mut source = String::from("const probe = import.meta.env.DEV");
+            for index in 0..n {
+                source.push_str(&format!(" || import.meta.env.MODE === 'm{index}'"));
+            }
+            source.push_str(";\n");
+            source
+        },
+        |source| {
+            with(source, |_, probe| {
+                probe.origins.environment(symbol(&probe.scoping, "probe"))
+            })
+        },
+    );
 }

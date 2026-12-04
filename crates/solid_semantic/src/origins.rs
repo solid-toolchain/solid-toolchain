@@ -35,7 +35,13 @@
 //!
 //! And [`Origins::environment`]: a `const` never written whose initializer is a read of the
 //! build's environment, [`environment_read`] (`import.meta.env.VITE_ID`, through type
-//! assertions and parentheses): the bundler's value for this build, the same at every read.
+//! assertions and parentheses): the bundler's value for this build, the same at every read; or
+//! a test of it that converts nothing (`import.meta.env.MODE === "development"`): `!`, `&&`,
+//! `||`, `??`, `?:`, `===`, `!==`, and `==`/`!=` with a `null` side, over such reads, literals,
+//! the global `undefined`, Solid's imports and `const`s that are constants or environment
+//! themselves (declared before, in source order), one read of the environment at least. The
+//! constants know such a test only as a choice (`true` or `false`), so the evaluation fact
+//! does not call it invariant (#149); it is the build's, the same at every read of one build.
 //!
 //! And [`Origins::literal_object`]: a `const` never written whose initializer is an object or
 //! array literal (an ordinary object, never a proxy); [`Origins::built_array`]: the fresh array
@@ -287,14 +293,17 @@ impl Origins {
 
     /// Whether `symbol` is a `const` never written whose initializer never changes after it is
     /// first read (see the module documentation): what the evaluation fact's
-    /// `Settled::Constant` reads for a binding the constants do not fold
-    /// ([`crate::evaluation`]).
+    /// `Settled::Invariant` reads for a binding the constants do not know as one value
+    /// ([`crate::evaluation`]: one they know only as a choice, `Value::OneOf`, is invariant
+    /// only when this holds).
     pub fn constant(&self, symbol: SymbolId) -> bool {
         self.constants.contains(&symbol)
     }
 
     /// Whether `symbol` is a `const` never written whose initializer is a read of the build's
-    /// environment ([`environment_read`]: `const id = import.meta.env.VITE_ID`).
+    /// environment ([`environment_read`]: `const id = import.meta.env.VITE_ID`), or a test of
+    /// one that converts nothing (`const dev = import.meta.env.MODE === "development"`; see
+    /// the module documentation).
     pub fn environment(&self, symbol: SymbolId) -> bool {
         self.environment.contains(&symbol)
     }
@@ -433,6 +442,72 @@ impl Collect<'_> {
     }
 }
 
+impl Collect<'_> {
+    /// Whether `init` is a read of the build's environment, or a test of one that converts
+    /// nothing, over reads, literals, `undefined`, Solid's imports and the constant or
+    /// environment `const`s declared before ([`Origins::environment`]). One worklist over the
+    /// operators only (no recursion on their nesting); a `const` initialized by anything else
+    /// is turned down at its first node.
+    fn environment_test(&self, init: &Expression<'_>) -> bool {
+        // The cheap test first, with no allocation: most `const`s are calls, functions,
+        // literals or arithmetic.
+        match without_types(init) {
+            expression if environment_read(expression) => return true,
+            Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {}
+            Expression::BinaryExpression(binary) if no_conversion(binary) => {}
+            Expression::LogicalExpression(_) | Expression::ConditionalExpression(_) => {}
+            _ => return false,
+        }
+        let mut read = false;
+        let mut work = vec![init];
+        while let Some(expression) = work.pop() {
+            solid_kernel::work::tick();
+            match without_types(expression) {
+                expression if environment_read(expression) => read = true,
+                Expression::UnaryExpression(unary)
+                    if unary.operator == UnaryOperator::LogicalNot =>
+                {
+                    work.push(&unary.argument);
+                }
+                Expression::LogicalExpression(logical) => {
+                    work.push(&logical.left);
+                    work.push(&logical.right);
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    work.push(&conditional.test);
+                    work.push(&conditional.consequent);
+                    work.push(&conditional.alternate);
+                }
+                Expression::BinaryExpression(binary) if no_conversion(binary) => {
+                    work.push(&binary.left);
+                    work.push(&binary.right);
+                }
+                Expression::StringLiteral(_)
+                | Expression::NumericLiteral(_)
+                | Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_) => {}
+                Expression::TemplateLiteral(template) if template.expressions.is_empty() => {}
+                Expression::Identifier(identifier) => {
+                    match identifier
+                        .reference_id
+                        .get()
+                        .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                    {
+                        Some(symbol) if self.environment.contains(&symbol) => read = true,
+                        Some(symbol)
+                            if self.constants.contains(&symbol)
+                                || self.imports.from_solid(symbol) => {}
+                        None if identifier.name == "undefined" => {}
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        read
+    }
+}
+
 impl<'a> Visit<'a> for Collect<'_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
@@ -487,7 +562,7 @@ impl<'a> Visit<'a> for Collect<'_> {
             if constant && never_changes(self.scoping, self.imports, &self.constants, init) {
                 self.constants.insert(symbol);
             }
-            if constant && environment_read(without_types(init)) {
+            if constant && self.environment_test(init) {
                 self.environment.insert(symbol);
             }
             if constant
@@ -536,6 +611,17 @@ impl<'a> Visit<'a> for Collect<'_> {
         }
         walk::walk_class(self, class);
     }
+}
+
+/// `===`, `!==`, or `==`/`!=` with a `null` side: a comparison that converts neither operand.
+fn no_conversion(binary: &BinaryExpression<'_>) -> bool {
+    matches!(
+        binary.operator,
+        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+    ) || (matches!(
+        binary.operator,
+        BinaryOperator::Equality | BinaryOperator::Inequality
+    ) && (binary.left.is_null() || binary.right.is_null()))
 }
 
 /// A function or a value of its own type, when `init` (with no type annotation) is one.

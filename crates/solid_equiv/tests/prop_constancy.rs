@@ -19,6 +19,9 @@
 //!   the component writes its own prop (directly, through `Object.assign`, or a helper it hands
 //!   the props object to: opus-pr151 B1). The sides differ:
 //!   side A keeps `"OLD"` (or the branch taken first).
+//! - #149: a `const` holding one of two values chosen from a prop (`Settled::Fixed`) decides a
+//!   return as a snapshot (reported: the sides differ), and never changes once passed on to a
+//!   tag, behind a getter too (dropped).
 //!
 //! `solid/no-module-scope-reactive-primitive` does not ask the fact: a constant prop written
 //! into module-scope state still leaks between requests (`no_module_scope_reactive_primitive.rs`,
@@ -553,6 +556,35 @@ export const App = () => <div><View label={t()} /></div>;
 "#,
         reported: false,
         crossed: &[],
+    },
+    // #149: a `const` holding one of two values chosen from a prop (`Settled::Fixed`) is a
+    // snapshot as a condition (reported), and never changes once passed on, even behind a
+    // getter (dropped: each read evaluates it to the same value).
+    Probe {
+        name: "fixed-choice-early-return",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const on = props.v === "NEW"; if (on) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+    },
+    Probe {
+        name: "fixed-choice-passed-on",
+        rule: "solid/components-return-once",
+        once: r#"const CFG = { on: true };
+function Box(props) { if (props.on) return <s>gone</s>; return <u>shown</u>; }
+function Mid(p) { const on = p.v === "NEW"; return <Box on={on && CFG.on} />; }
+export const App = () => <div><Mid v={t()} />{t()}</div>;
+"#,
+        live: r#"const CFG = { on: true };
+function Box(props) { return <>{props.on ? <s>gone</s> : <u>shown</u>}</>; }
+function Mid(p) { const on = p.v === "NEW"; return <Box on={on && CFG.on} />; }
+export const App = () => <div><Mid v={t()} />{t()}</div>;
+"#,
+        reported: false,
     },
 ];
 

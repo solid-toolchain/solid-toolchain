@@ -407,6 +407,16 @@ fn no_destructure() {
         )
     };
     assert_none(DESTRUCTURE, &body("<Card title=\"a\" />"));
+    // #149: a getter over a `const` holding a choice (`Settled::Fixed`) and closed data.
+    let chosen = |tags: &str| {
+        format!(
+            "const CFG = {{ suffix: \"!\" }};\nfunction Card({{ title }}) {{\n  return <h1>{{title}}</h1>;\n}}\nexport const App = (p: any) => {{\n  const t = p.wide ? \"wide\" : \"narrow\";\n  return <>{tags}</>;\n}};\n"
+        )
+    };
+    assert_none(
+        DESTRUCTURE,
+        &chosen("<Card title={t === \"wide\" ? CFG.suffix : t} />"),
+    );
     // #145: a value passed plain (a keyed `<For>`'s item).
     let rows = "import { For } from \"solid-js\";\nfunction Card({ title }) {\n  return <h1>{title}</h1>;\n}\nexport const App = (p: any) => <For each={p.rows}>{(row) => <Card title={row} />}</For>;\n";
     assert_none(DESTRUCTURE, rows);
@@ -434,6 +444,20 @@ fn components_return_once() {
     );
     assert_eq!(reported(RETURN_ONCE, &gate("<Gate hidden={p.h} />")), 1);
     assert_eq!(reported(RETURN_ONCE, &gate("<Gate {...p} />")), 1);
+    // #149: a `const` holding one of two values its initializer chose from a prop never
+    // changes (`Settled::Fixed`, `Reruns::never_changes`), so a getter over it and closed data
+    // reads the same value at every read: the prop stays constant, as before the fix that
+    // stopped calling such a `const` invariant. (Passed alone, it is plain anyway: #145.)
+    let chosen = |tags: &str| {
+        format!(
+            "const CFG = {{ on: true }};\nfunction Gate(props) {{\n  if (props.hidden) return null;\n  return <i />;\n}}\nexport const App = (p: any) => {{\n  const ok = !p.user;\n  return <>{tags}</>;\n}};\n"
+        )
+    };
+    assert_none(RETURN_ONCE, &chosen("<Gate hidden={ok && CFG.on} />"));
+    assert_eq!(
+        reported(RETURN_ONCE, &chosen("<Gate hidden={!p.user && CFG.on} />")),
+        1
+    );
     // #145: a keyed `<Show>`'s value, passed plain.
     assert_none(
         RETURN_ONCE,
