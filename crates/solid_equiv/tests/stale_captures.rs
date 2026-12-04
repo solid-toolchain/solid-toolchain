@@ -1206,6 +1206,18 @@ const AFTER_AWAIT: &[Moved] = &[
         rule: Rule::Silent,
         runs: Runs::Same,
     },
+    Moved {
+        declare: "const o = { get v() { return s(); } };",
+        name: "after await: a local object's getter reads the signal before it (silent)",
+        original: r#"const m = createMemo(async () => { const a = o.v; await null; return a + s(); });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const m = createMemo(async () => { const a = o.v; const v = s(); await null; return a + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
 ];
 
 fn rule(source: &str) -> Vec<Diagnostic> {

@@ -28,16 +28,19 @@
 //!   - it names no binding the read is rooted at, nor one of its plain aliases (`const q =
 //!     props`, `const get = s`, `let q = st` never written:
 //!     [`Calls::canonical`](solid_semantic::Calls::canonical), both ways);
-//!   - for a prop, it reads no member of a binding of the component's own scope that is not a
-//!     source (`merge`'s or `omit`'s props object, `m.p`, reads the prop through its getter);
-//!   - it calls no code of the module's (silent for the whole computation): no call, `new` or
-//!     tagged template whose callee is rooted at a binding the module declares, but a signal's
-//!     accessor (which reads only itself, named above). A derived function (`const url = () =>
-//!     props.p`), a helper, a memo (which runs again on its own sources) or a method of a local
-//!     object may read the source. An import's or a global's callee does not count: it reaches
-//!     a source of this module only if handed one, which names it.
+//!   - it runs no code of the module's (silent for the whole computation, whatever the source):
+//!     - no call, `new` or tagged template whose callee is rooted at a binding the module
+//!       declares, but a signal's accessor (which reads only itself, named above). A derived
+//!       function (`const url = () => props.p`), a helper, a memo (which runs again on its own
+//!       sources) or a method of a local object may read the source;
+//!     - no member read of a binding the module declares that is not a source (`o.v`): a
+//!       getter (`{ get v() { return s(); } }`, a `merge`/`omit` props object's) may read any
+//!       signal, memo, store or prop.
 //!
-//!   All three are decided in the one walk of the prefix, kept by symbol (or scope).
+//!     An import's or a global's callee or object does not count: it reaches a source of this
+//!     module only if handed one, which names it (an import cycle aside: a known miss).
+//!
+//!   Both are decided in the one walk of the prefix: a set of symbols and one flag.
 //!
 //! The message states only what is always true: this read, after an `await`, does not make
 //! the computation run again. No fix: moving a read before the `await` changes when it, and
@@ -50,7 +53,7 @@ use oxc_ast::ast::{
     UnaryOperator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::{ScopeId, SymbolFlags, SymbolId};
+use oxc_semantic::{SymbolFlags, SymbolId};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::FxHashSet;
@@ -119,17 +122,16 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     let mut prefix = Prefix {
         cx,
         named: FxHashSet::default(),
-        members: FxHashSet::default(),
-        calls: false,
+        runs: false,
         nodes: 0,
     };
     for statement in &statements[..=at] {
         prefix.visit_statement(statement);
     }
-    if prefix.nodes > PREFIX || prefix.calls {
+    if prefix.nodes > PREFIX || prefix.runs {
         return;
     }
-    let Prefix { named, members, .. } = prefix;
+    let named = prefix.named;
     // The reads after it.
     let mut reads = Reads {
         cx,
@@ -143,8 +145,6 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     for read in found {
         if named.contains(&read.root)
             || named.contains(&cx.calls().canonical(read.root))
-            || (read.tracked == Tracked::Props
-                && members.contains(&cx.facts.scoping.symbol_scope_id(read.root)))
             || !changes(cx, &read)
         {
             continue;
@@ -220,10 +220,8 @@ struct Prefix<'c, 'x, 'y> {
     /// The bindings it names, and the binding each one aliases
     /// ([`Calls::canonical`](solid_semantic::Calls::canonical)).
     named: FxHashSet<SymbolId>,
-    /// The scopes of the bindings, not sources, whose members it reads (`m.p`).
-    members: FxHashSet<ScopeId>,
-    /// It calls code of the module's.
-    calls: bool,
+    /// It may run code of the module's: a call of it, or a member read that may be a getter.
+    runs: bool,
     nodes: usize,
 }
 
@@ -246,31 +244,35 @@ impl Prefix<'_, '_, '_> {
         }
     }
 
+    /// The binding `expression` is rooted at, when the module declares it (not an import; an
+    /// unresolved root is a global).
+    fn declared(&self, expression: &Expression<'_>) -> Option<SymbolId> {
+        self.root(expression).filter(|&symbol| {
+            !self
+                .cx
+                .facts
+                .scoping
+                .symbol_flags(symbol)
+                .contains(SymbolFlags::Import)
+        })
+    }
+
     /// A call, `new` or tagged template of `callee`: code of the module's unless its root is
     /// unresolved (a global), an import, or a signal's accessor called by name.
     fn called(&mut self, callee: &Expression<'_>) {
-        if self.calls {
+        if self.runs {
             return;
         }
-        let Some(symbol) = self.root(callee) else {
+        let Some(symbol) = self.declared(callee) else {
             // Unresolved, or not a name (`(await x)()`, `f()()`): an unresolved root is a
             // global; any other callee is the value of an expression the walk still visits,
             // whose calls count there. A function value written in place is visited too.
             return;
         };
-        if self
-            .cx
-            .facts
-            .scoping
-            .symbol_flags(symbol)
-            .contains(SymbolFlags::Import)
-        {
-            return;
-        }
         let accessor = matches!(callee.without_parentheses(), Expression::Identifier(_))
             && self.cx.calls().tracked(symbol) == Some(Tracked::Accessor);
         if !accessor {
-            self.calls = true;
+            self.runs = true;
         }
     }
 }
@@ -305,12 +307,13 @@ impl<'a> Visit<'a> for Prefix<'_, '_, '_> {
     }
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
-        if let Expression::Identifier(_) = member.object().without_parentheses()
-            && let Some(symbol) = self.root(member.object())
+        // The innermost member of a chain: its object is the root's own value.
+        if !self.runs
+            && let Expression::Identifier(_) = member.object().without_parentheses()
+            && let Some(symbol) = self.declared(member.object())
             && self.cx.calls().tracked(symbol).is_none()
         {
-            self.members
-                .insert(self.cx.facts.scoping.symbol_scope_id(symbol));
+            self.runs = true;
         }
         walk::walk_member_expression(self, member);
     }

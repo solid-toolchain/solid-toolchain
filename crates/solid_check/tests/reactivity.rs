@@ -1351,14 +1351,18 @@ fn reads_after_await_not_reported() {
         "class Load { constructor() { this.v = s(); } } const m = createMemo(async () => { await new Load(); return s(); });",
         "const tag = () => s(); const m = createMemo(async () => { await tag`x`; return s(); });",
         "const m = createMemo(async () => { await Promise.resolve().then(() => readS()); return s(); });",
+        // A member of a binding the module declares: it may be a getter that reads any source.
+        "const o = { get v() { return s(); } }; const m = createMemo(async () => { const a = o.v; await null; return a + s(); });",
+        "const m = createMemo(async () => { const a = theme.x; await null; return props.p + st.v + mm(); });",
     ];
     for body in silent {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ untrack, merge }} from 'solid-js';\nconst readS = () => s();\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ untrack, merge }} from 'solid-js';\nconst readS = () => s();\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
     }
-    // Other sources, globals and imports before the `await` do not read these: still reported.
+    // Other sources, and globals' and imports' calls and members, before the `await` do not
+    // read these: still reported.
     let reported = [
         (
             "const m = createMemo(async () => { const a = k(); await null; return a + s(); });",
@@ -1373,13 +1377,13 @@ fn reads_after_await_not_reported() {
             "props.p",
         ),
         (
-            "const m = createMemo(async () => { const t = theme.x; await null; return props.p; });",
-            "props.p",
+            "const m = createMemo(async () => { await fetch(location.href + config.base); return s(); });",
+            "s()",
         ),
     ];
     for (body, read) in reported {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ load }} from './load';\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ load, config }} from './load';\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), [read], "{body}");
     }

@@ -91,8 +91,8 @@
 //! the rest runs from a microtask). Only the in-place `async` compute function of a proven
 //! `createMemo`, `createEffect` or `createRenderEffect`, a top-level statement after one that
 //! awaits whenever it completes, a proven source that the module shows can change, and no
-//! code before the `await` that may read the same source (by its name, an alias's, a props
-//! object's member, or a call of the module's code). No fix. See the submodule's documentation.
+//! code before the `await` that may read the same source (by its name or an alias's, or by
+//! running the module's code: a call, or a member read that may be a getter). No fix. See the submodule's documentation.
 //!
 //! # Expected function
 //!
