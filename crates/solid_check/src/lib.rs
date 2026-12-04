@@ -441,6 +441,29 @@ pub fn run(
     diagnostics
 }
 
+/// The rules whose outcome, in the run on `shared`, rests on Solid's identity where the host
+/// can still ask its resolver for it ([`solid_semantic::host::Alias::OpaqueSolidAsk`], read as
+/// kept): those that read a fact built on it ([`Shared::identity_rules`]), when the entry
+/// opaque would have answered otherwise (no other reason holds the identity unproven; none
+/// then). What those rules found holds only if the host's resolver keeps Solid's packages in
+/// place there; otherwise the host checks again with the entry opaque (#86). A rule not listed
+/// found what it finds with the entry opaque.
+pub fn identity_rules(options: &AnalysisOptions<'_>, shared: &Shared) -> Vec<&'static str> {
+    let Some(asked) = shared.asked_solid_host() else {
+        return Vec::new();
+    };
+    let Some(unasked) = options.host.render.solid_unasked() else {
+        return Vec::new();
+    };
+    let unasked =
+        solid_semantic::calls::Host::of_bundler(unasked.aliases.known().map(Vec::as_slice))
+            .resolved(options.host.redirects());
+    if unasked == asked {
+        return Vec::new();
+    }
+    shared.identity_rules()
+}
+
 /// What [`run_typed`] found: the diagnostics the facts decide, and the cases that depend on
 /// type answers ([`types::Pending`]).
 #[derive(Clone, Debug, Default)]

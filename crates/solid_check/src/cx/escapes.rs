@@ -21,6 +21,7 @@ impl CheckCx<'_, '_> {
     /// Whether the reactive source `symbol` ([`solid_semantic::Calls::tracked`], or a plain
     /// alias of one) escapes the module ([`solid_semantic::Calls::escaped_sources`]).
     pub fn escaped(&self, symbol: SymbolId) -> bool {
+        self.reads_identity();
         self.shared
             .escapes
             .get_or_init(|| self.calls().escaped_sources(&self.facts.scoping))

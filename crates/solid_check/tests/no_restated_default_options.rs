@@ -456,6 +456,9 @@ fn only_solid_js_and_solidjs_web() {
     // One that does not.
     let aliases = vec![text("~", "/src")];
     assert_eq!(check_host(&source, None, Known::Known(aliases)).len(), 1);
+    // #86: a plugin's hook the host's resolver showed keeps Solid's packages in place.
+    let aliases = vec![text("~", "/src"), Alias::OpaqueSolidAsk];
+    assert_eq!(check_host(&source, None, Known::Known(aliases)).len(), 1);
 }
 
 fn text(find: &str, replacement: &str) -> Alias {

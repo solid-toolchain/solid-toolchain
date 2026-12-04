@@ -94,7 +94,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `./core/core.js`), a regular expression that may match one (`Alias::prefixes`: the literal
   text after its `^`; unbounded otherwise) or an entry the host cannot describe
   (`Alias::Opaque`: a custom resolver) unproves every identity, with the reason in
-  `Host::unproven`; `solid_check` builds its call graph with it); `Calls::component(element)`: the Solid component a JSX element's tag
+  `Host::unproven` (not `Alias::OpaqueSolidAsk`, the Vite plugin's entry for another plugin's
+  `resolveId` hook, which it asks its own resolver about only when a report rests on it,
+  `RenderConfig::solid_unasked` giving what holds if it says no: it only leaves the bundler
+  undescribed); `solid_check` builds its call graph with it); `Calls::component(element)`: the Solid component a JSX element's tag
   renders, proven the same way (a value import of it from `solid-js` or `@solidjs/web` under
   any local name, or a member of a namespace import, attested by the host; never an unbound
   built-in, which the compiler imports from the configured runtime); `PrimitiveCall::package` the package the callee's import names (`SolidPackage`: `solid-js`, whose server entry differs, `@solidjs/signals`, `@solidjs/web`); `PrimitiveCall::value_first` says its first argument is missing or

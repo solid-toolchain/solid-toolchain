@@ -656,6 +656,7 @@ impl napi::Task for DevTransformTask {
             output.diagnostics,
             output.error,
             Some(store.to_owned()),
+            output.identity_read.map(|_| "read".to_owned()),
         ])
     }
 }

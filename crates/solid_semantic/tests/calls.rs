@@ -3198,6 +3198,37 @@ fn bundler_aliases_decide_the_host() {
         regex(r"^~\/(.*)$", ""),
     ]);
     assert_eq!(Host::of_bundler(Some(&usual)), Host::SOLID.bundled(true));
+    // #86: a plugin's hook the host can ask its resolver about reads as keeping Solid's
+    // packages in place: Solid's identity stands, but the bundler is no longer described
+    // (stylesheets are not closed); the same hook opaque proves nothing.
+    let mut hooked = usual.clone();
+    hooked.push(Alias::OpaqueSolidAsk);
+    assert_eq!(Host::of_bundler(Some(&hooked)), Host::SOLID);
+    assert_eq!(Alias::OpaqueSolidAsk.prefixes(), Err(Unbounded::NoLiteral));
+    hooked.push(Alias::Opaque);
+    let opaque = Host::of_bundler(Some(&hooked));
+    assert_eq!(opaque.unproven, Some(Unproven::OpaqueAlias));
+    assert!(!opaque.resolves("solid-js"));
+    // One the host can still ask about reads as kept; `solid_unasked` is what holds if the
+    // host's resolver says no.
+    let ask = [text("~"), Alias::OpaqueSolidAsk];
+    assert_eq!(Host::of_bundler(Some(&ask)), Host::SOLID);
+    let render = solid_semantic::host::RenderConfig {
+        aliases: solid_semantic::host::Known::Known(ask.to_vec()),
+        ..solid_semantic::host::RenderConfig::UNKNOWN
+    };
+    let unasked = render.solid_unasked().expect("an entry to ask about");
+    assert_eq!(
+        Host::of_bundler(unasked.aliases.known().map(Vec::as_slice)).unproven,
+        Some(Unproven::OpaqueAlias)
+    );
+    assert!(unasked.solid_unasked().is_none());
+    // A Solid alias before it is not lifted by it.
+    let aliased = [text("solid-js"), Alias::OpaqueSolidAsk];
+    assert_eq!(
+        Host::of_bundler(Some(&aliased)).unproven,
+        Some(Unproven::Alias)
+    );
     // What a regular expression is read as.
     for (source, flags, expected) in [
         ("^abc", "", Ok(vec!["abc"])),

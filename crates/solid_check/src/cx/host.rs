@@ -9,6 +9,35 @@ use crate::CheckCx;
 
 pub(crate) type Cells = OnceCell<solid_semantic::calls::Host>;
 
+impl crate::Shared {
+    /// What a run on these slots read of Solid's packages ([`CheckCx::solid_host`]); `None`
+    /// when no rule asked, so no outcome depended on it.
+    pub fn asked_solid_host(&self) -> Option<solid_semantic::calls::Host> {
+        self.host.get().copied()
+    }
+
+    /// The rules that read, on these slots, a fact resting on Solid's identity
+    /// ([`CheckCx::reads_identity`]), in the order they first did.
+    pub fn identity_rules(&self) -> Vec<&'static str> {
+        self.identity_rules.borrow().clone()
+    }
+}
+
+impl CheckCx<'_, '_> {
+    /// Records that the running rule reads a fact resting on Solid's identity: the host
+    /// ([`CheckCx::solid_host`]) or a fact built on it (the call graph and every fact built on
+    /// that: re-runs, writes, escapes, snapshots, placements, stores, timing). Each of those
+    /// accessors calls it, also when the fact was built by another rule first, so a rule's
+    /// outcome can depend on the identity only if it is recorded
+    /// (`crate::identity_rules`).
+    pub(crate) fn reads_identity(&self) {
+        let mut rules = self.shared.identity_rules.borrow_mut();
+        if !rules.contains(&self.rule) {
+            rules.push(self.rule);
+        }
+    }
+}
+
 impl<'c> CheckCx<'c, '_> {
     /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
     /// whose premise is a field reports only when the field is known.
@@ -33,6 +62,7 @@ impl<'c> CheckCx<'c, '_> {
     /// the reason in `Host::unproven`. The one view of the host: [`CheckCx::calls`] is built
     /// with it, so a rule that asks the call graph for an identity has asked this.
     pub fn solid_host(&self) -> solid_semantic::calls::Host {
+        self.reads_identity();
         *self.shared.host.get_or_init(|| {
             solid_semantic::calls::Host::of_bundler(
                 self.render_config().aliases.known().map(Vec::as_slice),

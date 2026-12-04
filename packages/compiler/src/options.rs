@@ -179,6 +179,12 @@ pub struct TransformResult {
     /// `transform` failed with this message (the first diagnostic is the error): `index.js`
     /// throws it. Absent on success, and for the other exports, which throw.
     pub error: Option<String>,
+    /// A check whose outcome rests on Solid's identity where the host can still ask its resolver
+    /// for it (`render.aliases`' `solidAsk`, read as kept) reported something: `diagnostics`
+    /// hold only if the resolver keeps Solid's packages in place there, else the host checks
+    /// again with the entry opaque. Those checks' errors failed nothing, through any pass; every
+    /// other check's fail the compile as without the entry. Absent otherwise.
+    pub identity_read: Option<bool>,
 }
 
 /// A runtime import override, mirroring the Babel plugin's
@@ -302,13 +308,16 @@ pub struct RenderOption {
     /// The runtime server code runs on (`node`, `webworker`, ...).
     pub server_runtime: Option<String>,
     /// The bundler's import aliases, in order: a string `find` and its `replacement`, a regular
-    /// expression's `regex` (its source) and `flags`, or `opaque: true`.
+    /// expression's `regex` (its source) and `flags`, or `opaque: true` (with `solidAsk: true`
+    /// when the host can ask its resolver whether it keeps Solid's packages where they are).
     pub aliases: Option<Vec<AliasOption>>,
 }
 
 /// One `render.aliases` entry (validated in `index.js`): `{ find, replacement }` strings,
 /// `{ regex, flags }` (a `RegExp` `find`'s source and flags), or `{ opaque: true }` (an entry
-/// the host cannot describe: a custom resolver).
+/// the host cannot describe: a custom resolver), with `solidAsk: true` when the host can ask its
+/// own resolver whether it keeps Solid's packages where they are (`Alias::OpaqueSolidAsk`, read
+/// as kept: the result's `identityRead` says whether the checks read it).
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct AliasOption {
@@ -317,6 +326,7 @@ pub struct AliasOption {
     pub regex: Option<String>,
     pub flags: Option<String>,
     pub opaque: Option<bool>,
+    pub solid_ask: Option<bool>,
 }
 
 impl RenderOption {
@@ -347,6 +357,13 @@ impl RenderOption {
                             source,
                             flags: flags.unwrap_or_default(),
                         },
+                        AliasOption {
+                            opaque: Some(true),
+                            solid_ask: Some(true),
+                            find: None,
+                            regex: None,
+                            ..
+                        } => Alias::OpaqueSolidAsk,
                         _ => Alias::Opaque,
                     })
                     .collect()

@@ -154,6 +154,16 @@ pub enum Alias {
     /// An entry the host cannot describe (a `customResolver`, a `find` or a `replacement` of
     /// another kind): it may send any specifier anywhere.
     Opaque,
+    /// An entry the host cannot describe (another plugin's `resolveId` hook) that its own
+    /// resolver can show, on request, keeps Solid's packages where they are. Read as keeping
+    /// them (Solid's identity stands; anything else may still go anywhere, so a stylesheet
+    /// import is not closed data: [`crate::calls::Host::bundled`] stays off) by a compile that
+    /// then says whether a check whose outcome rests on that reported something, and keeps
+    /// those checks' diagnostics apart (`solid_check::identity_rules`): the host asks its
+    /// resolver only for such a module, and compiles it again with the entry [`Alias::Opaque`]
+    /// when the answer is no (the Vite plugin: `solid-identity.ts`, #86). Only for a host that
+    /// decides so; never in a project's configuration.
+    OpaqueSolidAsk,
 }
 
 /// Why a regular expression's matches are not bounded ([`Alias::prefixes`]).
@@ -189,7 +199,9 @@ impl Alias {
         let (source, flags) = match self {
             Alias::Text { find, .. } => return Ok(vec![find.clone()]),
             Alias::Regex { source, flags } => (source, flags),
-            Alias::Opaque => return Err(Unbounded::NoLiteral),
+            Alias::Opaque | Alias::OpaqueSolidAsk => {
+                return Err(Unbounded::NoLiteral);
+            }
         };
         if !flags.is_empty() {
             return Err(Unbounded::Flags);
@@ -269,7 +281,8 @@ pub struct RenderConfig {
     /// The bundler's import aliases, in order (the first that matches applies). Unknown when
     /// no bundler's configuration reached the checker (the command line): the host's premise
     /// then stands alone ([`crate::calls::Host::SOLID`]). A bundler host always knows them,
-    /// with [`Alias::Opaque`] for an entry it cannot describe.
+    /// with [`Alias::Opaque`] for an entry it cannot describe ([`Alias::OpaqueSolidAsk`] when
+    /// it can ask its own resolver whether the entry keeps Solid's packages where they are).
     pub aliases: Known<Vec<Alias>>,
     /// A development build (`dev`), or production.
     pub dev: Known<bool>,
@@ -459,6 +472,27 @@ impl RenderConfig {
         effect_wrapper: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
+
+    /// This configuration with every entry the host can ask about ([`Alias::OpaqueSolidAsk`])
+    /// as one it cannot describe ([`Alias::Opaque`]): what holds if its resolver says no.
+    /// `None` when it has none.
+    pub fn solid_unasked(&self) -> Option<RenderConfig> {
+        let aliases = self.aliases.known()?;
+        if !aliases.contains(&Alias::OpaqueSolidAsk) {
+            return None;
+        }
+        let opaque = aliases
+            .iter()
+            .map(|alias| match alias {
+                Alias::OpaqueSolidAsk => Alias::Opaque,
+                other => other.clone(),
+            })
+            .collect();
+        Some(RenderConfig {
+            aliases: Known::Known(opaque),
+            ..self.clone()
+        })
+    }
 
     /// `self`'s known fields, then `under`'s where `self` does not know.
     pub fn over(self, under: RenderConfig) -> RenderConfig {

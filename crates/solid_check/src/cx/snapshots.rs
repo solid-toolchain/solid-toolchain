@@ -89,6 +89,7 @@ impl Sources for CheckCx<'_, '_> {
     }
 
     fn written(&self, symbol: SymbolId) -> bool {
+        self.reads_identity();
         let mut cells = self.shared.snapshots.written.borrow_mut();
         if cells.is_empty() {
             cells.resize(self.facts.scoping.symbols_len(), 0);
@@ -149,6 +150,7 @@ impl CheckCx<'_, '_> {
     /// the call graph and the evaluation fact are opaque, so only the props premise proves a
     /// source, and no use is placed ([`CheckCx::placements`]).
     pub fn captures(&self, component: ComponentFn<'_, '_>) -> Rc<Captures> {
+        self.reads_identity();
         let node = component.node_id();
         if let Some(found) = self.shared.snapshots.captures.borrow().get(&node) {
             return Rc::clone(found);
@@ -177,6 +179,7 @@ impl CheckCx<'_, '_> {
     /// module on first use. Empty above the depth gate ([`CheckCx::depth`]: the walk recurses
     /// on the tree), so nothing is placed there and no rule reports a use.
     pub fn placements(&self) -> &Placements {
+        self.reads_identity();
         self.shared.snapshots.placements.get_or_init(|| {
             if self.depth().is_err() {
                 return Placements::default();
@@ -189,6 +192,7 @@ impl CheckCx<'_, '_> {
     /// first use: one walk of the module, only when it binds a store's setter. Nothing above
     /// the depth gate (the call graph is opaque there).
     pub fn stores(&self) -> &Stores {
+        self.reads_identity();
         self.shared
             .snapshots
             .stores
@@ -199,6 +203,7 @@ impl CheckCx<'_, '_> {
     /// (`solid_semantic::snapshots::Settled`), built on first use from the call graph, the
     /// store write paths and the use index.
     pub fn settled(&self) -> &Settled {
+        self.reads_identity();
         self.shared
             .snapshots
             .settled
@@ -210,6 +215,7 @@ impl CheckCx<'_, '_> {
     /// opaque. Premise: under a universal renderer
     /// ([`solid_semantic::AnalysisOptions::universal`]) no event handler is known to run later.
     pub fn timing(&self) -> Option<&Timing> {
+        self.reads_identity();
         self.shared
             .snapshots
             .timing

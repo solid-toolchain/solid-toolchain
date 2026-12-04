@@ -80,7 +80,7 @@ pub fn check(source: &str, options: &CheckOptions<'_, '_>) -> Result<Vec<Diagnos
     if !session.module().is_tsrx() {
         session.run_checks(options.rules);
     }
-    Ok(session.diagnostics().iter().cloned().collect())
+    Ok(session.all_diagnostics())
 }
 
 /// What [`analyze_for_checks`] gives a host besides the facts its rules read on the session: the

@@ -22,6 +22,7 @@ impl CheckCx<'_, '_> {
     /// host forwarded its bundler's configuration with every alias described
     /// (`Host::bundled`).
     pub fn calls(&self) -> &solid_semantic::Calls {
+        self.reads_identity();
         self.shared.calls.get_or_init(|| {
             if self.depth().is_err() {
                 return solid_semantic::Calls::unknown();

@@ -92,6 +92,8 @@ pub struct Session<'a, 'o> {
     /// reader: a compile that runs no rule never holds them.
     checks: Option<Box<solid_check::Shared>>,
     diagnostics: Diagnostics,
+    /// The checks read Solid's identity where the host can still ask for it ([`Identity`]).
+    identity: Option<Identity>,
 }
 
 struct FactsSlot {
@@ -126,6 +128,37 @@ pub struct Parts<'a> {
     pub plans: Option<Plans>,
     pub lines: LineIndex,
     pub diagnostics: Diagnostics,
+    pub identity: Option<Identity>,
+}
+
+/// The checks' diagnostics that hold only if the host's resolver keeps Solid's packages in
+/// place where it can still ask (#86): those of the rules whose outcome rests on it
+/// (`solid_check::identity_rules`). Kept apart from the session's diagnostics, so no pass, no
+/// pass stage's error check ([`Session::run_passes`], [`Session::first_error`]) and no emit
+/// fails on them or stops early: the host decides, or checks again with the entry opaque.
+/// Every other rule's diagnostics are the session's, and fail the compile as without it.
+#[derive(Clone, Debug, Default)]
+pub struct Identity {
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Identity {
+    /// Splits a check run's diagnostics: those of `rules` (the rules whose outcome rests on the
+    /// identity) are recorded here and removed from `found`.
+    pub fn take(slot: &mut Option<Identity>, rules: &[&'static str], found: &mut Vec<Diagnostic>) {
+        if rules.is_empty() {
+            return;
+        }
+        let (deferred, kept): (Vec<_>, Vec<_>) = std::mem::take(found)
+            .into_iter()
+            .partition(|diagnostic| rules.contains(&diagnostic.code));
+        *found = kept;
+        if !deferred.is_empty() {
+            slot.get_or_insert_with(Identity::default)
+                .diagnostics
+                .extend(deferred);
+        }
+    }
 }
 
 impl<'a, 'o> Session<'a, 'o> {
@@ -150,6 +183,7 @@ impl<'a, 'o> Session<'a, 'o> {
             plans: None,
             checks: None,
             diagnostics: Diagnostics::default(),
+            identity: None,
         }
     }
 
@@ -218,6 +252,21 @@ impl<'a, 'o> Session<'a, 'o> {
     /// The diagnostics passes and checks have reported so far.
     pub fn diagnostics(&self) -> &Diagnostics {
         &self.diagnostics
+    }
+
+    /// The session's diagnostics, then those of checks whose outcome rests on Solid's identity
+    /// where the host can still ask ([`Identity`]): every report, for a host that reads them
+    /// all.
+    pub fn all_diagnostics(&self) -> Vec<Diagnostic> {
+        self.diagnostics
+            .iter()
+            .chain(
+                self.identity
+                    .iter()
+                    .flat_map(|identity| &identity.diagnostics),
+            )
+            .cloned()
+            .collect()
     }
 
     /// The tree's scopes and symbols.
@@ -335,22 +384,22 @@ impl<'a, 'o> Session<'a, 'o> {
             plans,
             checks,
             diagnostics,
+            identity,
             ..
         } = self;
         let facts = &facts.as_ref().expect("filled").facts;
+        let slots = checks.get_or_insert_with(shared);
         let solid_check::Checked {
             diagnostics: mut found,
             pending,
             ..
-        } = solid_check::run_typed(
-            module,
-            facts,
-            plans.as_ref(),
-            options,
-            rules,
-            checks.get_or_insert_with(shared),
-        );
+        } = solid_check::run_typed(module, facts, plans.as_ref(), options, rules, slots);
         solid_check::types::resolve_unknown(&mut found, &pending);
+        Identity::take(
+            identity,
+            &solid_check::identity_rules(options, slots),
+            &mut found,
+        );
         for diagnostic in found {
             diagnostics.push(diagnostic);
         }
@@ -485,6 +534,7 @@ impl<'a, 'o> Session<'a, 'o> {
             plans: self.plans,
             lines: self.lines,
             diagnostics: self.diagnostics,
+            identity: self.identity,
         }
     }
 

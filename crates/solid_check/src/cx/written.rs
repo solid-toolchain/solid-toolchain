@@ -23,6 +23,7 @@ impl CheckCx<'_, '_> {
     /// Whether every string `expression` can produce is one the program writes
     /// (`solid_semantic::written`), kept by node.
     pub fn written(&self, expression: &Expression<'_>) -> Written {
+        self.reads_identity();
         let node = expression.node_id();
         if let Some(found) = self.shared.written.borrow().get(&node) {
             return *found;

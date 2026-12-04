@@ -21,6 +21,7 @@ fn to_napi(output: solid_compile::Output) -> TransformResult {
         css_hash,
         diagnostics: None,
         error: None,
+        identity_read: None,
     }
 }
 
@@ -35,10 +36,12 @@ fn transform_outcome(
 ) -> TransformResult {
     match outcome {
         Ok(mut output) => {
+            let identity_read = output.identity_read.then_some(true);
             output.diagnostics.extend(warnings);
             let diagnostics = crate::diagnostics::to_json(source, &output.diagnostics);
             TransformResult {
                 diagnostics,
+                identity_read,
                 ..to_napi(output)
             }
         }
@@ -54,6 +57,7 @@ fn transform_outcome(
                     .collect::<Vec<_>>(),
             ),
             error: Some(error.message),
+            identity_read: None,
         },
     }
 }

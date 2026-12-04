@@ -131,6 +131,7 @@ impl Official {
             css_hash: next(),
             diagnostics: None,
             error: None,
+            identity_read: None,
         })
     }
 }

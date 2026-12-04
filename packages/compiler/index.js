@@ -18,6 +18,7 @@ function transformOptions(code, options) {
 
 function transformResult(result) {
   const diagnostics = result.diagnostics == null ? null : JSON.parse(result.diagnostics);
+  const identityRead = result.identity != null || result.identityRead === true;
   if (result.error != null) {
     throw compileError(result.error, diagnostics ?? []);
   }
@@ -35,6 +36,13 @@ function transformResult(result) {
   // Warnings, only when there are any (the result keeps its established shape otherwise).
   if (diagnostics != null) {
     output.diagnostics = diagnostics;
+  }
+  // A check whose outcome rests on Solid's identity where the host can still ask
+  // (`render.aliases`' `solidAsk`, read as kept) reported something: the diagnostics hold only
+  // if its resolver keeps Solid's packages in place, else the host checks again with the entry
+  // opaque; those checks' errors failed nothing.
+  if (identityRead) {
+    Object.defineProperty(output, "identityRead", { value: true, enumerable: false });
   }
   return output;
 }
@@ -64,8 +72,8 @@ function transformAsync(code, options) {
   }
   return native
     .transformAsync(code, nativeOptions)
-    .then(([code, map, css, cssHash, diagnostics, error]) =>
-      transformResult({ code, map, css, cssHash, diagnostics, error })
+    .then(([code, map, css, cssHash, diagnostics, error, identity]) =>
+      transformResult({ code, map, css, cssHash, diagnostics, error, identity })
     );
 }
 
@@ -95,8 +103,8 @@ class DevProject {
     }
     return this.native
       .transformAsync(code, nativeOptions, path ?? null)
-      .then(([code, map, css, cssHash, diagnostics, error, store]) => {
-        const output = transformResult({ code, map, css, cssHash, diagnostics, error });
+      .then(([code, map, css, cssHash, diagnostics, error, store, identity]) => {
+        const output = transformResult({ code, map, css, cssHash, diagnostics, error, identity });
         Object.defineProperty(output, "store", { value: store, enumerable: false });
         return output;
       });
@@ -722,6 +730,9 @@ function validateRender(value) {
       // In order. A string `find` is kept; a RegExp one goes as its source and flags (the
       // checker reads what it can match off them); `{ opaque: true }`, or an entry with a
       // `customResolver`, is one the host cannot describe: it may send any import anywhere.
+      // `{ opaque: true, solidAsk: true }` is one the host can ask its own resolver about
+      // (a plugin's `resolveId`), read as keeping Solid's packages in place: the result's
+      // `identityRead` says whether a check whose outcome rests on that reported something.
       if (
         !Array.isArray(field) ||
         !field.every(
@@ -736,8 +747,10 @@ function validateRender(value) {
           "@solidjs/compiler `render.aliases` must be an array of { find: string | RegExp, replacement: string } or { opaque: true }"
         );
       }
-      render.aliases = field.map(({ find, replacement, opaque, customResolver }) =>
-        opaque === true || customResolver != null
+      render.aliases = field.map(({ find, replacement, opaque, solidAsk, customResolver }) =>
+        opaque === true && solidAsk === true && find == null && customResolver == null
+          ? { opaque: true, solidAsk: true }
+          : opaque === true || customResolver != null
           ? { opaque: true }
           : typeof find === "string"
             ? { find, replacement }
