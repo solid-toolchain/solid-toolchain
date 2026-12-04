@@ -34,8 +34,15 @@
 //!   the prop (a new object from the parent) and the member (a store's write). Fixed when the
 //!   declaration is that one pattern of plain properties or elements and every use of its locals
 //!   is a read where the root (`props`) means the same binding: each use reads the member there
-//!   (`address()` becomes `props.inbox.address()`; a call then has the object as `this`, which an
-//!   accessor ignores) and the declaration goes.
+//!   (`address` becomes `props.inbox.address`) and the declaration goes.
+//!
+//! Both fixes keep a call unbound: a called local becomes `(0, props.key)()`, so the callee's
+//! `this` stays `undefined` (`props.key()` would pass the props), and `{show()}` still inserts
+//! the callee itself (the compiler's plain zero-argument call: with no props, nothing). Not
+//! fixed: a local called in a function of the component's own (`onClick={() => onPick()}`), which
+//! may run after the first render, where an absent prop throws a message naming the callee as
+//! written (`onPick is not a function`); a local used as a tag (`<Icon />`), which the server
+//! build would call as a method (`props.Icon({...})`).
 //!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
@@ -448,6 +455,11 @@ struct Uses<'s> {
     spells_props: bool,
     /// The root every access starts at, when it must mean the same binding at each use.
     root: Option<(&'s str, SymbolId)>,
+    /// The locals called (`show()`, `` tag`x` ``): their access stays an unbound callee,
+    /// `(0, props.show)()`, so the call's `this` stays `undefined`.
+    callees: FxHashSet<ReferenceId>,
+    /// The functions around the walk: the component's own is the first.
+    functions: u32,
     scopes: Scopes,
     refused: bool,
 }
@@ -465,6 +477,8 @@ impl<'s> Uses<'s> {
             check_props: false,
             spells_props: false,
             root: None,
+            callees: FxHashSet::default(),
+            functions: 0,
             scopes: Scopes::default(),
             refused: false,
         }
@@ -486,6 +500,23 @@ impl<'s> Uses<'s> {
                 .find_binding(self.scopes.current(), Ident::from(name))
                 == Some(symbol)
         })
+    }
+
+    /// A local called through `callee` (parentheses and type syntax keep a member callee's
+    /// `this`, so they are looked through).
+    fn callee(&mut self, callee: &Expression<'_>) {
+        if let Expression::Identifier(identifier) = unwrap_ts(callee)
+            && let Some((reference, _)) = self.local(identifier)
+        {
+            // Called in a function of its own (a handler, a callback), the call may run after
+            // the first render, where an absent prop throws a message naming the callee as
+            // written: `onPick is not a function` would become `(0 , props.onPick) is not a
+            // function`.
+            if self.functions > 1 {
+                self.refused = true;
+            }
+            self.callees.insert(reference);
+        }
     }
 
     /// Every reference of the locals was found where the tree holds it.
@@ -558,14 +589,41 @@ impl<'a> Visit<'a> for Uses<'_> {
             self.refused = true;
             return;
         }
-        self.edits.push(Edit::new(identifier.span, access.clone()));
+        let access = if self.callees.contains(&reference) {
+            format!("(0, {access})")
+        } else {
+            access.clone()
+        };
+        self.edits.push(Edit::new(identifier.span, access));
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.functions += 1;
+        walk::walk_function(self, function, flags);
+        self.functions -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.functions += 1;
+        walk::walk_arrow_function_expression(self, arrow);
+        self.functions -= 1;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.callee(&call.callee);
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.callee(&tagged.tag);
+        walk::walk_tagged_template_expression(self, tagged);
     }
 
     fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
-        // `<local />` becomes `<props.key />`, which JSX can only spell for an identifier key.
+        // `<local />` would become `<props.key />`, which the server build calls as a method
+        // (`props.key({...})`, `this` the props), where it calls `local` with none.
         if let JSXElementName::IdentifierReference(identifier) = name
-            && let Some((_, (_, member))) = self.local(identifier)
-            && !member
+            && self.local(identifier).is_some()
         {
             self.refused = true;
         }

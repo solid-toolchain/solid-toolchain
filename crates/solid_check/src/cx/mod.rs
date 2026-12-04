@@ -5,6 +5,7 @@
 
 mod calls;
 mod comments;
+mod component_props;
 mod components;
 mod depth;
 mod escapes;
@@ -60,6 +61,7 @@ pub struct Shared {
     written: written::Cells,
     snapshots: snapshots::Cells,
     templates: templates::Cells,
+    component_props: component_props::Cells,
 }
 
 impl Shared {

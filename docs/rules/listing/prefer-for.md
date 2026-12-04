@@ -27,7 +27,10 @@
   `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
-  read of the index becomes `i()`: `<For>` passes an accessor).
+  read of the index becomes `i()`: `<For>` passes an accessor). No fix inside JSX a user
+  component is handed (its children or an attribute's value, at any depth): the component may
+  read the rows without inserting them, and in hydration `.map` and `<For>` create them at
+  different times, which shifts the later elements' hydration keys (#61).
 
 ## lint-design-status
 

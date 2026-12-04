@@ -39,13 +39,58 @@ fn ternary_with_nothing() {
         fixed_by(RULE, source, &diagnostics[0], 0),
         "const A = (props) => { return <Show when={!(props.hidden)}><i>{props.label}</i></Show>; };"
     );
-    // An empty fragment is nothing too; a non-JSX branch becomes an expression child.
-    let source = "const A = (props) => { return props.on ? props.label : <></>; };";
+    // An empty fragment is nothing too; a branch that is never a function becomes an
+    // expression child.
+    let source = "const A = (props) => { return props.on ? `${props.label}` : <></>; };";
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "const A = (props) => { return <Show when={props.on}>{props.label}</Show>; };"
+        "const A = (props) => { return <Show when={props.on}>{`${props.label}`}</Show>; };"
     );
+}
+
+/// F2 (crates/solid_fuzz README): a branch that may be a function is no `<Show>` or `<Match>`
+/// child, which would make it a render callback (called with the condition's accessor) where
+/// the component returned it for the runtime to call with no argument. The fragment keeps it a
+/// value.
+#[test]
+fn a_branch_that_may_be_a_function_is_no_show_child() {
+    for (source, fragment) in [
+        (
+            "const A = (props) => { return props.on ? props.label : <></>; };",
+            "const A = (props) => { return <>{props.on ? props.label : <></>}</>; };",
+        ),
+        (
+            "function A(props) { if ((x = props.v)) return x; return <b />; }",
+            "function A(props) { return <>{(x = props.v) ? x : <b />}</>; }",
+        ),
+        (
+            "function A(props) { if (props.on) return props.render; return <i />; }",
+            "function A(props) { return <>{props.on ? props.render : <i />}</>; }",
+        ),
+        (
+            "function A(props) { const b = <b />; return props.on && props.label; }",
+            "function A(props) { const b = <b />; return <>{props.on && props.label}</>; }",
+        ),
+        (
+            "function S(props) {\n  return props.a ? <A /> : props.b ? props.label : <C />;\n}",
+            "function S(props) {\n  return <>{props.a ? <A /> : props.b ? props.label : <C />}</>;\n}",
+        ),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let messages: Vec<&str> = diagnostics[0]
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 1, "{source}: {messages:?}");
+        assert_eq!(
+            fixed_by(RULE, source, &diagnostics[0], 0),
+            fragment,
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -154,8 +199,8 @@ fn a_guard_before_the_final_return() {
             "function A(props) { return <Show when={props.open}><i /></Show>; }",
         ),
         (
-            "function A(props) { if ((x = props.v)) return x; return <b />; }",
-            "function A(props) { return <Show when={(x = props.v)} fallback={<b />}>{x}</Show>; }",
+            "function A(props) { if ((x = props.v)) return <i>{x}</i>; return <b />; }",
+            "function A(props) { return <Show when={(x = props.v)} fallback={<b />}><i>{x}</i></Show>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);

@@ -6,7 +6,9 @@
 //! `return` is reported; a final `return cond ? a : b`, `return cond && a` or `return a || b` is
 //! reported with fixes that move the condition into JSX: always a fragment around it
 //! (`<>{cond ? a : b}</>`, same rendering, now reactive), and `<Show>` or `<Switch>`/`<Match>`
-//! when those names render the runtime's built-ins there. An early return is fixed the same way
+//! when those names render the runtime's built-ins there and every branch they make a child is
+//! never a function ([`never_function`]: a function child is a render callback, called with the
+//! condition's accessor, where the returned function is called with no argument). An early return is fixed the same way
 //! when it is a guard: the only one, `if (cond) return a;` (no `else`, nothing else in it)
 //! written directly before a final `return b;` that is not conditional itself, so nothing runs
 //! between them: the pair becomes `return <Show when={cond} fallback={b}>a</Show>;` or
@@ -217,6 +219,8 @@ impl<'a> Scan<'_, '_, 'a> {
         if self.built_in(scope, "Show") {
             let show = match (nothing(then), nothing(otherwise)) {
                 (true, true) => None,
+                (true, false) if !otherwise.is_some_and(never_function) => None,
+                (false, _) if !then.is_some_and(never_function) => None,
                 (true, false) => Some(format!(
                     "<Show when={{!({})}}>{}</Show>",
                     text(&guard.test),
@@ -294,8 +298,20 @@ impl<'a> Scan<'_, '_, 'a> {
             }
         };
         let mut suggestions = Vec::new();
+        // A child that may be a function would be a render callback (called with the
+        // condition's accessor), where the original returns it for the runtime to call bare.
+        let child = if is_nothing(&conditional.consequent) {
+            &conditional.alternate
+        } else {
+            &conditional.consequent
+        };
         if conditions.len() >= 2 {
-            if self.built_in(scope, "Switch") && self.built_in(scope, "Match") {
+            if self.built_in(scope, "Switch")
+                && self.built_in(scope, "Match")
+                && conditions
+                    .iter()
+                    .all(|(_, consequent)| never_function(consequent))
+            {
                 let matches: Vec<String> = conditions
                     .iter()
                     .map(|(test, consequent)| {
@@ -318,7 +334,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     )],
                 ));
             }
-        } else if self.built_in(scope, "Show") {
+        } else if self.built_in(scope, "Show") && never_function(child) {
             let replacement = if is_nothing(&conditional.consequent) {
                 format!(
                     "<Show when={{!({})}}>{}</Show>",
@@ -344,7 +360,10 @@ impl<'a> Scan<'_, '_, 'a> {
 
     fn logical(&self, logical: &LogicalExpression<'a>, scope: Option<ScopeId>) -> Vec<Suggestion> {
         let mut suggestions = Vec::new();
-        if logical.operator == LogicalOperator::And && self.built_in(scope, "Show") {
+        if logical.operator == LogicalOperator::And
+            && self.built_in(scope, "Show")
+            && never_function(&logical.right)
+        {
             suggestions.push(Suggestion::new(
                 "Render it with <Show>",
                 vec![Edit::new(
@@ -425,6 +444,33 @@ fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
         }
     }
     true
+}
+
+/// Whether `node`'s value is never a function: JSX, a literal, an array or object literal, an
+/// operator's primitive result, or a conditional of these. A function as `<Show>`'s or
+/// `<Match>`'s child is a render callback, called with the condition's accessor, where the
+/// component's return value is a function the runtime calls with no argument; the branches'
+/// other values render alike in both places.
+fn never_function(node: &Expression<'_>) -> bool {
+    match super::unwrap_ts(node) {
+        Expression::JSXElement(_)
+        | Expression::JSXFragment(_)
+        | Expression::NullLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::TemplateLiteral(_)
+        | Expression::ArrayExpression(_)
+        | Expression::ObjectExpression(_)
+        | Expression::UnaryExpression(_)
+        | Expression::BinaryExpression(_)
+        | Expression::UpdateExpression(_) => true,
+        Expression::ConditionalExpression(conditional) => {
+            never_function(&conditional.consequent) && never_function(&conditional.alternate)
+        }
+        _ => false,
+    }
 }
 
 /// What renders nothing: `null`, `false`, `""`, or an empty fragment.

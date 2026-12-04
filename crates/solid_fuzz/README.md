@@ -144,36 +144,40 @@ a listed input fails the gate.
 
 ### Known failures (merged rules)
 
-The gate's `KNOWN` list, at the fix check's introduction (FACTS.md X). Each reproduction is in
-`fixes/`; the rule is not changed here.
+None: the gate's `KNOWN` list is empty. A new failure fails the gate.
+
+### Fixed findings (#61)
+
+At the fix check's introduction (FACTS.md X) the gate pinned three findings in merged rules;
+their reproductions stay in `fixes/` as inputs.
 
 - **F1, `solid/no-destructure`** ("Use `props` and read each prop where it is used", "Read each
-  member where it is used"): a destructured function called bare becomes a call through the
-  object it came from, so the callee's `this` changes from `undefined` to that object.
-  `function Spinner({ show }) { return <i>{show()}</i>; }` → `props.show()` (client and SSR);
-  `const { address } = props.inbox; … {address()}` → `props.inbox.address()`; and
-  `function Frame({ Icon, label }) { return <div><Icon size={2}>{label}</Icon></div>; }` →
-  `<props.Icon>`, which SSR calls as `props.Icon({...})` (`this` is `props`; the DOM's
-  `createComponent` passes none). Also on the corpus (`tanstack-solid`: `Auth.tsx`'s
-  `afterSubmit()`, `Spinner.tsx`'s `show()`), and in a handler, which the dispatched events reach
-  (`onClick={() => onPick()}` → `props.onPick()`, a rule test's literal). Observable only by a
-  function that reads `this`. With no props at all, `Spinner`'s original renders `<i></i>` (the
-  compiler inserts `show` itself for `{show()}`, and inserts `undefined` as nothing), and the fix's
-  `props.show()` throws.
-
+  member where it is used"): a destructured function called bare became a call through the
+  object it came from, so the callee's `this` changed from `undefined` to that object
+  (`function Spinner({ show }) { return <i>{show()}</i>; }` → `props.show()`; on the corpus,
+  `tanstack-solid`'s `Auth.tsx` and `Spinner.tsx`); `<Icon>` became `<props.Icon>`, which SSR
+  calls as `props.Icon({...})`; with no props, `Spinner`'s original renders `<i></i>` (the
+  compiler inserts the callee itself for `{show()}`) where `props.show()` throws. Now a called
+  local becomes `(0, props.show)()`: unbound, and still a plain zero-argument call, so the
+  compiler inserts `(0, props.show)` itself as it inserted `show`. No fix where a local is called
+  in a function of the component's own (`onClick={() => onPick()}`: with the prop absent it
+  throws later, its message naming the callee as written, `onPick is not a function`), or used
+  as a tag.
 - **F2, `solid/components-return-once`** ("Render the branches with <Show>"): a function the
   component returns (`return props.on ? props.label : <></>`, `if ((x = props.v)) return x;`) is
-  a value the runtime calls with no argument, and the server renders nothing for its object
-  result; as `<Show>`'s child it is a render callback, called with the condition's accessor and its
-  result rendered. Stub props are functions, so the check reaches it wherever the original renders
-  on the server (its client first render throws, which no longer hides the other scenarios).
-- **F3, `solid/prefer-for`** (a fuzzed module, `fuzz/5eed/8062`): hydrating a `<For>` row other
-  than the first sets `value` on an `<i>` as a property, which the `.map` row it replaces (and the
-  first row) does not.
-
-Each pin is its difference exactly: the signature lists every undeclared difference with a hash
-of its category's whole entries on both sides, so another change in a pinned category (one more
-call on the server) is a new failure.
+  a value the runtime calls with no argument; as `<Show>`'s child it is a render callback, called
+  with the condition's accessor. Now `<Show>` (and `<Switch>`/`<Match>`) is offered only when
+  every branch it makes a child is never a function (JSX, a literal, an operator's primitive
+  result); the fragment fix keeps the value a value.
+- **F3, `solid/prefer-for`** (`fuzz/5eed/8062`): hydrating a later list's row set a `prop:value`
+  that the original's hydration skipped. The official `@solidjs/compiler` 2.0.3 shows the same
+  difference, so it is Solid 2.0.4's, not this compiler's: the fixed `.map` was in a stub
+  component's children, which the component reads (the check logs its props) but does not
+  insert. `.map` creates its rows when the children are read, `<For>` when its accessor is, so
+  the module's later elements claim other hydration keys. Now there is no fix inside JSX a user
+  component is handed (its children or an attribute's value, at any depth:
+  `CheckCx::in_component_props`); the runtime's in-place control flow (`<Show>`, `<Switch>`,
+  `<Match>`, `<For>`, `<Repeat>`) does not count.
 
 ## Tests
 

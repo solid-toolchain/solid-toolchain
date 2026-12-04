@@ -23,79 +23,7 @@ const ITERATIONS: u64 = 10_000;
 /// reproduction in `crates/solid_fuzz/fixes/`. Exact: a new failure fails the gate, so does
 /// another failure on a listed input (a signature that differs), and so does a listed one that
 /// passes (fix the rule, then remove its entries).
-const KNOWN: &[(&str, &str, &str, &str)] = &[
-    // F1: a destructured function prop called bare becomes a call through `props` (or the
-    // destructured object), so the callee's `this` is that object instead of `undefined`. SSR
-    // calls a member tag (`<props.Icon>`) the same way.
-    (
-        "solid/no-destructure",
-        "crates/solid_check/tests/no_destructure.rs#ff1b6adf",
-        "Use `props` and read each prop where it is used",
-        "behaviour ssr [calls] #90bf77c8, ssr-hydratable [calls] #90bf77c8",
-    ),
-    (
-        "solid/no-destructure",
-        "crates/solid_check/tests/no_destructure.rs#3b47d56f",
-        "Read each member where it is used",
-        "behaviour ssr [calls] #97a8e9d7, ssr-hydratable [calls] #97a8e9d7, hydrate B/B vs A/A [calls] #7f437151",
-    ),
-    // In a handler (found by the events the check dispatches): `onClick={() => onPick()}`. With
-    // no props both handlers throw, each its own message.
-    (
-        "solid/no-destructure",
-        "crates/solid_check/tests/no_destructure.rs#73998ea6",
-        "Use `props` and read each prop where it is used",
-        "behaviour client [calls] #b520c6e0, client (no props) [error] #ad7c8117, hydrate B/B vs A/A [calls] #b520c6e0",
-    ),
-    // With no props, the original's `{show()}` renders nothing (the compiler inserts `show`
-    // itself, `undefined`), the fix's `props.show()` throws.
-    (
-        "solid/no-destructure",
-        "crates/solid_fuzz/fixes/no-destructure-call.tsx",
-        "Use `props` and read each prop where it is used",
-        "behaviour client [calls] #e85f9af0, client (no props) [console] #ae61010a, client (no props) [dom] #7e501d51, client (no props) [error] #693bc441, ssr [calls] #e85f9af0, ssr-hydratable [calls] #e85f9af0, hydrate B/B vs A/A [calls] #e85f9af0",
-    ),
-    (
-        "solid/no-destructure",
-        "crates/solid_fuzz/fixes/no-destructure-member-call.tsx",
-        "Read each member where it is used",
-        "behaviour client [calls] #b1d39cff, ssr [calls] #b1d39cff, ssr-hydratable [calls] #b1d39cff, hydrate B/B vs A/A [calls] #b1d39cff",
-    ),
-    (
-        "solid/no-destructure",
-        "crates/solid_fuzz/fixes/no-destructure-member-tag.tsx",
-        "Use `props` and read each prop where it is used",
-        "behaviour ssr [calls] #90bf77c8, ssr-hydratable [calls] #90bf77c8",
-    ),
-    // F2: a function returned by the component (`return props.label`, `return x`) is a value
-    // the runtime calls with no argument (the server renders nothing for what it returns); as
-    // `<Show>`'s child it is a render callback, called with the condition's accessor and its
-    // result rendered. A stub prop is always a function, so the check reaches it wherever the
-    // original renders on the server (the client's first render throws, which no longer hides
-    // the other scenarios).
-    (
-        "solid/components-return-once",
-        "crates/solid_check/tests/components_return_once.rs#2d7e0577",
-        "Render the branches with <Show>",
-        "behaviour ssr [calls] #eef621a8, ssr [html] #374ad177, ssr [html-bytes] #1451ba6f, ssr-hydratable [calls] #eef621a8, ssr-hydratable [html] #374ad177, ssr-hydratable [html-bytes] #1451ba6f, hydrate B/B vs A/A [calls] #f82af0f1, hydrate B/B vs A/A [dom] #e942fa05",
-    ),
-    (
-        "solid/components-return-once",
-        "crates/solid_check/tests/components_return_once.rs#416b2064",
-        "Render the branches with <Show>",
-        "behaviour ssr [calls] #60ec58d5, ssr [html] #d3b39bde, ssr [html-bytes] #8711a108, ssr-hydratable [calls] #60ec58d5, ssr-hydratable [html] #d3b39bde, ssr-hydratable [html-bytes] #8711a108, hydrate B/B vs A/A [calls] #16207f44, hydrate B/B vs A/A [dom] #ba908866",
-    ),
-    // F3: hydrating a `<For>` row (not the first) sets `value` on an `<i>` as a property, where
-    // the `.map` row it replaces (and the first row) leaves the attribute alone. (The generator
-    // maps `Array.from(props.list)`: `solid/prefer-for` offers `<For>` only over a receiver
-    // proven an array, and this module's `.map` is still offered the fix.)
-    (
-        "solid/prefer-for",
-        "fuzz/5eed/8062",
-        "Render the list with <For>",
-        "behaviour hydrate B/B vs A/A [dom] #1095335a",
-    ),
-];
+const KNOWN: &[(&str, &str, &str, &str)] = &[];
 
 fn known(finding: &fixes::Finding) -> bool {
     KNOWN.iter().any(|(rule, key, fix, signature)| {
@@ -345,17 +273,52 @@ fn a_list_renders_the_same_through_for() {
     assert!(runtime(&case, &bad).is_some());
 }
 
+/// `offer` with each unbound callee it writes (`(0, props.show)`) bound again (`props.show`):
+/// F1's fix as it was, which calls the prop as a method of `props`.
+fn bound(offer: &Offer) -> Offer {
+    let edits = offer
+        .edits
+        .iter()
+        .map(|edit| fixes::Edit {
+            replacement: edit
+                .replacement
+                .strip_prefix("(0, ")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or(&edit.replacement)
+                .to_owned(),
+            ..edit.clone()
+        })
+        .collect();
+    Offer {
+        edits,
+        ..offer.clone()
+    }
+}
+
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_destructured_call_keeps_its_receiver() {
-    // F1's shape: the fix calls the prop as a method of `props`.
+    // F1: the fix keeps the call unbound, `(0, props.show)()`, so `this` stays `undefined`, and
+    // `{show()}` still inserts the callee itself (with no props, nothing renders).
     let source = "export function Spinner({ show }) { return <i>{show()}</i>; }\n";
     let (case, offer) = offer(
         source,
         "solid/no-destructure",
         "Use `props` and read each prop where it is used",
     );
-    let failure = runtime(&case, &offer).expect("`this` changes");
+    assert!(
+        offer
+            .apply(&case.input.source)
+            .contains("(0, props.show)()"),
+        "{offer:?}"
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // Bound, as F1's fix was: the callee sees `props` as `this`.
+    let failure = runtime(&case, &bound(&offer)).expect("`this` changes");
     assert!(
         matches!(&failure, Failure::Behaviour { category, after, .. } if category == "calls" && after.contains("this=stub:")),
         "{failure:?}"
@@ -1111,8 +1074,8 @@ fn portals_and_stateful_properties_are_observed() {
     }
 }
 
-/// sol-pr40 P1: a pin is its difference exactly. F1's input with one more server-only call
-/// keeps the categories of the pin, not its digests.
+/// sol-pr40 P1: a pin is its difference exactly. F1's input (its fix bound, as it was before
+/// #61) with one more server-only call keeps the categories of the pin, not its digests.
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_pin_holds_only_its_own_difference() {
@@ -1125,6 +1088,8 @@ fn a_pin_holds_only_its_own_difference() {
         "solid/no-destructure",
         "Use `props` and read each prop where it is used",
     );
+    // F1's fix as it was (bound), which the gate pinned.
+    let offer = bound(&offer);
     let pinned = runtime(&case, &offer).expect("F1").signature();
     let extra = tampered(
         &case,

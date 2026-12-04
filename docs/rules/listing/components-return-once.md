@@ -25,7 +25,8 @@
   the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
   `import.meta.env.NAME`), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
-  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
+  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule) and every
+  branch they make a child is never a function (a function child is a render callback; #61), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
