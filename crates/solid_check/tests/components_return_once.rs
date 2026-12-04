@@ -939,5 +939,101 @@ fn aliases_decided_once_cost_linear_work() {
         32,
         chain,
         |a| a.run(RULE),
-    );
+    ); // Their truthiness too, once each (R1): a chain of `const`s each settled by the one before.
+    let settled = |n: usize| {
+        let mut source = String::from(
+            "const FORCE = true;\nexport function Gate(props) {\n  const c0 = props.on || FORCE;\n",
+        );
+        for index in 1..n {
+            source.push_str(&format!("  const c{index} = !c{};\n", index - 1));
+        }
+        for index in 0..n {
+            source.push_str(&format!("  if (c{index} || props.off) {{\n"));
+        }
+        source.push_str("  return <i />;\n");
+        for _ in 0..n {
+            source.push_str("  }\n");
+        }
+        source.push_str("  return <b />;\n}\n");
+        support::Analyzed::new(
+            source,
+            solid_kernel::SourceType::tsx(),
+            support::dom_options(),
+        )
+    };
+    support::scaling::assert_linear("components-return-once: settled consts", 32, settled, |a| {
+        a.run(RULE)
+    });
+}
+
+/// #149 review round 2, R1: a test whose truthiness is settled whatever its unknown parts hold
+/// decides nothing (`if (v || FORCE)`), through a `const` of the component too: `settled` reads
+/// each `const`'s settled truthiness (`Evidence::truthiness`, once per `const`, in source
+/// order). The direct snapshot forms were false reports on #161 already; runtime: `solid_equiv`
+/// `settled-alias-*` (no difference).
+#[test]
+fn a_const_whose_truthiness_is_settled_decides_nothing() {
+    let prelude = "const FORCE = true;\n";
+    for body in [
+        // Through an alias of a snapshot.
+        "export function A1(props: { v?: string }) { const v = props.v; const ok = v || FORCE; if (ok) return <b />; return <i />; }",
+        "export function A1i(props: { v?: string }) { const v = props.v; if (v || FORCE) return <b />; return <i />; }",
+        "export function A2(props: { name: string }) { const n = props.name; const label = `Hi ${n}`; if (!label) return null; return <b>{label}</b>; }",
+        "export function A4(props: { v?: string }) { const v = props.v; const off = v && false; if (off) return <b />; return <i />; }",
+        "export function A4i(props: { v?: string }) { const v = props.v; if (v && false) return <b />; return <i />; }",
+        "export function A5(props: { v?: string }) { const v = props.v; const t = typeof v; if (!t) return null; return <b />; }",
+        "export function D6(props: { v?: string }) { const v = props.v; const ok = v || FORCE; return ok && <b />; }",
+        "export function D5(props: { v?: string }) { const v = props.v; const label = `Hi ${v}`; return !label ? null : <b />; }",
+        // A snapshot itself (false reports on #161).
+        "export function S1(props: { v?: string }) { const ok = props.v || FORCE; if (ok) return <b />; return <i />; }",
+        "export function S2(props: { name: string }) { const label = `Hi ${props.name}`; if (!label) return null; return <b />; }",
+        "export function S3(props: { v?: string }) { const off = props.v && false; if (off) return <b />; return <i />; }",
+        "export function S4(props: { v?: string }) { const t = typeof props.v; if (!t) return null; return <b />; }",
+        // A chain of them.
+        "export function C(props: { v?: string }) { const ok = props.v || FORCE; const again = ok; const not = !again; if (not) return null; return <b />; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_none(RULE, &source);
+    }
+    // Not settled: the value, or a test of it, still changes.
+    for body in [
+        "export function V(props: { v?: string }) { const v = props.v; const label = `Hi ${v}`; if (label === 'Hi x') return null; return <b />; }",
+        "export function W(props: { v?: string }) { const v = props.v; const ok = v || ''; if (ok) return null; return <b />; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #149 review round 2, R2: a memo's call is evidence only when its value is shown to change
+/// (`Timing::changes`), as `Captures` holds of a snapshot of it: `createMemo(() => { s(); return
+/// "x"; })` re-runs to the same value. Inline (a false report on #161 already, its fix a
+/// no-op), through a `const` the captures hold no record of (a block, `untrack`, an array), and
+/// through one they do. Runtime: `solid_equiv` `memo-same-*` (no difference).
+#[test]
+fn a_memo_that_reruns_to_the_same_value_decides_nothing() {
+    let prelude = "import { createSignal, createMemo, untrack } from 'solid-js';\nconst [s, setS] = createSignal(0);\nexport const bump = () => setS(1);\n";
+    let memo = "const m = createMemo(() => { s(); return 'x'; });";
+    for body in [
+        "if (m() === 'x') return <b />; return <i />;",
+        "const v = m(); if (v === 'x') return <b />; return <i />;",
+        "const v = m(); const w = v; if (w === 'x') return <b />; return <i />;",
+        "{ const v = m(); if (v === 'x') return <b />; } return <i />;",
+        "const v = [m()][0]; if (v === 'x') return <b />; return <i />;",
+        "const v = untrack(() => m()); if (v === 'x') return <b />; return <i />;",
+        "if (untrack(m) === 'x') return <b />; return <i />;",
+    ] {
+        let source = format!("{prelude}export function M() {{ {memo} {body} }}");
+        assert_none(RULE, &source);
+    }
+    // A memo whose value follows the signal changes: reported, inline and through a `const`.
+    let changing = "const m = createMemo(() => s() + 1);";
+    for body in [
+        "if (m() === 1) return <b />; return <i />;",
+        "{ const v = m(); if (v === 1) return <b />; } return <i />;",
+        "const v = untrack(() => m()); if (v === 1) return <b />; return <i />;",
+    ] {
+        let source = format!("{prelude}export function M() {{ {changing} {body} }}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
 }

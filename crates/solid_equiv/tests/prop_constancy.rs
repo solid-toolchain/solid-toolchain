@@ -639,6 +639,153 @@ export const App = () => <div><Box user="ann" />{t()}</div>;
         reported: false,
         crossed: &[],
     },
+    // #149 review round 2: reports the alias look-through grants (`Evidence::aliases`), each
+    // stale under Solid 2.0.4, with no fix offered (side B is the source moved into JSX by hand).
+    Probe {
+        name: "alias-long-chain",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const c0 = props.v; const c1 = c0; const c2 = c1; const c3 = c2; const c4 = c3; const c5 = c4; const c6 = c5; const c7 = c6; const c8 = c7; const c9 = c8; const c10 = c9; const c11 = c10; const c12 = c11; const c13 = c12; const c14 = c13; const c15 = c14; const c16 = c15; const c17 = c16; const ok = c17 === "NEW"; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-loop",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { while (true) { const v = props.v; const ok = v === "NEW"; if (ok) return <s>gone</s>; break; } return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-untrack",
+        rule: "solid/components-return-once",
+        once: r#"import { untrack } from "solid-js";
+function Box(props) { const v = untrack(() => props.v); const ok = v === "NEW"; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.v === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-narrow-c",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const u = props.user; const ok = u !== undefined; if (!ok) return null; return <b>{u.name}</b>; }
+export const App = () => <div><Box user={t() === "NEW" ? undefined : { name: "a" }} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{props.user !== undefined ? <b>{props.user.name}</b> : null}</>; }
+export const App = () => <div><Box user={t() === "NEW" ? undefined : { name: "a" }} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "alias-narrow-e",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const v = props.v; const isStr = typeof v === "string"; return isStr ? <b>{v.toUpperCase()}</b> : <i>{v.toFixed(1)}</i>; }
+export const App = () => <div><Box v={t() === "NEW" ? 1.5 : "s"} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{typeof props.v === "string" ? <b>{props.v.toUpperCase()}</b> : <i>{props.v.toFixed(1)}</i>}</>; }
+export const App = () => <div><Box v={t() === "NEW" ? 1.5 : "s"} />{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    // #149 review round 2, R1/R2: not reported, as their inline forms are not: a truthiness the
+    // constants settle through a `const`, a memo that re-runs to the same value. No difference.
+    Probe {
+        name: "settled-alias-force",
+        rule: "solid/components-return-once",
+        once: r#"const FORCE = true;
+function Box(props) { const v = props.v; const ok = v || FORCE; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"const FORCE = true;
+function Box(props) { return <>{props.v || FORCE ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "settled-snapshot-force",
+        rule: "solid/components-return-once",
+        once: r#"const FORCE = true;
+function Box(props) { const ok = props.v || FORCE; if (ok) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"const FORCE = true;
+function Box(props) { return <>{props.v || FORCE ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "settled-alias-template",
+        rule: "solid/components-return-once",
+        once: r#"function Box(props) { const n = props.v; const label = `Hi ${n}`; if (!label) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        live: r#"function Box(props) { return <>{!`Hi ${props.v}` ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box v={t()} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "memo-same-inline",
+        rule: "solid/components-return-once",
+        once: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); if (m() === "x") return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); return <>{m() === "x" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "memo-same-block",
+        rule: "solid/components-return-once",
+        once: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); { const v = m(); if (v === "x") return <s>gone</s>; } return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); return <>{m() === "x" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "memo-same-untrack",
+        rule: "solid/components-return-once",
+        once: r#"import { createMemo, untrack } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); const v = untrack(() => m()); if (v === "x") return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        live: r#"import { createMemo } from "solid-js";
+function Box() { const m = createMemo(() => { t(); return "x"; }); return <>{m() === "x" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
 ];
 
 /// The rule `id` on `source`, a TSX module compiled for the DOM, with no type layer.
