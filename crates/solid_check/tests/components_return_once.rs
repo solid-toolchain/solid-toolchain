@@ -364,3 +364,21 @@ fn lowercase_object_properties_are_not_components() {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
 }
+
+/// #109 (`solid_semantic::calls::FunctionUse`): a lowercase key a member tag or a `<Dynamic
+/// component>` renders is a component, run once. Rows and calls keep the shape rule (opus-pr116
+/// B1e, B2a): a `<For>` row and a call in setup code run once, untracked, so their early return
+/// never re-evaluates.
+#[test]
+fn rendered_lowercase_keys_and_untracked_runs() {
+    for source in [
+        "const rows = { item: (props) => { if (!props.label) return null; return <li>{props.label}</li>; } };\nexport function List(props) { return <ul><rows.item label={props.label} /></ul>; }",
+        "import { Dynamic } from '@solidjs/web';\nconst icons = { close: (props) => { if (!props.size) return null; return <svg width={props.size} />; } };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+        // B1e: a `<For>` row.
+        "import { For } from 'solid-js';\nconst Row = (item) => { if (!item.ok) return <li>OLD</li>; return <li>{item.label}</li>; };\nexport const App = (props) => <ul><For each={props.items}>{Row}</For></ul>;",
+        // B2a: called once in setup code with a primitive argument.
+        "import { createSignal } from 'solid-js';\nconst [user, setUser] = createSignal('OLD');\nfunction Card({ title }) { if (user() === 'OLD') return <h1>OLD</h1>; return <h1>{title}</h1>; }\nexport function App() { const c = Card({ title: 'NEW' }); return <div>{c}</div>; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}

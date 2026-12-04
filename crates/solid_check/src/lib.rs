@@ -509,7 +509,8 @@ pub fn run_typed(
         && runner.calls.is_empty())
     {
         let components = !runner.components.is_empty();
-        model::walk_module(module, components, &mut runner);
+        let renderers = components && solid_semantic::components::renderers(shared.imports(module));
+        model::walk_module(module, components, renderers, &mut runner);
     }
     out.diagnostics
         .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
@@ -538,13 +539,26 @@ struct Runner<'r, 'c, 'a> {
 }
 
 impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
-    fn component(&mut self, component: ComponentFn<'_, 'a>) {
+    fn component(
+        &mut self,
+        component: ComponentFn<'_, 'a>,
+        shape: solid_semantic::components::Shape,
+    ) {
         // Shaped like a component, but only ever called where the compiler re-evaluates it:
         // its body runs again on every change it reads, which no component rule assumes.
         let rerendered = self.shared.rerendered(self.module, self.facts);
         if rerendered.contains(component.node_id()) {
             return;
         }
+        // The checks run first, into the output. A candidate is a component; a function excluded
+        // by its name only keeps what they said only when a proven Solid render site renders it
+        // (`Shape::decide`), asked of the call graph only when they said something, so the call
+        // graph is built for a report, not for every lowercase function with JSX.
+        let marks = (
+            self.out.diagnostics.len(),
+            self.out.pending.len(),
+            self.out.imported.len(),
+        );
         for setting in &self.components {
             let mut cx = context(
                 self.module,
@@ -556,6 +570,37 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.out,
             );
             setting.check.component(&mut cx, component);
+        }
+        if marks
+            == (
+                self.out.diagnostics.len(),
+                self.out.pending.len(),
+                self.out.imported.len(),
+            )
+            || shape == solid_semantic::components::Shape::Candidate
+        {
+            return;
+        }
+        let Some(setting) = self.components.first() else {
+            return;
+        };
+        let (module, facts, plans, options, shared) = (
+            self.module,
+            self.facts,
+            self.plans,
+            self.options,
+            self.shared,
+        );
+        let out = &mut *self.out;
+        let component_shape = shape.decide(|| {
+            context(module, facts, plans, options, shared, setting, out)
+                .calls()
+                .function_use(component.node_id())
+        });
+        if !component_shape {
+            self.out.diagnostics.truncate(marks.0);
+            self.out.pending.truncate(marks.1);
+            self.out.imported.truncate(marks.2);
         }
     }
 

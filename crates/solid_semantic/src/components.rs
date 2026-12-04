@@ -20,6 +20,14 @@
 //! the lint rules' shared walk, the facts API's table walk. [`ComponentShapes::find`] is the
 //! same finder in a walk of its own.
 //!
+//! **Uses can add.** The shape rule guesses from names and positions. A function excluded by a
+//! lowercase name only ([`Shape::Named`]) is a component when the call graph proves a Solid render
+//! site renders it ([`crate::calls::FunctionUse::rendered`], [`Shape::decide`]): `const rows = {
+//! item: (props) => <li /> }` rendered as `<rows.item />`, a lowercase binding given to
+//! `<Dynamic component>` or `createComponent`. Uses never remove a candidate: being only called
+//! or only handed out as a row says nothing of when the function runs (a `<For>` row and a call
+//! in setup code run once, untracked, as a component does: opus-pr116 B1, B2).
+//!
 //! **Server-only code** is not excluded here: a component only a server function renders is
 //! still shaped like one. [`crate::server::ServerOnly`] says which code runs only on the server,
 //! and the rules report nothing there.
@@ -32,6 +40,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashSet;
 
+use crate::calls::{Calls as CallGraph, FunctionUse};
 use crate::jsx::JsxFacts;
 
 /// The component-shaped functions of a module, eslint-plugin-solid's rule: a function (a
@@ -87,6 +96,40 @@ impl ComponentShapes {
         walk.found
     }
 
+    /// The functions of `program` that are components by their uses where `calls` (built on
+    /// this tree) decides, and by their shape elsewhere ([`Finder::leave_used`]): the set the
+    /// lint rules read.
+    pub fn find_used(program: &Program<'_>, calls: &CallGraph) -> Self {
+        struct Walk<'c> {
+            finder: Finder,
+            calls: &'c CallGraph,
+            found: ComponentShapes,
+        }
+        impl<'a> Visit<'a> for Walk<'_> {
+            fn enter_node(&mut self, kind: AstKind<'a>) {
+                solid_kernel::work::tick();
+                self.finder.enter(kind);
+            }
+            fn leave_node(&mut self, kind: AstKind<'a>) {
+                let calls = self.calls;
+                if self
+                    .finder
+                    .leave_used(kind, |node| calls.function_use(node))
+                {
+                    self.found.functions.insert(kind.node_id());
+                    self.found.spans.push(kind.span());
+                }
+            }
+        }
+        let mut walk = Walk {
+            finder: Finder::default(),
+            calls,
+            found: Self::default(),
+        };
+        walk.visit_program(program);
+        walk.found
+    }
+
     /// Whether the function `node` (a `Function` or an `ArrowFunctionExpression`) is
     /// component-shaped.
     pub fn contains(&self, node: NodeId) -> bool {
@@ -102,6 +145,18 @@ impl ComponentShapes {
     pub fn is_empty(&self) -> bool {
         self.spans.is_empty()
     }
+}
+
+/// Whether the module imports, from Solid, what can render a function by its binding: `Dynamic`
+/// or `createComponent` (a named import, or a namespace import of `solid-js` or `@solidjs/web`).
+/// Only a prefilter ([`Shape::possible`]): the call graph proves each render. Linear in the
+/// imports: a consumer asks it once per module.
+pub fn renderers(imports: &crate::imports::Imports) -> bool {
+    imports.iter().any(|(_, import)| {
+        matches!(&*import.source, "solid-js" | "@solidjs/web")
+            && (import.is_namespace()
+                || matches!(import.imported.as_str(), "Dynamic" | "createComponent"))
+    })
 }
 
 /// [`ComponentShapes`]' decision, driven by a caller's walk of the whole program: [`Finder::enter`]
@@ -124,9 +179,10 @@ pub struct Finder {
 /// The context a function is found in, from its parent node.
 #[derive(Clone, Copy)]
 enum Parent {
-    /// A declarator binding a name with a lowercase initial, or an object literal's property
-    /// whose key (written, not computed) has one.
+    /// A declarator binding a name with a lowercase initial.
     LowercaseName,
+    /// An object literal's property whose key (written, not computed) has a lowercase initial.
+    LowercaseKey,
     JsxContainer,
     /// A class member or an object method, getter or setter.
     Member,
@@ -139,8 +195,47 @@ enum Parent {
 }
 
 struct Frame {
-    candidate: bool,
+    shape: Shape,
     has_jsx: bool,
+}
+
+/// What the shape rule says of a function with JSX of its own ([`Finder::leave_shape`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// A candidate: a component.
+    Candidate,
+    /// Excluded by a lowercase name only (its declarator's or its own, or `key`: its object
+    /// literal key's): a component only when its uses show a proven render. A lowercase binding's
+    /// own tag is an element (`<row />`), so only `<Dynamic component>` and `createComponent`
+    /// can render it ([`renderers`]); a key's member tag can (`<rows.item />`).
+    Named { key: bool },
+    /// Excluded by its position (a render prop, a callback, an IIFE, a method or a class
+    /// field): nothing names it, so no use of a binding can show it rendered.
+    Excluded,
+}
+
+impl Shape {
+    /// Whether a function of this shape may be a component, whatever its uses: what a consumer
+    /// checks before asking the uses ([`Shape::decide`]). `renderers`: the module imports what
+    /// can render a function by its binding ([`renderers`]).
+    pub fn possible(self, renderers: bool) -> bool {
+        match self {
+            Shape::Candidate | Shape::Named { key: true } => true,
+            Shape::Named { key: false } => renderers,
+            Shape::Excluded => false,
+        }
+    }
+
+    /// The component list's answer: a candidate is one; a function excluded by its name only
+    /// is one when a proven Solid render site renders it (`used`, asked only then:
+    /// [`FunctionUse::rendered`]'s proof obligation); one excluded by its position never is.
+    pub fn decide(self, used: impl FnOnce() -> FunctionUse) -> bool {
+        match self {
+            Shape::Candidate => true,
+            Shape::Named { .. } => used().rendered,
+            Shape::Excluded => false,
+        }
+    }
 }
 
 fn lowercase(name: &str) -> bool {
@@ -235,7 +330,7 @@ impl Finder {
                 };
                 let passed = self.passed.remove(&property.node_id());
                 if !passed && name.is_some_and(|name| lowercase(name) && !names_component(name)) {
-                    self.context(&property.value, Parent::LowercaseName);
+                    self.context(&property.value, Parent::LowercaseKey);
                 }
             }
             AstKind::CallExpression(call) => {
@@ -284,14 +379,35 @@ impl Finder {
     /// A node left, after its children: whether it is a component-shaped function.
     #[inline]
     pub fn leave(&mut self, kind: AstKind<'_>) -> bool {
+        self.leave_shape(kind) == Some(Shape::Candidate)
+    }
+
+    /// [`Finder::leave`], with the function's uses deciding first ([`Shape::decide`]; see the
+    /// module documentation): `used` is asked only for a function with JSX of its own that may
+    /// be a component ([`Shape::possible`]), by the function's node.
+    #[inline]
+    pub fn leave_used(
+        &mut self,
+        kind: AstKind<'_>,
+        used: impl FnOnce(NodeId) -> FunctionUse,
+    ) -> bool {
+        self.leave_shape(kind)
+            .is_some_and(|shape| shape.possible(true) && shape.decide(|| used(kind.node_id())))
+    }
+
+    /// A node left, after its children: for a function with JSX of its own, what its shape
+    /// says ([`Shape`]); `None` for any other node. A consumer that can wait asks the uses
+    /// only when it needs the answer ([`Shape::decide`]).
+    #[inline]
+    pub fn leave_shape(&mut self, kind: AstKind<'_>) -> Option<Shape> {
         if !matches!(
             kind,
             AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
         ) {
-            return false;
+            return None;
         }
         let frame = self.frames.pop().expect("entered");
-        frame.candidate && frame.has_jsx
+        frame.has_jsx.then_some(frame.shape)
     }
 
     fn context(&mut self, expression: &Expression<'_>, parent: Parent) {
@@ -306,16 +422,24 @@ impl Finder {
             .iter()
             .rposition(|(function, _)| *function == node)
             .map(|index| self.contexts.remove(index).1);
-        let candidate = match context {
-            Some(Parent::JsxContainer | Parent::Member | Parent::Callee) => false,
+        let shape = match context {
+            Some(Parent::JsxContainer | Parent::Member | Parent::Callee) => Shape::Excluded,
             // An argument of a PascalCase call (a HOC); never the callee (an IIFE runs where it
             // is written, in whatever evaluates it).
-            Some(Parent::Argument { pascal }) => pascal,
-            Some(Parent::LowercaseName) => own_name.is_some_and(|name| !lowercase(name)),
-            None => true,
-        } && !own_name.is_some_and(lowercase);
+            Some(Parent::Argument { pascal: false }) => Shape::Excluded,
+            Some(Parent::LowercaseKey) if !own_name.is_some_and(|name| !lowercase(name)) => {
+                Shape::Named { key: true }
+            }
+            Some(Parent::LowercaseName) if !own_name.is_some_and(|name| !lowercase(name)) => {
+                Shape::Named { key: false }
+            }
+            _ if own_name.is_some_and(lowercase) => Shape::Named {
+                key: matches!(context, Some(Parent::LowercaseKey)),
+            },
+            _ => Shape::Candidate,
+        };
         self.frames.push(Frame {
-            candidate,
+            shape,
             has_jsx: false,
         });
     }

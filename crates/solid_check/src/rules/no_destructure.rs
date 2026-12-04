@@ -124,7 +124,9 @@ impl<'a> Scan<'_, '_, 'a> {
         let parameter = &params.items[0];
         match &parameter.pattern {
             BindingPattern::ObjectPattern(pattern) => {
-                if !self.read_beyond_once(component, &parameter.pattern) {
+                if !self.read_beyond_once(component, &parameter.pattern)
+                    || self.called_with_primitives(component, pattern)
+                {
                     return;
                 }
                 let fix = self.fix(parameter, pattern, component);
@@ -150,6 +152,29 @@ impl<'a> Scan<'_, '_, 'a> {
             .filter_map(|local| local.symbol_id.get())
             .collect();
         read_beyond_once(self.cx, component, |symbol| locals.contains(&symbol))
+    }
+
+    /// Whether the parameter holds only primitives: every key of `pattern` binds a local
+    /// directly (no nested pattern, default or rest), and every use of the function is a direct
+    /// call whose arguments are primitive literals or object literals of them
+    /// (`solid_semantic::calls::FunctionUse::primitive_calls_only`). Each local then holds what
+    /// `props.key` would: a value nothing changes. Asked last, so the call graph is built only
+    /// for a pattern this rule would report.
+    fn called_with_primitives(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        pattern: &ObjectPattern<'a>,
+    ) -> bool {
+        pattern.rest.is_none()
+            && pattern
+                .properties
+                .iter()
+                .all(|property| matches!(property.value, BindingPattern::BindingIdentifier(_)))
+            && self
+                .cx
+                .calls()
+                .function_use(component.node_id())
+                .primitive_calls_only()
     }
 
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {

@@ -395,8 +395,9 @@ their values), and with `refresh` the refresh pass's `components` (signature, de
 computed before the normalization, which changes a component's print, or in the same analysis
 when the module has nothing to normalize), and with `component_shapes` (1.1) the
 `component_shapes`: each function shaped like a component, the lint rules' definition
-(`solid_semantic::components`, decided by its `Finder` on the table walk itself: free without
-the option, and within noise of it with it; not the refresh pass's set, see D6). Queries by
+(`solid_semantic::components`, decided by its `Finder` on the table walk itself, a lowercase-named
+function added when the call graph proves Solid renders it, `Calls::function_use`, built for the first function with JSX of
+its own under `Host::SOLID`: free without the option; not the refresh pass's set, see D6). Queries by
 position: `expression_at`, `element_at`, `identifier_at`, `component_at`,
 `component_shape_at`, `expressions_in`, `reads_in`, `tracked_reads`. The host
 exports `solidjs_compiler::analyze` (`AnalyzeOptions { compile, refresh, component_shapes }`,
@@ -573,7 +574,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/
   `omit`/`splitProps` of it), unless no local is read anywhere but where Solid binds a value
   once by design (a native element's handler or `ref` given the local, a component's tag,
-  `/*@static*/`): there it holds what `props.key` would; and a prop's value destructured in the body (`const { a } =
+  `/*@static*/`), or the parameter binds each key directly and every use of the function is a
+  direct call whose arguments are primitive literals or object literals of them
+  (`Calls::function_use`): there it holds what `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest

@@ -16,7 +16,8 @@ pub use solid_semantic::server::ServerOnly;
 /// A function the rules treat as a component: one the facts layer finds component-shaped
 /// (`solid_semantic::components`, eslint-plugin-solid's rule: it holds JSX of
 /// its own, and it is not lowercase-named, a render prop, a callback of a non-PascalCase call,
-/// an IIFE, a method or a class field's value).
+/// an IIFE, a method or a class field's value), or a lowercase-named one a proven Solid render
+/// site renders (`solid_semantic::calls::FunctionUse::rendered`: `<rows.item />`).
 #[derive(Clone, Copy)]
 pub enum ComponentFn<'b, 'a> {
     Function(&'b Function<'a>),
@@ -80,8 +81,11 @@ impl<'b, 'a> ComponentFn<'b, 'a> {
 
 /// What the shared walk ([`walk_module`]) calls the checks with.
 pub(crate) trait Hooks<'a> {
-    /// A component, after its body was walked (inner components first).
-    fn component(&mut self, component: ComponentFn<'_, 'a>);
+    /// A function that may be a component, after its body was walked (inner ones first), with
+    /// what its shape says ([`components::Shape`]: a candidate, or excluded by its name only).
+    /// Whether it is one is decided by its uses first ([`components::Shape::decide`]), which the
+    /// hook asks only when a check has something to say about it.
+    fn component(&mut self, component: ComponentFn<'_, 'a>, shape: components::Shape);
     fn jsx_element(&mut self, element: &JSXOpeningElement<'a>);
     /// A JSX element with its children, before they are walked.
     fn jsx_whole_element(&mut self, element: &JSXElement<'a>);
@@ -91,12 +95,20 @@ pub(crate) trait Hooks<'a> {
     fn call(&mut self, call: &CallExpression<'a>);
 }
 
-/// One walk of `module` for every check: the components among its functions (decided by the
-/// facts layer's [`components::Finder`] on this walk's events, when `components`; a component
-/// is handed over after its body was walked), JSX elements and children.
-pub(crate) fn walk_module<'a>(module: &Module<'a>, components: bool, hooks: &mut impl Hooks<'a>) {
+/// One walk of `module` for every check (`renderers`: [`components::renderers`] of its
+/// imports): the components among its functions (decided by the
+/// facts layer's [`components::Finder`] on this walk's events, when `components`: each function
+/// that may be one is handed over after its body was walked, with its shape, and the hook asks
+/// its uses lazily), JSX elements and children.
+pub(crate) fn walk_module<'a>(
+    module: &Module<'a>,
+    components: bool,
+    renderers: bool,
+    hooks: &mut impl Hooks<'a>,
+) {
     let mut walk = Walk {
         finder: components.then(components::Finder::default),
+        renderers,
         scopes: Vec::new(),
         hooks,
     };
@@ -105,25 +117,29 @@ pub(crate) fn walk_module<'a>(module: &Module<'a>, components: bool, hooks: &mut
 
 struct Walk<'h, H> {
     finder: Option<components::Finder>,
+    /// The module imports what renders a function by its binding ([`components::renderers`]).
+    renderers: bool,
     scopes: Vec<ScopeId>,
     hooks: &'h mut H,
 }
 
-impl<'a, H> Walk<'_, H> {
+impl<'a, H: Hooks<'a>> Walk<'_, H> {
     /// Hands the finder a node it reads ([`components::Finder::reads`]) as it is entered: only
     /// those, so the other nodes cost the walk nothing.
-    fn enter(&mut self, kind: AstKind<'a>) {
+    fn enter(&mut self, kind: AstKind<'_>) {
         debug_assert!(components::Finder::reads(kind));
         if let Some(finder) = &mut self.finder {
             finder.enter(kind);
         }
     }
 
-    /// Whether the function `kind`, just walked, is a component.
-    fn leave(&mut self, kind: AstKind<'a>) -> bool {
+    /// What the shape rule says of the function `kind`, just walked, when it may be a
+    /// component.
+    fn leave(&mut self, kind: AstKind<'_>) -> Option<components::Shape> {
         self.finder
             .as_mut()
-            .is_some_and(|finder| finder.leave(kind))
+            .and_then(|finder| finder.leave_shape(kind))
+            .filter(|shape| shape.possible(self.renderers))
     }
 }
 
@@ -196,16 +212,16 @@ impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         self.enter(AstKind::Function(function));
         walk::walk_function(self, function, flags);
-        if self.leave(AstKind::Function(function)) {
-            self.hooks.component(ComponentFn::Function(function));
+        if let Some(shape) = self.leave(AstKind::Function(function)) {
+            self.hooks.component(ComponentFn::Function(function), shape);
         }
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.enter(AstKind::ArrowFunctionExpression(arrow));
         walk::walk_arrow_function_expression(self, arrow);
-        if self.leave(AstKind::ArrowFunctionExpression(arrow)) {
-            self.hooks.component(ComponentFn::Arrow(arrow));
+        if let Some(shape) = self.leave(AstKind::ArrowFunctionExpression(arrow)) {
+            self.hooks.component(ComponentFn::Arrow(arrow), shape);
         }
     }
 }

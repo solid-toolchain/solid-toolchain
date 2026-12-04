@@ -382,7 +382,8 @@ pub enum RefreshSignature {
 /// A function shaped like a component (1.1): what the lint rules treat as one
 /// (`solid_semantic::components::ComponentShapes`, eslint-plugin-solid's rule: it holds JSX of
 /// its own and is not lowercase-named, a render prop, a callback of a non-PascalCase call, an
-/// IIFE, a method or a class field's value). Not the refresh pass's [`ComponentFact`]s (top-level,
+/// IIFE, a method or a class field's value; a lowercase-named one a proven Solid render site
+/// renders is one: `solid_semantic::calls::FunctionUse::rendered`). Not the refresh pass's [`ComponentFact`]s (top-level,
 /// a capitalized binding name, at most one parameter, JSX or not): neither set holds the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -628,6 +629,8 @@ pub fn analyze_in(
         shapes: options
             .component_shapes
             .then(solid_semantic::components::Finder::default),
+        program: &session.module().program,
+        calls: std::cell::OnceCell::new(),
         component_shapes: Vec::new(),
     };
     visit.visit_program(&session.module().program);
@@ -1391,8 +1394,18 @@ struct Locate<'t, 'f> {
     chain: Vec<Option<NodeId>>,
     /// With [`AnalyzeOptions::component_shapes`].
     shapes: Option<solid_semantic::components::Finder>,
+    program: &'f Program<'f>,
+    /// The call graph the component list reads uses from (`Calls::function_use`), built for
+    /// the first function with JSX of its own: under Solid's transform and Solid 2.0.4's
+    /// packages by premise ([`solid_semantic::Host::SOLID`], as a check host without bundler
+    /// aliases), opaque past the depth the walks recurse to.
+    calls: std::cell::OnceCell<solid_semantic::Calls>,
     component_shapes: Vec<ComponentShape>,
 }
+
+/// The depth past which the call graph is not built for the component list (the checker's
+/// `MAX_PLANNED_DEPTH`): its walk recurses on the tree.
+const MAX_CALLS_DEPTH: usize = 256;
 
 impl<'a> Visit<'a> for Locate<'_, '_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
@@ -1485,8 +1498,24 @@ impl<'a> Visit<'a> for Locate<'_, '_> {
     }
 
     fn leave_node(&mut self, kind: AstKind<'a>) {
+        let (program, scoping, calls) = (self.program, &self.facts.scoping, &self.calls);
         if let Some(shapes) = &mut self.shapes
-            && shapes.leave(kind)
+            && shapes.leave_used(kind, |node| {
+                calls
+                    .get_or_init(|| {
+                        if !solid_semantic::depth::within(program, MAX_CALLS_DEPTH) {
+                            return solid_semantic::Calls::unknown();
+                        }
+                        let imports = solid_semantic::Imports::find(program);
+                        solid_semantic::Calls::find(
+                            program,
+                            scoping,
+                            &imports,
+                            solid_semantic::Host::SOLID,
+                        )
+                    })
+                    .function_use(node)
+            })
         {
             self.component_shapes.push(ComponentShape {
                 range: Range::of(kind.span()),

@@ -1578,3 +1578,19 @@ fn writes_to_props_left_to_typescript_where_it_rejects_them() {
     let (diagnostics, _) = check_typed(RULE, source, |_, _| Answer::Unknown);
     assert!(diagnostics.is_empty());
 }
+
+/// #109 (`solid_semantic::calls::FunctionUse`): a lowercase key rendered as `<rows.item />`, or
+/// given to `<Dynamic component>`, is a component whose props may change. Rows and calls keep the
+/// shape rule (opus-pr116 B1): a `<For>` row runs once, untracked, so its snapshot of a store
+/// item is as stale as a component's.
+#[test]
+fn rendered_lowercase_keys_and_rows() {
+    for source in [
+        "const rows = { item: (props) => { const text = props.text; return <li>{text}</li>; } };\nexport function List(props) { return <ul><rows.item text={props.text} /></ul>; }",
+        "import { Dynamic } from '@solidjs/web';\nconst icons = { close: (props) => { const size = props.size; return <svg width={size} />; } };\nexport function Button(props) { return <Dynamic component={icons.close} size={props.size} />; }",
+        // B1f: a `<For>` row's snapshot.
+        "import { For } from 'solid-js';\nconst Row = (item) => { const label = item.label; return <li>{label}</li>; };\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}

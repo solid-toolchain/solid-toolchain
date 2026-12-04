@@ -76,13 +76,24 @@ pub struct Placement {
     pub marked: bool,
 }
 
-/// One component-shaped function of the module ([`crate::components`]).
+/// One function of the module that may be a component ([`crate::components`]): whether it is
+/// one is [`Component::is_component`], its uses deciding first.
 #[derive(Clone, Debug)]
 pub struct Component {
     /// The function's node.
     pub node: NodeId,
+    /// What the shape rule says of it: a candidate, or excluded by its name only.
+    pub shape: crate::components::Shape,
     /// Its props objects (the props premise of `super`), sorted by symbol.
     pub props: Vec<PropsObject>,
+}
+
+impl Component {
+    /// Whether it is a component: its shape, or a proven Solid render of it
+    /// ([`crate::components::Shape::decide`]).
+    pub fn is_component(&self, calls: &crate::calls::Calls) -> bool {
+        self.shape.decide(|| calls.function_use(self.node))
+    }
 }
 
 /// The module's use index (see the module documentation).
@@ -99,6 +110,7 @@ impl Placements {
     pub fn find(program: &Program<'_>, jsx: &JsxFacts, sources: &dyn Sources) -> Placements {
         let mut walk = Walk {
             jsx,
+            renderers: crate::components::renderers(sources.imports()),
             sources,
             finder: Finder::default(),
             results: sources.solid().sources,
@@ -115,7 +127,9 @@ impl Placements {
         self.uses.get(reference.index()).copied().flatten()
     }
 
-    /// The module's component-shaped functions, inner ones first.
+    /// The module's functions that may be components, inner ones first: which are is
+    /// [`Component::is_component`], asked of the call graph by whoever holds it (the walk does
+    /// not build it).
     pub fn components(&self) -> &[Component] {
         &self.components
     }
@@ -146,6 +160,9 @@ pub fn untracked_attribute(name: &JSXAttributeName<'_>) -> bool {
 
 struct Walk<'s> {
     jsx: &'s JsxFacts,
+    /// The module imports what renders a function by its binding
+    /// ([`crate::components::renderers`]).
+    renderers: bool,
     sources: &'s dyn Sources,
     finder: Finder,
     /// Whether the module imports a primitive that computes a source: only then is what a
@@ -208,7 +225,11 @@ impl<'a> Walk<'_> {
         self.container = outer;
     }
 
-    fn function(&mut self, kind: AstKind<'a>, walk: impl FnOnce(&mut Self)) -> bool {
+    fn function(
+        &mut self,
+        kind: AstKind<'a>,
+        walk: impl FnOnce(&mut Self),
+    ) -> Option<crate::components::Shape> {
         self.finder.enter(kind);
         if let Some(depth) = &mut self.container {
             *depth += 1;
@@ -217,12 +238,22 @@ impl<'a> Walk<'_> {
         if let Some(depth) = &mut self.container {
             *depth -= 1;
         }
-        self.finder.leave(kind)
+        // The functions that may be components: their uses decide later, where the call graph
+        // is at hand (`Component::is_component`).
+        self.finder
+            .leave_shape(kind)
+            .filter(|shape| shape.possible(self.renderers))
     }
 
-    fn component(&mut self, node: NodeId, params: &FormalParameters<'_>, body: &[Statement<'_>]) {
+    fn component(
+        &mut self,
+        node: NodeId,
+        shape: crate::components::Shape,
+        params: &FormalParameters<'_>,
+        body: &[Statement<'_>],
+    ) {
         let props = props_objects(params, body, self.sources);
-        self.found.components.push(Component { node, props });
+        self.found.components.push(Component { node, shape, props });
     }
 
     /// Records what the function literal `argument`, given first to a call, returns.
@@ -406,12 +437,12 @@ impl<'a> Visit<'a> for Walk<'_> {
         let component = self.function(AstKind::Function(function), |walk| {
             walk::walk_function(walk, function, flags);
         });
-        if component {
+        if let Some(shape) = component {
             let body = function
                 .body
                 .as_ref()
                 .map_or(&[][..], |body| &body.statements);
-            self.component(function.node_id(), &function.params, body);
+            self.component(function.node_id(), shape, &function.params, body);
         }
     }
 
@@ -419,12 +450,12 @@ impl<'a> Visit<'a> for Walk<'_> {
         let component = self.function(AstKind::ArrowFunctionExpression(arrow), |walk| {
             walk::walk_arrow_function_expression(walk, arrow);
         });
-        if component {
+        if let Some(shape) = component {
             let body = arrow
                 .body
                 .as_function_body()
                 .map_or(&[][..], |body| &body.statements);
-            self.component(arrow.node_id(), &arrow.params, body);
+            self.component(arrow.node_id(), shape, &arrow.params, body);
         }
     }
 
@@ -495,9 +526,9 @@ impl<'a> Visit<'a> for Walk<'_> {
 
 /// The symbols of `props`, as [`super::Timing::find`] takes its premise: those every member of
 /// which may change (no key hidden).
-pub fn premise(components: &[Component]) -> Vec<SymbolId> {
+pub fn premise<'c>(components: impl IntoIterator<Item = &'c Component>) -> Vec<SymbolId> {
     let mut symbols: Vec<SymbolId> = components
-        .iter()
+        .into_iter()
         .flat_map(|component| &component.props)
         .filter(|object| object.hidden.is_empty())
         .map(|object| object.symbol)
