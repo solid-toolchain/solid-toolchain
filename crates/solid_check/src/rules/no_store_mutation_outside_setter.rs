@@ -95,7 +95,7 @@ impl Check for NoStoreMutationOutsideSetter {
 
     fn needs(&self) -> Needs {
         // The coverage and rejection questions (`Ask::Checked`, `Ask::Rejected`).
-        Needs::TYPES
+        Needs::TYPES | Needs::COVERAGE
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {

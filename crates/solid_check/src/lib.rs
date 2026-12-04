@@ -134,6 +134,18 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
         .any(|setting| setting.check.needs().contains(Needs::TYPES))
 }
 
+/// The ids of `rules` that read the coverage ([`Needs::COVERAGE`]: [`CheckCx::type_scope`] and
+/// the gates built on it), in their order: the rules whose reports in a file rest on whether
+/// TypeScript checks it, or accepts the code, named by a host's notice when that cannot be
+/// known.
+pub fn reading_coverage(rules: &[RuleSetting]) -> Vec<&'static str> {
+    rules
+        .iter()
+        .filter(|setting| setting.check.needs().contains(Needs::COVERAGE))
+        .map(|setting| setting.check.rule())
+        .collect()
+}
+
 /// Every rule, in id order: each rule module's [`RuleMeta`] (`src/rules/<rule>.rs`, a
 /// `pub(crate) const RULE`), collected by `build.rs`. A new rule is a new file: no list here.
 pub static REGISTRY: &[RuleMeta] = rules::REGISTRY;
@@ -276,6 +288,8 @@ pub struct CheckCx<'c, 'a> {
     severity: Severity,
     /// Whether the rule declared [`Needs::TYPES`].
     types: bool,
+    /// Whether the rule declared [`Needs::COVERAGE`] (it reads [`CheckCx::type_scope`]).
+    coverage: bool,
     out: &'c mut Checked,
 }
 
@@ -498,6 +512,7 @@ pub fn run_typed(
             NEEDS
                 .union(Needs::PLANS)
                 .union(Needs::TYPES)
+                .union(Needs::COVERAGE)
                 .contains(needs)
         );
         debug_assert!(
@@ -708,6 +723,7 @@ fn context<'c, 'a>(
         rule: setting.check.rule(),
         severity: setting.severity,
         types: setting.check.needs().contains(Needs::TYPES),
+        coverage: setting.check.needs().contains(Needs::COVERAGE),
         out,
     }
 }

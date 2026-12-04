@@ -68,7 +68,7 @@ impl Check for NoUnusedSignal {
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX
+        Needs::JSX | Needs::COVERAGE
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {

@@ -157,7 +157,7 @@ impl Check for Imports {
     fn needs(&self) -> Needs {
         // The project host settles the questions from its resolver's runtime link fact; none
         // reaches the type layer.
-        Needs::JSX | Needs::TYPES
+        Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {

@@ -87,7 +87,7 @@ impl Check for EventHandlers {
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX | Needs::TYPES
+        Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
     fn visits(&self) -> Visits {

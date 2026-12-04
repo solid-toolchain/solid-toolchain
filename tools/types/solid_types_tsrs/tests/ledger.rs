@@ -327,7 +327,7 @@ impl Check for Probe {
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX.union(Needs::TYPES)
+        Needs::JSX.union(Needs::TYPES).union(Needs::COVERAGE)
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {

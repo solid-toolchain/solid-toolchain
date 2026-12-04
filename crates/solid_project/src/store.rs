@@ -79,6 +79,29 @@ impl Default for Checks {
 }
 
 impl Checks {
+    /// The notice a host prints once when the workspace's TypeScript programs cannot all be
+    /// known for want of a boundary (`why`: `solid_resolve::NodeResolver::coverage_notice`):
+    /// which of these rules it silences, and how to lift it.
+    /// `None` when no rule of these reads the coverage: nothing is silenced.
+    pub fn coverage_notice(&self, why: &str, remedy: &str) -> Option<String> {
+        let mut rules = solid_compile::check::reading_coverage(&self.rules);
+        rules.extend(
+            self.project_rules
+                .iter()
+                .filter(|setting| setting.rule.reads_coverage())
+                .map(|setting| setting.rule.id()),
+        );
+        if rules.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "which files TypeScript checks, and which code it accepts, is unknown: {why}. These \
+             rules report only where TypeScript does not check the file or accepts the code, so \
+             they report less here: {}. To lift this, {remedy}.",
+            rules.join(", ")
+        ))
+    }
+
     /// What a project knows of its build with no configuration: the compiler's defaults for
     /// the server-function directive (`use server`) and the effect wrapper (on: reactive
     /// values are bound in an effect; `render.effectWrapper: false` says a build turns it

@@ -8,7 +8,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{JSXElementName, JSXOpeningElement};
 use oxc_ast_visit::Visit;
 pub use solid_check::{
-    Check, NEEDS, RULES, RuleSetting, asks_types, reads_plans, recommended, rule, types,
+    Check, NEEDS, RULES, RuleSetting, asks_types, reading_coverage, reads_plans, recommended, rule,
+    types,
 };
 use solid_kernel::Diagnostic;
 use solid_passes::Jsx;

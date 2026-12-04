@@ -93,6 +93,11 @@ impl Needs {
     /// analysis computes nothing for it; a host with a type oracle answers the questions, one
     /// without resolves them as unknown (the check's fast-facts result).
     pub const TYPES: Self = Self(8192);
+    /// Not a fact: a check whose reports in a file rest on whether TypeScript checks it, or
+    /// accepts the code (`solid_check`'s `CheckCx::type_scope` and the gates built on it). Where
+    /// the host cannot know the workspace's programs (no repository bounds them), such a check
+    /// reports less, and the host's notice names it. The analysis computes nothing for it.
+    pub const COVERAGE: Self = Self(16384);
 
     /// Both sets of flags (`|`, usable in constants).
     pub const fn union(self, other: Self) -> Self {

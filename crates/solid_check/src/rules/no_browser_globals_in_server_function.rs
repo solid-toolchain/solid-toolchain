@@ -86,7 +86,7 @@ impl Check for NoBrowserGlobalsInServerFunction {
 
     /// The type layer only for the gate (`Ask::Rejected`).
     fn needs(&self) -> Needs {
-        Needs::TYPES
+        Needs::TYPES | Needs::COVERAGE
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {

@@ -40,6 +40,11 @@ pub(crate) struct Types {
     hashed: bool,
     /// Whether the fallback notice was printed.
     noticed: bool,
+    /// Whether the notices of a degraded project were printed ([`Types::notices`]): the
+    /// configs' search with no boundary, and (`--watch`) a program's file the walk does not
+    /// hold.
+    noticed_coverage: bool,
+    noticed_unseen: bool,
     /// The last stats the oracle reported, and the questions answered from the disk cache.
     pub stats: Stats,
     pub from_cache: usize,
@@ -61,6 +66,8 @@ impl Types {
             environment_dirty: true,
             hashed: false,
             noticed: false,
+            noticed_coverage: false,
+            noticed_unseen: false,
             stats: Stats::default(),
             from_cache: 0,
             time: Duration::ZERO,
@@ -92,6 +99,34 @@ impl Types {
             self.noticed = true;
             eprintln!(
                 "solid-check: types unavailable ({why}): results from the compiler's facts only"
+            );
+        }
+    }
+
+    /// Tells the user once of what keeps the rules from proving what they report on, whether
+    /// or not types are on (policy: a project is never degraded silently):
+    /// - the workspace's TypeScript programs cannot all be known
+    ///   (`solid_resolve::NodeResolver::coverage_notice`: no repository holds the root, the
+    ///   repository lies inside another one, or the root is reached through a symbolic link);
+    /// - while watching, a program reads a file the walk does not hold, whose edits are never
+    ///   heard ([`solid_types::Stats::unseen`]).
+    pub fn notices(&mut self, loaded: &Loaded) {
+        if !self.noticed_coverage
+            && let Some(unbounded) = loaded.project.graph().resolver().coverage_notice()
+            && let Some(checks) = loaded.project.checks()
+        {
+            self.noticed_coverage = true;
+            if let Some(notice) = checks.coverage_notice(&unbounded.why, &unbounded.remedy) {
+                eprintln!("solid-check: note: {notice}");
+            }
+        }
+        if !self.noticed_unseen
+            && let Some((config, file)) = &self.stats.unseen
+        {
+            self.noticed_unseen = true;
+            eprintln!(
+                "solid-check: note: {}",
+                solid_project::types::unseen_notice(config, file)
             );
         }
     }

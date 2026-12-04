@@ -372,6 +372,7 @@ pub fn run(
         update_time += update_start.elapsed();
         let types_start = Instant::now();
         dirty.extend(types.pass(loaded));
+        types.notices(loaded);
         let types_time = types_start.elapsed();
         let mut changed = Vec::new();
         for file in &dirty {

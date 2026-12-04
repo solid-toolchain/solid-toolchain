@@ -149,6 +149,11 @@ pub struct Server {
     inferred: solid_project::InferredProject,
     roots: Vec<String>,
     settings: Settings,
+    /// Whether the notices of a degraded project were shown ([`Server::notices`]), once per
+    /// session: the configs' search with no boundary, and a program's file the server does not
+    /// hold. Kept here, not with the type pass, which a `types` toggle recreates.
+    noticed_coverage: bool,
+    noticed_unseen: bool,
     client: Client,
     docs: HashMap<String, Doc>,
     /// Open documents edited since the last flush.
@@ -228,6 +233,8 @@ impl Server {
             settings,
             client,
             docs: HashMap::new(),
+            noticed_coverage: false,
+            noticed_unseen: false,
             pending: BTreeSet::new(),
             probe: BTreeSet::new(),
             prune: false,
@@ -784,6 +791,7 @@ impl Server {
         }
         self.stats.flushes += 1;
         self.stats.last_flush = start.elapsed();
+        self.notices();
         // The facts are published: the type pass follows once the edits pause (at once for a
         // document just opened).
         self.schedule_types();
@@ -1056,7 +1064,31 @@ impl Server {
         }
         let changed = self.project.apply_types(&batch, reply);
         self.refined(&changed);
+        self.notices();
         self.schedule_types();
+    }
+
+    /// Tells the user once of what keeps the rules from proving what they report on (policy:
+    /// a project is never degraded silently): the workspace's TypeScript programs cannot all be
+    /// known (`solid_resolve::NodeResolver::coverage_notice`), or a program reads a file the
+    /// server does not hold, whose edits it never hears (`solid_types::Stats::unseen`).
+    fn notices(&mut self) {
+        if !self.noticed_coverage
+            && let Some(unbounded) = self.project.graph().resolver().coverage_notice()
+            && let Some(checks) = self.project.checks()
+        {
+            self.noticed_coverage = true;
+            if let Some(message) = checks.coverage_notice(&unbounded.why, &unbounded.remedy) {
+                self.show(MessageType::INFO, message);
+            }
+        }
+        if !self.noticed_unseen
+            && let Some((config, file)) = &self.types.stats.unseen
+        {
+            self.noticed_unseen = true;
+            let message = solid_project::types::unseen_notice(config, file);
+            self.show(MessageType::INFO, message);
+        }
     }
 
     fn refined(&mut self, changed: &[FileId]) {

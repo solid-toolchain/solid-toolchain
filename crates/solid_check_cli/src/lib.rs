@@ -272,6 +272,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     // The type layer, for what the facts could not decide (D12): created on its first question.
     let mut types = types::Types::new(!args.no_types, &root, environment);
     types.pass(&mut loaded);
+    types.notices(&loaded);
     // The texts of the files with something to print, read to locate it: a file changed on
     // disk since the walk is checked again with its new text first.
     loop {

@@ -82,7 +82,7 @@ impl Check for NoSingleArgCreateEffect {
 
     fn needs(&self) -> Needs {
         // The coverage question (`Ask::Checked`) for JavaScript the host does not place.
-        Needs::TYPES
+        Needs::TYPES | Needs::COVERAGE
     }
 
     fn visits(&self) -> Visits {

@@ -63,7 +63,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::jsx::Extents;
 
-use crate::{Check, CheckCx};
+use crate::{Check, CheckCx, Needs};
 
 pub struct NoUnassignedVars;
 
@@ -78,6 +78,10 @@ impl Check for NoUnassignedVars {
 
     fn description(&self) -> &'static str {
         "A `let`/`var` read but never assigned (always `undefined`); `ref={el}` counts as an assignment, as the compiler writes the element there"
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::JSX | Needs::COVERAGE
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {

@@ -793,6 +793,22 @@ impl NodeResolver {
         &self.options
     }
 
+    /// Why the workspace's TypeScript programs, once read, cannot all be known for want of a
+    /// boundary ([`crate::programs::search_root`]): no repository (`.git`) holds the workspace,
+    /// the repository lies inside another one, or the root is reached through a symbolic link;
+    /// with what lifts it. Then no JavaScript file is proven unchecked and no span unreported, so the
+    /// rules that report only where TypeScript does not check the file, or accepts the code,
+    /// stay silent there: a host says so once. `None` before the programs are read (no rule
+    /// asked), or when the search had its boundary.
+    pub fn coverage_notice(&self) -> Option<crate::Unbounded> {
+        let programs = lock(&self.programs).clone();
+        let universe = lock(&self.universe).clone();
+        programs
+            .into_iter()
+            .chain(universe)
+            .find_map(|programs| programs.unbounded.clone())
+    }
+
     /// How many steps the runtime link fact's answers took so far (`crate::runtime`): exact,
     /// for a test of its cost.
     pub fn runtime_work(&self) -> u64 {
@@ -1772,6 +1788,7 @@ impl Resolver for NodeResolver {
             // The posture is part of what a membership answer was read from.
             digest: universe.digest ^ inferred_salt(inferred),
             inferred,
+            one_shot: lock(&self.workspace).observed.is_none(),
         }))
     }
 

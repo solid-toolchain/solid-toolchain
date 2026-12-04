@@ -21,6 +21,11 @@ impl CheckCx<'_, '_> {
     /// `// @ts-check`/`// @ts-nocheck`, its dialect, then the host's knowledge of the programs
     /// that hold it). Computed once per run.
     pub fn type_scope(&self) -> types::TypeScope {
+        debug_assert!(
+            self.coverage,
+            "{} reads the coverage without Needs::COVERAGE",
+            self.rule
+        );
         *self.shared.types.type_scope.get_or_init(|| {
             self.file_type_scope()
                 .unwrap_or_else(|| self.options.host.programs())

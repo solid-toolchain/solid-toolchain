@@ -394,7 +394,8 @@ pub enum JsPrograms {
     /// read so counts as setting `checkJs`) (and
     /// what their `extends` and `references` reach, and the configs of the repository's
     /// ancestors), and none sets `checkJs`; and the search was complete (a repository's root
-    /// with no repository or package manager's workspace above it, no symbolic link out of it,
+    /// with no repository or package manager's workspace above it, not reached through a
+    /// symbolic link, no symbolic link out of it,
     /// a live host observing all of it). A package's file under `node_modules` too. Where an
     /// editor's inferred project may check JavaScript ([`InferredProject::may_check_js`]), only
     /// for a file a config holds (its configured project is then the one that reports).
@@ -465,6 +466,14 @@ pub struct ProgramConfigs {
     /// unchecked, and what the type layer's own inferred project reports on one is no proof of
     /// what the editor's does.
     pub inferred: InferredProject,
+    /// Whether the host reads the workspace once and hears no edit during its run (no observed
+    /// directories: `solid-check` without `--watch`). A program's file the host does not track
+    /// (`TypeBatch::tracked`: a gitignored module, an extension the host does not load) is then
+    /// read by the type layer as it is on disk, and cannot change before the answers are used:
+    /// it is no doubt on them (the answers it reaches stay out of the disk cache all the same,
+    /// `TypeReply::volatile`). A live host (`false`, the default) never hears its edits, so
+    /// nothing that may depend on it is proven.
+    pub one_shot: bool,
 }
 
 impl ProgramConfigs {
