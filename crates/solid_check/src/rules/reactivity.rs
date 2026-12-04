@@ -84,6 +84,17 @@
 //! outlive it (a `createRoot` callback, and every helper it calls).
 //! eslint-plugin-solid reports most of those as untracked reads.
 //!
+//! # After `await`
+//!
+//! A third kind (`after_await`): a source read after an `await` in an async computation's own
+//! code, which Solid 2.0.4 does not track (an `async` function returns at its first `await`;
+//! the rest runs from a microtask). Only the in-place `async` compute function of a proven
+//! `createMemo`, `createEffect` or `createRenderEffect`, a top-level statement after one that
+//! awaits whenever it completes, a proven source that the module shows can change, and no
+//! code before the `await` that may read the same source (by its name or an alias's, or by
+//! running the module's code: a call, or a member read that may be a getter; or, when it runs
+//! an import's or a global's code, by the source having escaped the module). No fix. See the submodule's documentation.
+//!
 //! # Expected function
 //!
 //! A second message kind: a value passed where Solid takes a function. Reported when the call
@@ -120,6 +131,9 @@ use solid_semantic::calls::{Scheduled, SolidPrimitive};
 use solid_semantic::snapshots::{Inline, Read, Snapshot, Source};
 
 use super::member_access;
+
+#[path = "reactivity/after_await.rs"]
+mod after_await;
 use crate::model::{Import, is_solid_module};
 use crate::types::{Ask, Question, TypeScope};
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
@@ -152,6 +166,7 @@ impl Check for Reactivity {
 
     fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
         expected_function(cx, call);
+        after_await::after_await(cx, call);
     }
 
     fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {

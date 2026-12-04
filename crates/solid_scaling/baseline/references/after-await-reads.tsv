@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+references/after-await-reads@top	759 625620 -3 65	759 625620 -3 65	759 647630 -3 70	759 626855 -3 62	759 626855 -3 62	759 625621 -3 65	642 718185 -13 1386
+references/after-await-reads@function	764 643429 -3 64	764 643429 -3 64	764 665554 -3 69	764 644638 -3 61	764 644638 -3 61	764 643430 -3 64	642 738542 -13 1403
+references/after-await-reads@component-body	717 801716 -7 161	722 802390 -7 164	717 825043 -7 166	711 802805 -7 151	721 804362 -7 167	721 800944 -7 147	642 814889 -13 1431
+references/after-await-reads@effect	760 647314 -3 64	760 647314 -3 64	760 669613 -3 69	760 648528 -3 61	760 648528 -3 61	760 647315 -3 64	642 742378 -13 1391

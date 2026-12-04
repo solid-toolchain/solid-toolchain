@@ -3323,3 +3323,64 @@ export const v = [<For />, <When />, <Match />, <S.Show />, <S.Nope />, <Switch 
         None
     );
 }
+
+// ---- Escaped sources ---------------------------------------------------------------------------
+
+/// The names of the sources `Calls::escaped_sources` lists for `source`, sorted.
+fn escaped(source: &str) -> Vec<String> {
+    let facts = facts(source);
+    let mut names: Vec<String> = facts
+        .calls
+        .escaped_sources(&facts.scoping)
+        .into_iter()
+        .map(|symbol| facts.scoping.symbol_name(symbol).to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+const ESCAPE_PRELUDE: &str = "import { createSignal, createMemo, createStore } from 'solid-js';\nimport { register } from './api';\nconst [s, setS] = createSignal(1);\nconst [t, setT] = createSignal(1);\nconst [st, setSt] = createStore({ v: 1 });\nsetS(2); setT(2); setSt('v', 2);\n";
+
+#[test]
+fn escaped_sources_leave_the_module() {
+    let cases: &[(&str, &[&str])] = &[
+        // Nothing handed out: calls of accessors, member reads, values passed on, a native
+        // handler, an inserted child, a computation's own function.
+        (
+            "log(s(), st.v); const m = createMemo(() => s() + t()); const el = <p onClick={() => s()}>{() => t()}</p>;",
+            &[],
+        ),
+        // Passed, stored, returned, exported.
+        ("register(s);", &["s"]),
+        ("const o = { st };", &["st"]),
+        ("export const get = () => t();", &["t"]),
+        ("register(() => s());", &["s"]),
+        // Through a function a handed-out one calls.
+        ("const read = () => t(); register(() => read());", &["t"]),
+        // A getter in an object literal (a member: it escapes).
+        ("register({ get v() { return s(); } });", &["s"]),
+        // A component's props: an unknown receiver's getter escapes; a local receiver's only
+        // when its own props escape.
+        ("const el = <Child v={s()} />;", &["s"]),
+        (
+            "function Keep(p) { return <i>{p.v}</i>; } const el = <Keep v={s()} />;",
+            &[],
+        ),
+        (
+            "function Hand(p) { register(() => p.v); return <i />; } const el = <Hand v={s()} />;",
+            &["p", "s"],
+        ),
+        // A component's own source, read in its own body: run again, it declares a new one.
+        (
+            "export function C(props) { const [u, setU] = createSignal(1); setU(2); log(u(), props.a); return <i />; } const el = <C />;",
+            &[],
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(
+            escaped(&format!("{ESCAPE_PRELUDE}{body}")),
+            *expected,
+            "{body}"
+        );
+    }
+}

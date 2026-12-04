@@ -7,6 +7,7 @@ mod calls;
 mod comments;
 mod components;
 mod depth;
+mod escapes;
 mod evaluation;
 mod host;
 mod imports;
@@ -51,6 +52,7 @@ pub struct Shared {
     types: types::Cells,
     values: values::Cells,
     depth: depth::Cells,
+    escapes: escapes::Cells,
     evaluation: evaluation::Cells,
     show: show::Cells,
     host: host::Cells,

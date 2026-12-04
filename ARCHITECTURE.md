@@ -747,6 +747,20 @@ every one tested reported and not reported, every fix applied and re-checked):
   a `createRoot` callback and what it calls), code whose timing the facts do not show (a
   callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
   module that may be a classic script.
+  A second kind: a source read after an `await` in an async computation (the `async` compute
+  function written in place in a proven `createMemo`, `createEffect` or `createRenderEffect`):
+  in its own code (not a callback, a nested function or JSX), in a top-level statement after
+  one that awaits whenever it completes (`await x;`, `const v = await x;`), a signal's call
+  whose setter is used, a memo's call that changes (`Calls::changes`, `Timing::changes`), a
+  store's member at a path the module writes, a rendered component's prop; not when the code
+  before the `await` may read the same source under any name (Solid tracks the source, not the
+  name): it names the binding or a plain alias of it (`const q = props`, `const get = s`:
+  `Calls::canonical`), or may run code the module declares: calls it (a derived function, a
+  helper, a memo, a local object's method) or reads a member of a non-source binding it declares
+  (a getter, a `merge`/`omit` props object's); not an import's or a global's, unless the source
+  escaped the module (it, or a function that reads it, is passed, stored, returned, exported or
+  handed to a component's props: `Calls::escaped_sources`), when code the module does not see
+  may read it. Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
 - `solid/removed-api`: Solid 1.x APIs and forms that fail under Solid 2.0.4. An import of a 1.x
   name from `solid-js`/`@solidjs/web` that does not link (`Ask::MissingExport`, the runtime link
   fact), or from a 1.x subpath that loads nowhere (`Ask::MissingModule`, one report at the

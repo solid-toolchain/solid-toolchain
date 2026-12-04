@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/after-await-memos@top	685 2772238 -6 344	685 2772238 -6 344	685 2870751 -6 349	685 2767608 -6 86	685 2767608 -6 86	685 2772239 -6 344	881 3172303 -31 3041
+siblings/after-await-memos@function	598 2800932 -3 330	598 2800932 -3 330	598 2899048 -3 335	598 2796276 -3 72	598 2796276 -3 72	598 2800933 -3 330	712 3199764 -28 3047
+siblings/after-await-memos@component-body	43 3527574 -5 442	45 3528243 -5 445	43 3626892 -5 447	51 3522796 -5 177	49 3524352 -5 193	53 3526800 -5 428	757 3597373 -30 3346
+siblings/after-await-memos@effect	549 2804919 -3 330	549 2804919 -3 330	549 2903209 -3 335	549 2800268 -3 72	549 2800268 -3 72	549 2804920 -3 330	666 3190687 -27 3033
