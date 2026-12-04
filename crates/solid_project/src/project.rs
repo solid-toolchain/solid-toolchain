@@ -218,6 +218,22 @@ pub struct Project<R> {
     /// Some file was processed with a provisional coverage (`JsPrograms::Pending`): the next
     /// propagation asks every JavaScript file again.
     provisional: std::sync::atomic::AtomicBool,
+    /// The names a constant can be read under ([`query::constant_names`]), until a summary
+    /// changes: a non-relative import of another name is answered with no alias work.
+    constant_names: OnceLock<Arc<FxHashSet<String>>>,
+    /// By name: the files whose checks read it through a non-relative specifier
+    /// ([`FileChecks::constants`], registered by [`Project::reconstant`], which every file
+    /// with new checks passes through). Such a file may have no edge to the module that
+    /// answers it (a condition's other target; an alias the name filter never resolved), so a
+    /// summary that gains, changes or loses the name asks them again ([`Project::propagate`]).
+    /// A superset: an entry no longer read costs a lookup.
+    alias_readers: FxHashMap<String, FxHashSet<FileId>>,
+    /// By stem (the path a relative specifier or an alias target names, its module extension
+    /// stripped): the files reading a constant through it. A file created or removed there
+    /// (`c.js` beside `c.ts`, a `c/index.ts`, a `c/package.json`) may make the specifier name
+    /// one file or two ([`crate::resolve::one_file`]): they are asked again
+    /// ([`Project::disk_changed`], [`Project::propagate`]'s roots, [`Project::remove`]).
+    stem_readers: FxHashMap<String, FxHashSet<FileId>>,
 }
 
 /// What [`Project::reach_programs`] found.
@@ -248,6 +264,9 @@ impl<R: Resolver> Project<R> {
             fixes_on_request: false,
             fix_loads: std::sync::atomic::AtomicU64::new(0),
             reached: OnceLock::new(),
+            constant_names: OnceLock::new(),
+            alias_readers: FxHashMap::default(),
+            stem_readers: FxHashMap::default(),
             provisional: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -661,7 +680,15 @@ impl<R: Resolver> Project<R> {
             .file(path)
             .is_some_and(|file| self.is_script(file));
         let change = self.graph.remove(path)?;
-        Some(self.propagate(change))
+        let mut update = self.propagate(change);
+        // A candidate gone: the specifiers that named it beside another may name one file now.
+        let gone = self.disk_changed(&[path]);
+        for file in gone.dirty.files {
+            if !update.dirty.files.contains(&file) {
+                update.dirty.files.push(file);
+            }
+        }
+        Some(update)
     }
 
     /// Moves a file (see [`ModuleGraph::rename`]); its text is summarized and checked again
@@ -709,7 +736,14 @@ impl<R: Resolver> Project<R> {
             state.script = parsed.script;
             self.types.candidates.insert(file);
         }
-        let renamed = self.propagate(change);
+        let mut renamed = self.propagate(change);
+        // The old path's stems: a candidate gone ([`Project::remove`]).
+        let gone = self.disk_changed(&[from]);
+        for file in gone.dirty.files {
+            if !renamed.dirty.files.contains(&file) {
+                renamed.dirty.files.push(file);
+            }
+        }
         Some(match edited {
             Some(text) => renamed.then(self.update(&path, &text)),
             None => renamed,
@@ -756,14 +790,16 @@ impl<R: Resolver> Project<R> {
             self.types_changed(path);
         }
         let change = self.graph.invalidate(paths);
-        let update = self.propagate(change);
+        let mut update = self.propagate(change);
+        self.reask_aliased(&mut update);
         self.rescope_js(update)
     }
 
     /// Replaces the resolver (a new configuration) and re-resolves every import.
     pub fn set_resolver(&mut self, resolver: R) -> Update {
         let change = self.graph.set_resolver(resolver);
-        let update = self.propagate(change);
+        let mut update = self.propagate(change);
+        self.reask_aliased(&mut update);
         self.rescope_js(update)
     }
 
@@ -777,8 +813,72 @@ impl<R: Resolver> Project<R> {
     /// Re-resolves every import after the resolver's configuration changed.
     pub fn resolve_all(&mut self) -> Update {
         let change = self.graph.resolve_all();
-        let update = self.propagate(change);
+        let mut update = self.propagate(change);
+        self.reask_aliased(&mut update);
         self.rescope_js(update)
+    }
+
+    /// The live files [`Project::alias_readers`] lists under one of `names`, and
+    /// [`Project::stem_readers`] under one of `stems`; sorted.
+    fn readers(&self, names: &FxHashSet<String>, stems: &[String]) -> Vec<FileId> {
+        let mut found: Vec<FileId> = names
+            .iter()
+            .filter_map(|name| self.alias_readers.get(name))
+            .chain(stems.iter().filter_map(|stem| self.stem_readers.get(stem)))
+            .flatten()
+            .copied()
+            .filter(|file| self.graph.path(*file).is_some())
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// Files created, edited or removed on disk that the project may not hold (a `.mjs`, a
+    /// gitignored emit, a `package.json`, a file outside the walk): one beside the file a
+    /// constant is read through can make its specifier name one file or two
+    /// ([`crate::resolve::one_file`]), so the files reading a constant through its stem
+    /// ([`Project::stem_readers`]) are asked again. The update's dirty files are those
+    /// processed again.
+    pub fn disk_changed(&mut self, paths: &[&str]) -> Update {
+        let stems: Vec<String> = paths
+            .iter()
+            .map(|path| normalize_path(path))
+            .flat_map(|path| {
+                crate::resolve::stems_of(&path)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let readers = self.readers(&FxHashSet::default(), &stems);
+        let files = self.reconstant(&readers);
+        self.recheck_cross(&files);
+        let mut update = Update {
+            change: Change::default(),
+            dirty: Default::default(),
+        };
+        update.dirty.files = files;
+        update
+    }
+
+    /// After the resolver's configs may have changed ([`Project::invalidate`],
+    /// [`Project::resolve_all`], [`Project::set_resolver`]): a config an alias reads (a
+    /// `package.json`'s `imports`, a `tsconfig.json`'s `paths`) may move what a constant read
+    /// through one is without moving the graph's target (a `node` condition added beside it),
+    /// so the files that read one are asked again ([`Project::reconstant`]); those processed
+    /// again join the update's dirty files.
+    fn reask_aliased(&mut self, update: &mut Update) {
+        let names: FxHashSet<String> = self.alias_readers.keys().cloned().collect();
+        let aliased = self.readers(&names, &[]);
+        if aliased.is_empty() {
+            return;
+        }
+        for file in self.reconstant(&aliased) {
+            if !update.dirty.files.contains(&file) {
+                update.dirty.files.push(file);
+            }
+        }
     }
 
     /// The file's text; for a file loaded unread ([`Contents::Unread`]), read through the
@@ -876,12 +976,13 @@ impl<R: Resolver> Project<R> {
                 break;
             }
             deferred.sort_unstable();
-            for (importer, specifier) in deferred {
-                let change = self.graph.resolve_deferred(importer, &specifier);
-                updates.push(self.propagate(change));
-                // Its answer may now name a module to load.
-                waiting.insert((importer, specifier));
-            }
+            deferred.dedup();
+            // One change for the round (the resolver works them out ahead, in parallel), so one
+            // dirty walk: n imports a question needs cost n resolutions, not n walks.
+            let change = self.graph.resolve_deferred_many(&deferred);
+            updates.push(self.propagate(change));
+            // Their answers may now name modules to load.
+            waiting.extend(deferred);
         }
         let mut modules: Vec<(FileId, String)> = Vec::new();
         for (importer, specifier) in waiting {
@@ -1156,6 +1257,7 @@ impl<R: Resolver> Project<R> {
         ConstantAsker {
             graph: &self.graph,
             summaries: Stored(&self.files),
+            names: &self.constant_names,
         }
     }
 
@@ -1300,20 +1402,29 @@ impl<R: Resolver> Project<R> {
     /// changed or went away) is processed again, on every core, under the current answers.
     /// A summary depends on its text alone, so one round settles every file. The D8 cutoff
     /// makes the importers of a module whose `const` line changed dirty (its summary's hash
-    /// changed), and the files forwarding it; nothing else can change an answer.
-    fn reconstant(&mut self, files: &[FileId]) {
+    /// changed), and the files forwarding it; and an edit of a config an alias reads (a
+    /// `package.json`'s `imports`, a `tsconfig.json`'s `paths`) reaches the files whose imports
+    /// read it ([`Project::invalidate`]). The files processed again.
+    fn reconstant(&mut self, files: &[FileId]) -> Vec<FileId> {
         if self.checks.is_none() {
-            return;
+            return Vec::new();
         }
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
         // shared with a batch's threads).
         type Answers = FxHashMap<String, FxHashMap<String, Option<Constant>>>;
-        let stale: Vec<(FileId, String, Answers)> = {
-            let stored = Stored(&self.files);
-            // One query for the pass: each (module, name) resolved once.
-            let mut query = query::ConstantQuery::new(&self.graph, &stored);
-            files
+        // (alias name or stem, the key, the reader).
+        let mut registered: Vec<(bool, String, FileId)> = Vec::new();
+        let (stale, wanted) = {
+            // A deferred alias a constant is read through is wanted worked out
+            // ([`Project::take_demand`]): its importer is then a root, asked again here.
+            let stored = query::Demand::new(Stored(&self.files));
+            // One query for the pass: each (module, name) resolved once. The names a constant
+            // can be read under are built on its first non-relative ask, if any.
+            let mut query =
+                query::ConstantQuery::with_names(&self.graph, &stored, &self.constant_names);
+            let mut path = String::new();
+            let stale: Vec<(FileId, String, Answers)> = files
                 .iter()
                 .filter_map(|&file| {
                     let asked = self.state(file)?.checks.as_ref()?.constants.as_ref()?;
@@ -1321,6 +1432,39 @@ impl<R: Resolver> Project<R> {
                         .iter()
                         .map(|constant| query.answer(file, &constant.specifier, &constant.name))
                         .collect();
+                    // What can move these answers with no edge to the importer (the indexes'
+                    // entries): an alias read's name; the stems of what a constant is read
+                    // through (a file created or removed there).
+                    for constant in asked {
+                        if query::relative_specifier(&constant.specifier) {
+                            if let Some(importer) = self.graph.path(file) {
+                                let directory =
+                                    importer.rsplit_once('/').map_or("", |(dir, _)| dir);
+                                crate::resolve::normalize_into(
+                                    &mut path,
+                                    &[directory, &constant.specifier],
+                                );
+                                let base = path.trim_end_matches('/');
+                                registered.push((
+                                    false,
+                                    crate::resolve::stem(base).to_owned(),
+                                    file,
+                                ));
+                            }
+                        } else {
+                            registered.push((true, constant.name.clone(), file));
+                            for target in query
+                                .asked_targets(file, &constant.specifier)
+                                .unwrap_or_default()
+                            {
+                                registered.push((
+                                    false,
+                                    crate::resolve::stem(target).to_owned(),
+                                    file,
+                                ));
+                            }
+                        }
+                    }
                     let moved = asked
                         .iter()
                         .zip(&now)
@@ -1337,10 +1481,50 @@ impl<R: Resolver> Project<R> {
                     }
                     moved.then(|| Some((file, self.graph.path(file)?.to_owned(), answers)))?
                 })
-                .collect()
+                .collect();
+            drop(query);
+            // Only a deferred alias: a constant never loads a file the graph does not hold, and
+            // a relative specifier is never deferred. Each importer's deferred imports are
+            // listed once (a file with n unresolved imports costs n, not n²).
+            let mut wanted: Vec<(FileId, String)> = stored
+                .into_wanted()
+                .into_iter()
+                .filter(|(_, specifier)| !query::relative_specifier(specifier))
+                .collect();
+            wanted.sort_unstable();
+            wanted.dedup();
+            let mut deferred: FxHashMap<FileId, FxHashSet<&str>> = FxHashMap::default();
+            wanted.retain(|(importer, specifier)| {
+                deferred
+                    .entry(*importer)
+                    .or_insert_with(|| {
+                        self.graph
+                            .deferred(*importer)
+                            .filter(|record| {
+                                !matches!(
+                                    record.kind,
+                                    crate::scan::ImportKind::TypeOnly
+                                        | crate::scan::ImportKind::Dynamic
+                                )
+                            })
+                            .map(|record| record.specifier.as_str())
+                            .collect()
+                    })
+                    .contains(specifier.as_str())
+            });
+            (stale, wanted)
         };
+        self.demand.extend(wanted);
+        for (alias, key, file) in registered {
+            let index = if alias {
+                &mut self.alias_readers
+            } else {
+                &mut self.stem_readers
+            };
+            index.entry(key).or_default().insert(file);
+        }
         if stale.is_empty() {
-            return;
+            return Vec::new();
         }
         let inputs: Vec<(FileId, String, String, Answers)> = stale
             .into_iter()
@@ -1376,8 +1560,10 @@ impl<R: Resolver> Project<R> {
             }
             parsed
         });
+        let mut reprocessed = Vec::with_capacity(inputs.len());
         for ((file, ..), parsed) in inputs.iter().zip(processed) {
             let file = *file;
+            reprocessed.push(file);
             self.types.candidates.insert(file);
             let state = self.state_mut(file);
             // The text and its summary are unchanged: only the checks read the answers.
@@ -1387,6 +1573,7 @@ impl<R: Resolver> Project<R> {
                 checks.resolve(Some(answers));
             }
         }
+        reprocessed
     }
 
     fn check_args(&self) -> Option<CheckArgs<'_>> {
@@ -1526,9 +1713,23 @@ impl<R: Resolver> Project<R> {
     }
 
     fn propagate(&mut self, change: Change) -> Update {
+        // The export names of the summaries this change replaces or drops, old and new: what
+        // the files reading one through an alias may have read ([`Project::alias_readers`]).
+        let tracking = !self.alias_readers.is_empty();
+        let mut moved_names: FxHashSet<String> = FxHashSet::default();
+        // Whether the names a constant can be read under may have moved (only asked while the
+        // project holds them built: [`query::constant_names`]).
+        let names_built = self.constant_names.get().is_some();
+        let mut summaries_moved = false;
         if let Some(removed) = change.removed
             && let Some(slot) = self.files.get_mut(removed.index())
         {
+            if let Some(summary) = slot.as_ref().and_then(|state| state.summary.as_ref()) {
+                summaries_moved |= names_built && !query::name_keys(summary).is_empty();
+                if tracking {
+                    moved_names.extend(summary.exports().iter().map(|e| e.name.clone()));
+                }
+            }
             *slot = None;
         }
         let edges_changed: FxHashSet<FileId> =
@@ -1539,7 +1740,30 @@ impl<R: Resolver> Project<R> {
             let Some(Some(state)) = files.get_mut(file.index()) else {
                 return true;
             };
+            let pending = !matches!(state.pending, Pending::None);
+            let before: Vec<String> = match &state.summary {
+                Some(summary) if pending && tracking => {
+                    summary.exports().iter().map(|e| e.name.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
+            let keys_before = match &state.summary {
+                Some(summary) if pending && names_built => query::name_keys(summary),
+                _ => Vec::new(),
+            };
             let own = refresh(state);
+            if own {
+                if names_built {
+                    let keys_after = state.summary.as_ref().map(query::name_keys);
+                    summaries_moved |= keys_after.unwrap_or_default() != keys_before;
+                }
+                if tracking {
+                    moved_names.extend(before);
+                    if let Some(summary) = &state.summary {
+                        moved_names.extend(summary.exports().iter().map(|e| e.name.clone()));
+                    }
+                }
+            }
             let forwarded = files[file.index()]
                 .as_ref()
                 .and_then(|state| state.summary.as_ref())
@@ -1570,7 +1794,30 @@ impl<R: Resolver> Project<R> {
                 .all(|state| matches!(state.pending, Pending::None)),
             "every edited file is a root, so the walk summarized it"
         );
+        let mut dirty = dirty;
+        if summaries_moved {
+            self.constant_names = OnceLock::new();
+        }
+        // The files that read a moved name through an alias, or a constant through a stem a
+        // root's file lies at, which may have no edge to it: asked again too.
+        let stems: Vec<String> = change
+            .roots
+            .iter()
+            .filter_map(|&root| self.graph.path(root))
+            .flat_map(crate::resolve::stems_of)
+            .map(str::to_owned)
+            .collect();
+        let mut extra = self.readers(&moved_names, &stems);
+        if !extra.is_empty() {
+            let walked: FxHashSet<FileId> = dirty.files.iter().copied().collect();
+            extra.retain(|file| !walked.contains(file));
+        }
         self.reconstant(&dirty.files);
+        for file in self.reconstant(&extra) {
+            if !dirty.files.contains(&file) {
+                dirty.files.push(file);
+            }
+        }
         self.recheck_cross(&dirty.files);
         self.stale_types(&change);
         let update = Update { change, dirty };
@@ -2407,6 +2654,7 @@ impl Summaries for Stored<'_> {
 struct ConstantAsker<'p, R, S> {
     graph: &'p ModuleGraph<R>,
     summaries: S,
+    names: &'p OnceLock<Arc<FxHashSet<String>>>,
 }
 
 impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
@@ -2414,7 +2662,12 @@ impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
     /// the graph does not hold yet (a load's new file: [`Project::reconstant`] asks again once
     /// the load applied every summary).
     fn constant(&self, file: Option<FileId>, specifier: &str, name: &str) -> Option<Constant> {
-        query::ConstantQuery::new(self.graph, &self.summaries).answer(file?, specifier, name)
+        let file = file?;
+        if !query::relative_specifier(specifier) {
+            return query::ConstantQuery::with_names(self.graph, &self.summaries, self.names)
+                .answer(file, specifier, name);
+        }
+        query::ConstantQuery::new(self.graph, &self.summaries).answer(file, specifier, name)
     }
 }
 

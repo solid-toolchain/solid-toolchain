@@ -302,6 +302,9 @@ impl Server {
             let options = DidChangeWatchedFilesRegistrationOptions {
                 watchers: [
                     "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
+                    // Module files the project does not hold, beside one a constant is read
+                    // through (`Project::disk_changed`).
+                    "**/*.{mjs,cjs,mts,cts}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
                     // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
                     // (a TypeScript config of any name), with the workspace markers.
@@ -560,10 +563,25 @@ impl Server {
         // Resolution configs edited, and whether one was created or deleted.
         let mut configs: Vec<String> = Vec::new();
         let mut configs_moved = false;
+        // Module files and manifests created, edited or removed that may lie beside a file a
+        // constant is read through (`Project::disk_changed`, after the other changes).
+        let mut beside: Vec<String> = Vec::new();
         for change in params.changes {
             let Some(path) = uri::to_path(&change.uri) else {
                 continue;
             };
+            if !in_node_modules(&path)
+                && path.rsplit('/').next().is_some_and(|name| {
+                    name == "package.json"
+                        || [
+                            ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".tsrx",
+                        ]
+                        .iter()
+                        .any(|extension| name.ends_with(extension))
+                })
+            {
+                beside.push(path.clone());
+            }
             if self.is_config(&path) {
                 reload = true;
                 continue;
@@ -653,6 +671,17 @@ impl Server {
                 let paths: Vec<&str> = configs.iter().map(String::as_str).collect();
                 self.project.invalidate(&paths)
             };
+            self.absorb(&update);
+        }
+        // What the project does not hold (the files it holds went through `update` and
+        // `remove`, which ask the same).
+        let others: Vec<&str> = beside
+            .iter()
+            .map(String::as_str)
+            .filter(|path| self.project.graph().file(path).is_none())
+            .collect();
+        if !others.is_empty() {
+            let update = self.project.disk_changed(&others);
             self.absorb(&update);
         }
         if reload {

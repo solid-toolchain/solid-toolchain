@@ -269,6 +269,25 @@ pub struct NodeResolver {
     /// installed copy ([`NodeResolver::solid_elsewhere`]), a directory with no `node_modules`
     /// and no `package.json` sharing its parent's.
     solid_installs: Mutex<FxHashMap<PathBuf, Redirected>>,
+    /// [`Resolver::alias_targets`]'s answers by (importer's directory, its config, specifier),
+    /// until the caches are dropped.
+    aliases: Mutex<FxHashMap<MemoKey, Option<Arc<[String]>>>>,
+    /// Per directory: the `package.json` whose scope its files are in (the nearest one), until
+    /// the caches are dropped.
+    scopes: Mutex<FxHashMap<PathBuf, Option<PathBuf>>>,
+    /// Per scope `package.json`: its `name` and `imports`, read and parsed once until the
+    /// caches are dropped ([`NodeResolver::manifest`]).
+    manifests: Mutex<FxHashMap<PathBuf, Arc<ScopeManifest>>>,
+    /// Per (directory, package name): whether a `node_modules/<name>` lies at or above it
+    /// ([`NodeResolver::installed_above`]), until the caches are dropped.
+    installed: Mutex<FxHashMap<PathBuf, FxHashMap<String, bool>>>,
+}
+
+/// What [`Resolver::alias_targets`] reads of a scope's `package.json`.
+#[derive(Default)]
+struct ScopeManifest {
+    name: Option<String>,
+    imports: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// The configs whose path mapping may apply to a directory's files
@@ -369,6 +388,10 @@ impl NodeResolver {
             mapped: Mutex::default(),
             solid: Mutex::default(),
             solid_installs: Mutex::default(),
+            aliases: Mutex::default(),
+            scopes: Mutex::default(),
+            manifests: Mutex::default(),
+            installed: Mutex::default(),
         }
     }
 
@@ -892,6 +915,111 @@ impl NodeResolver {
         mapped
     }
 
+    /// The `package.json` whose scope the files of `directory` are in: the nearest one, as Node
+    /// and the bundlers find it for `imports`. Memoized per directory.
+    fn scope(&self, directory: &Path) -> Option<PathBuf> {
+        if let Some(known) = lock(&self.scopes).get(directory) {
+            return known.clone();
+        }
+        let candidate = directory.join("package.json");
+        let found = if candidate.is_file() {
+            Some(candidate)
+        } else {
+            directory.parent().and_then(|parent| self.scope(parent))
+        };
+        lock(&self.scopes).insert(directory.to_owned(), found.clone());
+        found
+    }
+
+    /// The scope `package.json` at `path`, read and parsed once (a missing or invalid one is
+    /// empty).
+    fn manifest(&self, path: &Path) -> Arc<ScopeManifest> {
+        if let Some(known) = lock(&self.manifests).get(path) {
+            return Arc::clone(known);
+        }
+        let manifest = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .map(|value| ScopeManifest {
+                name: value
+                    .get("name")
+                    .and_then(|name| name.as_str())
+                    .map(str::to_owned),
+                imports: value
+                    .get("imports")
+                    .and_then(|imports| imports.as_object())
+                    .cloned(),
+            })
+            .unwrap_or_default();
+        let manifest = Arc::new(manifest);
+        lock(&self.manifests).insert(path.to_owned(), Arc::clone(&manifest));
+        manifest
+    }
+
+    /// Whether `node_modules/<name>` lies in `directory` or an ancestor: memoized per
+    /// (directory, name), an ancestor's answer shared by every directory under it.
+    fn installed_above(&self, directory: &Path, name: &str) -> bool {
+        if let Some(&known) = lock(&self.installed)
+            .get(directory)
+            .and_then(|names| names.get(name))
+        {
+            return known;
+        }
+        let found = directory.join("node_modules").join(name).exists()
+            || directory
+                .parent()
+                .is_some_and(|parent| self.installed_above(parent, name));
+        lock(&self.installed)
+            .entry(directory.to_owned())
+            .or_default()
+            .insert(name.to_owned(), found);
+        found
+    }
+
+    /// Where `specifier`, written in a file of `directory` under `config`, is looked for by
+    /// every host that applies TypeScript's `paths` (tsc, esbuild, `vite-tsconfig-paths`, and
+    /// Vite 8 itself, whose rolldown reads the tsconfig with `oxc_resolver`'s rules), when the
+    /// hosts agree and a host that does not apply them finds no other module to load:
+    ///
+    /// - one pattern of `config` maps it (an exact key, or a single `*` pattern that no other
+    ///   matches), to one target (no fallbacks);
+    /// - every other config at or above the directory, or one of those references, that may
+    ///   map it ([`NodeResolver::config_maps`]: `oxc_resolver` tries a referenced project's
+    ///   `paths` first, and a plugin's choice of config is its own) maps it to the same target;
+    /// - no package of that name is installed in a `node_modules` at or above the directory,
+    ///   it is no Node builtin, and it is not the package's own name (a self-reference): a
+    ///   host without the mapping finds nothing to load rather than that;
+    /// - the target lies outside `node_modules`.
+    fn paths_targets(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        config: &TsConfig,
+        directory: &Path,
+        specifier: &str,
+    ) -> Option<Box<[String]>> {
+        let target = paths_target(config, specifier)?;
+        let above = self.configs_above(oxc, directory);
+        if above.unknown
+            || above.configs.iter().any(|other| {
+                other.path() != config.path()
+                    && self.config_maps(other, specifier)
+                    && paths_target(other, specifier).as_deref() != Some(target.as_str())
+            })
+        {
+            return None;
+        }
+        let name = package_name(specifier)?;
+        if nodejs_built_in_modules::is_nodejs_builtin_module(name)
+            || self.installed_above(directory, name)
+            || self
+                .scope(directory)
+                .is_some_and(|scope| self.manifest(&scope).name.as_deref() == Some(name))
+        {
+            return None;
+        }
+        (!in_node_modules(&target)).then(|| vec![target].into_boxed_slice())
+    }
+
     /// The configs whose path mapping may apply to the files of `directory`
     /// ([`NodeResolver::path_mapped`]): its own `tsconfig.json` and `jsconfig.json` with what
     /// they reference, then its parent's list. Listed once per directory, walked up
@@ -1309,6 +1437,10 @@ impl NodeResolver {
         lock(&self.mapped).clear();
         lock(&self.solid).clear();
         lock(&self.solid_installs).clear();
+        lock(&self.aliases).clear();
+        lock(&self.scopes).clear();
+        lock(&self.manifests).clear();
+        lock(&self.installed).clear();
         // A JSON file edited, created or removed: the host's walk may no longer list them all.
         lock(&self.workspace).walked = None;
         self.drop_programs();
@@ -1357,6 +1489,14 @@ impl NodeResolver {
         } else {
             self.config_for(oxc, importer, files)
         };
+        if !from_package
+            && specifier.starts_with('#')
+            && let Some(scope) = self.scope(directory)
+        {
+            // What its `imports` say ([`Resolver::alias_targets`]), whatever `oxc_resolver`
+            // read from its cache.
+            files.exists(&normalize_path(&scope.to_string_lossy()));
+        }
         let Some(memo) = self.memo(oxc, importer, directory, specifier, config.as_deref()) else {
             return Resolution::External;
         };
@@ -1393,8 +1533,47 @@ impl Resolver for NodeResolver {
     /// The disk's answer: a file the project does not hold (a `.mjs`, a gitignored emit beside
     /// its source, a `package.json`) may be what another host loads. Asked only for an import
     /// that reads an exported constant (`solid_project::query::ConstantQuery`).
+    /// A directory is no candidate (`./flags` beside a `flags/` directory names
+    /// `flags/index.*`, which is a candidate of its own).
     fn exists_beyond_project(&self, path: &str) -> bool {
-        Path::new(path).exists()
+        Path::new(path).is_file()
+    }
+
+    /// Proven for a project file's `#` specifier its package's `imports` map
+    /// ([`package_imports`]), and for another one a `paths` pattern of the config that applies
+    /// to the importer ([`NodeResolver::paths_targets`]). Memoized by (directory, config,
+    /// specifier), as resolutions are.
+    fn alias_targets(&self, importer: &str, specifier: &str) -> Option<Vec<String>> {
+        let oxc = self.oxc.as_ref()?;
+        if in_node_modules(importer)
+            || is_path_specifier(specifier)
+            || answered_without_oxc(specifier)
+        {
+            return None;
+        }
+        let directory = Path::new(importer).parent()?;
+        let config = self.config_of_file(oxc, importer);
+        let key = self.memo_key(oxc, importer, specifier, config.as_deref())?;
+        if let Some(known) = lock(&self.aliases).get(&key) {
+            return known.as_deref().map(<[String]>::to_vec);
+        }
+        let found: Option<Arc<[String]>> = if self.too_deep(directory) {
+            None
+        } else if specifier.starts_with('#') {
+            // A `paths` pattern may map it too, for TypeScript and a plugin only.
+            if self.path_mapped(oxc, directory, specifier) {
+                None
+            } else {
+                self.scope(directory).and_then(|scope| {
+                    package_imports(&scope, self.manifest(&scope).imports.as_ref()?, specifier)
+                })
+            }
+        } else {
+            config.and_then(|config| self.paths_targets(oxc, &config, directory, specifier))
+        }
+        .map(Into::into);
+        lock(&self.aliases).insert(key, found.clone());
+        found.as_deref().map(<[String]>::to_vec)
     }
 
     /// Resolves the batch's specifiers that go to `oxc_resolver` on every core into the memo
@@ -1678,6 +1857,169 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The one target `config`'s `paths` map `specifier` to (normalized, `*` substituted): an
+/// exact key, or else the one single-`*` pattern that matches (TypeScript would take the
+/// longest prefix of several; a plugin may not), with one target. `None` otherwise.
+fn paths_target(config: &TsConfig, specifier: &str) -> Option<String> {
+    let paths = config.compiler_options.paths.as_ref()?;
+    let (targets, matched) = match paths.get(specifier) {
+        Some(targets) if !specifier.contains('*') => (targets, None),
+        _ => {
+            let mut found = None;
+            for (pattern, targets) in paths.iter() {
+                let Some((prefix, suffix)) = pattern.split_once('*') else {
+                    continue;
+                };
+                if suffix.contains('*') {
+                    // TypeScript ignores it; another host may not.
+                    if specifier.starts_with(prefix) {
+                        return None;
+                    }
+                    continue;
+                }
+                if specifier.len() >= prefix.len() + suffix.len()
+                    && specifier.starts_with(prefix)
+                    && specifier.ends_with(suffix)
+                {
+                    if found.is_some() {
+                        return None;
+                    }
+                    let matched = &specifier[prefix.len()..specifier.len() - suffix.len()];
+                    found = Some((targets, Some(matched)));
+                }
+            }
+            found?
+        }
+    };
+    let [target] = targets.as_slice() else {
+        return None;
+    };
+    let target = target.to_str()?;
+    let target = match matched {
+        Some(matched) => target.replacen('*', matched, 1),
+        None => target.to_owned(),
+    };
+    if target.contains('*') || target.ends_with('/') || !Path::new(&target).is_absolute() {
+        return None;
+    }
+    Some(normalize_path(&target))
+}
+
+/// The package a bare specifier names (`a` of `a/b`, `@s/a` of `@s/a/b`).
+fn package_name(specifier: &str) -> Option<&str> {
+    let end = if specifier.starts_with('@') {
+        let slash = specifier.find('/')?;
+        specifier[slash + 1..]
+            .find('/')
+            .map_or(specifier.len(), |at| slash + 1 + at)
+    } else {
+        specifier.find('/').unwrap_or(specifier.len())
+    };
+    let name = &specifier[..end];
+    (!name.is_empty()).then_some(name)
+}
+
+/// The paths (normalized, sorted, without repeats) the `imports` field of the `package.json`
+/// at `scope` may map `specifier` to, under any condition set some host may use (Node,
+/// Vite, esbuild, tsc: `import`, `require`, `browser`, `node`, `development`, `production`,
+/// `default` and custom ones alike): every target under every condition key but `types`
+/// (no value of its own). `None` when the field does not map it to project files alone: no
+/// `imports`, no key matching it, two patterns matching it (a host's order may differ), a
+/// fallback array, a target that is a package or leaves the package, or an invalid one.
+fn package_imports(
+    scope: &Path,
+    imports: &serde_json::Map<String, serde_json::Value>,
+    specifier: &str,
+) -> Option<Box<[String]>> {
+    if specifier == "#" || specifier.starts_with("#/") {
+        return None;
+    }
+    let (value, matched) = match imports.get(specifier) {
+        Some(value) if !specifier.contains('*') => (value, None),
+        _ => {
+            let mut found = None;
+            for (key, value) in imports {
+                let Some((prefix, suffix)) = key.split_once('*') else {
+                    continue;
+                };
+                if suffix.contains('*') {
+                    continue;
+                }
+                if specifier.len() >= key.len() - 1
+                    && specifier.starts_with(prefix)
+                    && specifier.ends_with(suffix)
+                    && specifier != prefix
+                {
+                    if found.is_some() {
+                        return None;
+                    }
+                    let matched = &specifier[prefix.len()..specifier.len() - suffix.len()];
+                    found = Some((value, Some(matched)));
+                }
+            }
+            found?
+        }
+    };
+    let mut leaves: Vec<&str> = Vec::new();
+    if !import_leaves(value, &mut leaves) || leaves.is_empty() {
+        return None;
+    }
+    let root = scope.parent()?.to_str()?;
+    let root = normalize_path(root);
+    let mut targets: Vec<String> = Vec::with_capacity(leaves.len());
+    for leaf in leaves {
+        let relative = leaf.strip_prefix("./")?;
+        let relative = match matched {
+            Some(matched) => relative.replace('*', matched),
+            None => relative.to_owned(),
+        };
+        // Node rejects these segments in a target (`ERR_INVALID_PACKAGE_TARGET`).
+        if relative.is_empty()
+            || relative.ends_with('/')
+            || relative.split(['/', '\\']).any(|segment| {
+                segment.is_empty()
+                    || segment == "."
+                    || segment == ".."
+                    || segment.eq_ignore_ascii_case("node_modules")
+            })
+        {
+            return None;
+        }
+        targets.push(normalize_path(&format!("{root}/{relative}")));
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    Some(targets.into_boxed_slice())
+}
+
+/// Every string target under `value` some condition set may select into `leaves` (`types`
+/// keys left out; a `null` selects nothing, so it fails to resolve there); `false` for what
+/// a host may resolve otherwise (a fallback array of more than one, a key that is no
+/// condition, a value of another kind).
+fn import_leaves<'v>(value: &'v serde_json::Value, leaves: &mut Vec<&'v str>) -> bool {
+    match value {
+        serde_json::Value::String(target) => {
+            leaves.push(target);
+            true
+        }
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(items) => match items.as_slice() {
+            [one] => import_leaves(one, leaves),
+            _ => false,
+        },
+        serde_json::Value::Object(conditions) => conditions.iter().all(|(key, value)| {
+            if key.starts_with('.') {
+                return false;
+            }
+            if key == "types" || key.starts_with("types@") {
+                return true;
+            }
+            import_leaves(value, leaves)
+        }),
+        _ => false,
+    }
 }
 
 /// Whether a `compilerOptions.paths` pattern of `config` matches `specifier`.

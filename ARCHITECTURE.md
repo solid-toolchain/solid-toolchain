@@ -1032,11 +1032,33 @@ candidate (an exported `const` whose initializer has a foldable shape) pays for 
 caller's when it has them) and the fold. In the project host, an importer's checks read them
 through the host's `ask_import` (`solid_semantic::host`), the constants' `Outside` seam:
 `query::ConstantQuery` resolves the import to the declaring module's entry only through relative
-specifiers the graph resolves to project files (a bare specifier, an alias or an absolute path
-may load another file, #86), each the only candidate any host could take for it
-(`resolve::names_one_file`: Vite tries `.js` before `.ts` and reads a directory's
-`package.json`, TypeScript and esbuild do neither, so two candidates, on the project's files or
-on disk through `Resolver::exists_beyond_project`, are no answer), never from a `"use server"`
+specifiers, or aliases every host that may build the importer maps alike, that the graph resolves
+to project files (a bare specifier or an absolute path may load another file, #86), each the
+only candidate any host could take for it (`resolve::names_one_file`, `resolve::one_file`: Vite
+tries `.js` before `.ts` and reads a directory's `package.json`, TypeScript and esbuild do
+neither, so two candidates, on the project's files or on disk through
+`Resolver::exists_beyond_project`, are no answer). An alias is `Resolver::alias_targets`'s to
+prove (`NodeResolver`): a `#` specifier through the nearest `package.json`'s `imports` (an exact
+key or the one matching pattern; every target any condition set may pick, `types` aside, so a
+`browser` and a `node` target are both kept and the import is answered only where all of them
+hold the same constant; no fallback array, no package target, no `paths` mapping it too), or
+another one through one `paths` pattern of the importer's config with one target, mapped alike
+by every config at or above it that maps it, and naming no installed package, Node builtin or
+the package itself. The hosts that apply `paths` (tsc, esbuild, `vite-tsconfig-paths`, and Vite
+8 itself: rolldown reads the tsconfig with oxc_resolver's rules, for TypeScript importers and
+JavaScript ones under `allowJs`) then load the mapped file, and a host that does not apply
+them finds no package of that name to load instead. Vite's `resolve.alias` is not read: a
+specifier only it maps stays opaque. A non-relative import is asked at all only for a name some
+summary can hold as a constant (`query::constant_names`: declared constants, closed over
+by-name re-export renames; kept by the project until a summary changes), so the imports of
+functions and components (`Show`, `Button`) cost no alias work. A deferred alias a constant is
+read through is wanted worked out (`Project::take_demand`). What moves an answer with no
+edge to the importer is indexed: by name, the files reading it through an alias
+(`Project::alias_readers`: a summary that gains, changes or loses the name asks them again,
+such as a condition's target the graph did not pick); by stem, the files reading a constant
+through a specifier (`Project::stem_readers`: a file created or removed beside it, a `c.js` or
+a `c.mjs` the project does not hold, `Project::disk_changed`); and a config edit asks every
+alias reader again (`Project::invalidate`, `resolve_all`). Never from a `"use server"`
 module (its exports are server references on the client), re-exports and stars
 followed as `resolve_export` follows them (a cycle, an ambiguous star or an opaque module is no
 answer). The file's checks record every answer they read (`FileChecks::constants`, in the
