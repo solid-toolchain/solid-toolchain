@@ -45,6 +45,14 @@
 //!   configs opened and listed): no (a file TypeScript does not check reports none). Any doubt
 //!   (no universe, a config not opened, a failed request): unknown.
 //!
+//! - For both [`Ask::Rejected`] and [`Ask::Checked`], a program reading a module the host does
+//!   not track (`TypeBatch::tracked`: a gitignored file, a `.mjs` script) is a doubt only for a
+//!   live host, which never hears that module's edits; and only on what that program judges
+//!   (one a build runs, or every one when the scripts cannot tell), the files it does not hold
+//!   included, since such an edit can make it hold one. A single run
+//!   (`ProgramConfigs::one_shot`) reads the module as it is, its answers kept out of the disk
+//!   cache all the same (`TypeReply::volatile`). The live host is told once (`Stats::unseen`).
+//!
 //! - [`Ask::Checked`]: the batch carries the configs a program checking JavaScript can be
 //!   opened from (`TypeBatch::programs`, the resolver's search of the workspace); the snapshot
 //!   opens their projects (`openProjects`; kept open, closed when no longer listed) and each
@@ -136,6 +144,11 @@ pub struct Stats {
     pub yes: usize,
     pub no: usize,
     pub unknown: usize,
+    /// For a live host (not `solid_project::ProgramConfigs::one_shot`): a program's file the
+    /// host does not track (a gitignored module, an extension it does not load), as (config,
+    /// file), whose edits it never hears. While one is read, no file is proven unchecked and no
+    /// span unreported by the programs that read it: what the host tells its user once.
+    pub unseen: Option<(String, String)>,
 }
 
 /// The `solid_project::TypeOracle` over an [`ApiClient`] (see the crate documentation).
@@ -435,6 +448,7 @@ impl TsrsOracle {
     ) -> Membership {
         let mut index = Membership {
             doubt: self.open_failed,
+            live: programs.is_none_or(|programs| !programs.one_shot),
             ..Membership::default()
         };
         let Some(programs) = programs else {
@@ -450,6 +464,8 @@ impl TsrsOracle {
             .iter()
             .map(|config| config_key(config))
             .collect();
+        // The first program read through an untracked file, by id, with that file's key.
+        let mut unseen: Option<(String, String)> = None;
         for config in &programs.configs {
             solid_kernel::work::tick();
             let key = config_key(config);
@@ -473,7 +489,12 @@ impl TsrsOracle {
                     for key in names.iter() {
                         solid_kernel::work::tick();
                         let key = key.clone();
-                        info.untracked |= untracked(&key, tracked);
+                        if untracked(&key, tracked) {
+                            info.untracked = true;
+                            if index.live && unseen.is_none() {
+                                unseen = Some((info.id.clone(), key.clone()));
+                            }
+                        }
                         index.held.entry(key).or_default().push(at);
                     }
                     // A program reading a file the host does not track: a file may be held,
@@ -488,7 +509,37 @@ impl TsrsOracle {
             index.by_id.insert(info.id.clone(), index.projects.len());
             index.projects.push(info);
         }
+        if let Some((id, file)) = unseen {
+            self.note_unseen(snapshot, &id, &file);
+        }
         index
+    }
+
+    /// Records [`Stats::unseen`] once: the program `id`'s config and its untracked source file
+    /// `file` ([`config_key`]), spelled as the program spells them (keys fold case where paths
+    /// compare without it: the host's notice prints the real paths).
+    fn note_unseen(&mut self, snapshot: u64, id: &str, file: &str) {
+        if self.stats.unseen.is_some() {
+            return;
+        }
+        let config = self
+            .projects
+            .values()
+            .find(|project| project.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|project| project.get("configFileName").and_then(Value::as_str))
+            .map_or_else(|| id.to_owned(), solid_project::normalize_path);
+        let spelled = match self.call(
+            "getSourceFileNames",
+            json!({ "snapshot": snapshot, "project": id }),
+        ) {
+            Ok(Value::Array(names)) => names
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|name| config_key(name) == file)
+                .map(solid_project::normalize_path),
+            _ => None,
+        };
+        self.stats.unseen = Some((config, spelled.unwrap_or_else(|| file.to_owned())));
     }
 
     /// [`Ask::Checked`] for the file at `path` (see the crate documentation), from the batch's
@@ -571,7 +622,7 @@ impl TsrsOracle {
                 || info.no_check
                 || info.errors
                 || (info.referenced && !info.roots.contains(&key))
-                || (info.untracked && !info.roots.contains(&key))
+                || (index.live && info.untracked && !info.roots.contains(&key))
             {
                 doubt = true;
                 continue;
@@ -583,7 +634,7 @@ impl TsrsOracle {
             // reports, by options no file holds (sol-pr32 3).
             Some(programs)
                 if !doubt
-                    && !index.untracked
+                    && !(index.live && index.untracked)
                     && javascript
                     && programs.decides(path)
                     && (configured || !programs.inferred.may_check_js()) =>
@@ -791,10 +842,11 @@ impl TsrsOracle {
         let all = programs.is_some_and(|programs| programs.decides_all(path))
             && holders.is_some_and(|holders| {
                 !holders.doubt
-                    && !holders
-                        .untracked
-                        .iter()
-                        .any(|id| holders.judges(id, project))
+                    && !(holders.live
+                        && holders
+                            .untracked
+                            .iter()
+                            .any(|id| holders.judges(id, project)))
                     && project.as_str().is_some_and(|id| {
                         (id == INFERRED_PROJECT && !editor_may_differ)
                             || holders.listed.contains(id)
@@ -911,6 +963,7 @@ impl TsrsOracle {
     ) -> Holders {
         let mut index = Holders {
             doubt: self.open_failed || programs.is_none(),
+            live: programs.is_none_or(|programs| !programs.one_shot),
             ..Holders::default()
         };
         let run: Option<FxHashSet<String>> = programs
@@ -939,6 +992,8 @@ impl TsrsOracle {
         });
         let mut ids: Vec<String> = by_config.values().map(|id| (*id).to_owned()).collect();
         ids.sort_unstable();
+        // The first program read through an untracked file, by id, with that file's key.
+        let mut unseen: Option<(String, String)> = None;
         for id in ids {
             solid_kernel::work::tick();
             match self.source_files(snapshot, &id) {
@@ -950,6 +1005,9 @@ impl TsrsOracle {
                         // through it unseen: no span is proven unreported.
                         if untracked(&key, tracked) {
                             index.untracked.insert(id.clone());
+                            if index.live && unseen.is_none() && index.judges_any(&id) {
+                                unseen = Some((id.clone(), key.clone()));
+                            }
                         }
                         index.held.entry(key).or_default().push(id.clone());
                     }
@@ -957,6 +1015,9 @@ impl TsrsOracle {
                 None => index.doubt = true,
             }
             index.listed.insert(id);
+        }
+        if let Some((id, file)) = unseen {
+            self.note_unseen(snapshot, &id, &file);
         }
         index
     }
@@ -1348,6 +1409,9 @@ struct Membership {
     by_id: FxHashMap<String, usize>,
     /// Some of them reads a file the host does not track ([`untracked`]).
     untracked: bool,
+    /// Whether the host may never hear an edit of such a file
+    /// ([`solid_project::ProgramConfigs::one_shot`] not set): it is then a doubt.
+    live: bool,
     /// Per source file ([`config_key`]): the indices of those projects holding it.
     held: FxHashMap<String, Vec<usize>>,
     /// The listed configs ([`config_key`]).
@@ -1369,6 +1433,9 @@ struct Holders {
     doubt: bool,
     /// The ids of the projects that read a file the host does not track ([`untracked`]).
     untracked: FxHashSet<String>,
+    /// Whether the host may never hear an edit of such a file
+    /// ([`solid_project::ProgramConfigs::one_shot`] not set): they are then a doubt.
+    live: bool,
     /// The ids of the projects the workspace's builds type-check
     /// (`solid_project::ProgramConfigs::run`): with a file's default project, its judges.
     /// `None`: every project judges.
@@ -1376,6 +1443,12 @@ struct Holders {
 }
 
 impl Holders {
+    /// Whether the project `id` judges every file: one a build type-checks (every one when that
+    /// cannot be told). Another judges only the files it is the default project of.
+    fn judges_any(&self, id: &str) -> bool {
+        self.run.as_ref().is_none_or(|run| run.contains(id))
+    }
+
     /// Whether the project `id` judges a file whose default project is `default`: its default
     /// project, or one a build type-checks (every one when that cannot be told).
     fn judges(&self, id: &str, default: &Value) -> bool {

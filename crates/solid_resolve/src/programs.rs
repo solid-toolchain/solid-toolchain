@@ -20,7 +20,11 @@
 //! complete ([`Programs::none_check`]):
 //! - the searched root ([`search_root`]) is a repository's root (`.git`), and no ancestor holds
 //!   another repository or a package manager's workspace (`pnpm-workspace.yaml`, `lerna.json`,
-//!   a `package.json` with `workspaces`) whose sibling package's config may include its files;
+//!   a `package.json` with `workspaces`) whose sibling package's config may include its files,
+//!   and the root is not reached through a symbolic link. With no repository there is no
+//!   boundary (where the project ends cannot be known: a `package.json` is as often one package
+//!   of a repository whose root holds none). Otherwise the host is told why, and what lifts it
+//!   ([`Programs::unbounded`], #148);
 //! - no symbolic link leads out of the searched roots (a config the walk does not reach), and
 //!   every directory of the search could be read;
 //! - a live host ([`Observed`]) watches the searched roots, so it hears of every edit there,
@@ -151,6 +155,12 @@ pub(crate) struct Programs {
     /// Whether the search was complete (see the module documentation), whatever the files
     /// say.
     pub complete: bool,
+    /// Why the search could not be complete for want of a boundary ([`search_root`]): no
+    /// repository holds the workspace, the repository lies inside another one, or the root is
+    /// reached through a symbolic link; with what lifts it. What a host tells its user once
+    /// ([`crate::NodeResolver::coverage_notice`]): the proofs that rest on a complete search
+    /// are then never made.
+    pub unbounded: Option<Unbounded>,
     /// Whether every file read was read with certainty ([`Scan::uncertain`]), sets `checkJs`
     /// only in its `compilerOptions` (no command line's `-checkJs`), and every chain is shallow
     /// enough to read ([`MAX_DEPTH`]).
@@ -356,33 +366,129 @@ fn ends_with_ignoring_case(name: &[u8], suffix: &[u8]) -> bool {
     name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-/// Where the configs of a workspace at `root` are searched, and whether that search can be
-/// complete: the nearest ancestor (or `root`) that is a repository's root (`.git`), complete
-/// when no ancestor above it is a repository or a package manager's workspace; else the nearest
-/// workspace root, else `root`, neither complete (a sibling's config elsewhere may include the
-/// root's files). Vite's `searchForWorkspaceRoot` widens the same way.
+/// Where the configs of a workspace at `root` are searched ([`SearchRoot`]), and whether that
+/// search can be complete: the nearest ancestor (or `root`) that is a repository's root
+/// (`.git`), complete when no ancestor above it is a repository or a package manager's
+/// workspace; else the nearest workspace root, else `root`, neither complete (a sibling's config
+/// elsewhere may include the root's files, and with no repository where its project ends cannot
+/// be known: a `package.json` is as often one of several packages of a repository whose root
+/// holds none, #148). Vite's `searchForWorkspaceRoot` widens the same way.
+///
+/// A root reached through a symbolic link (its real path another) is never complete: the search
+/// walks the link's ancestors, while a config of the real path's repository may include its
+/// files (and one of the link's own, through the link).
 ///
 /// `standalone`: the host attests that nothing above the repository includes its files
 /// ([`crate::NodeResolver::set_standalone_workspace`]), so a repository's root is complete
 /// whatever its ancestors hold. `tsc` itself stops at no `.git` (an enclosing directory's
 /// `tsconfig.json` includes a nested repository's files, a submodule's or a nested worktree's,
 /// whose `.git` is a file), so without that attestation the ancestors are looked at.
-pub(crate) fn search_root(root: &Path, standalone: bool) -> (PathBuf, bool) {
+///
+/// When the search cannot be complete, [`SearchRoot::unbounded`] says why and what lifts it,
+/// for the host's notice.
+pub(crate) fn search_root(root: &Path, standalone: bool) -> SearchRoot {
+    let linked = std::fs::canonicalize(root).ok().filter(|real| {
+        js_config::fold(real.to_string_lossy()) != js_config::fold(root.to_string_lossy())
+    });
+    let mut found = None;
     let mut workspace = None;
     for directory in root.ancestors() {
         if directory.join(".git").exists() {
-            let complete = standalone
-                || directory
-                    .ancestors()
-                    .skip(1)
-                    .all(|above| !above.join(".git").exists() && !is_workspace_root(above));
-            return (directory.to_owned(), complete);
+            found = Some(directory);
+            break;
         }
         if workspace.is_none() && is_workspace_root(directory) {
             workspace = Some(directory.to_owned());
         }
     }
-    (workspace.unwrap_or_else(|| root.to_owned()), false)
+    let (directory, unbounded) = match found {
+        Some(repository) => {
+            // The outermost repository or workspace above it: checking from there lifts it.
+            let outer = (!standalone)
+                .then(|| {
+                    repository
+                        .ancestors()
+                        .skip(1)
+                        .filter(|above| above.join(".git").exists() || is_workspace_root(above))
+                        .last()
+                })
+                .flatten();
+            let unbounded = outer.map(|outer| {
+                let remedy = if outer.join(".git").exists() {
+                    format!(
+                        "check from the outer repository's root, {}",
+                        outer.display()
+                    )
+                } else {
+                    format!(
+                        "check from the outer workspace's root, {}, once it is a repository's \
+                         (`git init` there)",
+                        outer.display()
+                    )
+                };
+                Unbounded {
+                    why: format!(
+                        "the repository at {} lies inside another repository or workspace ({}), \
+                         whose configs may include its files",
+                        repository.display(),
+                        outer.display()
+                    ),
+                    remedy,
+                }
+            });
+            (repository.to_owned(), unbounded)
+        }
+        None => {
+            let directory = workspace.unwrap_or_else(|| root.to_owned());
+            let unbounded = Unbounded {
+                why: format!(
+                    "no repository (`.git`) holds {}, so where its project ends, and which \
+                     configs may include its files, cannot be known",
+                    directory.display()
+                ),
+                remedy: "check from inside the project's repository (a checkout with its \
+                         `.git`), or run `git init` at the project's root and check from there"
+                    .to_owned(),
+            };
+            (directory, Some(unbounded))
+        }
+    };
+    // Through a link: whatever else holds, the real path's configs are not searched.
+    let unbounded = match linked {
+        Some(real) => Some(Unbounded {
+            why: format!(
+                "{} is reached through a symbolic link (its real path is {}), and the configs of \
+                 the real path's repository may include its files",
+                root.display(),
+                real.display()
+            ),
+            remedy: format!("check, or open, its real path {}", real.display()),
+        }),
+        None => unbounded,
+    };
+    SearchRoot {
+        directory,
+        complete: unbounded.is_none(),
+        unbounded,
+    }
+}
+
+/// What [`search_root`] found.
+pub(crate) struct SearchRoot {
+    /// Where the configs are searched.
+    pub directory: PathBuf,
+    /// Whether nothing outside it can include its files (see [`search_root`]).
+    pub complete: bool,
+    /// Why not, and what lifts it, for the host's notice ([`Programs::unbounded`]).
+    pub unbounded: Option<Unbounded>,
+}
+
+/// Why the configs' search has no boundary ([`search_root`]), and what the user can do to give
+/// it one: what a host's notice says ([`crate::NodeResolver::coverage_notice`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unbounded {
+    pub why: String,
+    pub remedy: String,
 }
 
 fn is_workspace_root(directory: &Path) -> bool {
@@ -1075,10 +1181,18 @@ pub(crate) fn discover(
     // A live host's stamps are compared from a refresh window after the read's start.
     let started = Instant::now();
     let mut complete = true;
+    let mut unbounded: Option<Unbounded> = None;
     let mut searched: Vec<PathBuf> = Vec::new();
     for root in roots {
-        let (search, whole) = search_root(root, standalone);
+        let SearchRoot {
+            directory: search,
+            complete: whole,
+            unbounded: why,
+        } = search_root(root, standalone);
         complete &= whole;
+        if unbounded.is_none() {
+            unbounded = why;
+        }
         if let Some(observed) = observed {
             // Edits in the searched root outside what the host observes are never heard.
             complete &= observed
@@ -1281,6 +1395,7 @@ pub(crate) fn discover(
         may_emit_js,
         everything,
         complete,
+        unbounded,
         certain,
         checking_configs,
         base_configs,

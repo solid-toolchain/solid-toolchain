@@ -897,6 +897,204 @@ fn an_incomplete_search_is_never_unchecked() {
     );
 }
 
+/// #148 and its review (opus-pr155 B1–B5): with no repository the configs' search has no
+/// boundary, whatever the directory holds (`tsc -p` of a sibling, a JSON config of another name
+/// above it, a Mercurial checkout or a Rush monorepo's root may each check the files). No
+/// JavaScript file there is proven unchecked; the resolver says why and what lifts it
+/// ([`NodeResolver::coverage_notice`]), and that remedy does lift it. A `package.json` above
+/// the root (an `npm i` once run in `$HOME`) never widens the search to it.
+#[test]
+fn no_repository_is_never_unchecked_and_says_so() {
+    let plain = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "noEmit": true } }"#;
+    let checking = |include: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "allowJs": true, "checkJs": true, "strict": true, "noEmit": true }}, "include": ["{include}"] }}"#
+        )
+    };
+    let app = [
+        ("app/package.json", r#"{ "name": "app" }"#),
+        ("app/tsconfig.json", plain),
+        ("app/lib/x.js", BAD),
+    ];
+    let ask = |extra: &[(&str, &str)], root: &str| {
+        let mut files = app.to_vec();
+        files.extend_from_slice(extra);
+        let fixture = Fixture::new(&files);
+        // What the answers rest on: no repository or workspace above the fixture.
+        assert!(
+            fixture.root.ancestors().all(|above| {
+                !above.join(".git").exists()
+                    && !above.join("pnpm-workspace.yaml").exists()
+                    && !above.join("lerna.json").exists()
+            }),
+            "the scratch directory lies in a repository or a workspace"
+        );
+        let resolver = resolver_at(vec![fixture.root.join(root)]);
+        let answer = resolver.js_programs(&fixture.path("app/lib/x.js"));
+        (answer, resolver.coverage_notice(), fixture)
+    };
+    let e2e = checking("../app/lib/**/*");
+    let build = checking("app/lib");
+    let cases: [(&str, Vec<(&str, &str)>); 6] = [
+        ("the package alone", vec![]),
+        // B1 (p1): a sibling's config includes the package's files.
+        ("p1 sibling", vec![("e2e/tsconfig.json", e2e.as_str())]),
+        // B1 (p3, p4): a Mercurial checkout's root, a Rush monorepo's root.
+        (
+            "p3 hg",
+            vec![
+                (".hg/store/00changelog.i", ""),
+                ("e2e/tsconfig.json", e2e.as_str()),
+            ],
+        ),
+        (
+            "p4 rush",
+            vec![
+                ("rush.json", "{}"),
+                ("e2e/package.json", "{}"),
+                ("e2e/tsconfig.json", e2e.as_str()),
+            ],
+        ),
+        // B2 (p2): a config of another name above it (`tsc -p build.json`).
+        (
+            "p2 build.json",
+            vec![
+                ("build.json", build.as_str()),
+                ("Makefile", "check:\n\ttsc -p build.json\n"),
+            ],
+        ),
+        // B5 (p8): a stray `package.json` above the package.
+        ("p8 package above", vec![("package.json", "{}")]),
+    ];
+    for (name, extra) in &cases {
+        let (answer, notice, fixture) = ask(extra, "app");
+        assert_eq!(answer, JsPrograms::Unknown, "{name}");
+        let notice = notice.unwrap_or_else(|| panic!("{name}: no notice"));
+        // The search stays at the root (B5: never widened to a `package.json` above it).
+        assert!(
+            notice.why.contains(&format!(
+                "no repository (`.git`) holds {}",
+                fixture.root.join("app").display()
+            )),
+            "{name}: {notice:?}"
+        );
+        assert!(notice.remedy.contains("git init"), "{name}: {notice:?}");
+    }
+    // B5: from a directory under a `package.json` with no package of its own (`$HOME/scratch`).
+    let (answer, notice, fixture) =
+        ask(&[("package.json", "{}"), ("scratch/y.js", BAD)], "scratch");
+    assert_eq!(answer, JsPrograms::Unknown);
+    assert!(notice.is_some_and(|notice| {
+        notice
+            .why
+            .contains(&format!("holds {}", fixture.root.join("scratch").display()))
+    }),);
+    // The remedy lifts it: `git init` at the package's root.
+    let (answer, notice, _) = ask(&[("app/.git/HEAD", "ref: refs/heads/main\n")], "app");
+    assert_eq!((answer, notice), (JsPrograms::Unchecked, None));
+    // B4 (p5): an ancestor that cannot be listed, a config above it naming the files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let files = [(
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true, "noEmit": true }, "files": ["app/lib/x.js"] }"#,
+        )];
+        let mut all = app.to_vec();
+        all.extend_from_slice(&files);
+        let fixture = Fixture::new(&all);
+        std::fs::set_permissions(&fixture.root, std::fs::Permissions::from_mode(0o311)).unwrap();
+        let resolver = resolver_at(vec![fixture.root.join("app")]);
+        let answer = resolver.js_programs(&fixture.path("app/lib/x.js"));
+        std::fs::set_permissions(&fixture.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(answer, JsPrograms::Unchecked);
+        assert!(resolver.coverage_notice().is_some());
+    }
+}
+
+/// #148 review B3: a root reached through a symbolic link (an editor's folder, a Vite root
+/// `~/work/app -> ~/mono/packages/app`) whose real path's repository has a root config that
+/// checks it: never unchecked, for a single run and a live host alike, and the notice names the
+/// real path to check. From the real path the answer is the repository's: checked.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_root_is_never_unchecked() {
+    let fixture = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true, "noEmit": true }, "include": ["packages/**/*"] }"#,
+        ),
+        ("packages/app/package.json", r#"{ "name": "app" }"#),
+        (
+            "packages/app/tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "noEmit": true } }"#,
+        ),
+        ("packages/app/lib/x.js", BAD),
+    ]);
+    let outside = Fixture::new(&[]);
+    let link = outside.root.join("app");
+    std::os::unix::fs::symlink(fixture.root.join("packages/app"), &link).unwrap();
+    for observed in [None, Some(vec![link.clone()])] {
+        let resolver = NodeResolver::new(ResolveOptions::default());
+        resolver.set_observed_workspace(vec![link.clone()], observed.clone());
+        for path in [
+            link.join("lib/x.js"),
+            fixture.root.join("packages/app/lib/x.js"),
+        ] {
+            let answer = resolver.js_programs(&path.to_string_lossy());
+            assert_ne!(answer, JsPrograms::Unchecked, "{observed:?} {path:?}");
+        }
+        let notice = resolver.coverage_notice().expect("a notice");
+        assert!(notice.why.contains("symbolic link"), "{notice:?}");
+        assert!(
+            notice
+                .remedy
+                .contains(&*fixture.root.join("packages/app").to_string_lossy()),
+            "{notice:?}"
+        );
+    }
+    let real = resolver_at(vec![fixture.root.join("packages/app")]);
+    assert_eq!(
+        real.js_programs(&fixture.path("packages/app/lib/x.js")),
+        JsPrograms::Checked
+    );
+}
+
+/// #148: a repository inside another one has no boundary of its own; the notice's remedy,
+/// checking from the outer repository's root, lifts it.
+#[test]
+fn a_nested_repository_names_the_outer_root() {
+    let fixture = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        ("inner/.git/HEAD", "ref: refs/heads/main\n"),
+        ("inner/x.js", BAD),
+    ]);
+    let inner = resolver_at(vec![fixture.root.join("inner")]);
+    assert_eq!(
+        inner.js_programs(&fixture.path("inner/x.js")),
+        JsPrograms::Unknown
+    );
+    let notice = inner.coverage_notice().expect("a notice");
+    assert!(
+        notice.why.contains("inside another repository"),
+        "{notice:?}"
+    );
+    assert!(
+        notice.remedy.contains(&format!(
+            "outer repository's root, {}",
+            fixture.root.display()
+        )),
+        "{notice:?}"
+    );
+    let outer = resolver_at(vec![fixture.root.clone()]);
+    assert_eq!(
+        outer.js_programs(&fixture.path("inner/x.js")),
+        JsPrograms::Unchecked
+    );
+    assert_eq!(outer.coverage_notice(), None);
+}
+
 /// #98: a worktree checked out inside another checkout (its `.git` a file) inside a pnpm
 /// workspace. `tsc` stops at no `.git` (`tsc -p .` in the outer directory checks `inner/x.js`),
 /// and the enclosing checkout's other configs are not searched, so the inner repository's

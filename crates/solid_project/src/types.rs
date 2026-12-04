@@ -97,6 +97,20 @@ pub struct TypeRequest {
     pub(crate) checked: Option<(u64, Option<u128>)>,
 }
 
+/// The notice a live host (`solid-check --watch`, the language server) prints once when a
+/// TypeScript program reads a file it does not hold (`config`'s program, `file`): an input whose
+/// edits it never hears ([`TypeBatch::tracked`]), so the oracle proves nothing that may depend
+/// on it.
+pub fn unseen_notice(config: &str, file: &str) -> String {
+    format!(
+        "the TypeScript program of {config} reads {file}, which is not checked here (ignored, or \
+         an extension the checker does not load), so its edits are never heard while this session \
+         lasts: no span that program may report on is proven accepted, nor any JavaScript file \
+         unchecked, and the rules that report only there report nothing. A single run (`solid-check` \
+         without `--watch`) reads it as it is."
+    )
+}
+
 /// A batch of questions for the oracle, made by [`Project::type_plan`].
 #[derive(Clone, Debug, Default)]
 pub struct TypeBatch {

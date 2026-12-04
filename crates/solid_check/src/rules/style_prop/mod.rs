@@ -299,7 +299,7 @@ impl Check for StyleProp {
 
     fn needs(&self) -> Needs {
         // `CheckCx::render` plans the module on first use, for a candidate only.
-        Needs::JSX | Needs::TYPES
+        Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
     fn visits(&self) -> Visits {

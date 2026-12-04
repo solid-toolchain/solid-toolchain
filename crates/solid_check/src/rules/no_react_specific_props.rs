@@ -47,7 +47,7 @@ impl Check for NoReactSpecificProps {
     }
 
     fn needs(&self) -> Needs {
-        Needs::TYPES
+        Needs::TYPES | Needs::COVERAGE
     }
 
     fn visits(&self) -> Visits {

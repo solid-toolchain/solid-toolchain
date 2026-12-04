@@ -43,7 +43,7 @@ impl Check for RemovedApi {
     fn needs(&self) -> Needs {
         // The project host settles the import questions from its resolver's runtime link fact;
         // the coverage and TS2322 questions go to the type layer.
-        Needs::JSX | Needs::TYPES
+        Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
     fn visits(&self) -> Visits {

@@ -165,7 +165,11 @@ facts alone.
   afterwards and only with `diagnostics.workspace` (otherwise when opened). `.tsrx`
   documents too, in a project whose `tsconfig` maps `.tsrx` (`contentMappers`): the type layer
   serves the content mapper in process. If the type layer is missing or fails, one
-  `window/showMessage` says so and the facts' diagnostics stand.
+  `window/showMessage` says so and the facts' diagnostics stand. One more says so, once per
+  session, when what TypeScript checks cannot be known (no repository bounds the workspace's
+  configs, a repository inside another one, or a folder opened through a symbolic link:
+  `solid-check`'s "Degraded projects"), and one when a program reads a file the server does not
+  hold, whose edits it never hears (#148).
 - `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
   their summaries), the server's timings, and the type pass (`types`: enabled, started,
   passes, in flight, wanted, questions, from the cache, skipped by the declaration cutoff,

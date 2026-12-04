@@ -132,6 +132,19 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   build without it: this crate's own binary), fails, or does not answer within
   `SOLID_CHECK_TYPES_TIMEOUT_MS` (default 120000), the results are the facts' alone, with one
   notice on stderr; the exit code never depends on it.
+- **Degraded projects** (#148): which files TypeScript checks, and which code it accepts, is
+  known only from a search of the workspace's configs with a boundary: a repository's root
+  (`.git`) with no repository or workspace above it, reached by its real path. Without one (no
+  `.git`, as in an extracted archive, where any directory beside or above may hold a config
+  that checks the files; a repository inside another one; a root reached through a symbolic
+  link), the rules that rest on it (those declaring `Needs::COVERAGE`: they report only where
+  TypeScript does not check the file, or accepts the code) report less, and one
+  `solid-check: note:` on stderr says why, names those of them that are enabled, and says what
+  lifts it (`git init` at the project's root; checking from the outer repository's root; the
+  real path).
+  In `--watch`, a TypeScript program that reads a file the walk does not hold (a gitignored
+  module, a `.mjs` script its `include` takes) leaves its answers unproven, since its edits are
+  never heard: one note says so (a run without `--watch` reads that file as it is).
 - `--timings` (stderr): the type pass (questions asked and in how many files, answers by
   outcome, from the cache, skipped by the declaration cutoff, whether the session started and
   its time), the walk, read, load and packages times, the cache's write, and how

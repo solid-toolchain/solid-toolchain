@@ -72,6 +72,14 @@ impl ProjectRule {
         }
     }
 
+    /// Whether its reports in a file rest on whether TypeScript checks it (the coverage,
+    /// [`TypeScope`]): a host's notice names it where that cannot be known.
+    pub fn reads_coverage(self) -> bool {
+        match self {
+            ProjectRule::NoAccessorAsProp => true,
+        }
+    }
+
     /// Its levels in eslint-plugin-solid's presets.
     pub fn presets(self) -> solid_check::Presets {
         match self {

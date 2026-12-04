@@ -34,7 +34,7 @@ impl Check for Probe {
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX.union(Needs::TYPES)
+        Needs::JSX.union(Needs::TYPES).union(Needs::COVERAGE)
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
@@ -124,6 +124,11 @@ fn write(root: &Path, path: &str, text: &str) {
 
 fn full(root: &Path, path: &str) -> String {
     root.join(path).to_string_lossy().into_owned()
+}
+
+/// `path` as `Stats::unseen` prints it: the real path, normalized, never case-folded.
+fn spelled(root: &Path, path: &str) -> String {
+    solid_project::normalize_path(&full(root, path))
 }
 
 /// A project of `files` (a repository unless `git` is false) over a resolver of the workspace,
@@ -623,12 +628,59 @@ fn a_config_edit_reaches_typescript() {
 }
 
 /// sol-pr42 P1: a program reading a file the host does not track (a gitignored importer its
-/// `include` names) may hold any file through it unseen, so nothing is proven unchecked there.
-/// Here the ignored `main.js` imports nothing yet; `tsc -p app` would check `other.js` once it
-/// does, an edit the host never hears.
+/// `include` names) may hold any file through it unseen, so nothing is proven unchecked there
+/// for a live host (`--watch`, the language server: observed directories). Here the ignored
+/// `main.js` imports nothing yet; `tsc -p app` would check `other.js` once it does, an edit the
+/// host never hears. The host is told once (#148, `Stats::unseen`).
 #[test]
 fn an_untracked_importer_proves_nothing_unchecked() {
-    let root = scratch("untracked");
+    let (root, mut project) = untracked_importer("untracked", true);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    assert!(
+        unchecked(
+            &mut project,
+            &mut oracle,
+            &root,
+            &["app/src/tracked.js", "lib/other.js"]
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        oracle.stats.unseen,
+        Some((
+            spelled(&root, "app/tsconfig.json"),
+            spelled(&root, "app/src/main.js")
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #148: the same layout in a single run (`solid-check` without `--watch`: no observed
+/// directories). The ignored importer is read as it is on disk and cannot change before the
+/// answers are used: `tsc -p app` checks `tracked.js` (in `src`) and not `other.js`, as
+/// answered; nothing to tell the host.
+#[test]
+fn an_untracked_importer_is_read_as_it_is_in_a_single_run() {
+    let (root, mut project) = untracked_importer("untracked-once", false);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    assert_eq!(
+        unchecked(
+            &mut project,
+            &mut oracle,
+            &root,
+            &["app/src/tracked.js", "lib/other.js"]
+        ),
+        ["lib/other.js"]
+    );
+    assert_eq!(oracle.stats.unseen, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A repository whose `app` program includes a gitignored `main.js` the host does not hold,
+/// with `tracked.js` beside it and `lib/other.js` outside it; `live`: the host observes the
+/// root.
+fn untracked_importer(name: &str, live: bool) -> (PathBuf, Project<NodeResolver>) {
+    let root = scratch(name);
     let files = [
         ("app/tsconfig.json", checking(r#""src""#)),
         ("app/src/main.js", format!("{BAD}export const m = 1;\n")),
@@ -641,7 +693,7 @@ fn an_untracked_importer_proves_nothing_unchecked() {
     }
     write(&root, GIT.0, GIT.1);
     let resolver = NodeResolver::new(ResolveOptions::default());
-    resolver.set_workspace(vec![root.clone()]);
+    resolver.set_observed_workspace(vec![root.clone()], live.then(|| vec![root.clone()]));
     let mut project = Project::with_checks(resolver, checks());
     // The host's files: the ignored one is not among them.
     project.update_many_owned(
@@ -655,15 +707,59 @@ fn an_untracked_importer_proves_nothing_unchecked() {
             })
             .collect::<Vec<(String, String)>>(),
     );
-    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
-    assert!(
-        unchecked(
-            &mut project,
-            &mut oracle,
-            &root,
-            &["app/src/tracked.js", "lib/other.js"]
-        )
-        .is_empty()
-    );
-    let _ = std::fs::remove_dir_all(&root);
+    (root, project)
+}
+
+/// #148 (audit 3, g2 caveat 1): one program anywhere in the repository reading a module the
+/// host does not hold (a `.mjs` script its `include` takes, which the walk does not load) left
+/// every `Ask::Rejected` of every file unknown, the programs that do not hold the file
+/// included: a repository of many probe directories answered unknown where each one alone
+/// answered no. In a single run that program is read as it is: `tsc -p app` accepts `ok`, so
+/// the gate reports it. A live host never hears the script's edits: unknown, and it is told
+/// once.
+#[test]
+fn an_untracked_module_elsewhere_leaves_rejected_proven_in_a_single_run() {
+    let files = [
+        (
+            "app/tsconfig.json",
+            r#"{ "compilerOptions": { "strict": true, "noEmit": true, "target": "esnext", "module": "esnext" }, "include": ["src"] }"#,
+        ),
+        (
+            "app/src/a.ts",
+            "const ok = 1;\nexport const v: number = /*G:2322*/ok;\n",
+        ),
+        (
+            "tools/tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "noEmit": true, "target": "esnext", "module": "esnext" }, "include": ["."] }"#,
+        ),
+        ("tools/gen.mjs", "export const generated = 1;\n"),
+    ];
+    for live in [false, true] {
+        let root = scratch(if live { "unseen-live" } else { "unseen-once" });
+        for (path, text) in &files {
+            write(&root, path, text);
+        }
+        write(&root, GIT.0, GIT.1);
+        let resolver = NodeResolver::new(ResolveOptions::default());
+        resolver.set_observed_workspace(vec![root.clone()], live.then(|| vec![root.clone()]));
+        let mut project = Project::with_checks(resolver, checks());
+        project.update_many_owned(sources(&root, &files));
+        let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+        pass(&mut project, &mut oracle);
+        let shown = shown(&project, &root, "app/src/a.ts");
+        if live {
+            assert!(shown.is_empty(), "{shown:?}");
+            assert_eq!(
+                oracle.stats.unseen,
+                Some((
+                    spelled(&root, "tools/tsconfig.json"),
+                    spelled(&root, "tools/gen.mjs")
+                ))
+            );
+        } else {
+            assert_eq!(shown, ["accepted ok"]);
+            assert_eq!(oracle.stats.unseen, None);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

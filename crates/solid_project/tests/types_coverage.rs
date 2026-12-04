@@ -39,7 +39,7 @@ impl Check for Probe {
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX.union(Needs::TYPES)
+        Needs::JSX.union(Needs::TYPES).union(Needs::COVERAGE)
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
@@ -111,6 +111,7 @@ impl Resolver for Universe {
             caches: Vec::new(),
             digest: u128::from(self.digest.load(Ordering::Relaxed)),
             inferred: *self.inferred.lock().unwrap(),
+            one_shot: false,
         }))
     }
 }

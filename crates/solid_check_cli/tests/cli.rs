@@ -1216,6 +1216,45 @@ fn coverage_is_not_unchecked_where_the_walk_cannot_see() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #148: an extracted archive (no `.git` anywhere above): where its project ends cannot be
+/// known (a sibling's config may check it), so `no-unassigned-vars` stays silent in its
+/// JavaScript, and one note on stderr says why, names that rule among those it silences, and
+/// says what lifts it: `git init` at the project's root, after which the rule reports and no
+/// note is printed.
+#[test]
+fn an_archive_with_no_repository_is_noted_and_lifted_by_git_init() {
+    let package = [
+        ("app/package.json", r#"{ "name": "app", "private": true }"#),
+        (
+            "app/tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "noEmit": true } }"#,
+        ),
+        ("app/lib/x.js", UNASSIGNED),
+    ];
+    let dir = layout("archive", &package);
+    let (_, out, err) = run(&dir.join("app"), &["--no-types", "--no-cache"]);
+    assert!(!out.contains("no-unassigned-vars"), "{out}");
+    let notes: Vec<&str> = err.lines().filter(|line| line.contains("note:")).collect();
+    assert_eq!(notes.len(), 1, "{err}");
+    assert!(
+        notes[0].contains("no repository (`.git`)")
+            && notes[0].contains("solid/no-unassigned-vars")
+            && notes[0].contains("git init"),
+        "{err}"
+    );
+    // A rule that does not read the coverage is not named.
+    assert!(
+        !notes[0].contains("solid/no-destructure") && !notes[0].contains("solid/prefer-for"),
+        "{err}"
+    );
+    std::fs::create_dir_all(dir.join("app/.git")).unwrap();
+    std::fs::write(dir.join("app/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let (_, out, err) = run(&dir.join("app"), &["--no-types", "--no-cache"]);
+    assert!(out.contains("no-unassigned-vars"), "{out}");
+    assert!(!err.contains("note:"), "{err}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `--watch` follows the configs the coverage fact reads (rev-pr38 U9, U10): an edit of a file
 /// a config extends under another name (`base.json`), and a config created after the start.
 #[test]
@@ -1308,10 +1347,11 @@ fn watch_publishes_a_config_edit_s_answers() {
     );
     let watch = Watch::typed(&dir, &[]);
     let seen = watch.started("0 errors");
+    // Not a repository: the note on what TypeScript checks names the rule too (#148).
     assert!(
         !seen
             .iter()
-            .any(|line| line.contains("no-invalid-server-capture")),
+            .any(|line| line.contains("no-invalid-server-capture") && !line.contains("note:")),
         "{seen:#?}"
     );
     for strict in [false, true, false, true] {

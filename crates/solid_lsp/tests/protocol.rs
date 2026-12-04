@@ -1851,3 +1851,58 @@ fn a_page_or_public_file_change_republishes() {
     assert_eq!(reported(&published, &other), Some(false), "{published:#?}");
     client.shutdown();
 }
+
+/// #148: a folder no repository holds (an extracted archive): `solid/no-unassigned-vars` stays
+/// silent in its JavaScript (a config beside it may check the file), and one
+/// `window/showMessage` says why, names the rule and says what lifts it. Once per session:
+/// turning the `types` setting off and on (which recreates the type pass) and editing do not
+/// show it again.
+#[test]
+fn a_folder_with_no_repository_is_noted_once() {
+    const UNASSIGNED: &str = "let n;\nexport const f = () => n;\n";
+    let project = Project::new(
+        "no-repository",
+        &[
+            ("package.json", r#"{ "name": "app" }"#),
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "noEmit": true } }"#,
+            ),
+            ("lib/x.js", UNASSIGNED),
+        ],
+    );
+    let notices = |client: &mut Client| {
+        client.request("solid/status", json!(null));
+        let notices: Vec<String> = client
+            .notifications
+            .iter()
+            .filter(|message| message["method"] == "window/showMessage")
+            .filter_map(|message| message["params"]["message"].as_str())
+            .filter(|message| message.contains("which files TypeScript checks"))
+            .map(str::to_owned)
+            .collect();
+        client.notifications.clear();
+        notices
+    };
+    let x = project.path("lib/x.js");
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    client.open(&x, UNASSIGNED);
+    assert!(codes(&client.wait_diagnostics(&uri(&x))).is_empty());
+    let mut seen = notices(&mut client);
+    for (types, edit) in [(false, "let m;\n"), (true, "let k;\n")] {
+        client.notify(
+            "workspace/didChangeConfiguration",
+            json!({ "settings": { "solid": { "types": types } } }),
+        );
+        client.change(&x, None, &format!("{edit}{UNASSIGNED}"));
+        seen.extend(notices(&mut client));
+    }
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+    assert!(
+        seen[0].contains("no repository (`.git`)")
+            && seen[0].contains("solid/no-unassigned-vars")
+            && seen[0].contains("git init"),
+        "{seen:#?}"
+    );
+    client.shutdown();
+}
