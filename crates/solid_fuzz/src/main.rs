@@ -176,13 +176,14 @@ fn fixes(
     };
     let (stats, findings) = fixes::check(&cases, &rules, threads);
     println!(
-        "{} inputs ({} invalid), fixes checked {:?}; {} ran under solid-equiv ({} rendered, {} not comparable); {} failing in {:.1}s",
+        "{} inputs ({} invalid), fixes checked {:?}; {} ran under solid-equiv ({} rendered, {} not comparable); {} type-checked; {} failing in {:.1}s",
         stats.cases,
         stats.invalid,
         stats.fixes,
         stats.runtime.pairs,
         stats.runtime.rendered,
         stats.runtime.not_comparable,
+        stats.typed,
         findings.len(),
         started.elapsed().as_secs_f64()
     );

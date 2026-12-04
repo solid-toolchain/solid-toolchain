@@ -30,7 +30,7 @@ fn prop_read_once() {
 
 #[test]
 fn signal_and_memo_read_once() {
-    let source = "import { createSignal, createMemo } from 'solid-js';\nfunction Counter() {\n  const [count, setCount] = createSignal(0);\n  const double = createMemo(() => count() * 2);\n  const value = count();\n  const twice = double();\n  return <button onClick={() => setCount(value + 1)}>{value} {twice}</button>;\n}";
+    let source = "import { createSignal, createMemo } from 'solid-js';\nfunction Counter() {\n  const [count, setCount] = createSignal(0);\n  const double = createMemo(() => count() * 2);\n  const value = count();\n  const twice = double();\n  return <button onClick={() => { setCount(count() + 1); log(value); }}>{value} {twice}</button>;\n}";
     let diagnostics = check(RULE, source);
     // The handler runs later: a stale capture there too.
     assert_eq!(spans(source, &diagnostics), ["value", "value", "twice"]);
@@ -42,10 +42,90 @@ fn signal_and_memo_read_once() {
             diagnostic.suggestions[0].apply(&code)
         });
     assert!(
-        fixed.contains("setCount(count() + 1)}>{count()} {double()}</button>"),
+        fixed.contains("log(count()); }}>{count()} {double()}</button>"),
         "{fixed}"
     );
     assert_none(RULE, &fixed);
+}
+
+/// #146 (third audit FIX-4): a snapshot written back to its own source (in the arguments of
+/// the setter bound beside the read's signal or store, at any depth) is the point there: a
+/// reset. `setN(n())` would write the current value back, a no-op. Reported, no fix; other
+/// uses keep theirs.
+#[test]
+fn no_fix_where_the_snapshot_is_written_back_to_its_source() {
+    for source in [
+        "import { createSignal } from 'solid-js';\nconst [n, setN] = createSignal(0);\nexport function Counter() {\n  const start = n();\n  return <button onClick={() => setN(start)}>reset</button>;\n}",
+        "import { createSignal } from 'solid-js';\nconst [n, setN] = createSignal(0);\nexport function Counter() {\n  const start = n();\n  return <button onClick={() => setN(start + 1)}>reset</button>;\n}",
+        "import { createStore } from 'solid-js';\nconst [form, setForm] = createStore({ name: 'x' });\nexport function Editor() {\n  const saved = form.name;\n  return <button onClick={() => setForm((f) => { f.name = saved; })}>revert</button>;\n}",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // Another signal's setter is no write-back: the fix reads the current value there.
+    let source = "import { createSignal } from 'solid-js';\nconst [n, setN] = createSignal(0);\nconst [m, setM] = createSignal(0);\nexport function Copy() {\n  const start = n();\n  return <button onClick={() => { setN(m()); setM(start); }}>copy</button>;\n}";
+    assert_eq!(
+        fixed_all(source),
+        source.replace("setM(start)", "setM(n())")
+    );
+}
+
+/// #146 (third audit FIX-1 to FIX-3): the fix is the same program but for the read only where
+/// nothing else depends on the value read once. Another reference in a test or a comparison,
+/// copied into a local, or handed to a component whose element holds the use, may guard it (a
+/// `TypeError` once the current value is `undefined`) or narrow its type; a type written on
+/// the binding may differ from the read's. TypeScript's wrappers are kept.
+#[test]
+fn a_fix_keeps_guards_narrowing_and_types() {
+    for source in [
+        // The guard keeps the old value, the fixed use reads the new one (FIX-3).
+        "export function G(props) { const t = props.text; return <b>{t !== undefined && <Child text={t} />}</b>; }",
+        "export function G(props) { const t = props.text; return <b>{t ? <Child text={t} /> : null}</b>; }",
+        "export function G(props) { const t = props.text; const ok = t !== undefined; return <b>{ok && <Child text={t} />}</b>; }",
+        // Narrowed for TypeScript (FIX-2).
+        "export function N(props: { text: string | number }) { const text = props.text; if (typeof text !== 'string') return null; return <Child text={text} />; }",
+        "export function N(props: { text?: string }) { const text = props.text; assertDefined(text); return <Child text={text} />; }",
+        // A type written on the binding.
+        "export function T(props: { text: 'a' | 'b' }) { const text: string = props.text; return <Child text={text} />; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert!(!diagnostics.is_empty(), "{source}");
+        let fixable: Vec<_> = diagnostics
+            .iter()
+            .filter(|diagnostic| !diagnostic.suggestions.is_empty())
+            .map(|diagnostic| &source[diagnostic.span.start as usize..diagnostic.span.end as usize])
+            .collect();
+        assert!(fixable.is_empty(), "{source}: {fixable:?}");
+    }
+    // `<Show>` tests the value it is given: the child it renders keeps no fix alone; the test
+    // itself may read the current value (the stale child then shows only while it holds).
+    let source = "import { Show } from 'solid-js';\nexport function G(props) { const t = props.text; return <Show when={t}><Child text={t} /></Show>; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["t", "t"]);
+    assert_eq!(diagnostics[0].suggestions.len(), 1);
+    assert!(diagnostics[1].suggestions.is_empty());
+    // TypeScript's wrappers stay on the read (FIX-1).
+    let source = "export function W(props: { text?: string }) { const a = props.text!; const b = props.text as string; return <b><Child text={a} /><Child text={b} /></b>; }";
+    assert_eq!(
+        fixed_all(source),
+        "export function W(props: { text?: string }) { const a = props.text!; const b = props.text as string; return <b><Child text={(props.text!)} /><Child text={(props.text as string)} /></b>; }"
+    );
+    // Narrowed before the binding, read in a function: the property read there is not narrowed.
+    let source = "export function C(props: { text?: string }) { if (!props.text) return null; const t = props.text; return <button onClick={() => use(t)}>x</button>; }";
+    assert!(check(RULE, source)[0].suggestions.is_empty(), "{source}");
+    // Not narrowed before: fixed.
+    let source = "export function C(props: { text?: string }) { const t = props.text; return <button onClick={() => use(t)}>x</button>; }";
+    assert_eq!(
+        fixed_all(source),
+        source.replace("use(t)", "use(props.text)")
+    );
+    // Values handed on guard nothing: a native element's attribute, a child, a call's argument.
+    let source = "export function H(props) { const t = props.text; return <b title={t} onClick={() => send(t)}>{t}</b>; }";
+    assert_eq!(
+        fixed_all(source),
+        "export function H(props) { const t = props.text; return <b title={props.text} onClick={() => send(props.text)}>{props.text}</b>; }"
+    );
 }
 
 #[test]
@@ -53,16 +133,24 @@ fn component_props_and_shorthand() {
     let source = "export function Card(props) {\n  const color = props.color;\n  return <Box tone={color} style={{ color }} />;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["color", "color"]);
-    let fixed = diagnostics
-        .iter()
-        .rev()
-        .fold(source.to_owned(), |code, diagnostic| {
-            diagnostic.suggestions[0].apply(&code)
-        });
-    assert_eq!(
-        fixed,
-        "export function Card(props) {\n  const color = props.color;\n  return <Box tone={props.color} style={{ color: props.color }} />;\n}"
+    // Two props of one component: it may render one by the other (#146), so no fix alone.
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.suggestions.is_empty())
     );
+    for (source, fixed) in [
+        (
+            "export function Card(props) {\n  const color = props.color;\n  return <Box tone={color} />;\n}",
+            "export function Card(props) {\n  const color = props.color;\n  return <Box tone={props.color} />;\n}",
+        ),
+        (
+            "export function Card(props) {\n  const color = props.color;\n  return <Box style={{ color }} />;\n}",
+            "export function Card(props) {\n  const color = props.color;\n  return <Box style={{ color: props.color }} />;\n}",
+        ),
+    ] {
+        assert_eq!(fixed_all(source), fixed);
+    }
 }
 
 #[test]
@@ -626,8 +714,20 @@ fn no_fix_where_a_read_is_not_a_plain_read() {
         // Plain reads: a handler, its helper, a timer, a cleanup, a compute function, its
         // `untrack`, a function child.
         (
-            "import { createMemo, onCleanup, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); setTimeout(() => log(id)); onCleanup(() => log(id)); const m = createMemo(() => props.on && untrack(() => id)); const n = createMemo(() => id); return <button onClick={() => send()}>{() => id}{m()}{n()}</button>; }",
-            vec!["id", "id", "id", "id", "id", "id"],
+            "import { onCleanup } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); setTimeout(() => log(id)); onCleanup(() => log(id)); return <button onClick={() => send()}>{() => id}</button>; }",
+            vec!["id", "id", "id", "id"],
+            vec![],
+        ),
+        // A memo's compute, its `untrack` (alone: a memo holding the value may be tested in
+        // its place, #146).
+        (
+            "import { createMemo, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; const m = createMemo(() => props.on && untrack(() => id)); return <b>{m()}</b>; }",
+            vec!["id"],
+            vec![],
+        ),
+        (
+            "import { createMemo } from 'solid-js';\nexport function A(props) { const id = props.id; const n = createMemo(() => id); return <b>{n()}</b>; }",
+            vec!["id"],
             vec![],
         ),
     ] {
@@ -1592,5 +1692,47 @@ fn rendered_lowercase_keys_and_rows() {
         "import { For } from 'solid-js';\nconst Row = (item) => { const label = item.label; return <li>{label}</li>; };\nexport function List(props) { return <ul><For each={props.items}>{Row}</For></ul>; }",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+/// #146: which uses keep their fix is decided from one walk of the component and one summary
+/// per binding: a use costs its depth, not the binding's other references (a snapshot read
+/// `n` times, its tests and components among them).
+#[test]
+fn the_fix_conditions_are_linear_in_the_uses() {
+    use solid_kernel::SourceType;
+    use support::scaling::assert_linear;
+    for (what, guarded, make) in [
+        (
+            "tested and handed to components",
+            true,
+            (|n: usize| -> String {
+                let uses: String = (0..n)
+                    .map(|_| "{t && <Box a={t}>{t}</Box>}")
+                    .collect();
+                format!("export function C(props) {{ const t = props.text; return <b>{uses}</b>; }}")
+            }) as fn(usize) -> String,
+        ),
+        ("shown in native elements", false, |n: usize| {
+            let uses: String = (0..n)
+                .map(|_| "<i title={t} onClick={() => send(t)}>{t}</i>")
+                .collect();
+            format!("export function C(props) {{ const t = props.text; return <b>{uses}</b>; }}")
+        }),
+    ] {
+        assert_linear(
+            &format!("reactivity fixes, one snapshot {what}"),
+            256,
+            |n| (Analyzed::new(make(n), SourceType::tsx(), dom_options()), n),
+            |(analyzed, _)| {
+                let found = analyzed.run(RULE);
+                assert!(!found.is_empty());
+                assert_eq!(
+                    found.iter().all(|diagnostic| diagnostic.suggestions.is_empty()),
+                    guarded,
+                    "{what}"
+                );
+            },
+        );
     }
 }

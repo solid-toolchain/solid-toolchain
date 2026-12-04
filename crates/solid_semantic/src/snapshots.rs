@@ -371,6 +371,22 @@ pub enum Inline {
     Unproven(Unsafe),
 }
 
+/// The static type of the read against the binding's ([`Snapshot::typed`]): what a rule that
+/// writes the read where the binding is used must write for TypeScript to accept it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// The initializer is the read, parentheses aside: the binding has the read's type.
+    Same,
+    /// TypeScript's wrappers sit between the initializer and the read (`props.text!`,
+    /// `props.text as string`, `satisfies`, `<T>x`, an instantiation, in the expression a
+    /// function called in place returns too): the outermost one's span, the expression whose
+    /// type the binding has. None of them runs code.
+    Wrapped(Span),
+    /// A type is written on the binding (`const t: T = …`): the binding's type may be another
+    /// than the read's.
+    Annotated,
+}
+
 /// Why a snapshot's read is not proven safe to repeat ([`Inline::Unproven`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsafe {
@@ -402,6 +418,8 @@ pub enum Unproven {
 pub struct Snapshot {
     /// The read as written: the initializer, without TypeScript's wrappers.
     pub read: Span,
+    /// The read's static type against the binding's ([`Typed`]).
+    pub typed: Typed,
     /// A destructured local: the key of the read it holds.
     pub member: Option<String>,
     /// The first source read once, in evaluation order.
@@ -443,6 +461,7 @@ impl Clone for Snapshot {
         solid_kernel::work::add(std::mem::size_of_val(&self.roots[..]));
         Self {
             read: self.read,
+            typed: self.typed,
             member: self.member.clone(),
             source: self.source,
             derived: self.derived,
@@ -1177,6 +1196,25 @@ pub(crate) fn strip<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expressio
     }
 }
 
+/// The outermost of TypeScript's wrappers between an initializer and the read it holds
+/// ([`Typed::Wrapped`]): through parentheses, the wrappers, and a function called in place
+/// (`(() => expression)()`).
+fn wrapped(init: &Expression<'_>) -> Option<Span> {
+    let mut expression = init;
+    loop {
+        solid_kernel::work::tick();
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(_)
+            | Expression::TSSatisfiesExpression(_)
+            | Expression::TSNonNullExpression(_)
+            | Expression::TSTypeAssertion(_)
+            | Expression::TSInstantiationExpression(_) => return Some(expression.span()),
+            _ => called_in_place(expression)?,
+        };
+    }
+}
+
 /// Spelled as a one-time read on purpose: `initial*`, `default*`, `static[A-Z]*`.
 pub fn intended_name(name: &str) -> bool {
     name.starts_with("initial")
@@ -1576,6 +1614,12 @@ impl Walk<'_> {
                 {
                     continue;
                 }
+                let typed = if declarator.type_annotation.is_some() {
+                    Typed::Annotated
+                } else {
+                    wrapped(init).map_or(Typed::Same, Typed::Wrapped)
+                };
+                let before = self.found.len();
                 // `(() => expression)()` holds what `expression` holds, read once, there.
                 let init = strip(init);
                 let init = called_in_place(init).unwrap_or(init);
@@ -1587,12 +1631,23 @@ impl Walk<'_> {
                         continue;
                     }
                     if self.through(local, symbol, init, &bodies, &mut decided) {
+                        self.typed(before, typed);
                         continue;
                     }
                 }
                 self.declarator(&declarator.id, init);
+                self.typed(before, typed);
             }
             lists.extend(blocks.into_iter().rev().map(<[Statement<'a>]>::iter));
+        }
+    }
+
+    /// The snapshots found since `before` (one declarator's) take its [`Typed`].
+    fn typed(&mut self, before: usize, typed: Typed) {
+        if typed != Typed::Same {
+            for (_, snapshot) in &mut self.found[before..] {
+                snapshot.typed = typed;
+            }
         }
     }
 
@@ -1645,6 +1700,7 @@ impl Walk<'_> {
             symbol,
             Snapshot {
                 read: init.span(),
+                typed: Typed::Same,
                 member: None,
                 source: snapshot.source,
                 derived: snapshot.derived,
@@ -1797,6 +1853,7 @@ impl Walk<'_> {
                     local_symbol,
                     Snapshot {
                         read: init.span(),
+                        typed: Typed::Same,
                         member: Some(key.to_owned()),
                         source: Source::Store,
                         derived: false,
@@ -2187,6 +2244,7 @@ impl Walk<'_> {
         };
         Some(Snapshot {
             read: init.span(),
+            typed: Typed::Same,
             member: None,
             source,
             derived,

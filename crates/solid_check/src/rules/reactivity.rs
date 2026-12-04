@@ -55,7 +55,22 @@
 //!   (`Timing::strict`: an effect's callback, where Solid 2.0.4's development build warns on any
 //!   read of a source and throws `PENDING_ASYNC_UNTRACKED_READ` on a pending one; a helper the
 //!   component's setup or an effect also calls). There the message says to read the source
-//!   where it is tracked and pass the value on.
+//!   where it is tracked and pass the value on;
+//! - the read keeps the binding's type: TypeScript's wrappers on the initializer are written
+//!   with it (`const a = props.text!` fixes `a` to `(props.text!)`, `as` and `satisfies` alike:
+//!   `Snapshot::typed`), and a binding with a type written on it gets no fix;
+//! - nothing else depends on the value read once (#146, `withhold_unsafe_fixes`): no other
+//!   reference of the binding tests it, compares it, copies it into a local, or hands it (or
+//!   anything read from it) to a component whose element holds this use (`{t !== undefined &&
+//!   <Child text={t} />}`, `<Show when={t}>`, `if (typeof t !== "string") return`): the test keeps the old value while the
+//!   fixed use reads the current one (a `TypeError` once it is `undefined`, or a type
+//!   TypeScript narrowed on the binding only); nor is this use such a test for another;
+//! - the use is not written back to its own source (in the arguments of the setter bound beside
+//!   the read's signal or store, at any depth: `setN(start)`): the snapshot is the point there,
+//!   a reset, and `setN(n())` would do nothing. `untrack(() => n())` spells such a snapshot;
+//! - in a file TypeScript may check, a use in a function gets no fix when the source was
+//!   tested before the binding was declared (`if (!props.text) return null; const t =
+//!   props.text;`): the binding keeps the narrowed type, a property read in a closure does not.
 //!
 //! **Derived functions** (eslint-plugin-solid's derived-signal area): a `const` holding a call
 //! of a derived function declared above it in the component's body (`const full = () =>
@@ -134,15 +149,16 @@
 //! builds without failing at once), the positions with a value form (`createSignal`,
 //! `createStore`, ...), the other arguments, and a component's props (`<For>`'s children).
 
-use oxc_ast::ast::{CallExpression, Expression};
-use oxc_semantic::SymbolId;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::{ReferenceId, SymbolId};
 use oxc_span::GetSpan;
 use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::calls::{Scheduled, SolidPrimitive};
-use solid_semantic::snapshots::{Inline, Read, Snapshot, Source};
+use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive};
+use solid_semantic::snapshots::{Inline, Read, Snapshot, Source, Typed};
 
 use super::member_access;
 
@@ -325,7 +341,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let scoping = &cx.facts.scoping;
     let placements = cx.placements();
     // Every use, from the module's use index: a constant amount per reference.
-    let mut uses: Vec<(SymbolId, Span, bool, ScopeId, bool)> = Vec::new();
+    let mut uses: Vec<(SymbolId, Span, bool, ScopeId, bool, ReferenceId)> = Vec::new();
     for (symbol, snapshot) in captures.iter() {
         if snapshot.intended {
             continue;
@@ -348,7 +364,14 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
                 Read::Through | Read::Tag => continue,
             };
             let scope = scoping.get_reference(reference).scope_id();
-            uses.push((symbol, placement.span, shorthand, scope, placement.tracked));
+            uses.push((
+                symbol,
+                placement.span,
+                shorthand,
+                scope,
+                placement.tracked,
+                reference,
+            ));
         }
     }
     if uses.is_empty() {
@@ -357,7 +380,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     uses.sort_unstable_by_key(|&(_, span, ..)| span.start);
     // When code inside the component runs, and which computed sources change: needed for a use
     // inside a function, or a snapshot of a computed source.
-    let needs_timing = uses.iter().any(|&(.., top)| !top)
+    let needs_timing = uses.iter().any(|&(.., top, _)| !top)
         || captures
             .iter()
             .any(|(_, snapshot)| snapshot.pending.is_some());
@@ -396,7 +419,9 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     }];
     let mut index: FxHashMap<SymbolId, usize> = FxHashMap::default();
     let mut constant: FxHashMap<SymbolId, bool> = FxHashMap::default();
-    for (symbol, span, shorthand, scope, top) in uses {
+    // Each fix offered, where it sits: its group and place, the use, and its snapshot.
+    let mut fixes: Vec<(usize, usize, SymbolId, ReferenceId, bool)> = Vec::new();
+    for (symbol, span, shorthand, scope, top, reference) in uses {
         let snapshot = captures.snapshot(symbol).expect("wanted");
         if !holds(snapshot) {
             continue;
@@ -428,9 +453,481 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
                     groups.len() - 1
                 })
         };
+        if found.2.is_some() {
+            fixes.push((group, groups[group].found.len(), symbol, reference, top));
+        }
         groups[group].found.push(found);
     }
+    if !fixes.is_empty() {
+        withhold_unsafe_fixes(cx, component, &captures, &mut groups, &fixes);
+    }
     groups
+}
+
+/// Takes back each fix that would not be the same program but for the read (#146, the third
+/// audit's FIX-2 to FIX-4), from one walk of the component ([`Positions`]):
+///
+/// - **another reference of the binding may guard or narrow this use, or this use guards
+///   another**: a reference in a test or a comparison (`{t !== undefined && <Child text={t}
+///   />}`, an early `if (!t) return`, `typeof t`, an assertion function's call), one copied
+///   into a local (`const ok = t !== undefined`, `const u = t`), or one in a prop or child of a
+///   component whose element holds the use (`<Show when={t}><Child text={t} /></Show>`, `<Show
+///   when={ctx.node(i)}>`). The test keeps
+///   the value read once while the fixed use reads the current one: a `TypeError` once it is
+///   `undefined`, where the original showed the old value; for TypeScript, the read written
+///   there has no narrowing the binding had. A reference that only hands the value on (a native
+///   element's attribute or child, a call's argument, another component's prop) guards
+///   nothing here;
+/// - **the use is written back to its own source** (in the arguments of the setter bound beside
+///   the read's signal or store, at any depth: `setN(start)`, `setForm((f) => { f.name = saved
+///   })`): there the snapshot is the point (a reset), and reading the source there makes the
+///   write a no-op. The message's advice stays; `untrack(() => n())` spells such a snapshot;
+/// - **TypeScript narrowed the source before the binding was declared, and the use is in a
+///   function** (a file TypeScript may check, a member read: `if (!props.text) return null;
+///   const t = props.text;` then `onClick={() => use(t)}`): the binding keeps the narrowed type,
+///   the property read in a closure does not.
+fn withhold_unsafe_fixes(
+    cx: &CheckCx<'_, '_>,
+    component: ComponentFn<'_, '_>,
+    captures: &solid_semantic::snapshots::Captures,
+    groups: &mut [Group],
+    fixes: &[(usize, usize, SymbolId, ReferenceId, bool)],
+) {
+    let scoping = &cx.facts.scoping;
+    let calls = cx.calls();
+    // Past the depth gate: nothing is walked, no fix proven.
+    if cx.depth().is_err() {
+        for &(group, at, ..) in fixes {
+            groups[group].found[at].2 = None;
+        }
+        return;
+    }
+    let mut wanted: FxHashSet<SymbolId> = FxHashSet::default();
+    let mut setters: FxHashSet<SymbolId> = FxHashSet::default();
+    for &(.., symbol, _, _) in fixes {
+        if !wanted.insert(symbol) {
+            continue;
+        }
+        let snapshot = captures.snapshot(symbol).expect("wanted");
+        for (_, root) in &snapshot.roots {
+            let Some(root) = *root else { continue };
+            wanted.insert(root);
+            setters.extend(calls.setter(root));
+        }
+    }
+    let mut positions = Positions {
+        scoping,
+        wanted: &wanted,
+        setters: &setters,
+        owners: Vec::new(),
+        elements: Vec::new(),
+        guard: 0,
+        alias: 0,
+        statement_call: None,
+        writes: Vec::new(),
+        found: FxHashMap::default(),
+    };
+    component.visit(&mut positions);
+    let found = positions.found;
+    let may_be_checked = cx.type_scope().may_be_checked();
+    // Each root's first test, by offset (a narrowing before a binding's declaration).
+    let mut first_test: FxHashMap<SymbolId, u32> = FxHashMap::default();
+    for position in found.values() {
+        if position.guard {
+            let first = first_test.entry(position.symbol).or_insert(position.start);
+            *first = (*first).min(position.start);
+        }
+    }
+    // Each binding's references, summed once (`Summary`): a use then costs its depth.
+    let mut summaries: FxHashMap<SymbolId, Summary> = FxHashMap::default();
+    for &(group, at, symbol, reference, top) in fixes {
+        let snapshot = captures.snapshot(symbol).expect("wanted");
+        let Some(this) = found.get(&reference) else {
+            groups[group].found[at].2 = None;
+            continue;
+        };
+        let summary = summaries
+            .entry(symbol)
+            .or_insert_with(|| Summary::of(scoping, calls, &found, symbol));
+        let function = calls.enclosing(this.start);
+        let ancestors = || {
+            std::iter::successors(Some(function), |&id| {
+                solid_kernel::work::tick();
+                calls.get(id).parent
+            })
+        };
+        // A test reaches the code of its own function and of the functions written in it. A
+        // reference at the same source span (a `.tsrx` `@switch`'s discriminant, which each case
+        // reads) is rewritten by the same edit.
+        let guarded = summary.unknown
+            || (this.guard
+                && summary
+                    .under
+                    .get(&function)
+                    .is_some_and(|seen| seen.besides(this.start)))
+            || ancestors().any(|id| {
+                summary
+                    .tests
+                    .get(&id)
+                    .is_some_and(|seen| seen.besides(this.start))
+            })
+            || this.inside.iter().any(|element| {
+                summary
+                    .owners
+                    .get(&(element.start, element.end))
+                    .is_some_and(|seen| seen.besides(this.start))
+            });
+        let roots = || snapshot.roots.iter().filter_map(|(_, root)| *root);
+        let written_back = roots()
+            .filter_map(|root| calls.setter(root))
+            .any(|setter| this.writes.contains(&setter));
+        let declared = scoping.symbol_span(symbol).start;
+        let narrowed_before = || {
+            matches!(snapshot.source, Source::Props | Source::Store)
+                && roots().any(|root| first_test.get(&root).is_some_and(|&at| at < declared))
+        };
+        if guarded || written_back || (!top && may_be_checked && narrowed_before()) {
+            groups[group].found[at].2 = None;
+        }
+    }
+}
+
+/// References counted under a key, and whether they lie at more than one source span.
+#[derive(Clone, Copy)]
+struct Seen {
+    start: u32,
+    mixed: bool,
+}
+
+impl Seen {
+    fn add(entry: Option<&mut Seen>, start: u32) -> Option<Seen> {
+        match entry {
+            Some(seen) => {
+                seen.mixed |= seen.start != start;
+                None
+            }
+            None => Some(Seen {
+                start,
+                mixed: false,
+            }),
+        }
+    }
+
+    /// Whether a reference other than at `start` is counted.
+    fn besides(self, start: u32) -> bool {
+        self.mixed || self.start != start
+    }
+}
+
+/// A binding's references, by where they may guard a use ([`withhold_unsafe_fixes`]).
+#[derive(Default)]
+struct Summary {
+    /// A reference the walk did not see.
+    unknown: bool,
+    /// Every reference, under each function that holds it (its own and the ones around it).
+    under: FxHashMap<FnId, Seen>,
+    /// The references in a test or copied into a local, by their own function.
+    tests: FxHashMap<FnId, Seen>,
+    /// The references in a component's prop or child, by that element.
+    owners: FxHashMap<(u32, u32), Seen>,
+}
+
+impl Summary {
+    fn of(
+        scoping: &oxc_semantic::Scoping,
+        calls: &solid_semantic::calls::Calls,
+        found: &FxHashMap<ReferenceId, Position>,
+        symbol: SymbolId,
+    ) -> Self {
+        let mut summary = Summary::default();
+        fn count<K: std::hash::Hash + Eq>(map: &mut FxHashMap<K, Seen>, key: K, start: u32) {
+            if let Some(seen) = Seen::add(map.get_mut(&key), start) {
+                map.insert(key, seen);
+            }
+        }
+        for reference in scoping.get_resolved_reference_ids(symbol) {
+            solid_kernel::work::tick();
+            let Some(position) = found.get(reference) else {
+                summary.unknown = true;
+                continue;
+            };
+            let function = calls.enclosing(position.start);
+            let mut at = Some(function);
+            while let Some(id) = at {
+                solid_kernel::work::tick();
+                count(&mut summary.under, id, position.start);
+                at = calls.get(id).parent;
+            }
+            if position.guard || position.alias {
+                count(&mut summary.tests, function, position.start);
+            }
+            if let Some(owner) = position.owner {
+                count(
+                    &mut summary.owners,
+                    (owner.start, owner.end),
+                    position.start,
+                );
+            }
+        }
+        summary
+    }
+}
+
+/// Where a reference of a wanted binding sits ([`Positions`]).
+struct Position {
+    symbol: SymbolId,
+    start: u32,
+    /// In a test or an operand that may guard or narrow: an `if`, loop or `?:` test, a logical
+    /// operator's left, a `switch`'s discriminant or a case's test, the operand of `!`,
+    /// `typeof` or a comparison, the identifier alone as an argument of a call made as a
+    /// statement (an assertion function's).
+    guard: bool,
+    /// In a variable's initializer (not a function declared so): the value, or what is
+    /// computed from it, held by another local, which may be tested in its place.
+    alias: bool,
+    /// In a component's prop or child (an expression, at any depth: `when={t}`,
+    /// `when={ctx.getNode(i)}`): the innermost such element's span, whose content the component
+    /// may render or not by it.
+    owner: Option<Span>,
+    /// The wanted setters whose call's arguments hold it, at any depth.
+    writes: Vec<SymbolId>,
+    /// The component elements around it, outermost first.
+    inside: Vec<Span>,
+}
+
+/// One walk of a component: each reference of the wanted bindings, by reference, where it sits.
+struct Positions<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    wanted: &'s FxHashSet<SymbolId>,
+    setters: &'s FxHashSet<SymbolId>,
+    /// The component elements whose prop or child (an expression) holds the walk, innermost
+    /// last.
+    owners: Vec<Span>,
+    /// The component elements the walk is in, outermost first.
+    elements: Vec<Span>,
+    guard: u32,
+    alias: u32,
+    /// The call an expression statement makes, by its start (its arguments: a guard).
+    statement_call: Option<u32>,
+    writes: Vec<SymbolId>,
+    found: FxHashMap<ReferenceId, Position>,
+}
+
+impl Positions<'_> {
+    fn guarded<'a>(&mut self, expression: &Expression<'a>) {
+        self.guard += 1;
+        self.visit_expression(expression);
+        self.guard -= 1;
+    }
+
+    /// `expression`, a prop or a child of the component element `element`: what it reads, the
+    /// component may test.
+    fn owned<'a>(&mut self, expression: &Expression<'a>, element: Span) {
+        self.owners.push(element);
+        self.visit_expression(expression);
+        self.owners.pop();
+    }
+}
+
+impl<'a> Visit<'a> for Positions<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let Some(reference) = identifier.reference_id.get() else {
+            return;
+        };
+        let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
+            return;
+        };
+        if !self.wanted.contains(&symbol) {
+            return;
+        }
+        self.found.insert(
+            reference,
+            Position {
+                symbol,
+                start: identifier.span.start,
+                guard: self.guard > 0,
+                alias: self.alias > 0,
+                owner: self.owners.last().copied(),
+                writes: self.writes.clone(),
+                inside: self.elements.clone(),
+            },
+        );
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if !solid_semantic::jsx::is_component_tag(&element.opening_element.name) {
+            walk::walk_jsx_element(self, element);
+            return;
+        }
+        self.visit_jsx_element_name(&element.opening_element.name);
+        self.elements.push(element.span);
+        for attribute in &element.opening_element.attributes {
+            match attribute {
+                JSXAttributeItem::Attribute(attribute) => match &attribute.value {
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                        if let Some(expression) = container.expression.as_expression() {
+                            self.owned(expression, element.span);
+                        }
+                    }
+                    Some(value) => self.visit_jsx_attribute_value(value),
+                    None => {}
+                },
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    self.owned(&spread.argument, element.span);
+                }
+            }
+        }
+        for child in &element.children {
+            match child {
+                JSXChild::ExpressionContainer(container) => {
+                    if let Some(expression) = container.expression.as_expression() {
+                        self.owned(expression, element.span);
+                    }
+                }
+                child => self.visit_jsx_child(child),
+            }
+        }
+        self.elements.pop();
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        self.visit_binding_pattern(&declarator.id);
+        let Some(init) = &declarator.init else {
+            return;
+        };
+        // A function declared so holds no value of its own: a read in it is a use where it
+        // runs (a test there is a guard all the same).
+        let value = !matches!(
+            init.without_parentheses(),
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        );
+        self.alias += u32::from(value);
+        self.visit_expression(init);
+        self.alias -= u32::from(value);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        if let Expression::CallExpression(call) = statement.expression.without_parentheses() {
+            self.statement_call = Some(call.span.start);
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let assertion = self.statement_call.take() == Some(call.span.start);
+        self.visit_expression(&call.callee);
+        let setter = match call.callee.without_parentheses() {
+            Expression::Identifier(callee) => callee
+                .reference_id
+                .get()
+                .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                .filter(|symbol| self.setters.contains(symbol)),
+            _ => None,
+        };
+        if let Some(setter) = setter {
+            self.writes.push(setter);
+        }
+        for argument in &call.arguments {
+            // An assertion function narrows the argument it is given as it is.
+            let asserted = assertion
+                && matches!(
+                    argument
+                        .as_expression()
+                        .map(Expression::without_parentheses),
+                    Some(Expression::Identifier(_))
+                );
+            self.guard += u32::from(asserted);
+            self.visit_argument(argument);
+            self.guard -= u32::from(asserted);
+        }
+        if setter.is_some() {
+            self.writes.pop();
+        }
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.guarded(&statement.test);
+        self.visit_statement(&statement.consequent);
+        if let Some(alternate) = &statement.alternate {
+            self.visit_statement(alternate);
+        }
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.guarded(&statement.test);
+        self.visit_statement(&statement.body);
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.visit_statement(&statement.body);
+        self.guarded(&statement.test);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(init) = &statement.init {
+            self.visit_for_statement_init(init);
+        }
+        if let Some(test) = &statement.test {
+            self.guarded(test);
+        }
+        if let Some(update) = &statement.update {
+            self.visit_expression(update);
+        }
+        self.visit_statement(&statement.body);
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.guarded(&statement.discriminant);
+        for case in &statement.cases {
+            if let Some(test) = &case.test {
+                self.guarded(test);
+            }
+            for statement in &case.consequent {
+                self.visit_statement(statement);
+            }
+        }
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.guarded(&conditional.test);
+        self.visit_expression(&conditional.consequent);
+        self.visit_expression(&conditional.alternate);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        self.guarded(&logical.left);
+        self.visit_expression(&logical.right);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if matches!(
+            unary.operator,
+            UnaryOperator::LogicalNot | UnaryOperator::Typeof
+        ) {
+            self.guarded(&unary.argument);
+        } else {
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if binary.operator.is_equality()
+            || binary.operator.is_compare()
+            || matches!(
+                binary.operator,
+                BinaryOperator::Instanceof | BinaryOperator::In
+            )
+        {
+            self.guarded(&binary.left);
+            self.guarded(&binary.right);
+        } else {
+            walk::walk_binary_expression(self, binary);
+        }
+    }
 }
 
 /// The read a snapshot holds, as written (`props.name`, `count()`, `state.user.name`).
@@ -575,18 +1072,29 @@ fn report(
             scoping.find_binding(scope, Ident::from(root)) == *binding
         })
     };
-    let suggestion = (snapshot.inline == Inline::Exact && !strict && same_root()).then(|| {
-        let full = self::read(cx, snapshot);
-        let replacement = if shorthand {
-            format!("{name}: {full}")
-        } else {
-            full
-        };
-        Suggestion::new(
-            format!("{verb} `{read}` here"),
-            vec![Edit::new(span, replacement)],
-        )
-    });
+    // The read with the initializer's TypeScript wrappers, whose type the binding has
+    // (`props.text!`, `(props.text as string)`); none with a type written on the binding.
+    let typed = snapshot.typed != Typed::Annotated;
+    let suggestion =
+        (snapshot.inline == Inline::Exact && !strict && typed && same_root()).then(|| {
+            let full = match snapshot.typed {
+                Typed::Wrapped(wrapped) => {
+                    let text = &source_text[wrapped.start as usize..wrapped.end as usize];
+                    let member = snapshot.member.as_deref().map(member_access);
+                    format!("({text}){}", member.unwrap_or_default())
+                }
+                _ => self::read(cx, snapshot),
+            };
+            let replacement = if shorthand {
+                format!("{name}: {full}")
+            } else {
+                full
+            };
+            Suggestion::new(
+                format!("{verb} `{read}` here"),
+                vec![Edit::new(span, replacement)],
+            )
+        });
     (span, message, suggestion)
 }
 

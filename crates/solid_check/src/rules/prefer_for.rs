@@ -18,6 +18,26 @@
 //! becomes `i()`, since `<For>` passes the index as an accessor (a shorthand `{ i }` becomes
 //! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
 //! pattern, has a default or is written, or a `function` that reads `arguments`.
+//!
+//! And only when the rows show after an update what `.map`'s show (#146, the third audit's
+//! FP-PF1 to FP-PF4; `Proof`): `.map` runs the callback again on every run of the child, inside
+//! its effect, which tracks whatever the callback's own code reads, and hands it the current
+//! index; `<For>` runs it once per item, untracked, and keeps the row. So the callback's own
+//! code (outside what its JSX tracks itself) must read nothing that can change (each
+//! expression the evaluation fact's `Reruns::No`, no function in it; only `return`,
+//! `const`/`let` of a name, `if` and blocks; JSX as a value, a `?:` branch or the right of a
+//! logical operator), and every read of the index must sit where the compiler tracks `i()`: a
+//! native element's child or attribute (not `ref`, a spread, a namespace but
+//! `prop:`/`attr:`/`bool:`, nor marked `/*@static*/`), or the own code of an event handler
+//! written there (it runs on the current row). Not in a component's props or children (the
+//! component may read the getter once), setup code (`const n = i + 1`), or a function a handler
+//! makes. Nor with a pattern (but of names over plain data the list makes: an array literal of
+//! array or object literals, `Object.entries(…)`) or a default for the item (it reads the
+//! item's members once, a store item's included), a
+//! type written on the index (`i: number`: TypeScript rejects the accessor `<For>` passes), a
+//! `function` reading `this` (`.map` passes none), or a hole in a literal receiver (`.map`
+//! skips it, `<For>` renders it). A classic script proves nothing constant (a `with` may rebind
+//! a name). The report stays, with the same message.
 //! Not inside JSX a user component is handed (its children or an attribute's value, at any
 //! depth: [`CheckCx::in_props_not_in_place`]): the component may read its children without
 //! inserting them, and during hydration `.map` creates its rows when the children are read,
@@ -43,6 +63,10 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
+use oxc_semantic::SymbolId;
+use solid_semantic::jsx::is_component_tag;
+
+use super::static_key;
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, Needs, Visits};
 use oxc_syntax::scope::ScopeId;
@@ -105,7 +129,7 @@ impl Check for PreferFor {
                 );
             }
         };
-        let Some(body) = callback_for(cx, callback) else {
+        let Some(body) = callback_for(cx, array, callback) else {
             let diagnostic = cx.diagnostic(
                 call,
                 "`.map` re-creates every element whenever the array changes: use Solid's `<For>` (its index is an accessor), or `<For keyed={false}>` for an index-keyed list",
@@ -114,18 +138,18 @@ impl Check for PreferFor {
             report(cx, diagnostic);
             return;
         };
-        let indexed = body.is_some();
+        let indexed = body.text.is_some();
         // Inside JSX a user component is handed, the rows may be created outside the document
         // during hydration: `.map` creates them when the children are read, `<For>` when its
         // accessor is, so the module's later elements claim other hydration keys. Not when the
         // component is proven to insert that prop in place (#118). Asked last: one walk of the
         // module, only once a fix is otherwise offered.
-        let in_place = !cx.in_props_not_in_place(call);
+        let in_place = body.proven && !cx.in_props_not_in_place(call);
         let fix = in_place
             .then(|| cx.built_ins_for_fix(scope, &["For"]))
             .flatten()
             .map(|built_ins| {
-                let callback = body.unwrap_or_else(|| cx.text(callback).to_owned());
+                let callback = body.text.unwrap_or_else(|| cx.text(callback).to_owned());
                 let tag = &built_ins.tags[0];
                 Suggestion::new(
                     if indexed {
@@ -196,14 +220,22 @@ fn map_call<'b, 'a>(
     ))
 }
 
-/// The callback as `<For>`'s child: `Some(None)` as written (no parameter, or the item alone),
-/// `Some(Some(text))` with the index read as the accessor `<For>` passes (`(item, i)`, each read
-/// of `i` becoming `i()`), `None` when it cannot be written so (a rest, a pattern or a default
-/// for the index, a third parameter, a write of the index, `arguments`).
-fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Option<String>> {
-    let params = match callback {
-        Expression::ArrowFunctionExpression(arrow) => &arrow.params,
-        Expression::FunctionExpression(function) => &function.params,
+/// The callback as `<For>`'s child: `None` when it cannot be written so (a rest, a pattern or a
+/// default for the index, a third parameter, a write of the index, `arguments`); else its
+/// text, `None` as written (no parameter, or the item alone) or with the index read as the
+/// accessor `<For>` passes (`(item, i)`, each read of `i` becoming `i()`), and whether that
+/// child keeps the program but for the elements kept ([`Callback::proven`]).
+fn callback_for(
+    cx: &CheckCx<'_, '_>,
+    array: &Expression<'_>,
+    callback: &Expression<'_>,
+) -> Option<Callback> {
+    let (params, body) = match callback {
+        Expression::ArrowFunctionExpression(arrow) => (&arrow.params, Some(Body::Arrow(arrow))),
+        Expression::FunctionExpression(function) => (
+            &function.params,
+            function.body.as_deref().map(Body::Function),
+        ),
         _ => return None,
     };
     if params.rest.is_some() || params.items.len() > 2 {
@@ -220,8 +252,63 @@ fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Optio
     {
         return None;
     }
-    let [_, index] = params.items.as_slice() else {
-        return Some(None);
+    let proven = || -> Option<Proof<'_, '_, '_>> {
+        let body = body?;
+        // Past the depth gate the evaluation fact proves nothing, and the walks below are not
+        // run on its nesting.
+        if cx.depth().is_err() {
+            return None;
+        }
+        // A hole: `.map` skips it (no row), `<For>` renders a row for it.
+        if let Expression::ArrayExpression(literal) = array.without_parentheses()
+            && literal
+                .elements
+                .iter()
+                .any(|element| matches!(element, ArrayExpressionElement::Elision(_)))
+        {
+            return None;
+        }
+        // The item as a plain binding: a pattern or a default reads it once, where the callback
+        // runs (a store item's member, which `.map` re-reads on every run and `<For>` never).
+        // A pattern of names over items that are plain data made with the list (`[["a", 1]]`,
+        // `Object.entries(x)`) reads values, which a new list makes new.
+        if let Some(item) = params.items.first()
+            && (item.initializer.is_some()
+                || !(matches!(item.pattern, BindingPattern::BindingIdentifier(_))
+                    || plain_pattern(&item.pattern) && plain_items(cx, array)))
+        {
+            return None;
+        }
+        match body {
+            // `.map` calls a `function` with `this` undefined, `<For>` with its own.
+            Body::Function(body) => {
+                let mut this = UsesThis(false);
+                this.visit_function_body(body);
+                if this.0 {
+                    return None;
+                }
+            }
+            Body::Arrow(arrow) if arrow.r#async => return None,
+            Body::Arrow(_) => {}
+        }
+        // A type written on the index (`i: number`) stays on the parameter `<For>` passes an
+        // accessor to: TypeScript rejects the fixed call.
+        let index = params.items.get(1);
+        if index.is_some_and(|index| index.type_annotation.is_some() || index.optional) {
+            return None;
+        }
+        let symbol = index.and_then(|index| match &index.pattern {
+            BindingPattern::BindingIdentifier(index) => index.symbol_id.get(),
+            _ => None,
+        });
+        let mut proof = Proof::new(cx, symbol);
+        proof.body(body).then_some(proof)
+    };
+    let Some(index) = params.items.get(1) else {
+        return Some(Callback {
+            text: None,
+            proven: proven().is_some(),
+        });
     };
     let (BindingPattern::BindingIdentifier(index), None) = (&index.pattern, &index.initializer)
     else {
@@ -232,6 +319,10 @@ fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Optio
     }
     let scoping = &cx.facts.scoping;
     let symbol = index.symbol_id.get()?;
+    // Every read of the index where the compiler tracks it once it is `i()`: `.map` makes the
+    // row again with the new index, `<For>` keeps it and updates only what tracks `i()`.
+    let proven = proven()
+        .is_some_and(|proof| proof.tracked == scoping.get_resolved_reference_ids(symbol).len());
     if scoping
         .get_resolved_references(symbol)
         .any(|reference| reference.is_write())
@@ -265,7 +356,20 @@ fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Optio
         at = to;
     }
     out.push_str(&text[at..]);
-    Some(Some(out))
+    Some(Callback {
+        text: Some(out),
+        proven,
+    })
+}
+
+/// [`callback_for`]'s answer.
+struct Callback {
+    /// The callback with the index read as an accessor; `None`: as written.
+    text: Option<String>,
+    /// [`Proof`] holds (and nothing else differs: no hole in a literal receiver, the item a
+    /// plain binding, no `this` in a `function`, no type written on the index): the fix is
+    /// offered.
+    proven: bool,
 }
 
 /// The references to `symbol`, by span, and whether each is a shorthand property's value
@@ -307,4 +411,489 @@ impl<'a> Visit<'a> for References<'_> {
             self.found.push((identifier.span, false));
         }
     }
+}
+
+/// A pattern of names only: no default, no computed key (nothing it evaluates but its reads).
+fn plain_pattern(pattern: &BindingPattern<'_>) -> bool {
+    solid_kernel::work::tick();
+    match pattern {
+        BindingPattern::BindingIdentifier(_) => true,
+        BindingPattern::ArrayPattern(array) => {
+            array
+                .elements
+                .iter()
+                .flatten()
+                .all(|element| plain_pattern(element))
+                && array
+                    .rest
+                    .as_ref()
+                    .is_none_or(|rest| plain_pattern(&rest.argument))
+        }
+        BindingPattern::ObjectPattern(object) => {
+            object.properties.iter().all(|property| {
+                static_key(&property.key).is_some() && plain_pattern(&property.value)
+            }) && object
+                .rest
+                .as_ref()
+                .is_none_or(|rest| plain_pattern(&rest.argument))
+        }
+        BindingPattern::AssignmentPattern(_) => false,
+    }
+}
+
+/// Whether every item of the receiver is plain data the receiver's own evaluation makes: an
+/// array literal (TypeScript's wrappers aside) of array literals and object literals of plain
+/// `key: value` properties (no spread, accessor, method or computed key), or `Object.entries`
+/// of anything (the global's, unshadowed: fresh `[key, value]` pairs). Destructuring such an
+/// item reads values, no getter.
+fn plain_items(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
+    let mut array = array;
+    loop {
+        array = match array {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => break,
+        };
+    }
+    match array {
+        Expression::ArrayExpression(literal) => literal.elements.iter().all(|element| {
+            solid_kernel::work::tick();
+            match element {
+                ArrayExpressionElement::ArrayExpression(item) => item
+                    .elements
+                    .iter()
+                    .all(|element| !matches!(element, ArrayExpressionElement::SpreadElement(_))),
+                // `__proto__: x` sets the prototype, whose getters a pattern would run.
+                ArrayExpressionElement::ObjectExpression(item) => {
+                    item.properties.iter().all(|property| {
+                        matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                            if static_key(&property.key).is_some_and(|key| key != "__proto__"))
+                    })
+                }
+                _ => false,
+            }
+        }),
+        Expression::CallExpression(call) => {
+            let Expression::StaticMemberExpression(callee) = &call.callee else {
+                return false;
+            };
+            let Expression::Identifier(object) = &callee.object else {
+                return false;
+            };
+            object.name == "Object"
+                && callee.property.name == "entries"
+                && !call.optional
+                && object.reference_id.get().is_some_and(|reference| {
+                    cx.facts
+                        .scoping
+                        .get_reference(reference)
+                        .symbol_id()
+                        .is_none()
+                })
+        }
+        _ => false,
+    }
+}
+
+/// The callback's body.
+#[derive(Clone, Copy)]
+enum Body<'b, 'a> {
+    Arrow(&'b ArrowFunctionExpression<'a>),
+    Function(&'b FunctionBody<'a>),
+}
+
+/// Whether a `function`'s own code reads `this` (not a nested `function`'s; an arrow's is its
+/// own).
+struct UsesThis(bool);
+
+impl<'a> Visit<'a> for UsesThis {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.0 = true;
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+
+    fn visit_class(&mut self, _: &Class<'a>) {}
+}
+
+/// Whether `<For>` given the callback shows, after an update, what `.map` shows (FP-PF1,
+/// FP-PF2 of the third audit). `.map` runs the callback again on every run of the child, whose
+/// effect tracks what the callback reads as it runs; `<For>` runs it once per item, untracked,
+/// and updates only what the row tracks itself. So the rows are the same only when:
+///
+/// - the callback's own code, outside what the compiler tracks inside its JSX, reads nothing
+///   that can change: each expression there is `Reruns::No` (the evaluation fact: literals,
+///   bindings read whole, closed data), with no function in it, and only `return`, `const`/
+///   `let` of a plain name, `if` and blocks around them; JSX only where it is the value (a
+///   branch of `?:` or the right of `&&`/`||`/`??`);
+/// - every read of the index sits where the compiler tracks it once it is `i()`: an expression
+///   in a native element's child or attribute (not an event handler, `ref`, a namespace other
+///   than `prop:`/`attr:`/`bool:`, a spread, nor a function written there) that no
+///   `/*@static*/` marks. Not in a component's props or children (the component may read the
+///   getter once, where `.map`'s row read the number it was made with), nor in setup code.
+///
+/// What the row's JSX tracks itself (a native element's dynamic child or attribute, a
+/// component's props, read where the component reads them) runs alike under both. An event
+/// handler written on a native element runs later, untracked, under both.
+struct Proof<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    index: Option<SymbolId>,
+    /// The index reads proven tracked.
+    tracked: usize,
+    /// A tracked expression's walk found JSX that is not proven.
+    refused: bool,
+}
+
+impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
+    fn new(cx: &'c CheckCx<'x, 'y>, index: Option<SymbolId>) -> Self {
+        Self {
+            cx,
+            index,
+            tracked: 0,
+            refused: false,
+        }
+    }
+
+    fn body(&mut self, body: Body<'_, '_>) -> bool {
+        match body {
+            Body::Arrow(arrow) => match arrow.get_expression() {
+                Some(expression) => self.value(expression),
+                None => match &arrow.body {
+                    ArrowFunctionBody::FunctionBody(body) => self.statements(&body.statements),
+                    _ => false,
+                },
+            },
+            Body::Function(body) => self.statements(&body.statements),
+        }
+    }
+
+    fn statements(&mut self, statements: &[Statement<'_>]) -> bool {
+        statements.iter().all(|statement| self.statement(statement))
+    }
+
+    fn statement(&mut self, statement: &Statement<'_>) -> bool {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::ReturnStatement(ret) => ret
+                .argument
+                .as_ref()
+                .is_none_or(|argument| self.value(argument)),
+            Statement::VariableDeclaration(declaration) => {
+                matches!(
+                    declaration.kind,
+                    VariableDeclarationKind::Const | VariableDeclarationKind::Let
+                ) && declaration.declarations.iter().all(|declarator| {
+                    matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+                        && declarator.init.as_ref().is_none_or(|init| self.value(init))
+                })
+            }
+            Statement::IfStatement(statement) => {
+                self.constant(&statement.test)
+                    && self.statement(&statement.consequent)
+                    && statement
+                        .alternate
+                        .as_ref()
+                        .is_none_or(|alternate| self.statement(alternate))
+            }
+            Statement::BlockStatement(block) => self.statements(&block.body),
+            Statement::ExpressionStatement(statement) => self.value(&statement.expression),
+            Statement::EmptyStatement(_) => true,
+            _ => false,
+        }
+    }
+
+    /// An expression the callback's own code evaluates: JSX where it is the value, anything
+    /// else [`Proof::constant`].
+    fn value(&mut self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match expression.without_parentheses() {
+            Expression::JSXElement(element) => self.element(element),
+            Expression::JSXFragment(fragment) => self.children(&fragment.children),
+            Expression::ConditionalExpression(conditional) => {
+                self.constant(&conditional.test)
+                    && self.value(&conditional.consequent)
+                    && self.value(&conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) => {
+                self.constant(&logical.left) && self.value(&logical.right)
+            }
+            expression => self.constant(expression),
+        }
+    }
+
+    /// Evaluated by the callback's own code, and proven to read nothing that changes: no JSX
+    /// or function in it, and `Reruns::No`. An index read here is not counted (a stale read).
+    fn constant(&self, expression: &Expression<'_>) -> bool {
+        let mut plain = Plain(true);
+        plain.visit_expression(expression);
+        plain.0 && self.cx.reruns(expression).is_no()
+    }
+
+    fn element(&mut self, element: &JSXElement<'_>) -> bool {
+        let native = !is_component_tag(&element.opening_element.name);
+        for attribute in &element.opening_element.attributes {
+            solid_kernel::work::tick();
+            let attribute = match attribute {
+                JSXAttributeItem::Attribute(attribute) => attribute,
+                // A native element's spread is read where it is set; a component's is merged
+                // into its props, read where the component reads them.
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    if native || !self.constant(&spread.argument) {
+                        return false;
+                    }
+                    continue;
+                }
+            };
+            let Some(value) = &attribute.value else {
+                continue;
+            };
+            let ok = match value {
+                JSXAttributeValue::StringLiteral(_) => true,
+                JSXAttributeValue::Element(element) => native && self.element(element),
+                JSXAttributeValue::Fragment(fragment) => {
+                    native && self.children(&fragment.children)
+                }
+                JSXAttributeValue::ExpressionContainer(container) => {
+                    let Some(expression) = container.expression.as_expression() else {
+                        continue;
+                    };
+                    if native {
+                        self.native_attribute(&attribute.name, expression)
+                    } else {
+                        self.lazy(expression)
+                    }
+                }
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if native {
+            self.children(&element.children)
+        } else {
+            element.children.iter().all(|child| match child {
+                JSXChild::ExpressionContainer(container) => container
+                    .expression
+                    .as_expression()
+                    .is_none_or(|expression| self.lazy(expression)),
+                JSXChild::Spread(_) => false,
+                JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => true,
+            })
+        }
+    }
+
+    /// A component's prop or child: a getter the component reads where it reads it, under both
+    /// forms alike. An index read in it is not counted (the component may read it once). Marked
+    /// `/*@static*/`, it is evaluated where the element is made.
+    fn lazy(&self, expression: &Expression<'_>) -> bool {
+        !self.marked(expression) || self.constant(expression)
+    }
+
+    fn native_attribute(
+        &mut self,
+        name: &JSXAttributeName<'_>,
+        expression: &Expression<'_>,
+    ) -> bool {
+        let handler = match name {
+            JSXAttributeName::NamespacedName(name) => match name.namespace.name.as_str() {
+                "prop" | "attr" | "bool" => false,
+                "on" => true,
+                _ => return self.constant(expression),
+            },
+            JSXAttributeName::Identifier(name) => {
+                let name = name.name.as_str();
+                if name == "ref" {
+                    return self.constant(expression);
+                }
+                name.len() > 2 && name.starts_with("on")
+            }
+        };
+        if handler {
+            // A function written there runs on an event, untracked, under both forms, while
+            // its element is in the document: its row is the current one, made (`.map`) or
+            // updated (`<For>`) with the current index. An index read in its own code, which
+            // runs then, is the same (`i()` once fixed); one in a function it makes may run
+            // later, after the list changed, and is not counted. Anything else is evaluated
+            // where the element is made.
+            let mut reads = ReadsIndex {
+                scoping: &self.cx.facts.scoping,
+                index: self.index,
+                found: 0,
+            };
+            match expression.without_parentheses() {
+                Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => match &arrow.body {
+                    ArrowFunctionBody::FunctionBody(body) => {
+                        reads.visit_function_body(body);
+                    }
+                    body => {
+                        if let Some(expression) = body.as_expression() {
+                            reads.visit_expression(expression);
+                        }
+                    }
+                },
+                Expression::FunctionExpression(function)
+                    if !function.r#async && !function.generator =>
+                {
+                    if let Some(body) = &function.body {
+                        reads.visit_function_body(body);
+                    }
+                }
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
+                    return true;
+                }
+                _ => return self.constant(expression),
+            }
+            self.tracked += reads.found;
+            return true;
+        }
+        self.slot(expression)
+    }
+
+    fn children(&mut self, children: &[JSXChild<'_>]) -> bool {
+        children.iter().all(|child| match child {
+            JSXChild::Text(_) => true,
+            JSXChild::Element(element) => self.element(element),
+            JSXChild::Fragment(fragment) => self.children(&fragment.children),
+            JSXChild::ExpressionContainer(container) => container
+                .expression
+                .as_expression()
+                .is_none_or(|expression| self.slot(expression)),
+            JSXChild::Spread(_) => false,
+        })
+    }
+
+    /// A native element's child or attribute value: tracked by an effect of its own when the
+    /// compiler wraps it (dynamic, unmarked; with an index read it is a call once fixed), else
+    /// evaluated where the element is made.
+    fn slot(&mut self, expression: &Expression<'_>) -> bool {
+        let facts = self.cx.facts.jsx().get(expression.node_id());
+        let marked = facts.is_none_or(|dynamic| dynamic.marked);
+        let wrapped = !marked
+            && (facts.is_some_and(|dynamic| dynamic.without_tags) || self.reads_index(expression));
+        if !wrapped {
+            return self.value(expression);
+        }
+        self.visit_expression(expression);
+        !std::mem::take(&mut self.refused)
+    }
+
+    fn marked(&self, expression: &Expression<'_>) -> bool {
+        self.cx
+            .facts
+            .jsx()
+            .get(expression.node_id())
+            .is_none_or(|dynamic| dynamic.marked)
+    }
+
+    /// Whether the index is read in `expression`, outside a function written in it.
+    fn reads_index(&self, expression: &Expression<'_>) -> bool {
+        if self.index.is_none() {
+            return false;
+        }
+        let mut reads = ReadsIndex {
+            scoping: &self.cx.facts.scoping,
+            index: self.index,
+            found: 0,
+        };
+        reads.visit_expression(expression);
+        reads.found > 0
+    }
+
+    fn resolves_index(&self, identifier: &IdentifierReference<'_>) -> bool {
+        self.index.is_some()
+            && identifier
+                .reference_id
+                .get()
+                .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
+                == self.index
+    }
+}
+
+/// A tracked expression: an index read counts, outside a function written in it; JSX in it
+/// is proven as JSX the callback makes.
+impl<'a> Visit<'a> for Proof<'_, '_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.resolves_index(identifier) {
+            self.tracked += 1;
+        }
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, _: &Class<'a>) {}
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if !self.element(element) {
+            self.refused = true;
+        }
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        if !self.children(&fragment.children) {
+            self.refused = true;
+        }
+    }
+}
+
+/// No JSX, function or class in an expression.
+struct Plain(bool);
+
+impl<'a> Visit<'a> for Plain {
+    fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+        if matches!(
+            kind,
+            oxc_ast::AstKind::JSXElement(_)
+                | oxc_ast::AstKind::JSXFragment(_)
+                | oxc_ast::AstKind::Function(_)
+                | oxc_ast::AstKind::ArrowFunctionExpression(_)
+                | oxc_ast::AstKind::Class(_)
+        ) {
+            self.0 = false;
+        }
+    }
+}
+
+/// The index's reads, outside a function.
+struct ReadsIndex<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    index: Option<SymbolId>,
+    found: usize,
+}
+
+impl<'a> Visit<'a> for ReadsIndex<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            == self.index
+            && self.index.is_some()
+        {
+            self.found += 1;
+        }
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, _: &Class<'a>) {}
 }

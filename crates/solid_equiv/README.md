@@ -183,6 +183,10 @@ What a fix may change is compared exactly otherwise:
   for such reads) must also come in the same order. Plain-data arguments (primitives, plain
   objects and arrays of them, three levels, getters read untracked and unlogged) are described by
   value (`{"id":1}`), anything else by its shape. Counted in maps: linear in the entries.
+- **After the events** (`FixCase::after_events`, #146): under `FixRun::first_render`, the run's
+  DOM once every event was dispatched and the runtime applied the updates they made
+  (`dom after events:`), for a fix whose rows must show what the original's show after an
+  update (`solid/prefer-for`: a `<For>` row kept where `.map` made it again).
 - **The whole document** (#58): each DOM snapshot also logs the run's document outside its
   container (`<#container>` in its place) when it is not what it was as the container was
   attached: a `<Portal>`'s content wherever it mounts (`body`, `document.head`,

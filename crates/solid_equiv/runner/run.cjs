@@ -542,6 +542,9 @@ class Run {
           (entry, at) => entry.startsWith("calls ") || entry.startsWith("error ") || this.handlerEntries.has(start + at)
         );
       this.entries.push(...kept);
+      // `afterEvents` (a contract whose fix must keep what its rows show on updates): the DOM
+      // the events left, once they all ran and the runtime applied their updates.
+      if (this.options.fixCheck.afterEvents) this.snapshot(container, "after events");
       return;
     }
     this.setTick(1);

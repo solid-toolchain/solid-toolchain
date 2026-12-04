@@ -104,6 +104,8 @@ fn every_fix_keeps_its_contract() {
         );
     }
     assert!(stats.runtime.rendered >= 700, "{stats:?}");
+    // The type half compares fixes to TypeScript files it accepts (#146).
+    assert!(stats.typed >= 100, "{stats:?}");
 }
 
 // Probes: the check catches a fix that changes what it may not.
@@ -1701,4 +1703,91 @@ export const App = () => {
             "{source}: the removal by hand should change the behaviour, got {failure:?}"
         );
     }
+}
+
+/// #146: `solid/prefer-for`'s rows must show after an update what `.map`'s show (FP-PF1/PF2 of
+/// the third audit): the DOM the events leave is compared (`after_events`). The fix that reads
+/// the index where the compiler tracks `i()` passes; the same fix with the index read once
+/// where the callback runs, or a signal read there, fails on that DOM.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_list_shows_after_an_update_what_map_shows() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixes/prefer-for-index-in-jsx.tsx"),
+    )
+    .expect("the reproduction");
+    let (case, offer) = offer(
+        &source,
+        "solid/prefer-for",
+        "Render the list with <For>, reading its index accessor",
+    );
+    assert!(matches!(
+        offer.contract(),
+        Contract::Runtime {
+            after_events: true,
+            ..
+        }
+    ));
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // The index read once, where the callback runs (FP-PF1): the rows keep their first number.
+    let stale = rewritten(&case, &offer, "{(x, i) => (", "{(x, i) => ((n) => (");
+    let stale = rewritten(
+        &case,
+        &stale,
+        "{i() + 1}:{x}\n          </li>\n        )",
+        "{n}:{x}\n          </li>\n        ))(i() + 1)",
+    );
+    behaviour_fails(&case, &stale, "dom");
+    // A signal read where the callback runs (FP-PF2): the selection no longer moves.
+    let untracked = rewritten(
+        &case,
+        &offer,
+        "class={selected() === x ? \"on\" : \"\"}",
+        "class={/*@static*/ selected() === x ? \"on\" : \"\"}",
+    );
+    behaviour_fails(&case, &untracked, "dom");
+}
+
+/// #146: the type half. A fix TypeScript rejects where it accepted the original fails
+/// (`Failure::Types`): FIX-1's read without the initializer's `!`, FP-PF3's annotated index.
+#[test]
+#[ignore = "runs the type half's Node script (`pnpm install`): CI's solid-equiv job"]
+fn a_fix_typescript_rejects_fails() {
+    let source = "function Child(props: { text: string }) {\n  return <i>{props.text}</i>;\n}\n\nexport function Wrapped(props: { text?: string }) {\n  const a = props.text!;\n  return <b><Child text={a} /></b>;\n}\n";
+    let (case, offer) = offer(source, "solid/reactivity", "Read `props.text` here");
+    assert!(fixes::type_checked(&case));
+    let fixed = offer.apply(source);
+    assert!(fixed.contains("<Child text={(props.text!)} />"), "{fixed}");
+    let dropped = rewritten(&case, &offer, "(props.text!)", "props.text");
+    let answers = fixes::typecheck(&[(&case, vec![fixed, dropped.apply(source)])]);
+    assert_eq!(answers[0][0], fixes::Typed::Accepted);
+    assert!(
+        matches!(&answers[0][1], fixes::Typed::Rejected(error) if error.starts_with("TS2322 ")),
+        "{answers:?}"
+    );
+    // A file TypeScript does not check, or an original it rejects, is not compared.
+    let unchecked = Case {
+        input: Input {
+            source: format!("// @ts-nocheck\n{source}"),
+            ..case.input.clone()
+        },
+        ..case.clone()
+    };
+    assert!(!fixes::type_checked(&unchecked));
+    let rejected = Case {
+        input: Input {
+            source: format!("{source}const n: number = \"s\";\n"),
+            ..case.input.clone()
+        },
+        ..case.clone()
+    };
+    let broken = format!("{}const n: number = \"s\";\n", dropped.apply(source));
+    assert_eq!(
+        fixes::typecheck(&[(&rejected, vec![broken])]),
+        [[fixes::Typed::NotCompared]]
+    );
 }

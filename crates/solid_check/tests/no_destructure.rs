@@ -234,12 +234,31 @@ fn a_props_value_destructured_forms() {
         spans(source, &diagnostics),
         ["[first, second]", "{ 'aria-label': label, tone }"]
     );
-    let after = diagnostics[0].suggestions[0].apply(source);
+    // The array pattern: reported, no fix, and no index read advised (#146: it iterates, and
+    // nothing proves a prop's member an array; `props.items[0]` of a `Set` is `undefined`).
+    assert!(diagnostics[0].suggestions.is_empty());
     assert!(
-        after.contains("{props.items[0]}{props.items[1].name}</ul>"),
+        diagnostics[0]
+            .message
+            .ends_with("Read the member where it is used"),
+        "{}",
+        diagnostics[0].message
+    );
+    let after = diagnostics[1].suggestions[0].apply(source);
+    assert!(
+        after.contains("<ul aria-label={props.style.text[\"aria-label\"]} style={{ tone: props.style.text.tone }}>"),
         "{after}"
     );
     assert_eq!(check(RULE, &after).len(), 1);
+    for source in [
+        "function Tags(props) {\n  const [first] = props.tags;\n  return <b>{first}</b>;\n}",
+        "function Tags(props: { tags: Set<string> }) {\n  const [first] = props.tags;\n  return <b>{first}</b>;\n}",
+        "function Tags(props: { tags: string[] }) {\n  const [first, , third] = props.tags;\n  return <b>{first}{third}</b>;\n}",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(spans(source, &diagnostics).len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
     let source = "function Row(props) {\n  const { 'aria-label': label, tone } = props.style;\n  return <i aria-label={label} style={{ tone }} />;\n}";
     assert_eq!(
         fixed(RULE, source),

@@ -25,8 +25,7 @@ fn prefer_for_asks_at_the_map_token() {
 
 #[test]
 fn prefer_for_only_on_an_array() {
-    let source =
-        "function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }";
+    let source = "export function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }";
     // Unknown: the fast-facts result, the same as without the type layer: nothing, since
     // `<For>` over a receiver not proven an array may render nothing (facts-gaps L2).
     let (unknown, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Unknown);
@@ -237,10 +236,10 @@ fn prefer_for_function_arguments_from_scopes() {
         "function L(props) { return <ul>{props.items.map(function (x) { return <li>{arguments.length}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "function L(props) { return <ul>{props.items.map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{props.items.map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "function L(props) { return <ul>{props.items.map(function (x) { const f = function () { return arguments; }; return <li>{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{props.items.map(function (x) { return <li onClick={function () { return arguments; }}>{x}</li>; })}</ul>; }"
     ));
 }
 
