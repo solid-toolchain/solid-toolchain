@@ -259,6 +259,46 @@ fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
     assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
 }
 
+/// A fix that writes a Solid built-in the file does not import (`prefer-for`'s `<For>`) imports
+/// it in the same suggestion, on a `.tsrx` file too: the fixed file reloads as TSRX, compiles
+/// and clears the diagnostic.
+#[test]
+fn a_fix_writing_a_built_in_imports_it_on_tsrx() {
+    let path = "/src/list.tsrx";
+    let source = "import { createSignal } from 'solid-js';
+
+export function List(props) @{
+  const [on] = createSignal(false);
+  <ul data-on={on()}>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ul>
+}
+";
+    let p = checked(&[(path, source)]);
+    let file = id(&p, path);
+    let diagnostic = p
+        .diagnostics(file)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == "solid/prefer-for")
+        .expect("the `.map` child");
+    let fixed = diagnostic.suggestions[0].apply(source);
+    assert_eq!(
+        fixed,
+        source
+            .replace("{ createSignal }", "{ createSignal, For }")
+            .replace(
+                "{Array.from(props.rows).map((row) => <li>{row}</li>)}",
+                "<For each={Array.from(props.rows)}>{(row) => <li>{row}</li>}</For>"
+            )
+    );
+    let checks = Checks::default();
+    assert!(solid_compile::transform(&fixed, &tsrx_compile(&checks, path)).is_ok());
+    let p = checked(&[(path, &fixed)]);
+    let left = reported(&p, path);
+    assert!(
+        !left.iter().any(|(rule, _)| rule == "solid/prefer-for"),
+        "{left:?}"
+    );
+}
+
 /// An expression-position code block in JSX (`{@{ const s = props.n; <b>{s}</b> }}`, the
 /// mapper's `Blocks.tsrx`) is not a missed `reactivity` report: the compile inserts the whole
 /// block in an effect (`insert(el, () => { const s = props.n; ... })`), so it runs again when

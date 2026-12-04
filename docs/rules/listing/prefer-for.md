@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, over a receiver proven an array (the facts, or the type layer), not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
+| `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, over a receiver proven an array (the facts, or the type layer), not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there (imported in the same fix when the file does not import it, so TypeScript resolves it; under the file's own alias when it has one), for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
 
 ## check-readme-decisions
 
@@ -26,7 +26,8 @@
   JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
   `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
-  built-in there, for a callback with no parameter, the item, or the item and an index (each
+  built-in there (imported by the same fix when unbound, so TypeScript resolves it:
+  `CheckCx::built_ins_for_fix`), for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor). No fix inside JSX a user
   component is handed (its children or an attribute's value, at any depth): the component may
   read the rows without inserting them, and in hydration `.map` and `<For>` create them at

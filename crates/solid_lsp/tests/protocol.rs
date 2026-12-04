@@ -230,6 +230,12 @@ fn fix_all_of_a_rule_applies_every_fix_at_once() {
             .unwrap(),
     );
     assert_eq!(text.matches("<For each=").count(), 2, "{text}");
+    // Both fixes import `For`: the one edit they share is written once.
+    assert_eq!(
+        text.matches("import { For } from \"solid-js\";\n").count(),
+        1,
+        "{text}"
+    );
     client.change(&list, None, &text);
     assert_eq!(client.take_published(), [(uri(&list), vec![])]);
     client.shutdown();

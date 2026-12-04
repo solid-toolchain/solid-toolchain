@@ -520,7 +520,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   `import.meta.env.NAME`; a member of the props at a key the per-prop constancy fact,
   `CheckCx::prop_constancy`, proves constant at every render site), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
-  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule) and every
+  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
+  one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
+  `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every
   branch they make a child is never a function (a function child is a render callback; #61), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
@@ -710,7 +712,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
   `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
-  built-in there, for a callback with no parameter, the item, or the item and an index (each
+  built-in there (imported by the same fix when unbound, so TypeScript resolves it:
+  `CheckCx::built_ins_for_fix`), for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor). No fix inside JSX a user
   component is handed (its children or an attribute's value, at any depth): the component may
   read the rows without inserting them, and in hydration `.map` and `<For>` create them at

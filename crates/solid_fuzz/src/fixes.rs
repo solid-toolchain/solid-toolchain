@@ -481,8 +481,11 @@ pub fn offers(case: &Case, tasks: &[Task], rules: &str) -> Vec<Offer> {
             }
             // `--fix`: each report's first suggestion, the overlapping ones left out. The kept
             // edits' ranges (an empty one counts one byte), by start: each check is a lookup of
-            // the one kept range that can overlap (O(log n), not a scan of every kept edit).
+            // the one kept range that can overlap (O(log n), not a scan of every kept edit). An
+            // edit identical to a kept one (two fixes adding the same import) is shared, as the
+            // language server's "fix all" shares it: no overlap, written once.
             let mut all: Vec<Edit> = Vec::new();
+            let mut shared: BTreeSet<&Edit> = BTreeSet::new();
             let mut kept: BTreeMap<usize, usize> = BTreeMap::new();
             let mut first = None;
             let mut fixes = 0;
@@ -493,6 +496,9 @@ pub fn offers(case: &Case, tasks: &[Task], rules: &str) -> Vec<Offer> {
                 };
                 let overlaps = edits.iter().any(|edit| {
                     solid_kernel::work::tick();
+                    if shared.contains(edit) {
+                        return false;
+                    }
                     let (start, end) = range(edit);
                     kept.range(..end)
                         .next_back()
@@ -503,11 +509,14 @@ pub fn offers(case: &Case, tasks: &[Task], rules: &str) -> Vec<Offer> {
                 }
                 first.get_or_insert(message.as_str());
                 for edit in edits {
+                    if !shared.insert(edit) {
+                        continue;
+                    }
                     let (start, end) = range(edit);
                     let entry = kept.entry(start).or_insert(end);
                     *entry = (*entry).max(end);
+                    all.push(edit.clone());
                 }
-                all.extend(edits.iter().cloned());
                 fixes += 1;
             }
             if fixes > 1 {

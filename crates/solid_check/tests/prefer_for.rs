@@ -42,7 +42,7 @@ fn map_child() {
     );
     assert_eq!(
         fixed_array(source),
-        "function List(props) { return <ul><For each={props.items}>{(item) => <li>{item.name}</li>}</For></ul>; }"
+        "import { For } from \"solid-js\";\nfunction List(props) { return <ul><For each={props.items}>{(item) => <li>{item.name}</li>}</For></ul>; }"
     );
 }
 
@@ -51,7 +51,7 @@ fn optional_chain_and_function_callback() {
     let source = "const a = <ul>{items()?.map(function (item) { return <li>{item}</li>; })}</ul>;";
     assert_eq!(
         fixed_array(source),
-        "const a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
+        "import { For } from \"solid-js\";\nconst a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
     );
 }
 
@@ -62,7 +62,7 @@ fn with_an_index() {
     assert!(diagnostics[0].message.contains("`i` becomes `i()`"));
     assert_eq!(
         fixed_array(source),
-        "const a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
+        "import { For } from \"solid-js\";\nconst a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
     );
 }
 
@@ -70,7 +70,7 @@ fn with_an_index() {
 fn without_a_parameter() {
     assert_eq!(
         fixed_array("let C = (props) => <ol>{props.data.map(() => <li />)}</ol>;"),
-        "let C = (props) => <ol><For each={props.data}>{() => <li />}</For></ol>;"
+        "import { For } from \"solid-js\";\nlet C = (props) => <ol><For each={props.data}>{() => <li />}</For></ol>;"
     );
 }
 
@@ -102,13 +102,13 @@ fn for_not_the_built_in_no_fix() {
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
-    // Solid's own `For`, or a type named `For`, is the built-in.
-    for source in [
-        "import { For } from 'solid-js';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
-        "import type { For } from './types';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
-    ] {
-        assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
-    }
+    // A type named `For` at the top level: the import the fix would add redeclares it.
+    let source = "import type { For } from './types';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;";
+    assert!(arrays(source)[0].suggestions.is_empty(), "{source}");
+    // Solid's own `For` is the built-in.
+    let source =
+        "import { For } from 'solid-js';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;";
+    assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
 }
 
 /// F3 (crates/solid_fuzz README, #61): inside JSX a user component is handed (children or an
@@ -289,6 +289,6 @@ fn a_typed_signal_array_is_reported_with_the_fix() {
     );
     assert_eq!(
         diagnostics[0].suggestions[0].apply(source),
-        "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul><For each={rows()}>{(row) => <li>{row}</li>}</For></ul>; }"
+        "import { createSignal, For } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul><For each={rows()}>{(row) => <li>{row}</li>}</For></ul>; }"
     );
 }

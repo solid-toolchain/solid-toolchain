@@ -10,8 +10,10 @@
 //! items on every run.
 //! `<For each={items}>{item => <li />}</For>` keeps the elements of the items that stay.
 //!
-//! The fix is offered when `<For>` written there renders the runtime's built-in (the compiler
-//! imports it, or it is imported from Solid) and the callback can be `<For>`'s child: no
+//! The fix is offered when `<For>` written there can render the runtime's built-in
+//! ([`CheckCx::built_ins_for_fix`]: it is imported from Solid, under its name or another, or it
+//! is unbound and one of `builtIns`, and the fix then imports it so TypeScript resolves it too)
+//! and the callback can be `<For>`'s child: no
 //! parameter or the item alone as written; with an index (`(item, i)`), each read of `i`
 //! becomes `i()`, since `<For>` passes the index as an accessor (a shorthand `{ i }` becomes
 //! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
@@ -40,7 +42,6 @@ use solid_kernel::{Edit, Span, Suggestion};
 
 use solid_semantic::origins::reads_arguments;
 
-use crate::model::built_in_in_scope;
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, Needs, Visits};
 use oxc_syntax::scope::ScopeId;
@@ -117,28 +118,24 @@ impl Check for PreferFor {
         // during hydration: `.map` creates them when the children are read, `<For>` when its
         // accessor is, so the module's later elements claim other hydration keys.
         let in_place = !cx.in_component_props(call);
-        let fix = (in_place
-            && built_in_in_scope(
-                &cx.facts.scoping,
-                cx.imports(),
-                cx.options.built_ins,
-                scope,
-                "For",
-            ))
-        .then(|| {
-            let callback = body.unwrap_or_else(|| cx.text(callback).to_owned());
-            Suggestion::new(
-                if indexed {
-                    "Render the list with <For>, reading its index accessor"
-                } else {
-                    "Render the list with <For>"
-                },
-                vec![Edit::new(
-                    container.span,
-                    format!("<For each={{{}}}>{{{callback}}}</For>", cx.text(array)),
-                )],
-            )
-        });
+        let fix = in_place
+            .then(|| cx.built_ins_for_fix(scope, &["For"]))
+            .flatten()
+            .map(|built_ins| {
+                let callback = body.unwrap_or_else(|| cx.text(callback).to_owned());
+                let tag = &built_ins.tags[0];
+                Suggestion::new(
+                    if indexed {
+                        "Render the list with <For>, reading its index accessor"
+                    } else {
+                        "Render the list with <For>"
+                    },
+                    built_ins.edits(Edit::new(
+                        container.span,
+                        format!("<{tag} each={{{}}}>{{{callback}}}</{tag}>", cx.text(array)),
+                    )),
+                )
+            });
         let diagnostic = cx.diagnostic(
             call,
             if indexed {

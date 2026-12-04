@@ -23,7 +23,7 @@ fn ternary_to_show_or_fragment() {
     assert_eq!(diagnostics[0].suggestions.len(), 2);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "function Profile(props) {\n  return <Show when={props.user} fallback={<p>Loading</p>}><h1>{props.user.name}</h1></Show>;\n}"
+        "import { Show } from \"solid-js\";\nfunction Profile(props) {\n  return <Show when={props.user} fallback={<p>Loading</p>}><h1>{props.user.name}</h1></Show>;\n}"
     );
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
@@ -37,7 +37,7 @@ fn ternary_with_nothing() {
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "const A = (props) => { return <Show when={!(props.hidden)}><i>{props.label}</i></Show>; };"
+        "import { Show } from \"solid-js\";\nconst A = (props) => { return <Show when={!(props.hidden)}><i>{props.label}</i></Show>; };"
     );
     // An empty fragment is nothing too; a branch that is never a function becomes an
     // expression child.
@@ -45,7 +45,7 @@ fn ternary_with_nothing() {
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "const A = (props) => { return <Show when={props.on}>{`${props.label}`}</Show>; };"
+        "import { Show } from \"solid-js\";\nconst A = (props) => { return <Show when={props.on}>{`${props.label}`}</Show>; };"
     );
 }
 
@@ -99,7 +99,7 @@ fn nested_ternary_to_switch() {
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "function S(props) {\n  return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>;\n}"
+        "import { Switch, Match } from \"solid-js\";\nfunction S(props) {\n  return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>;\n}"
     );
 }
 
@@ -109,7 +109,7 @@ fn logical() {
     let diagnostics = check(RULE, source);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
+        "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
     );
     let source = "function A(props) { return props.content || <Empty />; }";
     let diagnostics = check(RULE, source);
@@ -182,7 +182,7 @@ fn a_guard_before_the_final_return() {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "function Profile(props) {\n  const name = () => props.user.name;\n  return <Show when={!props.user} fallback={<p>{name()}</p>}><Spinner /></Show>;\n}"
+        "import { Show } from \"solid-js\";\nfunction Profile(props) {\n  const name = () => props.user.name;\n  return <Show when={!props.user} fallback={<p>{name()}</p>}><Spinner /></Show>;\n}"
     );
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
@@ -192,15 +192,15 @@ fn a_guard_before_the_final_return() {
     for (source, show) in [
         (
             "function A(props) { if (props.hidden) return null; return <i />; }",
-            "function A(props) { return <Show when={!(props.hidden)}><i /></Show>; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={!(props.hidden)}><i /></Show>; }",
         ),
         (
             "function A(props) { if (props.open) return <i />; return; }",
-            "function A(props) { return <Show when={props.open}><i /></Show>; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={props.open}><i /></Show>; }",
         ),
         (
             "function A(props) { if ((x = props.v)) return <i>{x}</i>; return <b />; }",
-            "function A(props) { return <Show when={(x = props.v)} fallback={<b />}><i>{x}</i></Show>; }",
+            "import { Show } from \"solid-js\";\nfunction A(props) { return <Show when={(x = props.v)} fallback={<b />}><i>{x}</i></Show>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);
