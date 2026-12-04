@@ -11,12 +11,14 @@
 //! An attribute of a native element, in a build that may render it, whose value the element's
 //! own attributes leave in a URL sink as a `javascript:` URL. Each part is a fact:
 //!
-//! - **In some build** (FACTS M, [`CheckCx::reach`]): the client's (the DOM output, or the
-//!   hydrating client's when the host says the project hydrates) or the server's (unless the host
+//! - **In some build** (FACTS M, [`CheckCx::reach`]): the client's (the DOM output; when the
+//!   host says the project hydrates, also the hydrating client's) or the server's (unless the host
 //!   says no server render exists), where the mode facts do not rule the element out:
-//!   [`Run::possible`](solid_semantic::modes::Run::possible) (`Runs`, or a condition on runtime data). An `isServer` branch the other
+//!   [`Run::may_run`](solid_semantic::modes::Run::may_run) (`Runs`, or a condition on runtime
+//!   data, on data the build may entangle, or on the environment: `location`, `document`,
+//!   `import.meta.env`, none of which proves it never renders). An `isServer` branch the other
 //!   build takes, code after an early exit, an unreferenced function: not reported in that
-//!   build; a condition the facts leave to the environment (`import.meta.env`): silent.
+//!   build; a fold on replaceable built-ins, a module too deep: silent.
 //! - **Emitted** in that mode (the render facts' `emitted`): not a value the mode drops.
 //! - **A URL sink** in the element's namespace in that mode (the render facts' namespace,
 //!   `RenderFacts::namespace`; the sink catalog `solid_html::url`): HTML's attributes reflected
@@ -161,6 +163,8 @@ impl Check for JsxNoScriptUrl {
             return;
         };
         let tag = tag.name.as_str();
+        // The host's element lists, read once per element with a candidate.
+        let mut native: Option<bool> = None;
         for item in &element.opening_element.attributes {
             solid_kernel::work::tick();
             let JSXAttributeItem::Attribute(attribute) = item else {
@@ -169,7 +173,10 @@ impl Check for JsxNoScriptUrl {
             let Some(name) = candidate_name(attribute) else {
                 continue;
             };
-            if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
+            let native = *native.get_or_insert_with(|| {
+                !cx.options.universal_tag(tag) && cx.render_config().dom_tag(tag) != Some(false)
+            });
+            if !native {
                 return;
             }
             check(cx, element, tag, attribute, &name);
@@ -200,18 +207,16 @@ fn candidate_name(attribute: &JSXAttribute<'_>) -> Option<String> {
 }
 
 /// The builds the project has, each with the output mode its markup is read in: the client's
-/// (the DOM, or a hydrating client), and the server's unless the host says none renders.
+/// (the DOM, or a hydrating client, which also renders fresh, as the DOM does, wherever it is
+/// not hydrating: a client navigation, a branch shown after hydration), and the server's
+/// unless the host says none renders.
 fn builds(cx: &CheckCx<'_, '_>) -> Vec<(modes::Mode, Mode)> {
     let config = cx.render_config();
     let hydratable = config.hydratable.known().copied() == Some(true);
-    let mut builds = vec![(
-        modes::Mode::Client,
-        if hydratable {
-            Mode::DomHydratable
-        } else {
-            Mode::Dom
-        },
-    )];
+    let mut builds = vec![(modes::Mode::Client, Mode::Dom)];
+    if hydratable {
+        builds.push((modes::Mode::Client, Mode::DomHydratable));
+    }
     if config.server_render.known().copied() != Some(false) {
         builds.push((
             modes::Mode::Server,
@@ -279,7 +284,7 @@ fn check(
     let reach = cx.reach(element.span);
     let mut found: Option<Found> = None;
     for (build, mode) in builds(cx) {
-        if !matches!(reach.of(build).possible(), Some(true)) || found.is_some() {
+        if !reach.of(build).may_run() || found.is_some() {
             continue;
         }
         if render.emitted(node, mode) != Some(true) {

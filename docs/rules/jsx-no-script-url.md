@@ -45,7 +45,7 @@ browser treats as a URL, in a build that may render it. Each step is a fact:
 | --- | --- | --- |
 | Identity | `Calls::solid_jsx` | Solid's transform compiles the JSX (no `@jsx…` pragma, no redirected `@solidjs/web`) |
 | Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
-| Build | `CheckCx::reach` (M) | the client's (DOM, or a hydrating client when the host says so) and the server's (unless the host says none renders), each where `Run::possible` |
+| Build | `CheckCx::reach` (M) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where `Run::may_run` (runtime data, entangled data and environment reads may render) |
 | Emitted | `Render::emitted` | the mode emits the element |
 | Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
 | Final writer | `Render::writers` | the attribute is the sink's winner; nothing else on the element may write it (a `ref` aside: it runs after the attributes are written) |
@@ -103,7 +103,6 @@ checklist's probes are among them.
   `<a href>` returned as a root).
 - A value whose scheme only a dynamic part decides; a fold that rests on a replaceable
   built-in; a getter or a `toString` that returns one; a `let` something writes.
-- A condition the environment decides (`import.meta.env`, `typeof window` on the server).
 
 ## Cost
 

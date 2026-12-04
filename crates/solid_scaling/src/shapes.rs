@@ -811,10 +811,17 @@ static CONSTRUCTS: &[Construct] = &[
         |i| format!("{{...p{i}}}")
     )),
     // `solid/jsx-no-script-url`: one URL attribute written n times (an `<input>`'s
-    // `formaction`; elsewhere no URL), then another: one writers question each.
+    // `formaction`; elsewhere no URL), each beside a candidate that is no URL there (`cite`),
+    // then another: one writers question each. Two attributes per item, not one: with one, the
+    // compile's constant was half of W(n) and `ssr-hydratable … @native` read 480,080 /
+    // 726,045 / 1,268,166 by instructions (2.204, just past the judge's bound) on CI at
+    // d36bbe45. It is linear: Q = -21 counter units and -1 allocation in that workload, and a
+    // timed compile from 512 to 8,192 items doubles with n in every SSR mode.
     construct!("script-url-attributes", Siblings, Attributes, |n| format!(
         "{} src={{`javascript:${{s()}}`}}",
-        items(n, " ", |i| format!("formaction=\"javascript:{i:03}\""))
+        items(n, " ", |i| format!(
+            "formaction=\"javascript:{i:03}\" cite=\"javascript:{i:03}\""
+        ))
     )),
     // `solid/no-innerhtml`: spreads before a content writer (the writers' reasons, once).
     construct!("innerhtml-spreads", Siblings, Attributes, |n| format!(

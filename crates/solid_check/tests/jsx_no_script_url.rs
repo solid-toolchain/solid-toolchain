@@ -431,11 +431,24 @@ export const V = () => <div>{isServer ? <div><a href="javascript:x" /></div> : <
     let root = r#"import { isServer } from "@solidjs/web";
 export const V = () => <div>{isServer ? <a href="javascript:x" /> : <b />}</div>;"#;
     assert_reports(&TSX, root, &[]);
-    // A condition the environment decides (not folded): silent.
+    // A condition the environment decides (not folded): may render (opus-pr19-r2 B2).
     assert_reports(
         &TSX,
         r#"export const V = () => <div>{import.meta.env.DEV ? <a href="javascript:x" /> : <b />}</div>;"#,
-        &[],
+        &[r#"href="javascript:x""#],
+    );
+    // Host data read in the client (`location`, `document`): may render.
+    assert_reports(
+        &TSX,
+        r#"export const V = () => <div>{location.pathname !== "/" ? <a href="javascript:x" /> : <b />}</div>;"#,
+        &[r#"href="javascript:x""#],
+    );
+    // Data in a module the environment entangles (a `fetch` flowing into a value): may render.
+    assert_reports(
+        &TSX,
+        r#"const load = () => fetch("/x");
+export const V = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:x" /> : <b />}</div>;"#,
+        &[r#"href="javascript:x""#],
     );
     // Runtime data: may render.
     assert_reports(
@@ -457,6 +470,19 @@ export const V = () => <div>{isServer ? <a href="javascript:x" /> : <b />}</div>
         .len(),
         1
     );
+    // ... and renders fresh wherever it is not hydrating (a client navigation, a branch shown
+    // after hydration): a root whose own tag does not decide the markup's namespace is the
+    // DOM template's (opus-pr19-r2 B1).
+    for source in [
+        r#"export const Nav = () => <a href="javascript:void(0)">x</a>;"#,
+        r#"export const C = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:void(0)">x</a> : null}</div>;"#,
+    ] {
+        assert_eq!(
+            run_under(&TSX, Some(&hydrating), source).len(),
+            1,
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -661,13 +687,13 @@ fn checklist_identity_builds_and_coverage() {
         .len(),
         1
     );
-    // A2: `isServer` through a namespace (not folded: silent), a shadowing parameter (data: may
-    // render), a `const` alias (folded).
+    // A2: `isServer` through a namespace (not folded: the environment's, may render), a
+    // shadowing parameter (data: may render), a `const` alias (folded).
     assert_reports(
         &TSX,
         r#"import * as W from "@solidjs/web";
 export const V = () => <div>{W.isServer ? <b /> : <a href="javascript:x" />}</div>;"#,
-        &[],
+        &[URL],
     );
     assert_reports(
         &TSX,
@@ -688,11 +714,11 @@ export function V() { if (server) return <b />; return server ? <a href="javascr
 export function V() { if (isServer) return <b />; return isServer ? <a href="javascript:x" /> : <b />; }"#,
         &[URL],
     );
-    // C2: `import.meta.env`, `typeof window` on the server: the environment's, silent there.
+    // C2: `import.meta.env`, `typeof window` on the server: the environment's, may render.
     assert_reports(
         &TSX,
         r#"export const V = () => <div>{import.meta.env.SSR ? <div><a href="javascript:x" /></div> : <b />}</div>;"#,
-        &[],
+        &[URL],
     );
     // C3: a `switch` case that returns, a labelled jump, a loop whose body returns, a hoisted
     // function declaration after a return (reached through its hoisting), a classic script.

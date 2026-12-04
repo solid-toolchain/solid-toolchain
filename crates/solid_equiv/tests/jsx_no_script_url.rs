@@ -358,12 +358,13 @@ const Inner = () => <div>{isServer ? <a href="javascript:void(0)">s</a> : <b>c</
         r#"let code = "/"; const touch = () => { code = "/"; }; const Inner = () => <a href={code as "javascript:void(0)"}>x</a>;"#,
         Safe,
     ),
-    // C2: `typeof window` decides the client build only; the server's is the environment's
-    // (this harness's server defines `window`, a DOM shim: it takes the other branch, as a
-    // server with a shim would). The rule is silent either way.
+    // C2: `typeof window` decides the client build only; the server's is the environment's,
+    // which may render (opus-pr19-r2 B2: an environment condition proves nothing never
+    // renders). The client's branch here, which the harness's runs hold (its server defines
+    // `window`, a DOM shim, so the server's branch would not show).
     probe(
-        r#"const Inner = () => <div>{typeof window === "undefined" ? <div><a href="javascript:void(0)" /></div> : <b />}</div>;"#,
-        Safe,
+        r#"const Inner = () => <div>{typeof window !== "undefined" ? <div><a href="javascript:void(0)" /></div> : <b />}</div>;"#,
+        Reported(1),
     ),
     // C3: a `switch` whose case returns, a `try` whose block returns.
     probe(

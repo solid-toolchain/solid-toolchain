@@ -681,14 +681,11 @@ pub struct Values {
     builtin_asked: RefCell<FxHashSet<NodeId>>,
     /// The computed strings last handed out, in one string each.
     handed: RefCell<Handed>,
-    /// The candidates' initializers, translated, kept for their known starts
-    /// ([`Values::prefix`]): only when an initializer whose value is not a known string is a
-    /// template or a `+` (otherwise empty).
-    const_ir: Vec<Node>,
-    const_roots: Vec<(SymbolId, u32)>,
     /// The known start of each candidate `const` whose value is not a known string, by
-    /// symbol, folded on the first [`Values::prefix`] question.
-    const_starts: std::cell::OnceCell<FxHashMap<SymbolId, Text>>,
+    /// symbol ([`Values::prefix`]): folded once while finding, only when an initializer whose
+    /// value is not a known string is a template or a `+` (otherwise empty). Only the starts
+    /// are kept, never the initializers' translation.
+    const_starts: FxHashMap<SymbolId, Text>,
     /// The known starts given, by node (`None`: none), for every node of every expression a
     /// [`Values::prefix`] question translated.
     started: RefCell<FxHashMap<NodeId, Option<Text>>>,
@@ -751,9 +748,7 @@ impl Values {
             builtin_bindings: FxHashSet::default(),
             builtin_asked: RefCell::default(),
             handed: RefCell::default(),
-            const_ir: Vec::new(),
-            const_roots: Vec::new(),
-            const_starts: std::cell::OnceCell::new(),
+            const_starts: FxHashMap::default(),
             started: RefCell::default(),
         };
         if let Some(hook) = outside {
@@ -788,8 +783,8 @@ impl Values {
         if walk.builtins {
             values.builtin_bindings = builtin_bindings(&walk.ir, &walk.roots);
         }
-        // The initializers are kept for their known starts only where one may have a start the
-        // value does not give (a template or a `+` whose value is not a known string).
+        // The initializers' known starts are folded only where one may have a start the value
+        // does not give (a template or a `+` whose value is not a known string).
         let starts = walk.roots.iter().any(|(symbol, root)| {
             matches!(
                 walk.ir[*root as usize],
@@ -800,8 +795,8 @@ impl Values {
                 .is_none_or(|fold| known_strings(fold).is_none())
         });
         if starts {
-            values.const_ir = std::mem::take(&mut walk.ir);
-            values.const_roots = std::mem::take(&mut walk.roots);
+            values.const_starts =
+                const_starts(&walk.ir, &walk.roots, &values.imported, &values.bindings);
         }
         values.globals = globals;
         values
@@ -950,7 +945,7 @@ impl Values {
             }
         }
         drop(started);
-        let starts = starts_all(&ir, &folds, &known, self.const_starts());
+        let starts = starts_all(&ir, &folds, &known, &self.const_starts);
         if found {
             let relies = relies(&ir, &leaves, |symbol| {
                 self.builtin_bindings.contains(&symbol)
@@ -972,36 +967,6 @@ impl Values {
             .clone()
             .or_else(|| fold_start(&folds[root as usize]))
             .map(|text| text.into_arc(&mut self.handed.borrow_mut()))
-    }
-
-    /// The candidate `const`s' known starts ([`Values::prefix`]), folded once.
-    fn const_starts(&self) -> &FxHashMap<SymbolId, Text> {
-        self.const_starts.get_or_init(|| {
-            if self.const_ir.is_empty() {
-                return FxHashMap::default();
-            }
-            let folds = fold_all(&self.const_ir, &self.imported, &self.bindings);
-            let roots: FxHashMap<u32, SymbolId> = self
-                .const_roots
-                .iter()
-                .map(|(symbol, root)| (*root, *symbol))
-                .collect();
-            let mut found: FxHashMap<SymbolId, Text> = FxHashMap::default();
-            let mut starts: Vec<Option<Text>> = Vec::with_capacity(self.const_ir.len());
-            for (index, node) in self.const_ir.iter().enumerate() {
-                solid_kernel::work::tick();
-                let start = start_of(node, index, &folds, &starts, |symbol| {
-                    found.get(&symbol).cloned()
-                });
-                if let Some(symbol) = roots.get(&(index as u32))
-                    && let Some(start) = &start
-                {
-                    found.insert(*symbol, start.clone());
-                }
-                starts.push(start);
-            }
-            found
-        })
     }
 
     /// Whether the answer [`Values::of`] gave for `expression` (asked before; a part of an
@@ -3099,7 +3064,14 @@ fn common_start(texts: &[&Text]) -> Text {
     for text in &texts[1..] {
         other.clear();
         text.write(&mut other);
-        end = end.min(first_difference(&first.as_bytes()[..end], other.as_bytes()));
+        let (a, b) = (&first.as_bytes()[..end], other.as_bytes());
+        let shared = a.len().min(b.len());
+        // One may start with the other (`first_difference` needs them to differ).
+        end = if a[..shared] == b[..shared] {
+            shared
+        } else {
+            first_difference(a, b)
+        };
     }
     while !first.is_char_boundary(end) {
         end -= 1;
@@ -3191,6 +3163,36 @@ fn start_of(
         }
         _ => None,
     }
+}
+
+/// The candidate `const`s' known starts ([`Values::prefix`]), by symbol: one fold of their
+/// initializers and one pass over them in order.
+fn const_starts(
+    ir: &[Node],
+    roots: &[(SymbolId, u32)],
+    imported: &FxHashMap<SymbolId, Fold>,
+    bindings: &FxHashMap<SymbolId, Fold>,
+) -> FxHashMap<SymbolId, Text> {
+    let folds = fold_all(ir, imported, bindings);
+    let roots: FxHashMap<u32, SymbolId> = roots
+        .iter()
+        .map(|(symbol, root)| (*root, *symbol))
+        .collect();
+    let mut found: FxHashMap<SymbolId, Text> = FxHashMap::default();
+    let mut starts: Vec<Option<Text>> = Vec::with_capacity(ir.len());
+    for (index, node) in ir.iter().enumerate() {
+        solid_kernel::work::tick();
+        let start = start_of(node, index, &folds, &starts, |symbol| {
+            found.get(&symbol).cloned()
+        });
+        if let Some(symbol) = roots.get(&(index as u32))
+            && let Some(start) = &start
+        {
+            found.insert(*symbol, start.clone());
+        }
+        starts.push(start);
+    }
+    found
 }
 
 /// Every node's known start in a question's `ir` ([`Values::prefix`]), in order: a part

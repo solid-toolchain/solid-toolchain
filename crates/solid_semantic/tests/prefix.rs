@@ -135,6 +135,26 @@ fn const_reads() {
     );
 }
 
+/// A choice of strings where one starts with another: their common start is the shorter one.
+#[test]
+fn one_of_strings_where_one_starts_with_another() {
+    check(
+        r#"
+        declare const u: () => boolean;
+        declare const code: string;
+        const scheme = u() ? "javascript:" : "javascript:void";
+        const qa = scheme;
+        const qb = `${scheme}${code}`;
+        const qc = u() ? "data:" : "da";
+        "#,
+        &[
+            ("qa", Some("javascript:")),
+            ("qb", Some("javascript:")),
+            ("qc", Some("da")),
+        ],
+    );
+}
+
 #[test]
 fn opaque_modules_have_none() {
     let found = starts(
