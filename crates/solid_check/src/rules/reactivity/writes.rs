@@ -5,9 +5,11 @@
 //! - the compiler passes a prop the parent gives as an expression as a getter without a setter
 //!   (`createComponent` hands the object over as is), so assigning it throws a `TypeError` in
 //!   strict code (every ES module);
-//! - a `merge`/`omit` result is a view whose `set` trap ignores the write;
-//! - otherwise (a literal prop, a spread object, a prop not passed) the write lands, and
-//!   nothing that read the prop updates: a plain property notifies nothing.
+//! - a `merge`/`omit` result is a view whose `set` trap ignores the write; so is a spread
+//!   combined with other props, and a single store spread ignores it on the client (it lands on
+//!   the server): the message says a spread *may* ignore it;
+//! - otherwise (a literal prop, a prop not passed) the write lands, and nothing that read the
+//!   prop updates: a plain property notifies nothing.
 //!
 //! Reported, narrowly, from the facts:
 //!
@@ -112,7 +114,7 @@ pub(super) fn writes(cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
             format!("{}…", &text[..end])
         };
         let message = format!(
-            "`{quoted}` is written, but Solid never sees a write to a prop: a prop the parent passes as an expression is a getter without a setter, so the write throws a `TypeError` in strict code (every ES module); a `merge`/`omit` result ignores it; and where it lands (a literal prop, a spread object, a prop not passed), nothing that read the prop updates. Keep a value of the component's own in a signal (`createSignal(…)`), or give defaults with `merge`"
+            "`{quoted}` is written, but Solid never sees a write to a prop: a prop the parent passes as an expression is a getter without a setter, so the write throws a `TypeError` in strict code (every ES module); a `merge`/`omit` result or a spread may ignore it; and where it lands (a literal prop, a prop not passed), nothing that read the prop updates. Keep a value of the component's own in a signal (`createSignal(…)`), or give defaults with `merge`"
         );
         let diagnostic = cx.diagnostic(span, message, Vec::new());
         cx.report_where_accepted(REJECTED, span, diagnostic);

@@ -1500,7 +1500,7 @@ export const App = () => <Child label={{s()}} n={{1}} />;"
     );
     assert_eq!(
         first.message,
-        "`props.label` is written, but Solid never sees a write to a prop: a prop the parent passes as an expression is a getter without a setter, so the write throws a `TypeError` in strict code (every ES module); a `merge`/`omit` result ignores it; and where it lands (a literal prop, a spread object, a prop not passed), nothing that read the prop updates. Keep a value of the component's own in a signal (`createSignal(…)`), or give defaults with `merge`"
+        "`props.label` is written, but Solid never sees a write to a prop: a prop the parent passes as an expression is a getter without a setter, so the write throws a `TypeError` in strict code (every ES module); a `merge`/`omit` result or a spread may ignore it; and where it lands (a literal prop, a prop not passed), nothing that read the prop updates. Keep a value of the component's own in a signal (`createSignal(…)`), or give defaults with `merge`"
     );
     // TypeScript wrappers, in a TypeScript file TypeScript does not check.
     let source = format!(
