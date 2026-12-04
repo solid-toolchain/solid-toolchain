@@ -44,7 +44,7 @@
   it reads is the same binding at the use, and the use is in no function that may run where a
   read is not a plain read (`Timing::strict`: an effect's callback, a helper the setup or an
   effect also calls). Not reported: `initial*`/`default*`/`static[A-Z]*` names,
-  `props.children`, a `let` written anywhere, a `var`, a computation with a call, an object or a function, a member of a
+  `props.children`, a `let` written anywhere (a JSX `ref={x}` the compiler assigns included), a `var`, a computation with a call, an object or a function, a member of a
   value (`props.user.name`, `user().name`, `const { name } = user()`: the object may stay the
   same while the source is replaced, `Unproven::Field`), an array pattern, a store path nothing
   writes, a memo that returns the same value, uses that read through the value (`node.kind`),

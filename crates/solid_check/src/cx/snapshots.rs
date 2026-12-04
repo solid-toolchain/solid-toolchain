@@ -12,10 +12,11 @@
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
-use oxc_ast::ast::Expression;
+use oxc_ast::ast::{Expression, JSXAttributeItem, JSXAttributeValue, JSXOpeningElement};
+use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolId};
 use oxc_syntax::node::NodeId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::calls::Calls;
 use solid_semantic::evaluation::Reruns;
 use solid_semantic::imports::Imports;
@@ -27,12 +28,38 @@ use solid_semantic::snapshots::{
 
 use crate::{CheckCx, ComponentFn};
 
+/// The bindings a JSX `ref` assigns ([`CheckCx::ref_assigned`]).
+struct RefAssigned<'s> {
+    scoping: &'s Scoping,
+    symbols: FxHashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for RefAssigned<'_> {
+    fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
+        for item in &element.attributes {
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && attribute.is_identifier("ref")
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                && let Some(value) = container.expression.as_expression()
+                && let Some(target) = solid_plan::assigned_ref(&element.name, value)
+                && let Some(reference) = target.reference_id.get()
+                && let Some(symbol) = self.scoping.get_reference(reference).symbol_id()
+            {
+                self.symbols.insert(symbol);
+            }
+        }
+        walk::walk_jsx_opening_element(self, element);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cells {
     opaque: OnceCell<bool>,
     imported: OnceCell<Imported>,
     /// Whether each symbol is written, by symbol: 0 not asked, 1 no, 2 yes.
     written: RefCell<Vec<u8>>,
+    /// The bindings a JSX `ref` assigns ([`ref_assigned`]); `None` above the depth gate.
+    refs: OnceCell<Option<FxHashSet<SymbolId>>>,
     captures: RefCell<FxHashMap<NodeId, Rc<Captures>>>,
     placements: OnceCell<Placements>,
     stores: OnceCell<Stores>,
@@ -67,10 +94,10 @@ impl Sources for CheckCx<'_, '_> {
             cells.resize(self.facts.scoping.symbols_len(), 0);
         }
         let Some(cell) = cells.get_mut(symbol.index()) else {
-            return written(&self.facts.scoping, symbol);
+            return written(&self.facts.scoping, symbol) || self.ref_assigned(symbol);
         };
         if *cell == 0 {
-            *cell = 1 + u8::from(written(&self.facts.scoping, symbol));
+            *cell = 1 + u8::from(written(&self.facts.scoping, symbol) || self.ref_assigned(symbol));
         }
         *cell == 2
     }
@@ -89,6 +116,33 @@ impl Sources for CheckCx<'_, '_> {
 }
 
 impl CheckCx<'_, '_> {
+    /// Whether a JSX `ref={symbol}` assigns `symbol`: the compiler writes the element (or the
+    /// component's ref argument) to it (`el = <element>`), which the scopes see as a read. By
+    /// `solid_plan::assigned_ref`, the rule `solid/no-unassigned-vars` applies; not a binding
+    /// that holds a function when the ref is applied (a `const`, a function or class
+    /// declaration, an import), nor a spread's `ref`, which the compiler only applies. One walk
+    /// of the module on first use; above the depth gate
+    /// ([`CheckCx::depth`]) every other binding counts as written.
+    fn ref_assigned(&self, symbol: SymbolId) -> bool {
+        let flags = self.facts.scoping.symbol_flags(symbol);
+        if flags.is_const_variable() || flags.is_function() || flags.is_class() || flags.is_import()
+        {
+            return false;
+        }
+        let refs = self.shared.snapshots.refs.get_or_init(|| {
+            if self.depth().is_err() {
+                return None;
+            }
+            let mut refs = RefAssigned {
+                scoping: &self.facts.scoping,
+                symbols: FxHashSet::default(),
+            };
+            refs.visit_program(&self.module.program);
+            Some(refs.symbols)
+        });
+        refs.as_ref().is_none_or(|refs| refs.contains(&symbol))
+    }
+
     /// The props objects and snapshots of `component` (`solid_semantic::snapshots::Captures`),
     /// kept by its node. Nothing in a module that may be opaque
     /// (`solid_semantic::snapshots::may_be_opaque`). Above the depth gate ([`CheckCx::depth`])

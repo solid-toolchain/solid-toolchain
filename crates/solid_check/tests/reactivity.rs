@@ -1192,3 +1192,57 @@ fn written_lets_and_non_aliases_not_reported() {
         assert_none(RULE, source);
     }
 }
+
+/// A JSX `ref={id}` writes the `let` (the compiler's `id = <element>`, or the component's ref
+/// argument; `solid_plan::assigned_ref`), which the scopes see as a read: written, never
+/// reported (opus-pr8 B1). A ref the compiler only applies leaves it unwritten.
+#[test]
+fn lets_a_ref_writes_not_reported() {
+    let child = "function Child(p) { return <b ref={p.ref}>c</b>; }\n";
+    for body in [
+        // A native element, a component, through `!`/`as`, and `satisfies` on a component.
+        r#"let id = props.p; return <button ref={id} onClick={() => log("read " + id)}>x</button>;"#,
+        r#"let id = props.p; setTimeout(() => log("read " + id), 5); return <Child ref={id} />;"#,
+        r#"let id = props.p; return <button ref={id!} onClick={() => log(id)}>x</button>;"#,
+        r#"let id = props.p; return <button ref={id as any} onClick={() => log(id)}>x</button>;"#,
+        r#"let id = props.p; return <><Child ref={id satisfies any} /><i onClick={() => log(id)} /></>;"#,
+        // An alias a component's ref writes, and a memo over its member.
+        r#"let q = props; const m = createMemo(() => "m:" + q.p); const id = m(); setTimeout(() => log("read " + id), 5); return <Child ref={q} />;"#,
+        r#"let q = props; const id = q.p; return <button ref={q} onClick={() => log(id)}>x</button>;"#,
+    ] {
+        let source = format!(
+            "import {{ createMemo }} from 'solid-js';\n{child}export function A(props) {{ {body} }}"
+        );
+        assert_none(RULE, &source);
+    }
+    for (body, expected) in [
+        // `satisfies` on a native element is applied, never assigned; a spread's `ref` is only
+        // applied: the `let` stays unwritten.
+        (
+            r#"let id = props.p; return <button ref={id satisfies any} onClick={() => log(id)}>x</button>;"#,
+            pairs(&[("id", "handler")]),
+        ),
+        (
+            r#"let id = props.p; return <button {...{ ref: id }} onClick={() => log(id)}>x</button>;"#,
+            pairs(&[("id", "handler")]),
+        ),
+        // A `ref` writing another binding.
+        (
+            r#"let el; let id = props.p; return <button ref={el} onClick={() => log(id)}>x</button>;"#,
+            pairs(&[("id", "handler")]),
+        ),
+    ] {
+        let source = format!("export function A(props) {{ {body} }}");
+        assert_eq!(stale(&source), expected, "{source}");
+    }
+}
+
+/// A direct `eval` may write any binding in scope: the module may be opaque
+/// (`solid_semantic::snapshots::may_be_opaque`), so an unwritten-looking `let` is not reported.
+#[test]
+fn a_let_eval_may_write_not_reported() {
+    assert_none(
+        RULE,
+        r#"export function A(props) { let id = props.id; return <button onClick={() => { eval("id = 1"); log(id); }}>x</button>; }"#,
+    );
+}

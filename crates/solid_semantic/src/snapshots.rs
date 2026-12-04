@@ -271,7 +271,9 @@ pub trait Sources {
     fn calls(&self) -> &Calls;
     /// The evaluation fact's answer for `expression` (`crate::evaluation`), kept by node.
     fn reruns(&self, expression: &Expression<'_>) -> Reruns;
-    /// Whether any reference writes `symbol`, kept by symbol ([`written`] computes it).
+    /// Whether any reference writes `symbol`, kept by symbol ([`written`] computes the scopes'
+    /// answer; a host adds the writes they see as reads: `solid_check`'s, a JSX `ref` the compiler
+    /// assigns).
     fn written(&self, symbol: SymbolId) -> bool;
     /// The store write paths (`stores`), built on first use.
     fn stores(&self) -> &Stores;

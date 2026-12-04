@@ -910,7 +910,46 @@ const ALIASES_LETS: &[Extra] = &[
         Rule::Silent,
         Runs::Same,
     ),
+    // A `ref={id}` writes the `let` (the compiler's `id = <element>`, opus-pr8 B1): silent, and
+    // no read at the use is the same program (A reads the element).
+    in_place(
+        "a let a native element's ref writes, in a handler",
+        r#"let id = props.p;
+  return <button ref={id} onClick={() => log("read " + ID)}>x</button>;"#,
+        "props.p",
+        Rule::Silent,
+        Runs::Differs,
+    ),
+    Extra {
+        name: "a let a component's ref writes, in a timer",
+        declare: REF_CHILD,
+        writes: "",
+        body: r#"let id = props.p;
+  setTimeout(() => log("read " + ID), 5);
+  return <Child ref={id} />;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Differs,
+    },
+    Extra {
+        name: "a let alias a component's ref writes, a memo over it in a timer",
+        declare: REF_CHILD,
+        writes: "",
+        body: r#"let q = props;
+  const m = createMemo(() => "m:" + q.p);
+  const id = m();
+  setTimeout(() => log("read " + ID), 5);
+  return <Child ref={q} />;"#,
+        read: "m()",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Differs,
+    },
 ];
+
+/// A component that forwards its `ref` to an element.
+const REF_CHILD: &str = "function Child(p) { return <b ref={p.ref}>c</b>; }";
 
 const fn in_place(
     name: &'static str,

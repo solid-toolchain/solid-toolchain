@@ -73,7 +73,7 @@
 //! and it reports the pattern once rather than each use.
 //!
 //! Not reported: a `let` written anywhere (even later, or by the same read: what it holds at
-//! a use depends on which writes ran), a `var`, a destructured property with a default, a nested
+//! a use depends on which writes ran; a JSX `ref={x}` the compiler assigns, `solid_plan::assigned_ref`), a `var`, a destructured property with a default, a nested
 //! pattern or a rest (what the local holds is not one read), and every use whose timing the
 //! facts do not decide: a callback passed to a component or another function (the callee decides
 //! when it runs), `queueMicrotask` (it runs in the same task, before Solid's scheduled flush
