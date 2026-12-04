@@ -1333,12 +1333,55 @@ fn reads_after_await_not_reported() {
         "const r = untrack(async () => { await null; return s(); });",
         // A function given by name: not followed.
         "const f = async () => { await null; return s(); }; const m = createMemo(f);",
+        // Read before the `await` under another name (opus-pr12 B1): Solid tracks the source,
+        // so the memo runs again. Through a derived function, an alias, a helper, a memo, a
+        // props object `merge` derives.
+        "const url = () => 'u' + props.p; const m = createMemo(async () => { const r = await Promise.resolve(url()); return r + props.p; });",
+        "const q = st; const m = createMemo(async () => { const a = q.v; await null; return a + st.v; });",
+        "const q = props; const m = createMemo(async () => { const a = q.p; await null; return a + props.p; });",
+        "let q = props; const m = createMemo(async () => { const a = q.p; await null; return a + props.p; });",
+        "const q = props, r = q; const m = createMemo(async () => { const a = r.p; await null; return a + props.p; });",
+        "const get = s; const m = createMemo(async () => { const a = get(); await null; return a + s(); });",
+        "const m = createMemo(async () => { const a = readS(); await null; return a + s(); });",
+        "const m = createMemo(async () => { const r = await Promise.resolve(mm()); return r + s(); });",
+        "const o = merge(props, { x: 1 }); const m = createMemo(async () => { const a = o.p; await null; return a + props.p; });",
+        // Any call of the module's code: a method of a local object, `new` of a local class, a
+        // tag, a call inside a callback written before it.
+        "const api = { get: () => s() }; const m = createMemo(async () => { await api.get(); return s(); });",
+        "class Load { constructor() { this.v = s(); } } const m = createMemo(async () => { await new Load(); return s(); });",
+        "const tag = () => s(); const m = createMemo(async () => { await tag`x`; return s(); });",
+        "const m = createMemo(async () => { await Promise.resolve().then(() => readS()); return s(); });",
     ];
     for body in silent {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ untrack }} from 'solid-js';\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ untrack, merge }} from 'solid-js';\nconst readS = () => s();\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
+    }
+    // Other sources, globals and imports before the `await` do not read these: still reported.
+    let reported = [
+        (
+            "const m = createMemo(async () => { const a = k(); await null; return a + s(); });",
+            "s()",
+        ),
+        (
+            "const m = createMemo(async () => { await fetch(String(k())); return st.v; });",
+            "st.v",
+        ),
+        (
+            "const m = createMemo(async () => { await load(k()); return props.p; });",
+            "props.p",
+        ),
+        (
+            "const m = createMemo(async () => { const t = theme.x; await null; return props.p; });",
+            "props.p",
+        ),
+    ];
+    for (body, read) in reported {
+        let source = format!(
+            "{AWAIT_PRELUDE}import {{ load }} from './load';\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+        );
+        assert_eq!(after_await(&source), [read], "{body}");
     }
     // Not Solid's `createMemo`.
     let source = "const createMemo = (f) => f;\nconst [s] = [() => 1];\nexport const m = createMemo(async () => { await null; return s(); });";

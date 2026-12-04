@@ -1004,6 +1004,8 @@ const TSRX: &[Extra] = &[
 /// `Probe`'s body as written (side A), and side B, the same with the read moved before the
 /// first `await` (where it is tracked). `log` shows what the computation computed each run.
 struct Moved {
+    /// Top-level code before `Probe`, the same on both sides.
+    declare: &'static str,
     name: &'static str,
     original: &'static str,
     moved: &'static str,
@@ -1015,6 +1017,7 @@ const AFTER_AWAIT_PHRASE: &str = "is read after an `await`";
 
 const AFTER_AWAIT: &[Moved] = &[
     Moved {
+        declare: "",
         name: "after await: a memo reads a prop",
         original: r#"const m = createMemo(async () => { await null; return "m:" + props.p; });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -1026,6 +1029,7 @@ const AFTER_AWAIT: &[Moved] = &[
         runs: Runs::StaleFresh,
     },
     Moved {
+        declare: "",
         name: "after await: a memo reads a signal after `const r = await …`",
         original: r#"const m = createMemo(async () => { const r = await Promise.resolve("m:"); return r + s(); });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -1037,6 +1041,7 @@ const AFTER_AWAIT: &[Moved] = &[
         runs: Runs::StaleFresh,
     },
     Moved {
+        declare: "",
         name: "after await: a memo reads a store's member",
         original: r#"const m = createMemo(async () => { await null; return "m:" + st.v; });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -1048,6 +1053,7 @@ const AFTER_AWAIT: &[Moved] = &[
         runs: Runs::StaleFresh,
     },
     Moved {
+        declare: "",
         name: "after await: a memo reads a memo",
         original: r#"const m = createMemo(async () => { await null; return "m:" + mm(); });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -1059,6 +1065,7 @@ const AFTER_AWAIT: &[Moved] = &[
         runs: Runs::StaleFresh,
     },
     Moved {
+        declare: "",
         name: "after await: an effect's compute function reads a prop",
         original: r#"createEffect(async () => { await null; return props.p; }, (v) => { log("read " + v); });
   return <i />;"#,
@@ -1068,6 +1075,7 @@ const AFTER_AWAIT: &[Moved] = &[
         runs: Runs::StaleFresh,
     },
     Moved {
+        declare: "",
         name: "after await: a render effect's compute function reads a signal",
         original: r#"createRenderEffect(async function () { await 1; return s(); }, (v) => { log("read " + v); });
   return <i />;"#,
@@ -1078,6 +1086,7 @@ const AFTER_AWAIT: &[Moved] = &[
     },
     // Read before the `await` as well: tracked there, so the memo runs again.
     Moved {
+        declare: "",
         name: "after await: read before it too (silent)",
         original: r#"const m = createMemo(async () => { const first = props.p; await null; return first + props.p; });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -1090,11 +1099,108 @@ const AFTER_AWAIT: &[Moved] = &[
     },
     // A signal nothing writes: nothing to miss.
     Moved {
+        declare: "",
         name: "after await: an unchanging signal (silent)",
         original: r#"const m = createMemo(async () => { await null; return "m:" + k(); });
   createEffect(() => m(), (v) => { log("read " + v); });
   return <i />;"#,
         moved: r#"const m = createMemo(async () => { const v = k(); await null; return "m:" + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    // Read before the `await` under another name (opus-pr12 B1): Solid tracks the source, not
+    // the name, so the memo runs again and the read after the `await` sees the new value.
+    Moved {
+        declare: "",
+        name: "after await: a derived function reads the prop before it (silent)",
+        original: r#"const url = () => "u" + props.p;
+  const m = createMemo(async () => { const r = await Promise.resolve(url()); return r + props.p; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const url = () => "u" + props.p;
+  const m = createMemo(async () => { const v = props.p; const r = await Promise.resolve(url()); return r + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: "",
+        name: "after await: a memo over the signal before it (silent)",
+        original: r#"const m = createMemo(async () => { const r = await Promise.resolve(mm()); return r + s(); });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const m = createMemo(async () => { const v = s(); const r = await Promise.resolve(mm()); return r + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: "",
+        name: "after await: a store alias read before it (silent)",
+        original: r#"const q = st;
+  const m = createMemo(async () => { const a = q.v; await null; return a + st.v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const q = st;
+  const m = createMemo(async () => { const a = q.v; const v = st.v; await null; return a + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: "",
+        name: "after await: a props alias read before it (silent)",
+        original: r#"const q = props;
+  const m = createMemo(async () => { const a = q.p; await null; return a + props.p; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const q = props;
+  const m = createMemo(async () => { const a = q.p; const v = props.p; await null; return a + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: "",
+        name: "after await: an accessor alias called before it (silent)",
+        original: r#"const get = s;
+  const m = createMemo(async () => { const a = get(); await null; return a + s(); });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const get = s;
+  const m = createMemo(async () => { const a = get(); const v = s(); await null; return a + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: "const readS = () => s();",
+        name: "after await: a module helper reads the signal before it (silent)",
+        original: r#"const m = createMemo(async () => { const a = readS(); await null; return a + s(); });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const m = createMemo(async () => { const a = readS(); const v = s(); await null; return a + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: "",
+        name: "after await: a merged props object read before it (silent)",
+        original: r#"const o = merge(props, { x: 1 });
+  const m = createMemo(async () => { const a = o.p; await null; return a + props.p; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const o = merge(props, { x: 1 });
+  const m = createMemo(async () => { const a = o.p; const v = props.p; await null; return a + v; });
   createEffect(() => m(), (v) => { log("read " + v); });
   return <i />;"#,
         rule: Rule::Silent,
@@ -1294,8 +1400,8 @@ fn cases() -> Vec<Case> {
             tsrx: false,
             rule: moved.rule,
             runs: moved.runs,
-            original: whole("", "", moved.original, APP),
-            other: whole("", "", moved.moved, APP),
+            original: whole(moved.declare, "", moved.original, APP),
+            other: whole(moved.declare, "", moved.moved, APP),
         });
     }
     cases

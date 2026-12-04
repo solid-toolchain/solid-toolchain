@@ -22,9 +22,22 @@
 //!     ([`Calls::changes`](solid_semantic::Calls::changes), `Timing::changes`);
 //!   - a member of a store at a path the module writes (`Stores::read_changes`);
 //!   - a member of a rendered component's props parameter (the props premise), not called.
-//! - **Not read before**: the code before the `await` (the statements before it and the awaited
-//!   statement) names no binding the read is rooted at, and is at most [`PREFIX`] nodes; a
-//!   larger one is not looked at (silent). So the read is not also tracked by name there.
+//! - **Not read before**: Solid tracks the source, not the name, so the code before the
+//!   `await` (the statements before it and the awaited statement, at most [`PREFIX`] nodes; a
+//!   larger one is not looked at: silent) must not possibly read it, under any name:
+//!   - it names no binding the read is rooted at, nor one of its plain aliases (`const q =
+//!     props`, `const get = s`, `let q = st` never written:
+//!     [`Calls::canonical`](solid_semantic::Calls::canonical), both ways);
+//!   - for a prop, it reads no member of a binding of the component's own scope that is not a
+//!     source (`merge`'s or `omit`'s props object, `m.p`, reads the prop through its getter);
+//!   - it calls no code of the module's (silent for the whole computation): no call, `new` or
+//!     tagged template whose callee is rooted at a binding the module declares, but a signal's
+//!     accessor (which reads only itself, named above). A derived function (`const url = () =>
+//!     props.p`), a helper, a memo (which runs again on its own sources) or a method of a local
+//!     object may read the source. An import's or a global's callee does not count: it reaches
+//!     a source of this module only if handed one, which names it.
+//!
+//!   All three are decided in the one walk of the prefix, kept by symbol (or scope).
 //!
 //! The message states only what is always true: this read, after an `await`, does not make
 //! the computation run again. No fix: moving a read before the `await` changes when it, and
@@ -33,10 +46,11 @@
 use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget, CallExpression, Class,
     Expression, Function, IdentifierReference, JSXElement, JSXFragment, MemberExpression,
-    SimpleAssignmentTarget, Statement, UnaryExpression, UnaryOperator,
+    NewExpression, SimpleAssignmentTarget, Statement, TaggedTemplateExpression, UnaryExpression,
+    UnaryOperator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::SymbolId;
+use oxc_semantic::{ScopeId, SymbolFlags, SymbolId};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::FxHashSet;
@@ -105,15 +119,17 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     let mut prefix = Prefix {
         cx,
         named: FxHashSet::default(),
+        members: FxHashSet::default(),
+        calls: false,
         nodes: 0,
     };
     for statement in &statements[..=at] {
         prefix.visit_statement(statement);
     }
-    if prefix.nodes > PREFIX {
+    if prefix.nodes > PREFIX || prefix.calls {
         return;
     }
-    let named = prefix.named;
+    let Prefix { named, members, .. } = prefix;
     // The reads after it.
     let mut reads = Reads {
         cx,
@@ -125,7 +141,12 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     let found = reads.found;
     let mut reports = Vec::new();
     for read in found {
-        if named.contains(&read.root) || !changes(cx, &read) {
+        if named.contains(&read.root)
+            || named.contains(&cx.calls().canonical(read.root))
+            || (read.tracked == Tracked::Props
+                && members.contains(&cx.facts.scoping.symbol_scope_id(read.root)))
+            || !changes(cx, &read)
+        {
             continue;
         }
         let text = &cx.module.program.source_text[read.span.start as usize..read.span.end as usize];
@@ -192,12 +213,66 @@ fn changes(cx: &CheckCx<'_, '_>, read: &Read) -> bool {
     }
 }
 
-/// The bindings the code before the `await` names, nested functions included, up to [`PREFIX`]
-/// nodes.
+/// What the code before the `await` may read a source through, nested functions included, up
+/// to [`PREFIX`] nodes (see the module documentation).
 struct Prefix<'c, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
+    /// The bindings it names, and the binding each one aliases
+    /// ([`Calls::canonical`](solid_semantic::Calls::canonical)).
     named: FxHashSet<SymbolId>,
+    /// The scopes of the bindings, not sources, whose members it reads (`m.p`).
+    members: FxHashSet<ScopeId>,
+    /// It calls code of the module's.
+    calls: bool,
     nodes: usize,
+}
+
+impl Prefix<'_, '_, '_> {
+    /// The binding `expression` names, through member chains (`a.b.c` → `a`).
+    fn root(&self, mut expression: &Expression<'_>) -> Option<SymbolId> {
+        loop {
+            expression = expression.without_parentheses();
+            match expression {
+                Expression::Identifier(identifier) => {
+                    return self
+                        .cx
+                        .facts
+                        .scoping
+                        .get_reference(identifier.reference_id.get()?)
+                        .symbol_id();
+                }
+                _ => expression = expression.as_member_expression()?.object(),
+            }
+        }
+    }
+
+    /// A call, `new` or tagged template of `callee`: code of the module's unless its root is
+    /// unresolved (a global), an import, or a signal's accessor called by name.
+    fn called(&mut self, callee: &Expression<'_>) {
+        if self.calls {
+            return;
+        }
+        let Some(symbol) = self.root(callee) else {
+            // Unresolved, or not a name (`(await x)()`, `f()()`): an unresolved root is a
+            // global; any other callee is the value of an expression the walk still visits,
+            // whose calls count there. A function value written in place is visited too.
+            return;
+        };
+        if self
+            .cx
+            .facts
+            .scoping
+            .symbol_flags(symbol)
+            .contains(SymbolFlags::Import)
+        {
+            return;
+        }
+        let accessor = matches!(callee.without_parentheses(), Expression::Identifier(_))
+            && self.cx.calls().tracked(symbol) == Some(Tracked::Accessor);
+        if !accessor {
+            self.calls = true;
+        }
+    }
 }
 
 impl<'a> Visit<'a> for Prefix<'_, '_, '_> {
@@ -225,7 +300,34 @@ impl<'a> Visit<'a> for Prefix<'_, '_, '_> {
             .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
         {
             self.named.insert(symbol);
+            self.named.insert(self.cx.calls().canonical(symbol));
         }
+    }
+
+    fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
+        if let Expression::Identifier(_) = member.object().without_parentheses()
+            && let Some(symbol) = self.root(member.object())
+            && self.cx.calls().tracked(symbol).is_none()
+        {
+            self.members
+                .insert(self.cx.facts.scoping.symbol_scope_id(symbol));
+        }
+        walk::walk_member_expression(self, member);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.called(&call.callee);
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.called(&new.callee);
+        walk::walk_new_expression(self, new);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.called(&tagged.tag);
+        walk::walk_tagged_template_expression(self, tagged);
     }
 }
 

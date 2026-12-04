@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/reactivity` | a top-level `const` (or a `let` nothing writes) of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props, Solid's `merge`/`omit` of them or an alias of either, `const p = props`: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`); also the top-level `const`s of a function the body calls in place at its top level (an IIFE, a `.tsrx` setup code block) and `const x = (() => expression)()`, used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback. Also a source read after an `await` in an async computation (the in-place `async` compute function of a proven `createMemo`, `createEffect` or `createRenderEffect`): in its own code, in a top-level statement after one that awaits whenever it completes, a signal's or changing memo's call, a store member at a path the module writes, a rendered component's prop, not named before the `await` (no fix) | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
+| `solid/reactivity` | a top-level `const` (or a `let` nothing writes) of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props, Solid's `merge`/`omit` of them or an alias of either, `const p = props`: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`); also the top-level `const`s of a function the body calls in place at its top level (an IIFE, a `.tsrx` setup code block) and `const x = (() => expression)()`, used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback. Also a source read after an `await` in an async computation (the in-place `async` compute function of a proven `createMemo`, `createEffect` or `createRenderEffect`): in its own code, in a top-level statement after one that awaits whenever it completes, a signal's or changing memo's call, a store member at a path the module writes, a rendered component's prop, when the code before the `await` cannot read the same source: it names neither the binding nor a plain alias of it (`Calls::canonical`), reads no member of a non-source binding of the component for a prop (`merge`/`omit`), and calls no code of the module's (no fix) | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
 
 ## check-readme-decisions
 
@@ -11,7 +11,7 @@
 | `reactivity`, `no-destructure` | where a binding is read (tracked JSX, marked static, whole or through) | a walk of each component's subtree | `solid_semantic::snapshots::Placements`, one walk of the module, by reference (`CheckCx::placements`) |
 | `reactivity` | a zero-argument call of a `const`/import is an accessor read | always the type layer (`Ask::Accessor` at the callee) | `Origins::accessor` first: anything imported from Solid (`createUniqueId`, `createSignal` destructured), a function, class or value of its own type is no accessor (nothing asked); an imported callee carries its import (`ImportedToken`) and `solid_project` settles it from the summaries (D8 `plain`); the type layer only for the rest |
 | `reactivity` | `initial*`/`default*`/`static*` names, `props.children` | names | kept: eslint-plugin-solid's conventions |
-| `reactivity` | a read after an `await` in an async computation | — | `Calls::primitive` (proven, the in-place first argument), `Calls::tracked` and `Calls::changes`, `snapshots::Stores::read_changes`, `Timing::changes`; the statements' order (a top-level statement after one that awaits) |
+| `reactivity` | a read after an `await` in an async computation | — | `Calls::primitive` (proven, the in-place first argument), `Calls::tracked`, `Calls::changes` and `Calls::canonical`, `snapshots::Stores::read_changes`, `Timing::changes`; the statements' order (a top-level statement after one that awaits) |
 
 ## check-readme-facts
 
@@ -60,8 +60,12 @@
   one that awaits whenever it completes (`await x;`, `const v = await x;`), a signal's call
   whose setter is used, a memo's call that changes (`Calls::changes`, `Timing::changes`), a
   store's member at a path the module writes, a rendered component's prop; not when the code
-  before the `await` names the same binding. Solid 2.0.4 tracks an async function's reads only
-  until it awaits. No fix.
+  before the `await` may read the same source under any name (Solid tracks the source, not the
+  name): it names the binding or a plain alias of it (`const q = props`, `const get = s`:
+  `Calls::canonical`), reads, for a prop, a member of a non-source binding of the component (a
+  `merge`/`omit` props object), or calls code the module declares (a derived function, a helper,
+  a memo, a local object's method; not an import or a global). Solid 2.0.4 tracks an async
+  function's reads only until it awaits. No fix.
 
 ## lint-design-status
 
