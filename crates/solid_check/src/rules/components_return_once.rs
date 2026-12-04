@@ -26,7 +26,8 @@
 //! holding it (imported too: `CheckCx::environment`), or a member of the component's props
 //! object (the parameter, an alias, `merge`/`omit` of it) at a key constant at every render
 //! site (the per-prop constancy fact, `CheckCx::props_member_constant`: a component only this
-//! module's tags render, each passing a constant, text children or nothing there, no spread;
+//! module's tags render, each passing a constant, a value the compiler writes as a plain data
+//! property (#145), text children or nothing there, no spread, the props never written;
 //! asked last, of a leaf nothing else decides), or a context's value at a key constant at every
 //! provider and in the default (the context constancy fact, `CheckCx::context_read`: a context
 //! of this module's own, every provider a tag of it passing an object literal that holds the

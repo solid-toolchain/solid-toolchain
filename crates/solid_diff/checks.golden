@@ -396,6 +396,4 @@ conformance/solid/packages/web/test/uncommitted-input-overwritten.spec.tsx:152:1
 conformance/solid/packages/web/test/uncommitted-input-overwritten.spec.tsx:166:11 solid/no-unused-signal
 conformance/solid/examples/rendering/shared/src/components/Shell.tsx:15:5 solid/validate-jsx-nesting
 conformance/solid/examples/rendering/shared/src/components/Shell.tsx:26:7 solid/self-closing-comp
-conformance/solid/examples/sierpinski/src/main.tsx:52:7 solid/no-destructure
 conformance/solid/examples/sierpinski/src/main.tsx:54:5 solid/components-return-once
-conformance/solid/examples/sierpinski/src/main.tsx:90:9 solid/no-destructure

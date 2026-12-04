@@ -28,16 +28,43 @@
 //!   no method, no computed key, no spread inside): each of its keys counts as an attribute.
 //!   A namespaced attribute (`on:click`, `prop:x`, `attr:x`) makes every prop unknown too
 //!   ([`Unproven::Namespaced`]): its key is the compiler's choice.
-//! - **At every tag, the prop's value is constant**: a string attribute, an attribute without a
-//!   value (`true`), or an expression the evaluation fact answers
-//!   [`Settled::Constant`](crate::evaluation::Settled::Constant) (a literal, a binding the
-//!   constants fold, a module or imported constant, closed data no code writes: the caller's
-//!   `constant`); or **absent at every tag** (absent is the constant `undefined`). A `ref`
-//!   attribute is never constant (the compiler passes a function that assigns), nor is an
-//!   element or a fragment given as a value (each read builds new nodes).
-//! - **`children`** is a prop too: an element's children are constant only when every child
-//!   is JSX text (the compiler passes the string); any other child (an expression, an element,
-//!   a function) is not. A `children` attribute is an attribute like any other.
+//! - **At every tag, the prop's value never changes for that instance**: the compiler passes it
+//!   as a plain data property (`{ key: value }`, never `get key() { … }`), or its value is
+//!   constant; or the key is **absent at every tag** (absent is the constant `undefined`).
+//!   - **Plain** is the compiler's own decision ([`JsxFacts`], the classification the render
+//!     plan reads for a component's prop: `Dynamic::is_dynamic(true, _)`): an expression with
+//!     no call, member access, `in` test, tagged template or JSX outside a nested function (an
+//!     identifier such as a keyed `<For>` item, a `<Show keyed>` parameter or a forwarded
+//!     `ctx={ctx}`; an object or array literal of such; a function) is written `key: value`,
+//!     evaluated once when the tag runs, in every mode (DOM, SSR, universal, dynamic,
+//!     hydratable, dev). The props object then holds that value for the component's life,
+//!     however the binding it was read from changes later. The static marker
+//!     (`/*@static*/`) is not honored here: whether a build reads it is an option
+//!     (`staticMarker`) the check may not share, so a marked dynamic expression stays a getter.
+//!   - **Constant**: a string attribute, an attribute without a value (`true`), or an
+//!     expression the evaluation fact answers
+//!     [`Settled::Constant`](crate::evaluation::Settled::Constant) (a literal, a binding the
+//!     constants fold, a module or imported constant, closed data no code writes: the caller's
+//!     `constant`), passed as a getter or not.
+//!
+//!   A `ref` attribute never counts (the compiler passes a function that assigns), nor does an
+//!   element or a fragment given as a value (a getter: each read builds new nodes).
+//! - **`children`** is a prop too: an element's children count when every child is JSX text
+//!   (the compiler passes the string), or when the one child is an expression container whose
+//!   expression the compiler passes plain (`children: value`, as for an attribute). Any other
+//!   children do not: an element child, or several children (a getter of an array built at
+//!   each read). A `children` attribute is an attribute like any other.
+//! - **A spread of an object literal** whose every property is a plain data property at a
+//!   static key: its properties count as attributes. When the compiler passes the whole literal
+//!   plain (no call, member access, … in it: `Dynamic::is_dynamic(false, false)`, the render
+//!   plan's test for a spread), the props object reads its properties from that one object,
+//!   so each one counts; otherwise the literal is behind a function evaluated at each read
+//!   (`mergeProps(() => ({ … }))`), and only a constant value counts.
+//!
+//! Neither "plain" nor "constant" says anything of the members of the value: a plain object
+//! passed down keeps its identity while its fields change (a store row, a context object). The
+//! readers ask only whether `props.key` itself reads the same value (`crate::snapshots`: a
+//! member of a prop's value is never a source).
 //!
 //! A key passed at some tags and absent at others is constant when every value passed is: each
 //! render of the component reads one fixed value at the key (the props object's keys are fixed
@@ -53,8 +80,9 @@
 //! Built once per module, on first use, by a consumer about to report on the props premise (a
 //! rule never asks before its own cheaper checks passed). When no function qualifies, nothing is
 //! walked. Otherwise one walk of the module, attributes of the qualifying components' tags only:
-//! one map entry per (component, key) (keys inline up to 24 bytes). Answers are
-//! hash lookups.
+//! one map entry per (component, key) (keys inline up to 24 bytes). Whether a value is plain is
+//! a lookup in the JSX facts (computed once per module, by node), asked before the evaluation
+//! fact. Answers are hash lookups.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -66,6 +94,7 @@ use oxc_semantic::Scoping;
 use oxc_syntax::symbol::SymbolId;
 
 use crate::calls::{Calls, Escape, FnId, Rendered, Role, SiteKind, UseKind};
+use crate::jsx::JsxFacts;
 
 /// Whether a prop never changes (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +122,8 @@ pub enum Unproven {
     Spread(Span),
     /// A tag has a namespaced attribute.
     Namespaced(Span),
-    /// A tag passes a value at the key that is not proven constant: the first one found.
+    /// A tag passes a value at the key as a getter, and the value is not proven constant: the
+    /// first one found.
     Changing(Span),
 }
 
@@ -122,13 +152,15 @@ pub struct PropConstancy {
 }
 
 impl PropConstancy {
-    /// The components' props, over the call graph and one walk of `program`; `constant` is the
-    /// evaluation fact's [`Settled::Constant`](crate::evaluation::Settled::Constant) for an
-    /// attribute's expression.
+    /// The components' props, over the call graph and one walk of `program`; `jsx` is the
+    /// module's JSX facts (whether the compiler passes a value plain), `constant` the evaluation
+    /// fact's [`Settled::Constant`](crate::evaluation::Settled::Constant) for an attribute's
+    /// expression.
     pub fn find(
         program: &Program<'_>,
         scoping: &Scoping,
         calls: &Calls,
+        jsx: &JsxFacts,
         constant: &dyn Fn(&Expression<'_>) -> bool,
     ) -> Self {
         let mut components: FxHashMap<FnId, Component> = FxHashMap::default();
@@ -157,6 +189,7 @@ impl PropConstancy {
         }
         let mut walk = Tags {
             scoping,
+            jsx,
             constant,
             tags: &tags,
             components: &mut components,
@@ -263,6 +296,7 @@ impl PropConstancy {
 /// The walk over the qualifying components' tags.
 struct Tags<'w> {
     scoping: &'w Scoping,
+    jsx: &'w JsxFacts,
     constant: &'w dyn Fn(&Expression<'_>) -> bool,
     tags: &'w FxHashMap<u32, FnId>,
     components: &'w mut FxHashMap<FnId, Component>,
@@ -295,7 +329,9 @@ impl Tags<'_> {
                             None | Some(JSXAttributeValue::StringLiteral(_)) => true,
                             Some(JSXAttributeValue::ExpressionContainer(container)) => {
                                 match container.expression.as_expression() {
-                                    Some(expression) => constant(expression),
+                                    Some(expression) => {
+                                        self.plain(expression, true) || constant(expression)
+                                    }
                                     None => false,
                                 }
                             }
@@ -313,10 +349,17 @@ impl Tags<'_> {
             }
         }
         if !element.children.is_empty() {
-            let text = element.children.iter().all(|child| {
-                solid_kernel::work::tick();
-                matches!(child, JSXChild::Text(_))
-            });
+            let text = match element.children.as_slice() {
+                // One expression the compiler passes as it is: `children: value`.
+                [JSXChild::ExpressionContainer(container)] => container
+                    .expression
+                    .as_expression()
+                    .is_some_and(|expression| self.plain(expression, true)),
+                children => children.iter().all(|child| {
+                    solid_kernel::work::tick();
+                    matches!(child, JSXChild::Text(_))
+                }),
+            };
             let span = element
                 .children
                 .first()
@@ -361,6 +404,17 @@ impl Tags<'_> {
         }
     }
 
+    /// Whether the compiler passes `expression` as it is, evaluated once when the tag runs: a
+    /// plain data property for an attribute or the one child (`tags`, the render plan's
+    /// `isDynamic(value, { checkMember: true, checkTags: true })`), a source object of its own
+    /// for a spread (not `tags`). Never through the static marker (see the module
+    /// documentation). An expression the JSX facts do not answer is not plain.
+    fn plain(&self, expression: &Expression<'_>, tags: bool) -> bool {
+        self.jsx
+            .get(expression.node_id())
+            .is_some_and(|dynamic| !dynamic.is_dynamic(tags, false))
+    }
+
     /// A spread of an object literal of plain data properties at static keys: each its own
     /// attribute. `false` for anything else.
     fn literal_spread<'b>(
@@ -371,6 +425,9 @@ impl Tags<'_> {
         let Expression::ObjectExpression(object) = argument.without_parentheses() else {
             return false;
         };
+        // The literal passed as it is, one source object: every value read from it is the one
+        // evaluated when the tag ran.
+        let plain = self.plain(argument, false);
         let start = found.len();
         for property in &object.properties {
             solid_kernel::work::tick();
@@ -388,7 +445,7 @@ impl Tags<'_> {
                 found.truncate(start);
                 return false;
             };
-            let fixed = key != "ref" && (self.constant)(&property.value);
+            let fixed = key != "ref" && (plain || (self.constant)(&property.value));
             found.push((key, (!fixed).then_some(property.span)));
         }
         true
@@ -405,5 +462,226 @@ impl<'a> Visit<'a> for Tags<'_> {
             self.element(id, element);
         }
         walk::walk_jsx_element(self, element);
+    }
+}
+
+/// How each binding of the module is used where a props object could be handed on
+/// (opus-pr151 B1): the bindings with a reference anywhere but a read of one of its members, an
+/// object pattern's initializer or a JSX spread's argument ([`HandedOn::escapes`]), and the
+/// bindings a `const`/`let` declarator's initializer hands one on to, as the whole initializer
+/// (an alias, `const p = props`) or as an argument of the call that is the whole initializer
+/// (`const m = merge(d, props)`) ([`HandedOn::into`]).
+///
+/// A props object used only these ways is never written through code the component does not
+/// show: a member read reads (never a method's receiver: `props.f()` hands `this` on), an object
+/// pattern reads, a JSX spread is read by `mergeProps`, and a binding it flows into is the
+/// asker's to check (Solid's `merge`/`omit` results and aliases are props objects of their own;
+/// any other binding is a hand-off). Any other use (an argument, `Object.assign(props, …)`,
+/// `[props]`, `q = props`, `p={props}`, a returned or stored value, a member as an assignment,
+/// update, `delete` or destructuring target, a method's receiver) is an escape.
+///
+/// One walk of the module, built on first use by a reader about to drop a report; a hash-set
+/// insertion per escaping reference, nothing per other node.
+#[derive(Debug, Default)]
+pub struct HandedOn {
+    escapes: rustc_hash::FxHashSet<SymbolId>,
+    into: FxHashMap<SymbolId, Vec<SymbolId>>,
+}
+
+impl HandedOn {
+    pub fn find(program: &Program<'_>, scoping: &Scoping) -> Self {
+        let mut walk = Handing {
+            scoping,
+            found: HandedOn::default(),
+            target: 0,
+        };
+        walk.visit_program(program);
+        walk.found
+    }
+
+    /// Whether some reference to `symbol` may hand it on (see the type's documentation).
+    pub fn escapes(&self, symbol: SymbolId) -> bool {
+        self.escapes.contains(&symbol)
+    }
+
+    /// The bindings a declarator's initializer hands `symbol` on to.
+    pub fn into(&self, symbol: SymbolId) -> &[SymbolId] {
+        self.into.get(&symbol).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The walk of [`HandedOn::find`].
+struct Handing<'s> {
+    scoping: &'s Scoping,
+    found: HandedOn,
+    /// Inside an assignment, update or `delete` target: a member's object there is written.
+    target: u32,
+}
+
+/// `expression` through parentheses and TypeScript's wrappers.
+fn unwrapped<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+impl Handing<'_> {
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let reference = identifier.reference_id.get()?;
+        self.scoping.get_reference(reference).symbol_id()
+    }
+
+    fn escape(&mut self, identifier: &IdentifierReference<'_>) {
+        if let Some(symbol) = self.symbol(identifier) {
+            self.found.escapes.insert(symbol);
+        }
+    }
+
+    /// A member's object: read, unless the member is written (an escape then).
+    fn object(&mut self, object: &Expression<'_>) -> bool {
+        match object {
+            Expression::Identifier(identifier) => {
+                if self.target > 0 {
+                    self.escape(identifier);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A callee whose member hands its object on as `this` (`props.f()`, `(props.f)()`,
+    /// `props.f?.()`, ``props.f`…` ``).
+    fn receiver(&mut self, callee: &Expression<'_>) {
+        let object = match unwrapped(callee) {
+            Expression::StaticMemberExpression(member) => &member.object,
+            Expression::ComputedMemberExpression(member) => &member.object,
+            Expression::PrivateFieldExpression(member) => &member.object,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => &member.object,
+                ChainElement::ComputedMemberExpression(member) => &member.object,
+                ChainElement::PrivateFieldExpression(member) => &member.object,
+                _ => return,
+            },
+            _ => return,
+        };
+        if let Expression::Identifier(identifier) = unwrapped(object) {
+            self.escape(identifier);
+        }
+    }
+
+    /// A call, its arguments' identifiers handed on to `into` when it is a declarator's whole
+    /// initializer.
+    fn call<'a>(&mut self, call: &CallExpression<'a>, into: Option<SymbolId>) {
+        solid_kernel::work::tick();
+        self.receiver(&call.callee);
+        self.visit_expression(&call.callee);
+        for argument in &call.arguments {
+            solid_kernel::work::tick();
+            match (into, argument.as_expression().map(unwrapped)) {
+                (Some(into), Some(Expression::Identifier(identifier))) => {
+                    if let Some(symbol) = self.symbol(identifier) {
+                        self.found.into.entry(symbol).or_default().push(into);
+                    }
+                }
+                _ => self.visit_argument(argument),
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Handing<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        solid_kernel::work::tick();
+        self.escape(identifier);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        solid_kernel::work::tick();
+        if !self.object(&member.object) {
+            self.visit_expression(&member.object);
+        }
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        solid_kernel::work::tick();
+        if !self.object(&member.object) {
+            self.visit_expression(&member.object);
+        }
+        // The key is read whatever the member is.
+        let target = std::mem::take(&mut self.target);
+        self.visit_expression(&member.expression);
+        self.target = target;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.call(call, None);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.receiver(&tagged.tag);
+        walk::walk_tagged_template_expression(self, tagged);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        self.target += 1;
+        walk::walk_simple_assignment_target(self, target);
+        self.target -= 1;
+    }
+
+    fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+        self.target += 1;
+        walk::walk_assignment_target(self, target);
+        self.target -= 1;
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        let delete = unary.operator == UnaryOperator::Delete;
+        self.target += u32::from(delete);
+        walk::walk_unary_expression(self, unary);
+        self.target -= u32::from(delete);
+    }
+
+    fn visit_jsx_spread_attribute(&mut self, spread: &JSXSpreadAttribute<'a>) {
+        // `mergeProps` reads the spread object's keys and values.
+        if !matches!(unwrapped(&spread.argument), Expression::Identifier(_)) {
+            walk::walk_jsx_spread_attribute(self, spread);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        let Some(init) = &declarator.init else {
+            return walk::walk_variable_declarator(self, declarator);
+        };
+        match (&declarator.id, unwrapped(init)) {
+            // An object pattern reads the keys it names (a rest copies the rest).
+            (BindingPattern::ObjectPattern(pattern), Expression::Identifier(_)) => {
+                self.visit_object_pattern(pattern);
+            }
+            (BindingPattern::BindingIdentifier(id), init) => {
+                let into = id.symbol_id.get();
+                match (into, init) {
+                    (Some(into), Expression::Identifier(identifier)) => {
+                        if let Some(symbol) = self.symbol(identifier) {
+                            self.found.into.entry(symbol).or_default().push(into);
+                        }
+                    }
+                    (into, Expression::CallExpression(call)) => self.call(call, into),
+                    _ => walk::walk_variable_declarator(self, declarator),
+                }
+            }
+            _ => walk::walk_variable_declarator(self, declarator),
+        }
     }
 }

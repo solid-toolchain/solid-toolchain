@@ -1,5 +1,6 @@
-//! Per-prop constancy (`solid_semantic::prop_constancy`, facts-gaps F12/L7): a component this
-//! module alone renders, every tag passing a constant or nothing. Runtime agreement (a dropped
+//! Per-prop constancy (`solid_semantic::prop_constancy`, facts-gaps F12/L7, #145): a component
+//! this module alone renders, every tag passing a value the compiler writes plain, a constant,
+//! or nothing. Runtime agreement (a dropped
 //! case never changes, a kept one goes stale) is `solid_equiv/tests/prop_constancy.rs`.
 
 use oxc_allocator::Allocator;
@@ -7,7 +8,7 @@ use solid_kernel::Document;
 use solid_semantic::calls::{Calls, Host};
 use solid_semantic::evaluation::{Evaluation, Inputs};
 use solid_semantic::prop_constancy::{Constancy, PropConstancy, Unproven};
-use solid_semantic::{Imports, Origins, Values, build_scoping};
+use solid_semantic::{AnalysisOptions, Imports, Needs, Origins, Values, analyze, build_scoping};
 
 #[path = "../../solid_check/tests/support/scaling.rs"]
 mod scaling;
@@ -31,9 +32,14 @@ fn constancy(source: &str, name: &str, key: &str) -> (Constancy, Constancy) {
         imports: &imports,
     };
     let evaluation = Evaluation::new();
-    let found = PropConstancy::find(&module.program, &scoping, &calls, &|expression| {
-        evaluation.of(&inputs, expression).constant()
-    });
+    let analyzed = analyze(&module, Needs::JSX, &AnalysisOptions::default());
+    let found = PropConstancy::find(
+        &module.program,
+        &scoping,
+        &calls,
+        analyzed.jsx(),
+        &|expression| evaluation.of(&inputs, expression).constant(),
+    );
     let at = source
         .find(&format!("/*{name}*/"))
         .unwrap_or_else(|| panic!("no /*{name}*/")) as u32;
@@ -98,14 +104,116 @@ export const App = () => <><Label text="a" /><Label text={name()} other="b" /></
         unknown(constancy(source, "C", "x").1),
         Some(Unproven::Changing(_))
     ));
-    // A parameter (a row's item), a `let`: not constant.
+    // A member read, a call, an `in` test, a tagged template, a member inside a literal: the
+    // compiler passes a getter, read again at each read.
+    for value in [
+        "p.x",
+        "f()",
+        "\"k\" in p",
+        "tag`x`",
+        "{ a: p.x }",
+        "[p.x]",
+        "p?.x",
+        "p[k]",
+    ] {
+        let source = format!(
+            "function Label(props) {{ /*C*/ return <b>{{props.text}}</b>; }}\nexport const App = (p) => <Label text={{{value}}} />;\n"
+        );
+        assert!(
+            matches!(unknown(prop(&source, "text")), Some(Unproven::Changing(_))),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn values_the_compiler_passes_plain_never_change() {
+    // `{ text: item }`, `{ id: id }`, `{ n: n }`: a data property evaluated once when the tag
+    // runs, whatever the binding holds later (#145).
     let source = r#"
+import { For, Show } from "solid-js";
 let n = 1;
 function Label(props) { /*C*/ return <b>{props.text}</b>; }
-export const App = (p) => <><Label text={p.x} /><Label n={n} /></>;
+export const App = (p) => <>
+  <For each={p.rows}>{(item) => <Label text={item} n={n} />}</For>
+  <Show when={p.cur} keyed>{(id) => <Label text={id} n={n} />}</Show>
+</>;
+setInterval(() => n++, 1);
 "#;
-    assert!(unknown(prop(source, "text")).is_some());
-    assert!(unknown(prop(source, "n")).is_some());
+    assert_eq!(prop(source, "text"), Constancy::Constant);
+    assert_eq!(prop(source, "n"), Constancy::Constant);
+    assert_eq!(constancy(source, "C", "text").1, Constancy::Constant);
+    // A recursive component forwarding its own value (solid-start's `SerovalViewer`): the
+    // root passes an object literal of functions, each level the identifier it read.
+    let source = r#"
+import { For } from "solid-js";
+function Tree(props) {
+  /*C*/
+  const ctx = props.ctx;
+  return <For each={props.node.children}>{(child) => <Tree ctx={ctx} node={child} />}</For>;
+}
+export const App = (p) => <Tree ctx={{ get: (i) => p.read(i) }} node={p.root} />;
+"#;
+    assert_eq!(prop(source, "ctx"), Constancy::Constant);
+    // `node` is a getter at the root.
+    assert!(matches!(
+        unknown(prop(source, "node")),
+        Some(Unproven::Changing(_))
+    ));
+    // A member read in the root's literal makes it a getter (`get ctx() { return { … }; }`).
+    let source = source.replace(
+        "{ get: (i) => p.read(i) }",
+        "{ get: (i) => p.read(i), n: p.n }",
+    );
+    assert!(matches!(
+        unknown(prop(&source, "ctx")),
+        Some(Unproven::Changing(_))
+    ));
+    // Functions, operators, `new`, `this`, `void`, `typeof`, a sequence, an array of
+    // identifiers: plain.
+    for value in [
+        "() => p.x",
+        "function () { return p.x; }",
+        "x + 1",
+        "-x",
+        "`a${x}`",
+        "x ? 1 : 2",
+        "x && y",
+        "[x]",
+        "new Foo()",
+        "void 0",
+        "typeof x",
+        "(x, y)",
+    ] {
+        let source = format!(
+            "let x = 1, y = 2;\nfunction Label(props) {{ /*C*/ return <b>{{props.text}}</b>; }}\nexport const App = (p) => <Label text={{{value}}} />;\n"
+        );
+        assert_eq!(prop(&source, "text"), Constancy::Constant, "{value}");
+    }
+}
+
+#[test]
+fn the_static_marker_is_not_honored() {
+    // Whether a build reads `/*@static*/` is an option (`staticMarker`): a marked member read
+    // may be a getter.
+    let source = r#"
+function Label(props) { /*C*/ return <b>{props.text}</b>; }
+export const App = (p) => <Label text={/*@static*/ p.x} />;
+"#;
+    assert!(matches!(
+        unknown(prop(source, "text")),
+        Some(Unproven::Changing(_))
+    ));
+}
+
+#[test]
+fn typescript_wrappers_keep_a_plain_value() {
+    let source = r#"
+let x: string | undefined = "a";
+function Label(props: { text: string }) { /*C*/ return <b>{props.text}</b>; }
+export const App = () => <><Label text={x!} /><Label text={x as string} /><Label text={x satisfies unknown as string} /></>;
+"#;
+    assert_eq!(prop(source, "text"), Constancy::Constant);
 }
 
 #[test]
@@ -133,6 +241,40 @@ export const App = (p) => <><Label {...{ text: "a", "data-x": 1 }} /><Label {...
         unknown(prop(source, "n")),
         Some(Unproven::Changing(_))
     ));
+    // A literal the compiler passes plain is one source object, read at each access: its
+    // values are the ones the tag evaluated. One with a member read is behind a function
+    // (`mergeProps(() => ({ … }))`), evaluated again at each read: only its constants count.
+    let source = r#"
+let x = 1;
+function Label(props) { /*C*/ return <b>{props.text}</b>; }
+export const App = (p) => <><Label {...{ text: x, el: <i /> }} n={x} /><Label {...{ m: x, u: p.u, k: "k" }} /></>;
+"#;
+    assert_eq!(prop(source, "text"), Constancy::Constant);
+    assert_eq!(prop(source, "el"), Constancy::Constant);
+    assert_eq!(prop(source, "n"), Constancy::Constant);
+    assert_eq!(prop(source, "k"), Constancy::Constant);
+    for key in ["m", "u"] {
+        assert!(
+            matches!(unknown(prop(source, key)), Some(Unproven::Changing(_))),
+            "{key}"
+        );
+    }
+    // A spread literal holding an accessor (opus-pr151 S2): no member inside, so the literal is
+    // "plain" to the compiler, but `get text()` runs at every read. Not a data property: the
+    // literal is no source of attributes, and every key is unknown.
+    for accessor in [
+        "{ get text() { return v; } }",
+        "{ set text(x) {}, other: 1 }",
+        "{ text() { return v; } }",
+    ] {
+        let source = format!(
+            "let v = 1;\nfunction Label(props) {{ /*C*/ return <b>{{props.text}}</b>; }}\nexport const App = () => <Label {{...{accessor}}} />;\n"
+        );
+        assert!(
+            matches!(unknown(prop(&source, "text")), Some(Unproven::Spread(_))),
+            "{accessor}"
+        );
+    }
     // A getter, a computed key, `__proto__`, a nested spread: unknown.
     for spread in [
         "{ get text() { return 1; } }",
@@ -229,7 +371,48 @@ fn every_render_site_must_be_a_tag_of_this_module() {
             Some(Unproven::Sites),
             "{why}"
         );
+        // The same holes with a value every visible tag passes plain: still not seen.
+        let plain = format!("let v = 1;\n{}", source.replace("text=\"a\"", "text={v}"));
+        assert!(
+            why == "never rendered" || plain.contains("text={v}"),
+            "{why}"
+        );
+        assert_eq!(
+            unknown(prop(&plain, "text")),
+            Some(Unproven::Sites),
+            "{why}, plain"
+        );
     }
+    // A spread at one tag hides the key: a value passed plain elsewhere does not help.
+    let source = r#"
+let v = 1;
+function Label(props) { /*C*/ return <b>{props.text}</b>; }
+export const App = (p) => <><Label text={v} /><Label {...p.rest} /></>;
+"#;
+    assert!(matches!(
+        unknown(prop(source, "text")),
+        Some(Unproven::Spread(_))
+    ));
+    // A plain value after the spread does not either (a spread may define getters for any key).
+    let source = r#"
+let v = 1;
+function Label(props) { /*C*/ return <b>{props.text}</b>; }
+export const App = (p) => <Label {...p.rest} text={v} />;
+"#;
+    assert!(matches!(
+        unknown(prop(source, "text")),
+        Some(Unproven::Spread(_))
+    ));
+    // A plain value and a getter for the same key at one tag: the last one wins, a getter.
+    let source = r#"
+let v = 1;
+function Label(props) { /*C*/ return <b>{props.text}</b>; }
+export const App = (p) => <Label text={v} text={p.x} />;
+"#;
+    assert!(matches!(
+        unknown(prop(source, "text")),
+        Some(Unproven::Changing(_))
+    ));
 }
 
 #[test]
@@ -250,12 +433,36 @@ export const App = (p) => <><Box title="a">{p.x}</Box><Box title="b">"x"</Box></
     ));
     // The other keys stay constant.
     assert_eq!(prop(source, "title"), Constancy::Constant);
-    // An element, a function child: not constant.
-    for child in ["<i />", "{() => 1}", "{\"x\"}"] {
+    // An element, a getter child, several children (a getter of an array: text around an
+    // expression, a comment container beside it): not constant.
+    for child in [
+        "<i />",
+        "<>x</>",
+        "{p.x}",
+        "{f()}",
+        " {x} ",
+        "a{x}",
+        "{x}{/* c */}",
+        "{x}{x}",
+    ] {
         let source = format!(
-            "function Box(props) {{ /*C*/ return <div>{{props.children}}</div>; }}\nexport const App = () => <Box>{child}</Box>;\n"
+            "let x = 1;\nfunction Box(props) {{ /*C*/ return <div>{{props.children}}</div>; }}\nexport const App = (p) => <Box>{child}</Box>;\n"
         );
         assert!(unknown(prop(&source, "children")).is_some(), "{child}");
+    }
+    // One expression the compiler passes plain (`children: value`): a function, a literal, an
+    // identifier.
+    for child in [
+        "{() => <i />}",
+        "{(row) => row.name}",
+        "{\"x\"}",
+        "{x}",
+        "{[x]}",
+    ] {
+        let source = format!(
+            "let x = 1;\nfunction Box(props) {{ /*C*/ return <div>{{props.children}}</div>; }}\nexport const App = (p) => <Box>{child}</Box>;\n"
+        );
+        assert_eq!(prop(&source, "children"), Constancy::Constant, "{child}");
     }
 }
 
@@ -309,9 +516,14 @@ fn ask_all(source: &str, components: usize, props: usize) {
         imports: &imports,
     };
     let evaluation = Evaluation::new();
-    let found = PropConstancy::find(&module.program, &scoping, &calls, &|expression| {
-        evaluation.of(&inputs, expression).constant()
-    });
+    let analyzed = analyze(&module, Needs::JSX, &AnalysisOptions::default());
+    let found = PropConstancy::find(
+        &module.program,
+        &scoping,
+        &calls,
+        analyzed.jsx(),
+        &|expression| evaluation.of(&inputs, expression).constant(),
+    );
     for c in 0..components {
         let at = source.find(&format!("/*C{c}*/")).unwrap() as u32;
         let id = calls.enclosing(at);

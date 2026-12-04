@@ -1,6 +1,6 @@
 //! The props premise asks the per-prop constancy fact (`CheckCx::prop_constancy`,
-//! facts-gaps F12, L7): a prop constant at every render site of a component this module alone
-//! renders never changes, so `solid/reactivity`, `solid/no-destructure` and
+//! facts-gaps F12, L7, #145): a prop passed plain or constant at every render site of a component
+//! this module alone renders never changes, so `solid/reactivity`, `solid/no-destructure` and
 //! `solid/components-return-once` are silent where they would report it.
 //! (`solid/no-module-scope-reactive-primitive` does not ask it: a constant written into
 //! module-scope state still leaks between requests.) One site not seen, one value not proven: the premise stays. The
@@ -86,6 +86,179 @@ fn reactivity_keeps_every_report_the_fact_does_not_prove() {
     assert_eq!(reported(REACTIVITY, source), 1);
 }
 
+/// #145 (eslint audit 3, FP-1): values the compiler passes as plain data properties, never as
+/// getters. The prop then holds, for that instance, the value the tag evaluated.
+#[test]
+fn reactivity_is_silent_on_values_passed_plain() {
+    // A keyed `<For>`'s item (`{ text: item }`).
+    let source = "import { For } from \"solid-js\";\nfunction Label(props) {\n  const text = props.text;\n  return <li>{text}</li>;\n}\nexport const App = (p: any) => <ul><For each={p.rows}>{(item) => <Label text={item} />}</For></ul>;\n";
+    assert_none(REACTIVITY, source);
+    // A `<Show keyed>` parameter, read in JSX and in a handler.
+    let source = "import { Show } from \"solid-js\";\nfunction Editor(props) {\n  const id = props.id;\n  return <button onClick={() => console.log(\"saving\", id)}>{id}</button>;\n}\nexport const App = (p: any) => <Show when={p.cur} keyed>{(id) => <Editor id={id} />}</Show>;\n";
+    assert_none(REACTIVITY, source);
+    // solid-start's `SerovalViewer` reduced: a recursive component forwarding `ctx={ctx}`, its
+    // root passing an object literal of functions. `node` is a getter at one site (a member
+    // read): its read stays reported.
+    let source = "import { For, Show } from \"solid-js\";\nfunction Tree(props) {\n  const ctx = props.ctx;\n  const node = props.node;\n  return <div>{ctx.label(node)}<For each={node.children}>{(child) => <Tree ctx={ctx} node={child} />}</For><Show when={node.next}>{(next) => <Tree ctx={ctx} node={node.next} />}</Show></div>;\n}\nexport const App = (p: any) => <Show when={p.root} keyed>{(root) => <Tree ctx={{ label: (n) => p.name(n) }} node={root} />}</Show>;\n";
+    let found = check(REACTIVITY, source);
+    assert!(!found.is_empty());
+    assert!(
+        found.iter().all(|d| d.message.contains("node")),
+        "{found:#?}"
+    );
+    // A `let` that changes later: the tag passed its value then.
+    let source = format!(
+        "let n = 0;\nsetInterval(() => n++, 10);\n{}",
+        label("<Label text={n} />")
+    );
+    assert_none(REACTIVITY, &source);
+}
+
+/// #145: every hole that leaves a render site unseen, or a plain value open to change, keeps
+/// the report.
+#[test]
+fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
+    let plain = |tags: &str| format!("let v = \"a\";\n{}", label(tags));
+    for (why, source) in [
+        (
+            "a getter at one tag",
+            plain("<Label text={v} /><Label text={p.text} />"),
+        ),
+        (
+            "a call at one tag",
+            plain("<Label text={v} /><Label text={p.f()} />"),
+        ),
+        ("a spread", plain("<Label text={v} /><Label {...p} />")),
+        ("a spread before", plain("<Label {...p} text={v} />")),
+        (
+            "a spread literal with a getter",
+            plain("<Label {...{ text: v, u: p.u }} />"),
+        ),
+        (
+            "the static marker",
+            plain("<Label text={/*@static*/ p.text} />"),
+        ),
+        (
+            "a direct call",
+            plain("<Label text={v} />{Label({ text: p.x })}"),
+        ),
+        (
+            "a row callback",
+            plain("<Label text={v} />{p.items.map(Label)}"),
+        ),
+        (
+            "passed as a value",
+            plain("<Label text={v} />{p.wrap(Label)}"),
+        ),
+        (
+            "rendered through <Dynamic>",
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{}",
+                plain("<Label text={v} /><Dynamic component={Label} text={p.x} />")
+            ),
+        ),
+        (
+            "an alias",
+            format!(
+                "const L = Label;\n{}",
+                plain("<Label text={v}>x</Label><L text={p.x} />")
+            ),
+        ),
+        (
+            "exported",
+            format!("{}export {{ Label }};\n", plain("<Label text={v} />")),
+        ),
+        (
+            "stored",
+            format!(
+                "{}export const forms = {{ Label }};\n",
+                plain("<Label text={v} />")
+            ),
+        ),
+    ] {
+        assert_eq!(reported(REACTIVITY, &source), 1, "{why}");
+    }
+    // The component writes its props (a plain property takes the write), or hands the object
+    // to code that may (opus-pr151 B1): the read once goes stale.
+    for write in [
+        "props.text = \"b\";",
+        "props.other ??= 1;",
+        "arguments[0].text = \"b\";",
+        "Object.assign(props, { text: \"b\" });",
+        "Object.defineProperty(props, \"text\", { value: \"b\" });",
+        "Reflect.set(props, \"text\", \"b\");",
+        "mut(props);",
+        "let q; q = props; q.text = \"b\";",
+        "[props][0].text = \"b\";",
+        "const r = helper(props);",
+        "const s = props; s.text = \"b\";",
+        "props.reset();",
+        "(props.reset)();",
+        "props.reset?.();",
+        "props.tag`x`;",
+        "delete props.text;",
+        "({ text: props.text } = { text: \"b\" });",
+        "for (props.text of [\"b\"]);",
+        "(props as any).text = \"b\";",
+        "queueMicrotask(() => Object.assign(props, { text: \"b\" }));",
+    ] {
+        let source = format!(
+            "let v = \"a\";\nfunction mut(o) {{ o.text = \"b\"; }}\nfunction helper(o) {{ return o; }}\nfunction Label(props) {{\n  const text = props.text;\n  {write}\n  return <b>{{text}}</b>;\n}}\nexport const App = () => <Label text={{v}} />;\n"
+        );
+        let found = check(REACTIVITY, &source);
+        assert!(
+            found
+                .iter()
+                .any(|d| d.message.starts_with("`text` holds `props.text`")),
+            "{write}: {found:#?}"
+        );
+    }
+}
+
+/// opus-pr151 B1: the props object handed to JSX (`p={props}`, a child, a handler) may be
+/// written by the receiver; read, spread or derived through Solid's `merge`/`omit`, it is not.
+#[test]
+fn props_handed_on_keep_the_report() {
+    let component = |body: &str, jsx: &str| {
+        format!(
+            "import {{ merge, omit }} from \"solid-js\";\nlet v = \"a\";\nfunction Kid(k) {{ k.p.text = \"b\"; return <i />; }}\nfunction Label(props) {{\n  const text = props.text;\n  {body}\n  return <b>{{text}}{jsx}</b>;\n}}\nexport const App = () => <Label text={{v}} />;\n"
+        )
+    };
+    for (why, body, jsx) in [
+        ("a child given the object", "", "<Kid p={props} />"),
+        (
+            "a handler handing it on",
+            "",
+            "<button onClick={() => Object.assign(props, { text: \"b\" })} />",
+        ),
+        ("a child of the object", "", "{props}"),
+        (
+            "returned from a helper",
+            "const get = () => props;",
+            "{get().text}",
+        ),
+    ] {
+        assert_eq!(reported(REACTIVITY, &component(body, jsx)), 1, "{why}");
+    }
+    // Read only: member reads, a spread onto an element, an object pattern, Solid's
+    // `merge`/`omit` and an alias, each read only.
+    for (why, body, jsx) in [
+        ("member reads", "const n = props.n; props.a.b.c();", "{n}"),
+        ("a spread", "", "<i {...props} />"),
+        ("an object pattern", "const { other } = props;", "{other}"),
+        (
+            "merge, omit, an alias",
+            "const m = merge({ a: 1 }, props); const o = omit(props, \"x\"); const p = props; const z = m.a + o.y + p.y;",
+            "{z}",
+        ),
+    ] {
+        assert_eq!(reported(REACTIVITY, &component(body, jsx)), 0, "{why}");
+    }
+    // `no-destructure`: the destructured key written through `Object.assign`.
+    let source = "let v = \"first\";\nfunction Card(props) {\n  const { title } = props;\n  Object.assign(props, { title: \"second\" });\n  return <h1>{title}</h1>;\n}\nexport const App = () => <Card title={v} />;\n";
+    assert_eq!(reported(DESTRUCTURE, source), 1);
+}
+
 #[test]
 fn merge_defaults() {
     let component = |defaults: &str, tags: &str| {
@@ -134,7 +307,9 @@ fn children() {
         1
     );
     assert_eq!(reported(RETURN_ONCE, &component("<Box><i /></Box>")), 1);
-    assert_eq!(reported(RETURN_ONCE, &component("<Box>{\"x\"}</Box>")), 1);
+    assert_eq!(reported(RETURN_ONCE, &component("<Box> {p.x} </Box>")), 1);
+    // One expression child the compiler passes plain (`children: "x"`).
+    assert_none(RETURN_ONCE, &component("<Box>{\"x\"}</Box><Box>{p}</Box>"));
     // A closing tag does not hide another use (here an export).
     let source = format!("{}export {{ Box }};\n", component("<Box>x</Box>"));
     assert_eq!(reported(RETURN_ONCE, &source), 1);
@@ -190,6 +365,17 @@ fn no_destructure() {
         )
     };
     assert_none(DESTRUCTURE, &body("<Card title=\"a\" />"));
+    // #145: a value passed plain (a keyed `<For>`'s item).
+    let rows = "import { For } from \"solid-js\";\nfunction Card({ title }) {\n  return <h1>{title}</h1>;\n}\nexport const App = (p: any) => <For each={p.rows}>{(row) => <Card title={row} />}</For>;\n";
+    assert_none(DESTRUCTURE, rows);
+    let read = "import { For } from \"solid-js\";\nfunction Card({ title }) {\n  return <h1>{title}</h1>;\n}\nexport const App = (p: any) => <For each={p.rows}>{(row) => <Card title={row.title} />}</For>;\n";
+    assert_eq!(reported(DESTRUCTURE, read), 1);
+    // A `function` reading `arguments`: `arguments[0]` is the props object.
+    let arguments = "let v = 1;\nfunction Card({ title }) {\n  arguments[0].title = 2;\n  return <h1>{title}</h1>;\n}\nexport const App = () => <Card title={v} />;\n";
+    let found = check(DESTRUCTURE, arguments);
+    assert_eq!(found.len(), 1);
+    // No fix: `props.title` would read the value written through `arguments`.
+    assert!(found[0].suggestions.is_empty(), "{found:#?}");
     assert_eq!(reported(DESTRUCTURE, &body("<Card title={p.t} />")), 1);
 }
 
@@ -206,6 +392,15 @@ fn components_return_once() {
     );
     assert_eq!(reported(RETURN_ONCE, &gate("<Gate hidden={p.h} />")), 1);
     assert_eq!(reported(RETURN_ONCE, &gate("<Gate {...p} />")), 1);
+    // #145: a keyed `<Show>`'s value, passed plain.
+    assert_none(
+        RETURN_ONCE,
+        &format!(
+            "import {{ Show }} from \"solid-js\";\n{}",
+            gate("<Show when={p.mode} keyed>{(mode) => <Gate mode={mode} hidden={p.h === 1 ? true : false} />}</Show>")
+        )
+        .replace("p.h === 1 ? true : false", "false"),
+    );
     let exported = "export function Gate(props) {\n  if (props.hidden) return null;\n  return <i />;\n}\nexport const App = () => <Gate hidden={false} />;\n";
     assert_eq!(reported(RETURN_ONCE, exported), 1);
 }
@@ -296,5 +491,78 @@ fn wide_merge_costs_linear_work() {
         256,
         arguments,
         measure,
+    );
+}
+
+/// #145's paths at scale: n components each rendered in a keyed `<For>` with its item passed
+/// plain (every answer a JSX-facts lookup), and a `function` component holding n arrows nested
+/// in each other, each reading `arguments` (the props-written guard's climb keeps each scope's
+/// owner: a climb per reference is n × n).
+#[test]
+fn plain_values_and_the_write_guard_cost_linear_work() {
+    let rows = |n: usize| {
+        let mut source = String::from("import { For } from \"solid-js\";\n");
+        for c in 0..n {
+            source.push_str(&format!(
+                "function C{c}(props) {{ const v = props.item; const w = props.w; return <b>{{v}}{{w}}</b>; }}\n"
+            ));
+        }
+        source.push_str("export const App = (p: any) => <>");
+        for c in 0..n {
+            source.push_str(&format!(
+                "<For each={{p.rows}}>{{(item) => <C{c} item={{item}} w={{[item]}} />}}</For>"
+            ));
+        }
+        source.push_str("</>;\n");
+        source
+    };
+    support::scaling::assert_linear(
+        "plain values: n components in keyed rows",
+        32,
+        rows,
+        |source: &String| assert_eq!(check(REACTIVITY, source).len(), 0),
+    );
+    let nested = |n: usize| {
+        let open: String = (0..n).map(|_| "const f = () => { arguments; ").collect();
+        let close: String = (0..n).map(|_| "}; ").collect();
+        format!(
+            "let v = 1;\nfunction C(props) {{ const t = props.t; {open}{close}return <b>{{t}}</b>; }}\nexport const App = () => <C t={{v}} />;\n"
+        )
+    };
+    support::scaling::assert_linear(
+        "the write guard: a function reading `arguments` n arrows deep",
+        8,
+        nested,
+        |source: &String| assert_eq!(check(REACTIVITY, source).len(), 1),
+    );
+}
+
+/// opus-pr151 S1: `no-destructure` asks whether each reported pattern's `function` reads
+/// `arguments` from the module's set (`CheckCx::reads_arguments`, one pass), not by scanning
+/// every `arguments` reference of the module per pattern (n patterns × n references).
+#[test]
+fn destructured_functions_reading_arguments_cost_linear_work() {
+    let module = |n: usize| {
+        let mut source = String::new();
+        for c in 0..n {
+            source.push_str(&format!(
+                "function C{c}({{ a }}) {{ return <b>{{a}}{{arguments.length}}</b>; }}\n"
+            ));
+        }
+        source.push_str("export const App = (p: any) => <>");
+        for c in 0..n {
+            source.push_str(&format!("<C{c} a={{p.a}} />"));
+        }
+        source.push_str("</>;\n");
+        source
+    };
+    support::scaling::assert_linear(
+        "no-destructure: n functions reading `arguments`",
+        64,
+        module,
+        |source: &String| {
+            let found = check(DESTRUCTURE, source);
+            assert!(!found.is_empty() && found.iter().all(|d| d.suggestions.is_empty()));
+        },
     );
 }

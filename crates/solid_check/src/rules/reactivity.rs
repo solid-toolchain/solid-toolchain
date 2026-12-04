@@ -12,8 +12,10 @@
 //!   from, or a prop (the props premise: a component's props, what `merge`/`omit` derive from
 //!   them, and their aliases, `const p = props`, may change; not where every read the snapshot
 //!   makes is a prop constant at every render site, `CheckCx::snapshot_constant`: a component
-//!   only this module's tags render, each tag passing a constant or nothing at the key, no
-//!   spread, `merge`'s default a literal; asked last, of a use about to be reported); with the type layer (ARCHITECTURE.md D12), a call the fact names a
+//!   only this module's tags render, each tag passing a constant, a value the compiler writes as
+//!   a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded
+//!   `ctx={ctx}`: #145) or nothing at the key, no spread, the props never written, `merge`'s
+//!   default a literal; asked last, of a use about to be reported); with the type layer (ARCHITECTURE.md D12), a call the fact names a
 //!   candidate is a source when every candidate's callee is proven one of Solid's accessor
 //!   types (`Ask::Accessor`; without a type layer it is silent). Operators, templates,
 //!   constants and globals may surround the reads; a read on a branch that may not run is not

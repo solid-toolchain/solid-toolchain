@@ -3,19 +3,33 @@
 //!
 //! Question: does `props.key` of a component read the same value at every read, at every render
 //! site? Answer: `Constancy::{Constant, Unknown(why)}`, `Constant` only when every render site
-//! is a tag of this module (the component neither escapes nor is called) and every tag passes a
-//! constant there or nothing (no spread, no namespaced attribute). Built on first use, by a rule
-//! about to report on the props premise (never before its cheaper checks), from the call graph
-//! ([`CheckCx::calls`]) and the evaluation fact ([`CheckCx::reruns`]); one walk of the module,
-//! skipped when no function qualifies. The same whichever rule asks first.
+//! is a tag of this module (the component neither escapes nor is called: an exported component
+//! is `Unknown`, its other modules' tags unseen) and every tag passes there a value the compiler
+//! writes as a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a
+//! forwarded `ctx={ctx}`), a constant, or nothing (no spread, no namespaced attribute). Built on
+//! first use, by a rule about to report on the props premise (never before its cheaper checks),
+//! from the call graph ([`CheckCx::calls`]), the JSX facts (the compiler's plain-or-getter
+//! decision) and the evaluation fact ([`CheckCx::reruns`]); one walk of the module, skipped when
+//! no function qualifies. The same whichever rule asks first.
+//!
+//! A value passed plain is a data property of the props object, which code holding the object
+//! can write (`props.text = …`, `Object.assign(props, …)`, a helper given `props`): a later read
+//! then returns the new value. So a component is asked about only while none of its props
+//! objects (the parameter, its aliases, `merge`/`omit` of it) is used but to read its members
+//! ([`CheckCx::props_unwritten`], opus-pr151 B1): no member written (`Calls::uses`'
+//! `Member { write: true }`, at any key and depth), and no reference that may hand the object
+//! on (`solid_semantic::prop_constancy::HandedOn`: anything but a member read that is not a
+//! method's receiver, an object pattern's initializer, a JSX spread, or the initializer of
+//! another of its props objects); and, for a `function`, its code never reads its `arguments`
+//! (`arguments[0]` is the props object: `solid_semantic::origins::reads_arguments`' rule).
 
 use std::cell::{OnceCell, RefCell};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use oxc_semantic::SymbolId;
-use solid_semantic::calls::FnId;
-use solid_semantic::prop_constancy::{Constancy, PropConstancy, Unproven};
+use oxc_semantic::{ScopeId, SymbolId};
+use solid_semantic::calls::{FnId, UseKind};
+use solid_semantic::prop_constancy::{Constancy, HandedOn, PropConstancy, Unproven};
 use solid_semantic::snapshots::{Captures, Snapshot};
 
 use crate::{CheckCx, ComponentFn};
@@ -25,6 +39,12 @@ pub(crate) struct Cells {
     constancy: OnceCell<PropConstancy>,
     /// [`CheckCx::renders_alone`]'s answers, by function: each asked once.
     alone: RefCell<FxHashMap<FnId, bool>>,
+    /// [`CheckCx::props_unwritten`]'s answers, by function: each asked once.
+    unwritten: RefCell<FxHashMap<FnId, bool>>,
+    /// The scopes of the `function`s whose code reads their `arguments`, found once.
+    arguments: OnceCell<FxHashSet<ScopeId>>,
+    /// Where each binding may be handed on, found once.
+    handed: OnceCell<HandedOn>,
 }
 
 impl CheckCx<'_, '_> {
@@ -35,6 +55,7 @@ impl CheckCx<'_, '_> {
                 &self.module.program,
                 &self.facts.scoping,
                 self.calls(),
+                self.facts.jsx(),
                 &|expression| self.reruns(expression).constant(),
             )
         })
@@ -75,8 +96,106 @@ impl CheckCx<'_, '_> {
         let Some(id) = self.calls().function(component.node_id()) else {
             return false;
         };
-        captures.props_constant(object, key, &mut |key| {
-            self.prop_constant(id, key).is_constant()
+        self.renders_alone(id)
+            && self.props_unwritten(component, id, captures)
+            && captures.props_constant(object, key, &mut |key| {
+                self.prop_constant(id, key).is_constant()
+            })
+    }
+
+    /// Whether `component`'s own code (`id` in the call graph) writes no member of any of its
+    /// props objects (`captures`': the parameter, its aliases, `merge`/`omit` of it; any key,
+    /// any depth) and does not read its `arguments` (a `function`'s, which arrows inside it
+    /// share): a prop passed plain then keeps the value the tag passed. Kept by function; linear
+    /// in the props objects' uses.
+    pub fn props_unwritten(
+        &self,
+        component: ComponentFn<'_, '_>,
+        id: FnId,
+        captures: &Captures,
+    ) -> bool {
+        if let Some(&unwritten) = self.shared.props.unwritten.borrow().get(&id) {
+            return unwritten;
+        }
+        let calls = self.calls();
+        let objects = captures.props();
+        let written = objects.iter().any(|object| {
+            calls.uses(object.symbol).iter().any(|(_, used)| {
+                solid_kernel::work::tick();
+                matches!(used.kind, UseKind::Member { write: true })
+            })
+        });
+        // Handed on: an escaping reference, or a declarator taking it that is not one of the
+        // props objects (a set of them, built once for the component: a lookup per hand-off).
+        let handed = !written && {
+            let handed = self.handed_on();
+            let symbols: FxHashSet<SymbolId> = objects.iter().map(|object| object.symbol).collect();
+            objects.iter().any(|object| {
+                handed.escapes(object.symbol)
+                    || handed.into(object.symbol).iter().any(|into| {
+                        solid_kernel::work::tick();
+                        !symbols.contains(into)
+                    })
+            })
+        };
+        let arguments = matches!(component, ComponentFn::Function(_))
+            && component
+                .scope()
+                .is_none_or(|scope| self.reads_arguments().contains(&scope));
+        let unwritten = !written && !handed && !arguments;
+        self.shared
+            .props
+            .unwritten
+            .borrow_mut()
+            .insert(id, unwritten);
+        unwritten
+    }
+
+    /// Where each binding of the module may be handed on ([`HandedOn`]), one walk on first use.
+    fn handed_on(&self) -> &HandedOn {
+        self.shared
+            .props
+            .handed
+            .get_or_init(|| HandedOn::find(&self.module.program, &self.facts.scoping))
+    }
+
+    /// The scopes of the `function`s whose code reads their `arguments`: each reference to
+    /// `arguments` no binding resolves belongs to the nearest enclosing `function` (arrows have
+    /// none of their own: [`solid_semantic::origins::reads_arguments`]' rule). Once per module,
+    /// each scope climbed once (the owner found from a scope is kept for every scope below it on
+    /// the way); then a lookup per function. Shared by the rules that ask it per function
+    /// (`no-destructure`'s fixes, `prefer-for`'s callbacks).
+    pub(crate) fn reads_arguments(&self) -> &FxHashSet<ScopeId> {
+        self.shared.props.arguments.get_or_init(|| {
+            let scoping = &self.facts.scoping;
+            let mut found = FxHashSet::default();
+            let Some(references) = scoping.root_unresolved_references().get("arguments") else {
+                return found;
+            };
+            // Each scope climbed: the `function` owning its `arguments` (`None`: the module's).
+            let mut owners: FxHashMap<ScopeId, Option<ScopeId>> = FxHashMap::default();
+            let mut path: Vec<ScopeId> = Vec::new();
+            for &reference in references {
+                let mut scope = Some(scoping.get_reference(reference).scope_id());
+                let owner = loop {
+                    solid_kernel::work::tick();
+                    let Some(current) = scope else { break None };
+                    if let Some(&owner) = owners.get(&current) {
+                        break owner;
+                    }
+                    let flags = scoping.scope_flags(current);
+                    if flags.is_function() && !flags.is_arrow() {
+                        break Some(current);
+                    }
+                    path.push(current);
+                    scope = scoping.scope_parent_id(current);
+                };
+                for climbed in path.drain(..) {
+                    owners.insert(climbed, owner);
+                }
+                found.extend(owner);
+            }
+            found
         })
     }
 
