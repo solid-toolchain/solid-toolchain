@@ -897,6 +897,61 @@ fn an_incomplete_search_is_never_unchecked() {
     );
 }
 
+/// #98: a worktree checked out inside another checkout (its `.git` a file) inside a pnpm
+/// workspace. `tsc` stops at no `.git` (`tsc -p .` in the outer directory checks `inner/x.js`),
+/// and the enclosing checkout's other configs are not searched, so the inner repository's
+/// search is never complete on its own: JavaScript no config holds is of unknown coverage. A harness that attests
+/// the repository stands alone (`set_standalone_workspace`) gets the answer of the same
+/// repository checked out anywhere else.
+#[test]
+fn a_nested_checkout_is_complete_only_when_attested_standalone() {
+    let outer_checking = (
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["**/*"] }"#,
+    );
+    let layout = |outer: Option<(&'static str, &'static str)>| {
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+            ("inner/.git", "gitdir: ../.git/worktrees/inner\n"),
+            ("inner/package.json", r#"{ "name": "inner" }"#),
+            ("inner/x.js", BAD),
+        ];
+        files.extend(outer);
+        files
+    };
+    let ask = |files: &[(&str, &str)], standalone: bool| {
+        let fixture = Fixture::new(files);
+        let inner = fixture.root.join("inner");
+        let resolver = NodeResolver::new(ResolveOptions::default());
+        if standalone {
+            resolver.set_standalone_workspace(vec![inner.clone()]);
+        } else {
+            resolver.set_workspace(vec![inner.clone()]);
+        }
+        let mut project = Project::with_checks(resolver, Checks::default());
+        let path = fixture.path("inner/x.js");
+        project.update_many([(path.as_str(), BAD)]);
+        project.programs(&path)
+    };
+    // The nearest config above the file is the outer directory's, past the inner `.git`, as
+    // `tsc` finds it: checked, attested or not.
+    assert_eq!(ask(&layout(Some(outer_checking)), false), Checked);
+    assert_eq!(ask(&layout(Some(outer_checking)), true), Checked);
+    // The outer directory sets nothing: the nested search alone cannot tell (a sibling's
+    // config may include the file), so no proof of unchecked leaks out of it.
+    assert_eq!(ask(&layout(None), false), Unknown);
+    // Attested standalone: the outer directory is not searched, as from a checkout elsewhere.
+    assert_eq!(ask(&layout(None), true), Unchecked);
+    // An inner checking config is still read.
+    let mut checking = layout(None);
+    checking.push((
+        "inner/tsconfig.json",
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true } }"#,
+    ));
+    assert_eq!(ask(&checking, true), Checked);
+}
+
 /// rev2-pr38: a `files` entry under `node_modules`, or `maxNodeModuleJsDepth`, brings a
 /// package's JavaScript file into a checking program (`tsc` reports TS18048 there).
 #[test]

@@ -361,14 +361,21 @@ fn ends_with_ignoring_case(name: &[u8], suffix: &[u8]) -> bool {
 /// when no ancestor above it is a repository or a package manager's workspace; else the nearest
 /// workspace root, else `root`, neither complete (a sibling's config elsewhere may include the
 /// root's files). Vite's `searchForWorkspaceRoot` widens the same way.
-pub(crate) fn search_root(root: &Path) -> (PathBuf, bool) {
+///
+/// `standalone`: the host attests that nothing above the repository includes its files
+/// ([`crate::NodeResolver::set_standalone_workspace`]), so a repository's root is complete
+/// whatever its ancestors hold. `tsc` itself stops at no `.git` (an enclosing directory's
+/// `tsconfig.json` includes a nested repository's files, a submodule's or a nested worktree's,
+/// whose `.git` is a file), so without that attestation the ancestors are looked at.
+pub(crate) fn search_root(root: &Path, standalone: bool) -> (PathBuf, bool) {
     let mut workspace = None;
     for directory in root.ancestors() {
         if directory.join(".git").exists() {
-            let complete = directory
-                .ancestors()
-                .skip(1)
-                .all(|above| !above.join(".git").exists() && !is_workspace_root(above));
+            let complete = standalone
+                || directory
+                    .ancestors()
+                    .skip(1)
+                    .all(|above| !above.join(".git").exists() && !is_workspace_root(above));
             return (directory.to_owned(), complete);
         }
         if workspace.is_none() && is_workspace_root(directory) {
@@ -1063,13 +1070,14 @@ pub(crate) fn discover(
     observed: &Observed,
     walked: Option<&WalkedJson>,
     everything: bool,
+    standalone: bool,
 ) -> Programs {
     // A live host's stamps are compared from a refresh window after the read's start.
     let started = Instant::now();
     let mut complete = true;
     let mut searched: Vec<PathBuf> = Vec::new();
     for root in roots {
-        let (search, whole) = search_root(root);
+        let (search, whole) = search_root(root, standalone);
         complete &= whole;
         if let Some(observed) = observed {
             // Edits in the searched root outside what the host observes are never heard.

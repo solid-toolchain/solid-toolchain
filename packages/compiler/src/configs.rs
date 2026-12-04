@@ -72,6 +72,15 @@ pub fn set_config_roots(roots: Vec<String>, observed: Option<Vec<String>>) {
     CONFIGS.set_observed_workspace(paths(roots), observed.map(paths));
 }
 
+/// [`set_config_roots`] for a harness that attests each root's repository stands alone: no
+/// config above it includes its files (`solid_resolve::NodeResolver::set_standalone_workspace`).
+/// Its answers are then those of the same repository checked out anywhere, a worktree nested in
+/// another checkout included. Not for a host: `tsc` stops at no repository's root.
+#[doc(hidden)]
+pub fn set_standalone_config_roots(roots: Vec<String>) {
+    CONFIGS.set_standalone_workspace(roots.into_iter().map(std::path::PathBuf::from).collect());
+}
+
 /// Reads the workspace's configs ([`set_config_roots`]) on a thread of their own, for a host
 /// that knows it will ask (a dev server or build with lint rules, at its start): the first
 /// [`checks_js`] then waits only for what is left of the read, not for all of it. The answers

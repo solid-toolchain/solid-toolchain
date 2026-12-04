@@ -425,6 +425,7 @@ impl NodeResolver {
             roots: vec![walked.root.clone()],
             observed,
             walked: Some(Arc::new(walked)),
+            standalone: false,
         };
         self.drop_programs();
         self
@@ -441,6 +442,25 @@ impl NodeResolver {
             roots,
             observed,
             walked: None,
+            standalone: false,
+        };
+        self.drop_programs();
+    }
+
+    /// [`NodeResolver::set_workspace`] for a host that attests each root's repository stands
+    /// alone: no config above it includes its files. The search of a repository nested in
+    /// another one or in a package manager's workspace (a submodule, a worktree checked out
+    /// inside another checkout) is then complete, as it is for the same repository checked out
+    /// elsewhere. `tsc` stops at no repository's root, so a host only passes this when it knows
+    /// (a test harness whose answers must not depend on where its checkout lies). The nearest
+    /// config above a file is still found past the repository's root, as `tsc` finds it; only
+    /// the search for a sibling's config that may include it stops there.
+    pub fn set_standalone_workspace(&self, roots: Vec<PathBuf>) {
+        *lock(&self.workspace) = Workspace {
+            roots,
+            observed: None,
+            walked: None,
+            standalone: true,
         };
         self.drop_programs();
     }
@@ -696,6 +716,7 @@ impl NodeResolver {
             &workspace.observed,
             workspace.walked.as_deref(),
             false,
+            workspace.standalone,
         ));
         let mut slot = lock(&self.programs);
         if self
@@ -732,6 +753,7 @@ impl NodeResolver {
             &workspace.observed,
             workspace.walked.as_deref(),
             true,
+            workspace.standalone,
         ));
         let mut slot = lock(&self.universe);
         if self
@@ -1618,6 +1640,9 @@ struct Workspace {
     /// The host's walk of its root ([`NodeResolver::with_walked_workspace`]), until a file
     /// created or removed may have changed what it found.
     walked: Option<Arc<crate::WalkedJson>>,
+    /// The host attests the roots' repositories stand alone
+    /// ([`NodeResolver::set_standalone_workspace`]).
+    standalone: bool,
 }
 
 /// (importer's directory, its config's path, specifier).
