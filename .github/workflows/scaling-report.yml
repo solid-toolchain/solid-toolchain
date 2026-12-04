@@ -18,11 +18,10 @@ name: scaling (report)
 # ratio within a few hundredths of 2.2, a dip that moves between machines): a local arm64
 # container does not reproduce the runner's dips.
 #
-# engine=corpus: the corpus gate (README "The corpus gate"), both meters on this runner: the
-# counters (the counter meter's build) and instructions (callgrind, the plain release build).
-# With record=true, the `scaling-record-corpus` artifact holds corpus/baseline.tsv with both
-# meters' lines written here: an arm64 container's instruction counts differ from this runner's
-# by up to about 3%, more than the gate's 1%, so the corpus baseline is recorded here.
+# engine=corpus: the corpus gate (README "The corpus gate"), both meters on this runner, the
+# branch against its merge base with main (crates/solid_scaling/scripts/corpus-gate.sh), as a
+# pull request's jobs run it against their base. Nothing to record: the gate has no committed
+# baseline.
 
 on:
   workflow_dispatch:
@@ -33,7 +32,7 @@ on:
         options: [work, instructions, corpus]
         default: work
       record:
-        description: "record: --record on this runner (CI's platform); the files it writes are the scaling-record-<engine> artifact"
+        description: "record: --record on this runner (CI's platform); the files it writes are the scaling-record-<engine> artifact (work, instructions)"
         type: boolean
         default: false
       filter:
@@ -63,6 +62,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          # corpus: the merge base with main.
+          fetch-depth: ${{ inputs.engine == 'corpus' && '0' || '1' }}
       # The arm64 runner image may come without rustup.
       - name: Install rustup when missing
         run: |
@@ -105,25 +107,18 @@ jobs:
       - name: Fetch the corpus
         if: ${{ inputs.engine == 'corpus' }}
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - name: The corpus gate, both meters (record=true writes corpus/baseline.tsv)
+      - name: The corpus gate, both meters, against the merge base with main
         if: ${{ inputs.engine == 'corpus' }}
-        env:
-          RECORD: ${{ inputs.record }}
         run: |
-          args=()
-          if [ "$RECORD" = true ]; then args+=(--record); fi
+          base=$(git merge-base HEAD origin/main)
           status=0
-          crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- corpus "${args[@]}" \
-            --report corpus-counters.md || status=$?
-          cargo run -p solid_scaling --release -- corpus --instructions "${args[@]}" \
-            --report corpus-instructions.md || status=$?
+          crates/solid_scaling/scripts/corpus-gate.sh counters "$base" corpus-counters.md || status=$?
+          crates/solid_scaling/scripts/corpus-gate.sh instructions "$base" corpus-instructions.md || status=$?
           {
-            echo "# Corpus gate (${GITHUB_SHA::8})"
+            echo "# Corpus gate (${GITHUB_SHA::8} against ${base::8})"
             echo
             cat corpus-counters.md corpus-instructions.md 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
-          mkdir -p record
-          cp crates/solid_scaling/corpus/baseline.tsv record/
           echo "gate exit status: $status (not the job's)"
       # work: the counter meter's build (crates/solid_scaling/coverage/cargo); instructions: the
       # plain release build.
@@ -185,7 +180,7 @@ jobs:
             grep -P '^[a-z-]+\t' record-stdout.txt > record/instructions-pin-lines.tsv || true
           fi
       - uses: actions/upload-artifact@v7
-        if: ${{ always() && inputs.record }}
+        if: ${{ always() && inputs.record && inputs.engine != 'corpus' }}
         with:
           name: scaling-record-${{ inputs.engine }}
           path: record/

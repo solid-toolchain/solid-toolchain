@@ -19,6 +19,10 @@
 //!     prints the per-PR instruction cover (src/cover.rs: generated from the catalog and the
 //!     instruction pins, never committed); --cover limits work,
 //!     instructions and list to its shapes.
+//! solid-scaling corpus [--instructions] [--tsv <file>] [--against <file>] [--report <md>]
+//!     the corpus gate's sample (src/corpus.rs) by the counters (the counter meter's build) or by
+//!     instructions: --tsv writes the measurement, --against judges it against another (the
+//!     base's; scripts/corpus-gate.sh measures both sides).
 //! solid-scaling run <workload> <shape> <size>
 //!     one case at one size, once (for a profiler).
 //! ```
@@ -353,11 +357,17 @@ fn dumps(directory: &Path, printed: &str) -> Vec<(String, u64)> {
 }
 
 /// The corpus gate (`src/corpus.rs`): the sample's counts by the counters (the counter meter's
-/// build) or by instructions (`--instructions`), against `corpus/baseline.tsv`; `--record`
-/// writes them. Exits 1 when the gate fails, 2 when the sample is not available.
+/// build) or by instructions (`--instructions`); `--tsv <file>` writes them, `--against <file>`
+/// judges them against that measurement (the base commit's: `scripts/corpus-gate.sh`). Exits 1
+/// when the gate fails, 2 when the sample is not available.
 fn corpus_gate(args: &[String], jobs: usize) {
     use solid_scaling::corpus;
     let flag = |name: &str| args.iter().any(|arg| arg == name);
+    let value = |name: &str| {
+        args.iter()
+            .position(|arg| arg == name)
+            .and_then(|at| args.get(at + 1))
+    };
     let instructions = flag("--instructions");
     let meter = if instructions {
         Meter::Instructions
@@ -365,7 +375,10 @@ fn corpus_gate(args: &[String], jobs: usize) {
         Meter::Counters
     };
     if flag("--record") {
-        refuse_off_ci_platform(args);
+        eprintln!(
+            "the corpus gate has no committed baseline: it compares against the base commit's measurement (crates/solid_scaling/scripts/corpus-gate.sh)"
+        );
+        std::process::exit(2);
     }
     let files = corpus::load(&corpus::cache()).unwrap_or_else(|problem| {
         eprintln!("{problem}");
@@ -383,31 +396,32 @@ fn corpus_gate(args: &[String], jobs: usize) {
         }
         corpus::count_exact(&files)
     };
-    let baseline = corpus::committed_baseline();
-    if flag("--record") {
-        std::fs::write(
-            corpus::baseline_path(),
-            corpus::record(&baseline, meter, &measured),
-        )
-        .expect("the corpus baseline");
-        let judgement = corpus::judge(&baseline, meter, &measured);
-        eprintln!("{} (recorded)", judgement.summary);
-        eprintln!("written to {}", corpus::baseline_path().display());
-        return;
+    if let Some(path) = value("--tsv") {
+        std::fs::write(path, corpus::write_counts(&measured)).expect("the measurement");
     }
-    let judgement = corpus::judge(&baseline, meter, &measured);
+    let Some(against) = value("--against") else {
+        let total: u64 = measured.values().sum();
+        eprintln!(
+            "corpus ({}): {} file-workload pairs, total {total} (not judged: --against <the base's --tsv>)",
+            meter.name(),
+            measured.len()
+        );
+        return;
+    };
+    let base = corpus::parse_counts(
+        &std::fs::read_to_string(against)
+            .unwrap_or_else(|error| panic!("--against {against}: {error}")),
+    );
+    let judgement = corpus::judge(&base, meter, &measured);
     eprintln!("{}", judgement.summary);
-    let value = args
-        .iter()
-        .position(|arg| arg == "--report")
-        .and_then(|at| args.get(at + 1));
-    if let Some(path) = value {
+    if let Some(path) = value("--report") {
         std::fs::write(path, &judgement.report).expect("the report");
     }
     if judgement.failed {
         eprint!("{}", judgement.report);
         eprintln!(
-            "the corpus gate fails (a cost that rose for a good reason: --record on arm64 Linux, then review corpus/baseline.tsv's diff)"
+            "the corpus gate fails: this change makes the sample's total costlier than its base's by more than {}% (the largest moves by file above)",
+            corpus::RISE_PERCENT
         );
         std::process::exit(1);
     }
