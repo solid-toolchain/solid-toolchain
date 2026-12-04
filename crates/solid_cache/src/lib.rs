@@ -330,6 +330,11 @@ impl Store for DiskCache {
     fn put(&self, key: u128, value: Vec<u8>) {
         lock(&self.added).insert(key, value);
     }
+
+    /// By metadata where it can (`DiskCache::disk_at`).
+    fn disk(&self, path: &str, since: Option<SystemTime>) -> Option<solid_project::cache::OnDisk> {
+        self.disk_at(path, since, SystemTime::now())
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

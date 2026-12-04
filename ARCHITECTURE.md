@@ -2409,6 +2409,23 @@ answered by tsrs linked into the binary.
   are asked is read (`Project::text`). Each file's entry also holds its pending cases and the
   uses' tokens, and with `no-accessor-as-prop`'s attribute gates and the file's coverage in
   its key; with the cases whose questions name an import and those tokens: `cache::FORMAT` 6.
+- **Outside inputs** (#164). What the programs read that the project does not hold (the
+  packages under `node_modules`, the workspace root's included; a `node_modules` directory in
+  the sources; a gitignored module) is in no key above, and no lockfile stands in for it (one
+  outside the checked directory, gitignored or missing; patch-package, `npm link`, a hand
+  edit). The oracle's reply lists every source file of the programs that answered
+  (`TypeReply::inputs`); before keeping an answer the project records, per environment, a
+  manifest (`solid_project::outside`) of what each input it does not hold was on disk, each
+  package's `package.json`, and the listing of the `node_modules` directory beside every
+  directory above an input (packages added, removed, relinked; scopes' too), each settled
+  before the oracle's session began. Every answer's key holds the manifest's generation, a
+  hash of its entries (a run that records more grows it, the earlier generations' answers
+  still taken); a warm run checks each entry once (a stat, a read only when the
+  metadata changed: `DiskCache::disk`, with the stamps of `DiskCache::contents`) and takes
+  nothing once one differs. On u1 and solid-primitives the warm run is unchanged; a project
+  reading ~130 installed declaration files pays about 0.1 ms. The membership key's universe
+  takes a declaration file's digest the same way (a built tree's 3,000 gitignored `.d.ts`: a
+  warm run from 32 ms to 12 ms).
 - **Fallback.** A build without the type layer, a session that fails, or a batch that does
   not answer in time (`SOLID_CHECK_TYPES_TIMEOUT_MS`, 120 s by default; the CLI runs the
   batch on a thread and gives it up) gives the fast-facts results and one notice (stderr in the

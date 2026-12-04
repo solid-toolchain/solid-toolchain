@@ -31,7 +31,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use solid_project::Contents;
-use solid_project::cache::{Digest, Store};
+use solid_project::cache::{Digest, OnDisk, Store};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed};
 
 use crate::DiskCache;
@@ -42,6 +42,9 @@ pub const RACY_MARGIN: Duration = Duration::from_secs(5);
 
 /// The stamp entry's layout version.
 const VERSION: u8 = 1;
+
+/// A directory's stamp entry's layout version.
+const DIRECTORY_VERSION: u8 = 0x81;
 
 /// What the file system says of a file, to the nanosecond.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +205,177 @@ impl DiskCache {
             self.put(key(path), encode(path, &stamp, Digest::of(&text)));
         }
         Ok(Contents::Text(text))
+    }
+}
+
+/// The key of the stamp entry for the directory at `path` ([`DiskCache::disk`]).
+fn directory_key(path: &str) -> u128 {
+    let mut hasher = Xxh3::new();
+    for field in [
+        b"solid-cache directory stamp".as_slice(),
+        &solid_project::cache::FORMAT.to_le_bytes(),
+        path.as_bytes(),
+    ] {
+        hasher.update(&(field.len() as u64).to_le_bytes());
+        hasher.update(field);
+    }
+    hasher.digest128()
+}
+
+/// A directory's stamp entry: the version, the path, the stamps of the directory and of the
+/// scopes its listing holds (`solid_project::outside::listing`), the listing's hash, a
+/// checksum.
+fn encode_directory(path: &str, stamps: &[(String, Stamp)], listing: u128) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + path.len() + stamps.len() * (STAMP_BYTES + 64));
+    out.push(DIRECTORY_VERSION);
+    out.extend_from_slice(&(path.len() as u64).to_le_bytes());
+    out.extend_from_slice(path.as_bytes());
+    out.extend_from_slice(&(stamps.len() as u64).to_le_bytes());
+    for (at, stamp) in stamps {
+        out.extend_from_slice(&(at.len() as u64).to_le_bytes());
+        out.extend_from_slice(at.as_bytes());
+        stamp.write(&mut out);
+    }
+    out.extend_from_slice(&listing.to_le_bytes());
+    let checksum = checksum(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out
+}
+
+/// The listing a directory's stamp entry records for `path` when the directory (`stamp`) and
+/// every scope it recorded still have the stamps it recorded; `None` otherwise, or for an
+/// entry that does not check.
+fn decode_directory(bytes: &[u8], path: &str, stamp: &Stamp) -> Option<u128> {
+    let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
+    if u64::from_le_bytes(sum.try_into().ok()?) != checksum(body) {
+        return None;
+    }
+    let mut rest = body.strip_prefix(&[DIRECTORY_VERSION])?;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let (head, tail) = rest.split_at_checked(n)?;
+        rest = tail;
+        Some(head)
+    };
+    let len = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    if take(usize::try_from(len).ok()?)? != path.as_bytes() {
+        return None;
+    }
+    let count = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    for index in 0..count {
+        let len = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let at = std::str::from_utf8(take(usize::try_from(len).ok()?)?).ok()?;
+        let recorded = take(STAMP_BYTES)?;
+        // The directory's own stamp first, then each scope's, stat now.
+        let now = if index == 0 {
+            (at == path).then_some(*stamp)?
+        } else {
+            Stamp::of(&std::fs::metadata(at).ok()?)?
+        };
+        let mut own = [0u8; STAMP_BYTES];
+        now.write_into(&mut &mut own[..]);
+        if recorded != own {
+            return None;
+        }
+    }
+    let listing = u128::from_le_bytes(take(16)?.try_into().ok()?);
+    rest.is_empty().then_some(listing)
+}
+
+impl DiskCache {
+    /// [`Store::disk`] with the clock read before the stat at `now`. Without `since` (a
+    /// manifest checked, a declaration file of the type layer's universe), a file whose stamp
+    /// is the one recorded with its last read (the stamp entry [`DiskCache::contents`] keeps
+    /// too) gives its digest unread, and a directory whose stamp, and its scopes', are the ones
+    /// recorded with its last listing gives that listing unread; anything else is read (and
+    /// its stamp recorded once settled). With `since` (an input recorded, or checked before an
+    /// answer is kept), the same, then `None` unless its times, stat after, are settled before
+    /// `since` by the racy margin (`solid_project::outside::settled_path`): what it held at
+    /// `since` is what was found.
+    pub(crate) fn disk_at(
+        &self,
+        path: &str,
+        since: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Option<OnDisk> {
+        if let Some(since) = since {
+            let state = self.disk_at(path, None, now)?;
+            return solid_project::outside::settled_path(
+                Path::new(path),
+                &state,
+                since,
+                self.racy_margin,
+            )
+            .then_some(state);
+        }
+        let at = Path::new(path);
+        let metadata = match std::fs::metadata(at) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Some(OnDisk::Absent);
+            }
+            Err(_) => return None,
+        };
+        let stamp = Stamp::of(&metadata);
+        if metadata.is_file() {
+            if let Some(stamp) = &stamp
+                && let Some(digest) = self.peek(key(path), |bytes| decode(bytes, path, stamp))
+            {
+                return Some(OnDisk::File(digest));
+            }
+            let bytes = std::fs::read(at).ok()?;
+            let digest = Digest {
+                len: bytes.len() as u64,
+                hash: xxhash_rust::xxh3::xxh3_128(&bytes),
+            };
+            if let Some(stamp) = stamp
+                && stamp.settled(now, self.racy_margin)
+                && stamp.size == digest.len
+            {
+                self.put(key(path), encode(path, &stamp, digest));
+            }
+            return Some(OnDisk::File(digest));
+        }
+        if !metadata.is_dir() {
+            return Some(OnDisk::Absent);
+        }
+        if let Some(stamp) = &stamp
+            && let Some(listing) = self.peek(directory_key(path), |bytes| {
+                decode_directory(bytes, path, stamp)
+            })
+        {
+            return Some(OnDisk::Directory(listing));
+        }
+        // The stamps before the listing: a change while it is read moves them.
+        let scopes = solid_project::outside::scopes(at);
+        let mut stamps: Option<Vec<(String, Stamp)>> =
+            stamp.map(|stamp| vec![(path.to_owned(), stamp)]);
+        for scope in &scopes {
+            let scope_stamp = std::fs::metadata(scope).ok().and_then(|m| Stamp::of(&m));
+            stamps = match (stamps, scope.to_str(), scope_stamp) {
+                (Some(mut stamps), Some(scope), Some(stamp)) => {
+                    stamps.push((scope.to_owned(), stamp));
+                    Some(stamps)
+                }
+                _ => None,
+            };
+        }
+        let listing = solid_project::outside::listing(at)?;
+        if let Some(stamps) = stamps
+            && stamps
+                .iter()
+                .all(|(_, stamp)| stamp.settled(now, self.racy_margin))
+        {
+            self.put(
+                directory_key(path),
+                encode_directory(path, &stamps, listing),
+            );
+        }
+        Some(OnDisk::Directory(listing))
     }
 }
 

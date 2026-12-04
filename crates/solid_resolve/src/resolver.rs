@@ -246,6 +246,9 @@ pub struct NodeResolver {
     universe: Arc<Mutex<Option<Arc<Programs>>>>,
     /// Held by the thread reading the universe.
     universe_reading: Arc<Mutex<()>>,
+    /// The host's persistent store ([`Resolver::set_store`]): the universe's walk takes a
+    /// declaration file's digest from it when its metadata is unchanged (#164 S2).
+    store: Mutex<Option<Arc<dyn solid_project::cache::Store>>>,
     /// Bumped whenever the programs may have changed (a new workspace, the configs dropped):
     /// a read started before it does not store its answer.
     programs_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -381,6 +384,7 @@ impl NodeResolver {
             reading: Arc::default(),
             universe: Arc::default(),
             universe_reading: Arc::default(),
+            store: Mutex::default(),
             programs_generation: Arc::default(),
             refresh_window: REFRESH_WINDOW,
             runtime: Mutex::default(),
@@ -740,6 +744,7 @@ impl NodeResolver {
             workspace.walked.as_deref(),
             false,
             workspace.standalone,
+            None,
         ));
         let mut slot = lock(&self.programs);
         if self
@@ -770,6 +775,7 @@ impl NodeResolver {
             .programs_generation
             .load(std::sync::atomic::Ordering::SeqCst);
         // The host's walk lists what the ignore rules leave; the rest is walked here.
+        let store = lock(&self.store).clone();
         let universe = Arc::new(crate::programs::discover(
             oxc,
             &workspace.roots,
@@ -777,6 +783,7 @@ impl NodeResolver {
             workspace.walked.as_deref(),
             true,
             workspace.standalone,
+            store.as_deref(),
         ));
         let mut slot = lock(&self.universe);
         if self
@@ -1745,6 +1752,10 @@ impl Resolver for NodeResolver {
     /// The configs of the workspace whose chain may set `checkJs`, read with every JSON file of
     /// the search ([`crate::programs::discover`]'s `everything`): complete when the search was
     /// complete and certain.
+    fn set_store(&self, store: Option<Arc<dyn solid_project::cache::Store>>) {
+        *lock(&self.store) = store;
+    }
+
     fn program_configs(&self) -> Option<Arc<solid_project::ProgramConfigs>> {
         let oxc = self.oxc.as_ref()?;
         let universe = self.universe(oxc)?;

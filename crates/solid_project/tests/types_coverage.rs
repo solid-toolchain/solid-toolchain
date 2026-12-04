@@ -141,6 +141,11 @@ struct Fake {
     rejected: BTreeSet<String>,
     asked: Rc<RefCell<Vec<Asked>>>,
     programs: Rc<RefCell<Vec<Option<Vec<String>>>>>,
+    /// What the programs read ([`TypeReply::inputs`]), and since when.
+    inputs: Vec<String>,
+    read_since: Option<std::time::SystemTime>,
+    /// The files whose answers it marks volatile (not kept).
+    volatile: Vec<&'static str>,
 }
 
 impl TypeOracle for Fake {
@@ -175,8 +180,13 @@ impl TypeOracle for Fake {
                 })
                 .collect();
             self.asked.borrow_mut().push((request.path.clone(), asked));
+            if self.volatile.contains(&request.path.as_str()) {
+                reply.volatile.insert(reply.answers.len());
+            }
             reply.answers.push(Some(answers));
         }
+        reply.inputs = self.inputs.clone();
+        reply.read_since = self.read_since;
         Ok(reply)
     }
 }
@@ -558,6 +568,160 @@ fn no_membership_answer_is_kept_unless_the_digest_lists_every_file() {
         assert_eq!(batch.requests.is_empty(), kept, "{live} {unlisted}");
         assert_eq!(shown(&second, "/p/a.js"), ["unchecked "]);
     }
+}
+
+/// #164: an answer is kept under what the programs read outside the project, as it was on
+/// disk (`TypeReply::inputs`: a `node_modules` declaration file, its package's `package.json`,
+/// the `node_modules` directories above), and taken while each still is: an edit of the file,
+/// a package added beside it, asks again (the next run keeps the new state). An input gone by
+/// the time it is recorded, or no time the oracle started reading, keeps nothing.
+#[test]
+fn an_answer_is_kept_while_what_it_read_outside_holds() {
+    let root = std::env::temp_dir().join(format!("solid-project-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let modules = root.join("node_modules");
+    let declaration = modules.join("@types/tp/index.d.ts");
+    std::fs::create_dir_all(declaration.parent().unwrap()).unwrap();
+    std::fs::write(&declaration, "export type H = string;\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let files = [
+        ("/p/a.js", "export const a = 1;\n"),
+        ("/p/t.ts", "const v = /*R:2322*/x;\n"),
+    ];
+    let store = Arc::new(MemoryStore::new());
+    let open = || {
+        let mut p = Project::with_checks(universe(), checks());
+        p.set_store(Some(store.clone()));
+        p.update_many(files.iter().copied());
+        p.set_type_env(7);
+        p
+    };
+    let oracle = |inputs: &[&std::path::Path]| Fake {
+        inputs: inputs
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .chain(files.iter().map(|(path, _)| (*path).to_owned()))
+            .collect(),
+        read_since: Some(std::time::SystemTime::now()),
+        ..Fake::default()
+    };
+    // Whether a fresh project's pass is answered from the cache, with `inputs` read.
+    let cached = |inputs: &[&std::path::Path]| {
+        let batch = pass(&mut open(), &mut oracle(inputs));
+        assert_eq!(batch.from_cache == 2, batch.requests.is_empty());
+        batch.from_cache == 2
+    };
+    let read = [declaration.as_path()];
+    assert!(!cached(&read), "cold");
+    assert!(cached(&read), "kept");
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(&declaration, "export type H = number;\n").unwrap();
+    settle();
+    assert!(!cached(&read), "the declaration edited");
+    assert!(cached(&read), "kept again");
+    std::fs::create_dir_all(modules.join("other")).unwrap();
+    settle();
+    assert!(!cached(&read), "a package added");
+    assert!(cached(&read), "kept again");
+    std::fs::create_dir_all(modules.join("@types/x")).unwrap();
+    settle();
+    assert!(!cached(&read), "a scope's package added");
+    assert!(cached(&read), "kept again");
+    // The package's `package.json` was recorded absent: one appearing asks again.
+    std::fs::write(modules.join("@types/tp/package.json"), "{}").unwrap();
+    settle();
+    assert!(!cached(&read), "its package.json added");
+    assert!(cached(&read), "kept again");
+
+    // A run that reads more grows the manifest; what was kept under the earlier generation is
+    // still taken. Here `t.ts`'s answer was not kept (volatile), so only it is asked, and its
+    // program reads a second package.
+    let more = modules.join("more/index.d.ts");
+    std::fs::create_dir_all(more.parent().unwrap()).unwrap();
+    std::fs::write(&more, "export {};\n").unwrap();
+    settle();
+    let store = Arc::new(MemoryStore::new());
+    let open = || {
+        let mut p = Project::with_checks(universe(), checks());
+        p.set_store(Some(store.clone()));
+        p.update_many(files.iter().copied());
+        p.set_type_env(7);
+        p
+    };
+    let mut first = oracle(&read);
+    first.volatile = vec!["/p/t.ts"];
+    let batch = pass(&mut open(), &mut first);
+    assert_eq!(batch.from_cache, 0);
+    let both = [declaration.as_path(), more.as_path()];
+    let batch = pass(&mut open(), &mut oracle(&both));
+    assert_eq!((batch.from_cache, paths(&batch)), (1, vec!["/p/t.ts"]));
+    let batch = pass(&mut open(), &mut oracle(&both));
+    assert_eq!(batch.from_cache, 2, "both kept, under two generations");
+    std::fs::write(&more, "export type M = 1;\n").unwrap();
+    settle();
+    let batch = pass(&mut open(), &mut oracle(&both));
+    assert_eq!(batch.from_cache, 0, "the second package edited");
+
+    // A file read gone by the time it is recorded, or no reading time: nothing kept.
+    let store = Arc::new(MemoryStore::new());
+    let gone = root.join("node_modules/gone.d.ts");
+    let open = || {
+        let mut p = Project::with_checks(universe(), checks());
+        p.set_store(Some(store.clone()));
+        p.update_many(files.iter().copied());
+        p.set_type_env(7);
+        p
+    };
+    for _ in 0..2 {
+        let batch = pass(&mut open(), &mut oracle(&[gone.as_path()]));
+        assert_eq!(batch.from_cache, 0, "an input gone");
+    }
+    for _ in 0..2 {
+        let mut fake = oracle(&read);
+        fake.read_since = None;
+        let batch = pass(&mut open(), &mut fake);
+        assert_eq!(batch.from_cache, 0, "no reading time");
+    }
+    // Read before it settled (changed after the oracle started): not kept.
+    std::fs::write(&declaration, "export type H = boolean;\n").unwrap();
+    for _ in 0..2 {
+        let mut fake = oracle(&read);
+        fake.read_since = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(60));
+        let batch = pass(&mut open(), &mut fake);
+        assert_eq!(batch.from_cache, 0, "changed while read");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What a batch's answers read outside the project grows linearly in the programs' files
+/// (`solid_project::outside::outside_paths`): each directory above an input is visited once,
+/// however many inputs share it. Counted work at n, 2n and 4n inputs: project files in nested
+/// directories, and packages' files under a pnpm store.
+#[test]
+fn outside_inputs_scale_linearly() {
+    scaling::assert_linear(
+        "the paths a batch's answers read outside the project",
+        500,
+        |count| {
+            (0..count)
+                .map(|at| {
+                    if at % 2 == 0 {
+                        format!("/r/src/d{}/e{}/f{at}.ts", at / 20, at / 5)
+                    } else {
+                        format!(
+                            "/r/node_modules/.pnpm/p{0}@1/node_modules/p{0}/dist/s{1}/f{at}.d.ts",
+                            at / 10,
+                            at % 3
+                        )
+                    }
+                })
+                .collect::<Vec<String>>()
+        },
+        |inputs| {
+            solid_project::outside::outside_paths(inputs, |path| !path.contains("node_modules"))
+                .len()
+        },
+    );
 }
 
 /// An incomplete universe still carries its configs (the oracle can prove a file checked), and

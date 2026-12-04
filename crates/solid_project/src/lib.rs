@@ -19,6 +19,7 @@ pub mod cache;
 pub mod config;
 mod dirty;
 mod graph;
+pub mod outside;
 pub mod presets;
 mod project;
 pub mod query;
@@ -30,6 +31,7 @@ pub mod types;
 
 pub use dirty::{Cutoff, DirtySet, NoCutoff};
 pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
+pub use outside::is_declaration_name;
 pub use project::{Contents, Demanded, Project, Reader, Update};
 pub use query::{Demand, Resolved, Summaries};
 pub use resolve::{

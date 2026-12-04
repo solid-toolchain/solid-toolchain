@@ -140,6 +140,13 @@ pub trait Resolver: Sync {
         None
     }
 
+    /// The host's persistent store ([`crate::Project::set_store`]), for what the resolver reads
+    /// from disk and can take unread from it ([`crate::cache::Store::disk`]: the universe's
+    /// declaration files). Ignored by default.
+    fn set_store(&self, store: Option<std::sync::Arc<dyn crate::cache::Store>>) {
+        let _ = store;
+    }
+
     /// Whether a checking program (one of [`Resolver::checking_programs`]) includes the file at
     /// `path` itself (its `files`, or its `include` less its `exclude`): a root the programs'
     /// imports are followed from. `false` by default.
@@ -472,7 +479,11 @@ pub struct ProgramConfigs {
     /// A hash of every file the search read, of its completeness and of
     /// [`ProgramConfigs::inferred`], and of every other file under the searched roots (outside
     /// `node_modules`, `.git` and the cache directories): its path, and a declaration file's
-    /// bytes. Part of the disk cache's key of an [`solid_check::types::Ask::Checked`] or
+    /// bytes ([`crate::is_declaration_name`]; their digest from the host's store while its
+    /// metadata is unchanged, [`crate::cache::Store::disk`]). What a program reads under
+    /// `node_modules` is not in it: every type answer's key holds that by its state on disk
+    /// (`crate::types`, *Outside inputs*). Part of the disk cache's key of an
+    /// [`solid_check::types::Ask::Checked`] or
     /// [`solid_check::types::Ask::Rejected`] answer: a module appearing or disappearing
     /// anywhere a program may take it (a gitignored importer, a `.mjs` the host does not load),
     /// or a declaration file's edit, changes it. A module's edit does not: an answer read
