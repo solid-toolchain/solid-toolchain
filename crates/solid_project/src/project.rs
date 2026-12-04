@@ -241,6 +241,17 @@ pub struct Project<R> {
     /// identity was last read there ([`Project::solid_identity`]): a configuration change that
     /// moves one makes the files whose reports rest on it dirty ([`Project::rescope_js`]).
     identity_read: std::sync::Mutex<FxHashMap<FileId, solid_semantic::calls::Redirected>>,
+    /// Whether the bundler's aliases (the checks' render's, then [`Project::set_bundler_aliases`]')
+    /// may redirect a Solid specifier ([`solid_semantic::calls::Host::of_bundler`]): read once
+    /// per configuration ([`Project::refresh_aliased`]).
+    aliased: bool,
+    /// Per file: the modules declaring the imported signals its cross-module diagnostics name,
+    /// by the use's span, as [`crate::rules::check_uses`] resolved them (no resolution again:
+    /// [`Project::rests_on`]).
+    signal_origins: FxHashMap<FileId, Vec<(solid_kernel::Span, FileId)>>,
+    /// The reverse of `signal_origins`: per declaring module, the files whose reports rest on
+    /// it ([`Project::identity_moved`]). A superset: an entry no longer true costs a check.
+    resting: FxHashMap<FileId, FxHashSet<FileId>>,
 }
 
 /// What [`Project::reach_programs`] found.
@@ -277,6 +288,9 @@ impl<R: Resolver> Project<R> {
             provisional: std::sync::atomic::AtomicBool::new(false),
             bundler_aliases: None,
             identity_read: std::sync::Mutex::default(),
+            aliased: false,
+            signal_origins: FxHashMap::default(),
+            resting: FxHashMap::default(),
         }
     }
 
@@ -285,6 +299,7 @@ impl<R: Resolver> Project<R> {
         let mut project = Self::new(resolver);
         project.shared = checks.shares_summary_analysis();
         project.checks = Some(checks);
+        project.refresh_aliased();
         project
     }
 
@@ -550,6 +565,7 @@ impl<R: Resolver> Project<R> {
     pub fn set_checks(&mut self, checks: Option<Checks>) {
         self.shared = checks.as_ref().is_some_and(Checks::shares_summary_analysis);
         self.checks = checks;
+        self.refresh_aliased();
         self.generation += 1;
         if let Some(cache) = &mut self.cache {
             cache.context = cache::context(self.checks.as_ref());
@@ -1111,6 +1127,20 @@ impl<R: Resolver> Project<R> {
     /// render's.
     pub fn set_bundler_aliases(&mut self, aliases: Option<Vec<solid_semantic::host::Alias>>) {
         self.bundler_aliases = aliases;
+        self.refresh_aliased();
+    }
+
+    /// Reads [`Project::aliased`] again from the aliases now configured.
+    fn refresh_aliased(&mut self) {
+        use solid_semantic::calls::Host;
+        let render = self
+            .checks
+            .as_ref()
+            .and_then(|checks| checks.render.aliases.known());
+        let aliased = |aliases: Option<&Vec<solid_semantic::host::Alias>>| {
+            aliases.is_some_and(|aliases| !Host::of_bundler(Some(aliases)).redirected.is_empty())
+        };
+        self.aliased = aliased(render) || aliased(self.bundler_aliases.as_ref());
     }
 
     /// Whether Solid's identity is proven for the module `file` as its single-file checks read
@@ -1120,18 +1150,10 @@ impl<R: Resolver> Project<R> {
     /// Solid specifiers to the installed packages ([`Resolver::solid_redirects`]: a
     /// `tsconfig.json` `paths` mapping of `solid-js`, ...).
     pub fn solid_identity(&self, file: FileId) -> bool {
-        use solid_semantic::calls::Host;
         let Some(path) = self.graph.path(file) else {
             return false;
         };
-        let render = self
-            .checks
-            .as_ref()
-            .and_then(|checks| checks.render.aliases.known());
-        let aliased = |aliases: Option<&Vec<solid_semantic::host::Alias>>| {
-            aliases.is_some_and(|aliases| !Host::of_bundler(Some(aliases)).redirected.is_empty())
-        };
-        if aliased(render) || aliased(self.bundler_aliases.as_ref()) {
+        if self.aliased {
             return false;
         }
         let redirects = self.graph.resolver().solid_redirects(path);
@@ -1162,19 +1184,30 @@ impl<R: Resolver> Project<R> {
                 .map(|(file, _)| *file)
                 .collect()
         };
-        if moved.is_empty() {
-            return Vec::new();
-        }
-        self.graph
-            .files()
+        // A moved module's own reports, and the reports resting on it (the reverse index).
+        let rule =
+            |diagnostic: &Diagnostic| crate::rules::ProjectRule::from_id(diagnostic.code).is_some();
+        let mut dependents: Vec<FileId> = moved
+            .iter()
+            .flat_map(|module| {
+                std::iter::once(*module)
+                    .chain(self.resting.get(module).into_iter().flatten().copied())
+            })
             .filter(|&file| {
                 self.local_diagnostics(file)
                     .iter()
                     .chain(self.cross_diagnostics(file))
-                    .filter_map(|diagnostic| self.rests_on(file, diagnostic))
-                    .any(|on| on.iter().any(|module| moved.contains(module)))
+                    .any(|diagnostic| {
+                        rule(diagnostic)
+                            && self
+                                .rests_on(file, diagnostic)
+                                .is_some_and(|on| on.iter().any(|module| moved.contains(module)))
+                    })
             })
-            .collect()
+            .collect();
+        dependents.sort_unstable();
+        dependents.dedup();
+        dependents
     }
 
     /// The modules whose Solid identity `diagnostic`, one of `file`'s, rests on, when a
@@ -1186,24 +1219,12 @@ impl<R: Resolver> Project<R> {
     pub fn rests_on(&self, file: FileId, diagnostic: &Diagnostic) -> Option<Vec<FileId>> {
         crate::rules::ProjectRule::from_id(diagnostic.code)?;
         let mut on = vec![file];
-        let origin = self
-            .uses(file)
-            .iter()
-            .find(|found| found.span == diagnostic.span && found.rule.id() == diagnostic.code)
-            .and_then(|found| {
-                match self.resolve_import(
-                    file,
-                    &found.specifier,
-                    &Imported::Name(found.imported.clone()),
-                ) {
-                    Resolved::Export {
-                        file: origin,
-                        kind: solid_summary::ExportKind::Signal,
-                        ..
-                    } if origin != file => Some(origin),
-                    _ => None,
-                }
-            });
+        let origin = self.signal_origins.get(&file).and_then(|origins| {
+            origins
+                .iter()
+                .find(|(span, _)| *span == diagnostic.span)
+                .map(|(_, origin)| *origin)
+        });
         on.extend(origin);
         Some(on)
     }
@@ -1799,12 +1820,20 @@ impl<R: Resolver> Project<R> {
         };
         let rules = &checks.project_rules;
         let demand = query::Demand::new(&*self);
-        let results: Vec<(FileId, crate::rules::Checked)> = files
+        type Origins = Vec<(solid_kernel::Span, FileId)>;
+        let results: Vec<(FileId, crate::rules::Checked, Origins)> = files
             .iter()
             .filter_map(|&file| {
                 let checks = self.state(file)?.checks.as_ref()?;
-                let (mut cross, mut pending) =
-                    check_uses(&self.graph, &demand, file, &checks.uses, rules);
+                let mut origins = Vec::new();
+                let (mut cross, mut pending) = check_uses(
+                    &self.graph,
+                    &demand,
+                    file,
+                    &checks.uses,
+                    rules,
+                    &mut origins,
+                );
                 if !checks.import_pending.is_empty() {
                     let (settled, left) = settle_imported(
                         &self.graph,
@@ -1817,12 +1846,13 @@ impl<R: Resolver> Project<R> {
                     cross.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
                     pending.extend(left);
                 }
-                Some((file, (cross, pending)))
+                Some((file, (cross, pending), origins))
             })
             .collect();
         let needed = demand.into_needed(&self.graph);
         self.demand.extend(needed);
-        for (file, (cross, pending)) in results {
+        for (file, (cross, pending), origins) in results {
+            self.set_signal_origins(file, origins);
             if !pending.is_empty() {
                 self.types.candidates.insert(file);
             }
@@ -1844,6 +1874,27 @@ impl<R: Resolver> Project<R> {
         }
     }
 
+    /// Records the modules declaring the imported signals `file`'s cross-module diagnostics
+    /// name ([`Project::signal_origins`]), keeping the reverse index ([`Project::resting`]).
+    fn set_signal_origins(&mut self, file: FileId, origins: Vec<(solid_kernel::Span, FileId)>) {
+        let before = if origins.is_empty() {
+            self.signal_origins.remove(&file)
+        } else {
+            self.signal_origins.insert(file, origins)
+        };
+        for (_, origin) in before.iter().flatten() {
+            if let Some(files) = self.resting.get_mut(origin) {
+                files.remove(&file);
+                if files.is_empty() {
+                    self.resting.remove(origin);
+                }
+            }
+        }
+        for (_, origin) in self.signal_origins.get(&file).into_iter().flatten() {
+            self.resting.entry(*origin).or_default().insert(file);
+        }
+    }
+
     fn propagate(&mut self, change: Change) -> Update {
         // The export names of the summaries this change replaces or drops, old and new: what
         // the files reading one through an alias may have read ([`Project::alias_readers`]).
@@ -1853,6 +1904,9 @@ impl<R: Resolver> Project<R> {
         // project holds them built: [`query::constant_names`]).
         let names_built = self.constant_names.get().is_some();
         let mut summaries_moved = false;
+        if let Some(removed) = change.removed {
+            self.set_signal_origins(removed, Vec::new());
+        }
         if let Some(removed) = change.removed
             && let Some(slot) = self.files.get_mut(removed.index())
         {

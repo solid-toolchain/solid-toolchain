@@ -575,13 +575,15 @@ fn call_fix(name: &str, span: Span) -> Suggestion {
 /// does not tell an accessor from a tuple; a proven accessor is called), and a use whose
 /// summary cannot decide (a plain function, an unknown value, a package's export, an
 /// unresolved or opaque module) reported only when its type is proven one of Solid's
-/// accessors.
+/// accessors. Each use's signal resolved to another module is pushed to `origins` (its span,
+/// the declaring module).
 pub fn check_uses<R: Resolver>(
     graph: &ModuleGraph<R>,
     summaries: &impl Summaries,
     file: FileId,
     uses: &[ImportUse],
     rules: &[ProjectRuleSetting],
+    origins: &mut Vec<(Span, FileId)>,
 ) -> Checked {
     let diagnostics = Vec::new();
     let mut pending = Vec::new();
@@ -657,6 +659,11 @@ pub fn check_uses<R: Resolver>(
             }
             _ => continue,
         };
+        // The module declaring the signal, for the reports resting on its Solid identity
+        // (`Project::rests_on`).
+        if origin != file {
+            origins.push((found.span, origin));
+        }
         // The origin as a path from the importer's directory (`./state.ts`, `../lib/a.ts`).
         let importer = graph.path(file).unwrap_or("");
         let directory = importer
