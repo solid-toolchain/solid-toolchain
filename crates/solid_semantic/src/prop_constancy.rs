@@ -12,20 +12,46 @@
 //! `Constant` needs **every render site visible** and **every value proven constant**; one site
 //! not seen, or one value not proven, is `Unknown`.
 //!
-//! - **Every render site is a tag of this module** ([`Calls::function_use`]: rendered by a
-//!   proven Solid render site, never called; [`Calls::rendered`] is [`Rendered::Written`]: a tag
-//!   naming its binding): the function neither escapes ([`Calls::escapes`]: not exported,
-//!   passed on, stored, read as a member, rendered through `<Dynamic>`, `createComponent` or a
-//!   member tag, reassigned; the module not opaque) nor is run by anything but a tag (every
-//!   [`Calls::sites`] entry is [`Role::Render`]: a direct call `Row({ … })`, or a row callback
-//!   `items.map(Row)`, is no render site, and its argument is whatever the call passes). Each
-//!   tag found by this fact's walk is matched to a site by its name's span, and the counts must
-//!   agree. An exported component stays `Unknown`: its render sites in other modules are not
-//!   seen (a later, cross-module fact).
+//! - **Every render site is one this module shows**, of one of four kinds; every site of the
+//!   function must be seen, and each sees the props object it passes:
+//!   - **a tag naming its binding** ([`Calls::rendered`] is [`Rendered::Written`]: every
+//!     [`Calls::sites`] entry a [`Role::Render`] tag or a direct call below), each tag found
+//!     by this fact's walk matched to a site by its name's span, the counts agreeing;
+//!   - **a direct call of its binding** (`Card({ title: "static" })`, audit 3 FP-3: a
+//!     [`SiteKind::Call`] site): the call's first argument an object literal of data
+//!     properties at static keys (no getter, setter, method, spread, computed key or
+//!     `__proto__`), each value constant (the caller's `constant`). The literal is the
+//!     parameter, a fresh object nothing else holds, so each key holds that constant (absent:
+//!     `undefined`). Any other call (a value not proven constant, another argument, `?.()`,
+//!     `.call`, `new`, through an alias) is a site not matched: `Unknown`;
+//!   - **a row callback of its binding** (`ROWS.map(Row)`, FP-3), a function of one parameter
+//!     (its third argument would be the array, whose other rows it could write): one argument, the callee
+//!     `.map` of a `const` whose initializer is an array literal of primitive literals and of
+//!     object literals of constants as above (holes allowed, no spread), every use of that
+//!     array such a call for this one function. Each row is then one of those literals, which
+//!     nothing else can reach or write. The realm's `Array.prototype.map` is assumed intact,
+//!     as [`Calls`] assumes the realm's built-ins;
+//!   - **a member tag** (`<icons.Close size={16} />`, FP-4): the function is a function literal
+//!     at a static key of a `const` object literal, [`Calls::function_use`] proves it rendered
+//!     only (every use of the object followed, so nothing replaces `o.k`, never called, never
+//!     escaping: a closing tag or a `<Dynamic>`/`createComponent` use does), and every use of
+//!     the object is one of the member tags the walk saw or a read that passes nothing on.
+//!
+//!   Every use of the function's binding must be one of these (or a closing tag's name,
+//!   `typeof`): the call graph keeps a function's first escape only ([`Escape::Other`] for a
+//!   closing tag, [`Escape::Passed`] for a row callback), so the walk checks each use. An
+//!   exported, stored, aliased, otherwise passed, `<Dynamic>`- or `createComponent`-rendered
+//!   function stays `Unknown`: its render sites in other modules, or the props another caller
+//!   builds, are not seen (a later, cross-module fact).
 //! - **No tag can supply an unknown key**: a spread attribute (`{...rest}`) makes every prop of
 //!   the component unknown ([`Unproven::Spread`]), except a spread of an object literal whose
 //!   every property is a plain data property at a static key other than `__proto__` (no getter,
-//!   no method, no computed key, no spread inside): each of its keys counts as an attribute.
+//!   no method, no computed key, no spread inside): each of its keys counts as an attribute;
+//!   and (audit 3 FP-4) a spread of a `const` whose initializer is such a literal with every
+//!   value constant, every use of that `const` a spread at this component's tags (no other
+//!   reference: nothing else reads, writes or hands it on, so no other component's code can
+//!   write it either): each of its keys counts as an attribute holding that constant. A `ref`
+//!   key never counts.
 //!   A namespaced attribute (`on:click`, `prop:x`, `attr:x`) makes every prop unknown too
 //!   ([`Unproven::Namespaced`]): its key is the compiler's choice.
 //! - **At every tag, the prop's value never changes for that instance**: the compiler passes it
@@ -79,7 +105,12 @@
 //!
 //! Built once per module, on first use, by a consumer about to report on the props premise (a
 //! rule never asks before its own cheaper checks passed). When no function qualifies, nothing is
-//! walked. Otherwise one walk of the module, attributes of the qualifying components' tags only:
+//! walked. Otherwise one walk of the module (its calls looked up by their callee's binding, a
+//! hash lookup; the declarators of `const` objects holding a member-tag function), and a
+//! second one only when a tag spreads a `const` or a row callback maps one, which reads only
+//! those declarators. Each binding's uses are scanned once (the spread or mapped `const`s, the
+//! member tags' objects, each qualifying function's binding), each spread `const`'s keys added
+//! once per component. Then attributes of the qualifying components' tags only:
 //! one map entry per (component, key) (keys inline up to 24 bytes). Whether a value is plain is
 //! a lookup in the JSX facts (computed once per module, by node), asked before the evaluation
 //! fact. Answers are hash lookups.
@@ -88,12 +119,13 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use oxc_str::CompactStr;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_semantic::Scoping;
+use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 
-use crate::calls::{Calls, Escape, FnId, Rendered, Role, SiteKind, UseKind};
+use crate::calls::{Calls, Escape, FnId, Role, SiteKind, UseKind};
 use crate::jsx::JsxFacts;
 
 /// Whether a prop never changes (see the module documentation).
@@ -127,22 +159,53 @@ pub enum Unproven {
     Changing(Span),
 }
 
-/// One component's tags, as the walk found them.
+/// One component's render sites, as the walk found them.
 #[derive(Debug, Default)]
 struct Component {
-    /// The render sites the call graph lists.
+    /// The render sites the call graph lists (tags naming its binding, direct calls); for a
+    /// function run by member tags (`<o.k />`), the tags the walk matched, once accounted for.
     sites: u32,
-    /// The binding its tags name.
+    /// The binding its tags and calls name.
     symbol: Option<SymbolId>,
     /// Its closing tags' names, by start (the call graph counts each as a use that escapes).
-    closing: Vec<u32>,
-    /// The tags the walk matched to them.
+    closing: FxHashSet<u32>,
+    /// The tags and direct calls the walk matched to them.
     seen: u32,
+    /// The direct calls matched (`Row({ … })`), by node: each a use of the binding.
+    calls: FxHashSet<NodeId>,
+    /// The row calls matched (`ROWS.map(Row)`), by node: each a use of the binding.
+    rows: FxHashSet<NodeId>,
     /// The first spread or namespaced attribute: every key unknown.
     unknown: Option<Unproven>,
     /// Each key passed at some tag: `None` while every value is constant, else the first value
     /// that is not.
     keys: FxHashMap<CompactStr, Option<Span>>,
+}
+
+impl Component {
+    /// Adds one tag's attributes.
+    fn add(&mut self, summary: Summary) {
+        if self.unknown.is_none() {
+            self.unknown = summary.unknown;
+        }
+        for (key, changing) in summary.found {
+            solid_kernel::work::tick();
+            let slot = self.keys.entry(key).or_insert(None);
+            if slot.is_none() {
+                *slot = changing;
+            }
+        }
+    }
+}
+
+/// What one tag passes: each key with the first value that is not proven fixed, the first
+/// attribute that hides every key, and the spreads of a binding left to check.
+#[derive(Debug, Default)]
+struct Summary {
+    found: Vec<(CompactStr, Option<Span>)>,
+    unknown: Option<Unproven>,
+    /// `{...name}`: the binding, its identifier's start, the spread.
+    spreads: Vec<(SymbolId, u32, Span)>,
 }
 
 /// Per-prop constancy of the module's components (see the module documentation).
@@ -166,59 +229,240 @@ impl PropConstancy {
         let mut components: FxHashMap<FnId, Component> = FxHashMap::default();
         // The tags' name spans, by start: each one a render site of a qualifying component.
         let mut tags: FxHashMap<u32, FnId> = FxHashMap::default();
+        // The qualifying functions run by member tags only (`<o.k />`).
+        let mut members: FxHashSet<FnId> = FxHashSet::default();
         if calls.opaque() {
             return Self { components };
         }
         for id in calls.ids() {
             solid_kernel::work::tick();
-            if !Self::qualifies(calls, id) {
-                continue;
+            match Self::run_by(calls, id) {
+                None => continue,
+                Some(RunBy::Own) => {
+                    let sites = calls.sites(id);
+                    tags.extend(
+                        sites
+                            .iter()
+                            .filter(|site| site.kind == SiteKind::Callback(Role::Render))
+                            .map(|site| (site.span.start, id)),
+                    );
+                    components.insert(
+                        id,
+                        Component {
+                            sites: sites.len() as u32,
+                            ..Component::default()
+                        },
+                    );
+                }
+                Some(RunBy::Members) => {
+                    members.insert(id);
+                    components.insert(id, Component::default());
+                }
             }
-            let sites = calls.sites(id);
-            tags.extend(sites.iter().map(|site| (site.span.start, id)));
-            components.insert(
-                id,
-                Component {
-                    sites: sites.len() as u32,
-                    ..Component::default()
-                },
-            );
         }
         if components.is_empty() {
             return Self { components };
         }
         let mut walk = Tags {
             scoping,
+            calls,
             jsx,
             constant,
             tags: &tags,
+            members: &members,
             components: &mut components,
+            held: FxHashMap::default(),
+            member_tags: Vec::new(),
+            spreads: Vec::new(),
+            rows: Vec::new(),
+            parameters: FxHashSet::default(),
         };
         walk.visit_program(program);
-        // The call graph records a closing tag's name as a use that escapes (`Escape::Other`),
-        // and keeps the first escape only: a component with a closing tag is kept only when
-        // every use of its binding is one of its matched tags or one of their closing tags.
-        for (&id, component) in components.iter_mut() {
-            solid_kernel::work::tick();
-            if calls.get(id).escape.is_none() || component.seen != component.sites {
-                continue;
+        let Tags {
+            held,
+            member_tags,
+            spreads,
+            rows,
+            parameters,
+            ..
+        } = walk;
+
+        // The literals spread at a tag or mapped to rows: checked in a second walk, only of
+        // the declarators of the bindings asked about (none in most modules).
+        let mut literals = Literals {
+            scoping,
+            constant,
+            wanted: spreads
+                .iter()
+                .map(|(_, symbol, ..)| *symbol)
+                .chain(
+                    member_tags
+                        .iter()
+                        .flat_map(|tag| tag.summary.spreads.iter().map(|(symbol, ..)| *symbol)),
+                )
+                .chain(rows.iter().map(|row| row.array))
+                .collect(),
+            found: FxHashMap::default(),
+        };
+        if !literals.wanted.is_empty() {
+            literals.visit_program(program);
+        }
+        let literals = literals.found;
+        // Each binding spread or mapped, with the uses the walk matched (by the start of its
+        // identifier) and the one function they all go to: any other use, or uses for two
+        // functions, and the literal is not followed.
+        let mut owners: FxHashMap<SymbolId, (Option<FnId>, FxHashSet<u32>)> = FxHashMap::default();
+        let mut own = |symbol: SymbolId, id: FnId, at: u32| {
+            let entry = owners
+                .entry(symbol)
+                .or_insert((Some(id), FxHashSet::default()));
+            if entry.0 != Some(id) {
+                entry.0 = None;
             }
-            component.closing.sort_unstable();
-            let accounted = component.symbol.is_some_and(|symbol| {
-                calls.uses(symbol).iter().all(|(used, found)| {
+            entry.1.insert(at);
+        };
+        for &(id, symbol, at, _) in &spreads {
+            own(symbol, id, at);
+        }
+        for row in &rows {
+            own(row.array, row.function, row.at);
+        }
+        // Member tags, matched to the functions their objects hold.
+        let mut resolved: Vec<(FnId, Summary)> = Vec::new();
+        // Each object's member tags, by the start of its identifier.
+        let mut objects: FxHashMap<SymbolId, FxHashSet<u32>> = FxHashMap::default();
+        for tag in member_tags {
+            solid_kernel::work::tick();
+            objects.entry(tag.object).or_default().insert(tag.at);
+            if let Some(&id) = held.get(&(tag.object, tag.key)) {
+                for &(symbol, at, _) in &tag.summary.spreads {
+                    own(symbol, id, at);
+                }
+                resolved.push((id, tag.summary));
+            }
+        }
+        // Whether a binding is followed: its one function, when every use of it is a matched
+        // one. Each binding's uses scanned once.
+        let mut followed: FxHashMap<SymbolId, Option<FnId>> = FxHashMap::default();
+        for (&symbol, (owner, at)) in &owners {
+            let all = calls.uses(symbol).iter().all(|(used, found)| {
+                solid_kernel::work::tick();
+                *used == symbol && at.contains(&found.span.start)
+            });
+            followed.insert(symbol, owner.filter(|_| all));
+        }
+        let followed = |symbol: SymbolId, id: FnId| followed.get(&symbol) == Some(&Some(id));
+        // A spread of a binding: its literal's keys when followed (once per component and
+        // binding: they are the same at every tag), else every key unknown.
+        let mut spread_once: FxHashSet<(FnId, SymbolId)> = FxHashSet::default();
+        let mut spread = |id: FnId, symbol: SymbolId, span: Span, component: &mut Component| {
+            solid_kernel::work::tick();
+            match literals.get(&symbol) {
+                Some(Literal::Object(keys)) if followed(symbol, id) => {
+                    if spread_once.insert((id, symbol)) {
+                        component.add(Summary {
+                            found: keys.clone(),
+                            ..Summary::default()
+                        });
+                    }
+                }
+                _ => {
+                    component.unknown.get_or_insert(Unproven::Spread(span));
+                }
+            }
+        };
+        for (id, summary) in resolved {
+            let Some(component) = components.get_mut(&id) else {
+                continue;
+            };
+            component.seen += 1;
+            for &(symbol, _, span) in &summary.spreads {
+                spread(id, symbol, span, component);
+            }
+            component.add(summary);
+        }
+        for &(id, symbol, _, span) in &spreads {
+            if let Some(component) = components.get_mut(&id) {
+                spread(id, symbol, span, component);
+            }
+        }
+        // A row callback over an array that is not followed, or one whose function takes more
+        // than the row (`(item, index, array)`: the array is its own to write): a site not seen.
+        for row in &rows {
+            solid_kernel::work::tick();
+            if let Some(component) = components.get_mut(&row.function)
+                && !(matches!(literals.get(&row.array), Some(Literal::Rows))
+                    && followed(row.array, row.function)
+                    && !parameters.contains(&row.function))
+            {
+                component.seen = u32::MAX;
+            }
+        }
+        // Whether every use of an object holding functions run by member tags is one of its
+        // member tags, or a read that passes nothing on (`Calls::function_use` followed every
+        // one, so no other code replaces `o.k`): then those tags are each function's every
+        // render site. Each object's uses scanned once.
+        let mut holders: FxHashMap<FnId, SymbolId> = FxHashMap::default();
+        let mut accounted_objects: FxHashMap<SymbolId, bool> = FxHashMap::default();
+        for (&(object, _), &id) in &held {
+            solid_kernel::work::tick();
+            holders.insert(id, object);
+            accounted_objects.entry(object).or_insert_with(|| {
+                let tags = objects.get(&object);
+                calls.uses(object).iter().all(|(used, found)| {
                     solid_kernel::work::tick();
-                    *used == symbol
+                    *used == object
                         && match found.kind {
-                            UseKind::Tag { component: true } => {
-                                tags.get(&found.span.start) == Some(&id)
-                            }
-                            UseKind::Other => {
-                                component.closing.binary_search(&found.span.start).is_ok()
+                            UseKind::Member { write: false } | UseKind::Typeof => true,
+                            UseKind::MemberEscape => {
+                                tags.is_some_and(|tags| tags.contains(&found.span.start))
                             }
                             _ => false,
                         }
                 })
             });
+        }
+
+        for (&id, component) in components.iter_mut() {
+            solid_kernel::work::tick();
+            if members.contains(&id) {
+                let accounted = holders
+                    .get(&id)
+                    .is_some_and(|object| accounted_objects[object]);
+                if accounted && component.seen > 0 {
+                    component.sites = component.seen;
+                } else {
+                    component.seen = u32::MAX;
+                }
+                continue;
+            }
+            if component.seen != component.sites {
+                continue;
+            }
+            // Something runs it, and every use of its binding is one of its matched tags, their
+            // closing tags, its matched direct calls or row calls (the call graph records a
+            // closing tag's name as a use that escapes, `Escape::Other`, and an argument as
+            // `Escape::Passed`, keeping the first escape only).
+            let runs = component.seen > 0 || !component.rows.is_empty();
+            let accounted = runs
+                && component.symbol.is_some_and(|symbol| {
+                    calls.uses(symbol).iter().all(|(used, found)| {
+                        solid_kernel::work::tick();
+                        *used == symbol
+                            && match found.kind {
+                                UseKind::Tag { component: true } => {
+                                    tags.get(&found.span.start) == Some(&id)
+                                }
+                                UseKind::Other => component.closing.contains(&found.span.start),
+                                UseKind::Call { call } => component.calls.contains(&call),
+                                UseKind::Argument { call, index: 0 } => {
+                                    component.rows.contains(&call)
+                                }
+                                UseKind::Typeof => true,
+                                _ => false,
+                            }
+                    })
+                });
             if !accounted {
                 component.seen = u32::MAX;
             }
@@ -226,28 +470,40 @@ impl PropConstancy {
         Self { components }
     }
 
-    /// Whether every render site of `id` may be a tag of this module, from the call graph
-    /// alone: rendered by a tag ([`Rendered::Written`]), escaping nowhere but maybe through a
-    /// closing tag ([`Escape::Other`], which [`PropConstancy::find`] then checks use by use),
-    /// run by nothing but tags (see the module documentation). Linear in its sites.
+    /// Whether every render site of `id` may be one this fact sees, from the call graph alone
+    /// (see the module documentation): its own binding's tags, direct calls and row callbacks
+    /// (every site a tag or a direct call, escaping nowhere but maybe through a closing tag,
+    /// [`Escape::Other`], or an argument, [`Escape::Passed`], which [`PropConstancy::find`]
+    /// then checks use by use); or the member tags of an object `Calls::function_use` followed
+    /// ([`FunctionUse::rendered`](crate::calls::FunctionUse), never called, not escaping).
+    /// Linear in its sites.
     pub fn qualifies(calls: &Calls, id: FnId) -> bool {
-        // How the function is used (`calls::function_use`): rendered by a proven Solid render
-        // site, never called directly. Its `escapes` also counts a closing tag's name, so the
-        // uses are checked one by one instead ([`PropConstancy::find`]).
-        let used = calls
-            .get(id)
+        Self::run_by(calls, id).is_some()
+    }
+
+    fn run_by(calls: &Calls, id: FnId) -> Option<RunBy> {
+        if calls.opaque() {
+            return None;
+        }
+        let info = calls.get(id);
+        let sites = calls.sites(id);
+        if !sites.iter().all(|site| {
+            solid_kernel::work::tick();
+            matches!(site.kind, SiteKind::Callback(Role::Render) | SiteKind::Call)
+        }) {
+            return None;
+        }
+        match info.escape {
+            None | Some(Escape::Other) if !sites.is_empty() => return Some(RunBy::Own),
+            Some(Escape::Passed) => return Some(RunBy::Own),
+            _ => {}
+        }
+        let used = info
             .node
             .map(|node| calls.function_use(node))
             .unwrap_or_default();
-        !calls.opaque()
-            && used.rendered
-            && !used.called
-            && calls.rendered(id) == Rendered::Written
-            && matches!(calls.get(id).escape, None | Some(Escape::Other))
-            && calls.sites(id).iter().all(|site| {
-                solid_kernel::work::tick();
-                site.kind == SiteKind::Callback(Role::Render)
-            })
+        (sites.is_empty() && used.rendered && !used.called && !used.escapes)
+            .then_some(RunBy::Members)
     }
 
     /// Whether the prop `key` of the component `id` never changes.
@@ -285,7 +541,7 @@ impl PropConstancy {
         }
     }
 
-    /// The component's tags, when every render site was matched to one.
+    /// The component's sites, when every render site was matched to one.
     fn seen(&self, id: FnId) -> Option<&Component> {
         self.components
             .get(&id)
@@ -293,16 +549,68 @@ impl PropConstancy {
     }
 }
 
-/// The walk over the qualifying components' tags.
+/// How a qualifying function is run ([`PropConstancy::qualifies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunBy {
+    /// Through its own binding: tags, direct calls, row callbacks.
+    Own,
+    /// By member tags of the objects holding it.
+    Members,
+}
+
+/// A member tag `<o.k … />`, matched to its function once the walk has seen `o`'s literal.
+struct MemberTag {
+    object: SymbolId,
+    key: CompactStr,
+    /// The start of `o`'s identifier.
+    at: u32,
+    summary: Summary,
+}
+
+/// A row callback `ROWS.map(Row)` of a qualifying function.
+struct Row {
+    function: FnId,
+    array: SymbolId,
+    /// The start of the array's identifier.
+    at: u32,
+}
+
+/// What a `const` asked about holds ([`Literals`]).
+#[derive(Debug)]
+enum Literal {
+    /// An object literal of data properties at static keys, each value constant: its keys.
+    Object(Vec<(CompactStr, Option<Span>)>),
+    /// An array literal whose every element is a constant primitive or such an object literal.
+    Rows,
+}
+
+/// The walk over the qualifying components' tags, direct calls and row callbacks.
 struct Tags<'w> {
     scoping: &'w Scoping,
+    calls: &'w Calls,
     jsx: &'w JsxFacts,
     constant: &'w dyn Fn(&Expression<'_>) -> bool,
     tags: &'w FxHashMap<u32, FnId>,
+    members: &'w FxHashSet<FnId>,
     components: &'w mut FxHashMap<FnId, Component>,
+    /// The functions run by member tags, by the `const` object holding them and the key.
+    held: FxHashMap<(SymbolId, CompactStr), FnId>,
+    member_tags: Vec<MemberTag>,
+    /// `{...name}` at a tag of a component run through its binding: the component, the
+    /// binding, its identifier's start, the spread.
+    spreads: Vec<(FnId, SymbolId, u32, Span)>,
+    rows: Vec<Row>,
+    /// The qualifying functions with more than one parameter (or a rest): a row callback's
+    /// third argument is the array itself, whose other rows it could write.
+    parameters: FxHashSet<FnId>,
 }
 
 impl Tags<'_> {
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let reference = identifier.reference_id.get()?;
+        self.scoping.get_reference(reference).symbol_id()
+    }
+
     /// The qualifying component a tag renders, when its name is one of the sites.
     fn component(&self, element: &JSXOpeningElement<'_>) -> Option<FnId> {
         let JSXElementName::IdentifierReference(name) = &element.name else {
@@ -311,16 +619,25 @@ impl Tags<'_> {
         self.tags.get(&name.span.start).copied()
     }
 
-    fn element(&mut self, id: FnId, element: &JSXElement<'_>) {
+    /// The qualifying function a binding holds, run through that binding.
+    fn bound(&self, identifier: &IdentifierReference<'_>) -> Option<(FnId, SymbolId)> {
+        let symbol = self.symbol(identifier)?;
+        let id = self.calls.bound(symbol)?;
+        (self.components.contains_key(&id) && !self.members.contains(&id)).then_some((id, symbol))
+    }
+
+    /// What a tag's attributes and children pass.
+    fn summary(&self, element: &JSXElement<'_>) -> Summary {
         let constant = self.constant;
-        let mut found: Vec<(&str, Option<Span>)> = Vec::new();
-        let mut unknown = None;
+        let mut summary = Summary::default();
         for attribute in &element.opening_element.attributes {
             solid_kernel::work::tick();
             match attribute {
                 JSXAttributeItem::Attribute(attribute) => {
                     let JSXAttributeName::Identifier(name) = &attribute.name else {
-                        unknown.get_or_insert(Unproven::Namespaced(attribute.span));
+                        summary
+                            .unknown
+                            .get_or_insert(Unproven::Namespaced(attribute.span));
                         continue;
                     };
                     let key = name.name.as_str();
@@ -339,11 +656,21 @@ impl Tags<'_> {
                                 JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_),
                             ) => false,
                         };
-                    found.push((key, (!fixed).then_some(attribute.span)));
+                    summary
+                        .found
+                        .push((key.into(), (!fixed).then_some(attribute.span)));
                 }
                 JSXAttributeItem::SpreadAttribute(spread) => {
-                    if !self.literal_spread(&spread.argument, &mut found) {
-                        unknown.get_or_insert(Unproven::Spread(spread.span));
+                    // `{...name}`: a `const` object literal, checked once the walk is done.
+                    if let Expression::Identifier(identifier) = unwrapped(&spread.argument)
+                        && let Some(symbol) = self.symbol(identifier)
+                        && self.scoping.symbol_flags(symbol).is_const_variable()
+                    {
+                        summary
+                            .spreads
+                            .push((symbol, identifier.span.start, spread.span));
+                    } else if !self.literal_spread(&spread.argument, &mut summary.found) {
+                        summary.unknown.get_or_insert(Unproven::Spread(spread.span));
                     }
                 }
             }
@@ -365,13 +692,17 @@ impl Tags<'_> {
                 .first()
                 .map(GetSpan::span)
                 .unwrap_or(element.span);
-            found.push(("children", (!text).then_some(span)));
+            summary
+                .found
+                .push(("children".into(), (!text).then_some(span)));
         }
+        summary
+    }
+
+    fn element(&mut self, id: FnId, element: &JSXElement<'_>) {
+        let mut summary = self.summary(element);
         let symbol = match &element.opening_element.name {
-            JSXElementName::IdentifierReference(name) => name
-                .reference_id
-                .get()
-                .and_then(|reference| self.scoping.get_reference(reference).symbol_id()),
+            JSXElementName::IdentifierReference(name) => self.symbol(name),
             _ => None,
         };
         let closing = match element
@@ -382,25 +713,123 @@ impl Tags<'_> {
             Some(JSXElementName::IdentifierReference(name)) => Some(name.span.start),
             _ => None,
         };
+        self.spreads.extend(
+            summary
+                .spreads
+                .drain(..)
+                .map(|(symbol, at, span)| (id, symbol, at, span)),
+        );
         let component = self
             .components
             .get_mut(&id)
             .expect("a qualifying component");
         component.seen += 1;
-        if component.symbol.is_none() {
-            component.symbol = symbol;
-        } else if symbol != component.symbol {
-            component.seen = u32::MAX;
-        }
+        component.see(symbol);
         component.closing.extend(closing);
-        if component.unknown.is_none() {
-            component.unknown = unknown;
+        component.add(summary);
+    }
+
+    /// `<o.k … />` with `o` an identifier: kept until the walk has seen what `o` holds.
+    fn member_tag(&mut self, element: &JSXElement<'_>) {
+        if self.members.is_empty() {
+            return;
         }
-        for (key, changing) in found {
-            let slot = component.keys.entry(CompactStr::from(key)).or_insert(None);
-            if slot.is_none() {
-                *slot = changing;
-            }
+        let JSXElementName::MemberExpression(member) = &element.opening_element.name else {
+            return;
+        };
+        let JSXMemberExpressionObject::IdentifierReference(object) = &member.object else {
+            return;
+        };
+        let Some(symbol) = self.symbol(object) else {
+            return;
+        };
+        let summary = self.summary(element);
+        self.member_tags.push(MemberTag {
+            object: symbol,
+            key: member.property.name.as_str().into(),
+            at: object.span.start,
+            summary,
+        });
+    }
+
+    /// A direct call `Row(argument)` of a qualifying function's binding: a site whose
+    /// argument is an object literal of constants ([`data_literal`]); any other call is a site
+    /// left unmatched.
+    fn call(&mut self, call: &CallExpression<'_>) {
+        let Expression::Identifier(callee) = unwrapped(&call.callee) else {
+            return;
+        };
+        if call.optional {
+            return;
+        }
+        let Some((id, symbol)) = self.bound(callee) else {
+            return;
+        };
+        let constant = self.constant;
+        let fixed = match call.arguments.first().and_then(Argument::as_expression) {
+            Some(Expression::ObjectExpression(object)) => data_literal(object, constant)
+                .is_some_and(|keys| keys.iter().all(|(_, changing)| changing.is_none())),
+            _ => false,
+        };
+        if !fixed {
+            return;
+        }
+        let component = self
+            .components
+            .get_mut(&id)
+            .expect("a qualifying component");
+        component.seen += 1;
+        component.see(Some(symbol));
+        component.calls.insert(call.node_id());
+    }
+
+    /// `ROWS.map(Row)`, with `ROWS` an identifier and `Row` a qualifying function's binding:
+    /// a row callback over `ROWS`, checked once the walk is done.
+    fn row(&mut self, call: &CallExpression<'_>) {
+        let Expression::StaticMemberExpression(member) = unwrapped(&call.callee) else {
+            return;
+        };
+        if call.optional || member.optional || member.property.name != "map" {
+            return;
+        }
+        let Expression::Identifier(array) = unwrapped(&member.object) else {
+            return;
+        };
+        let [argument] = call.arguments.as_slice() else {
+            return;
+        };
+        let Some(Expression::Identifier(callback)) = argument.as_expression().map(unwrapped) else {
+            return;
+        };
+        let Some((id, symbol)) = self.bound(callback) else {
+            return;
+        };
+        let Some(array_symbol) = self
+            .symbol(array)
+            .filter(|&symbol| self.scoping.symbol_flags(symbol).is_const_variable())
+        else {
+            return;
+        };
+        self.rows.push(Row {
+            function: id,
+            array: array_symbol,
+            at: array.span.start,
+        });
+        let component = self
+            .components
+            .get_mut(&id)
+            .expect("a qualifying component");
+        component.see(Some(symbol));
+        component.rows.insert(call.node_id());
+    }
+
+    /// Records a qualifying function that takes more than one parameter.
+    fn parameters(&mut self, node: NodeId, parameters: &FormalParameters<'_>) {
+        if (parameters.items.len() > 1 || parameters.rest.is_some())
+            && let Some(id) = self.calls.function(node)
+            && self.components.contains_key(&id)
+        {
+            self.parameters.insert(id);
         }
     }
 
@@ -417,10 +846,10 @@ impl Tags<'_> {
 
     /// A spread of an object literal of plain data properties at static keys: each its own
     /// attribute. `false` for anything else.
-    fn literal_spread<'b>(
+    fn literal_spread(
         &self,
-        argument: &'b Expression<'_>,
-        found: &mut Vec<(&'b str, Option<Span>)>,
+        argument: &Expression<'_>,
+        found: &mut Vec<(CompactStr, Option<Span>)>,
     ) -> bool {
         let Expression::ObjectExpression(object) = argument.without_parentheses() else {
             return false;
@@ -436,19 +865,124 @@ impl Tags<'_> {
                 return false;
             };
             // A data property at a static key (a getter or a method is another kind).
-            let key = match &property.key {
-                PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
-                PropertyKey::StaticStringLiteral(key) => key.value.as_str(),
-                _ => None,
-            };
-            let Some(key) = key.filter(|key| *key != "__proto__") else {
+            let Some(key) = static_key(&property.key) else {
                 found.truncate(start);
                 return false;
             };
             let fixed = key != "ref" && (plain || (self.constant)(&property.value));
-            found.push((key, (!fixed).then_some(property.span)));
+            found.push((key.into(), (!fixed).then_some(property.span)));
         }
         true
+    }
+}
+
+impl Component {
+    /// One more site naming `symbol`: all must name the same binding.
+    fn see(&mut self, symbol: Option<SymbolId>) {
+        if self.symbol.is_none() {
+            self.symbol = symbol;
+        } else if symbol != self.symbol {
+            self.seen = u32::MAX;
+        }
+    }
+}
+
+/// A property key written statically (an identifier, or a string), other than `__proto__`.
+fn static_key<'b>(key: &'b PropertyKey<'_>) -> Option<&'b str> {
+    match key {
+        PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
+        PropertyKey::StaticStringLiteral(key) => key.value.as_str(),
+        _ => None,
+    }
+    .filter(|key| *key != "__proto__")
+}
+
+/// The keys of an object literal of data properties at static keys (no getter, setter,
+/// method, spread, computed key or `__proto__`), each with its span when its value is not
+/// constant (or the key is `ref`, which the compiler treats as a function to call); `None`
+/// for any other literal.
+fn data_literal(
+    object: &ObjectExpression<'_>,
+    constant: &dyn Fn(&Expression<'_>) -> bool,
+) -> Option<Vec<(CompactStr, Option<Span>)>> {
+    let mut keys = Vec::with_capacity(object.properties.len());
+    for property in &object.properties {
+        solid_kernel::work::tick();
+        // Getters, setters and methods are another variant in oxc
+        // (`ObjectPropertyKind::MethodProperty`), so an `ObjectProperty` is always a data
+        // property: no test of its kind is needed, and none could be made. The evaluation
+        // fact answers `Settled::Constant` for any function value, so a getter taken for a
+        // data property would read as a constant: `getters_and_methods_are_another_variant`
+        // (tests/prop_constancy.rs) pins the parser's split. `literal_spread` and the
+        // member-holder walk rely on it too.
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        let key = static_key(&property.key)?;
+        let fixed = key != "ref" && constant(&property.value);
+        keys.push((key.into(), (!fixed).then_some(property.span)));
+    }
+    Some(keys)
+}
+
+/// Whether an array literal's every element is a primitive literal or an object literal of
+/// constants ([`data_literal`]): a row read from it never changes while no code writes it.
+fn row_literal(array: &ArrayExpression<'_>, constant: &dyn Fn(&Expression<'_>) -> bool) -> bool {
+    array.elements.iter().all(|element| {
+        solid_kernel::work::tick();
+        match element {
+            ArrayExpressionElement::SpreadElement(_) => false,
+            ArrayExpressionElement::Elision(_) => true,
+            element => match element.as_expression().map(unwrapped) {
+                Some(Expression::ObjectExpression(object)) => data_literal(object, constant)
+                    .is_some_and(|keys| keys.iter().all(|(_, changing)| changing.is_none())),
+                Some(
+                    expression @ (Expression::StringLiteral(_)
+                    | Expression::NumericLiteral(_)
+                    | Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_)
+                    | Expression::BigIntLiteral(_)),
+                ) => constant(expression),
+                _ => false,
+            },
+        }
+    })
+}
+
+/// The second walk: what each `const` asked about holds ([`Literal`]).
+struct Literals<'w> {
+    scoping: &'w Scoping,
+    constant: &'w dyn Fn(&Expression<'_>) -> bool,
+    wanted: FxHashSet<SymbolId>,
+    found: FxHashMap<SymbolId, Literal>,
+}
+
+impl<'a> Visit<'a> for Literals<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+            && self.wanted.contains(&symbol)
+            && self.scoping.symbol_flags(symbol).is_const_variable()
+            && let Some(init) = &declarator.init
+        {
+            let literal = match unwrapped(init) {
+                Expression::ObjectExpression(object) => {
+                    data_literal(object, self.constant).map(Literal::Object)
+                }
+                Expression::ArrayExpression(array) => {
+                    row_literal(array, self.constant).then_some(Literal::Rows)
+                }
+                _ => None,
+            };
+            if let Some(literal) = literal {
+                self.found.insert(symbol, literal);
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
     }
 }
 
@@ -460,8 +994,54 @@ impl<'a> Visit<'a> for Tags<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         if let Some(id) = self.component(&element.opening_element) {
             self.element(id, element);
+        } else {
+            self.member_tag(element);
         }
         walk::walk_jsx_element(self, element);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.call(call);
+        self.row(call);
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.parameters(function.node_id(), &function.params);
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.parameters(arrow.node_id(), &arrow.params);
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        // `const o = { k: <function>, … }` holding a function run by member tags.
+        if !self.members.is_empty()
+            && let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+            && self.scoping.symbol_flags(symbol).is_const_variable()
+            && let Some(Expression::ObjectExpression(object)) =
+                declarator.init.as_ref().map(unwrapped)
+        {
+            for property in &object.properties {
+                solid_kernel::work::tick();
+                if let ObjectPropertyKind::ObjectProperty(property) = property
+                    && let Some(key) = static_key(&property.key)
+                    && let node = match unwrapped(&property.value) {
+                        Expression::ArrowFunctionExpression(arrow) => Some(arrow.node_id()),
+                        Expression::FunctionExpression(function) => Some(function.node_id()),
+                        _ => None,
+                    }
+                    && let Some(function) = node.and_then(|node| self.calls.function(node))
+                    && self.members.contains(&function)
+                {
+                    self.held.insert((symbol, key.into()), function);
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
     }
 }
 
@@ -474,7 +1054,10 @@ impl<'a> Visit<'a> for Tags<'_> {
 ///
 /// A props object used only these ways is never written through code the component does not
 /// show: a member read reads (never a method's receiver: `props.f()` hands `this` on), an object
-/// pattern reads, a JSX spread is read by `mergeProps`, and a binding it flows into is the
+/// pattern reads, a JSX spread is read by `mergeProps` (but a spread at a component tag that
+/// passes no attribute and no child the transform keeps: the component may get the object
+/// itself, `createComponent(D, props)`, or `merge`'s one truthy source, `mergeProps(props,
+/// none)`; an escape), and a binding it flows into is the
 /// asker's to check (Solid's `merge`/`omit` results and aliases are props objects of their own;
 /// any other binding is a hand-off). Any other use (an argument, `Object.assign(props, …)`,
 /// `[props]`, `q = props`, `p={props}`, a returned or stored value, a member as an assignment,
@@ -651,6 +1234,40 @@ impl<'a> Visit<'a> for Handing<'_> {
         self.target += u32::from(delete);
         walk::walk_unary_expression(self, unary);
         self.target -= u32::from(delete);
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        // A component tag's props argument is the transform's: its spreads and one object
+        // literal of its attributes and kept children, as they are when there is one source,
+        // through `mergeProps` otherwise (`solid_emit_dom`'s and `solid_emit_ssr`'s
+        // `build_component`). Solid 2.0.4's `merge` returns its one truthy source as it is
+        // ("a single non-function source is returned as is"), and a spread may be `undefined`
+        // at run time. So unless the tag also passes that object literal, a source that is
+        // always an object (an attribute other than `ref`, whose target the transform may
+        // drop; a child the transform keeps, `crate::jsx::component_child_kept`), any spread of
+        // a binding may be the component's props object itself, which it may write: an escape.
+        // A tag with that literal gets a `merge` view, which ignores writes.
+        let opening = &element.opening_element;
+        if crate::jsx::is_component_tag(&opening.name)
+            && !opening.attributes.iter().any(|attribute| {
+                matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                    if !attribute.is_identifier("ref"))
+            })
+            && !element
+                .children
+                .iter()
+                .any(crate::jsx::component_child_kept)
+        {
+            for attribute in &opening.attributes {
+                solid_kernel::work::tick();
+                if let JSXAttributeItem::SpreadAttribute(spread) = attribute
+                    && let Expression::Identifier(identifier) = unwrapped(&spread.argument)
+                {
+                    self.escape(identifier);
+                }
+            }
+        }
+        walk::walk_jsx_element(self, element);
     }
 
     fn visit_jsx_spread_attribute(&mut self, spread: &JSXSpreadAttribute<'a>) {

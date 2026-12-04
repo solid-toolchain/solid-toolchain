@@ -465,7 +465,8 @@ fn lowercase_object_properties_are_not_components() {
     // A PascalCase key (`<ui.Card />`), a named function expression with a PascalCase name, a
     // computed key: still components.
     for source in [
-        "const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = () => <ui.Card title='x' />;",
+        // (A value not proven constant: `title='x'` at its only tag is a constant, audit 3 FP-4.)
+        "const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = (p) => <ui.Card title={p.title} />;",
         "const ui = { card: function Card(props) { if (!props.title) return null; return <b />; } };",
         "const ui = { [name]: (props) => { if (!props.title) return null; return <b />; } };",
         // Passed to a call, or a key naming a component: code that renders it may get it

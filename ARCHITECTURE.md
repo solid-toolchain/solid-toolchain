@@ -750,7 +750,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   props`: the props premise, a component's
   props may change; not a key `omit` removes or a later argument of `merge` defines; not when
   every read is a prop the per-prop constancy fact, `CheckCx::prop_constancy`, proves constant
-  at every render site: a component only this module's tags render, each passing a constant, a
+  at every render site: a component only this module's tags (its binding's, or member tags of a
+  `const` object), direct calls with an object literal of constants and row callbacks over a
+  `const` array of such literals run, each passing a constant, a
   value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>`
   parameter, a forwarded identifier) or nothing, the props never written, `merge`'s default a
   literal), a
@@ -785,7 +787,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   in its own code (not a callback, a nested function or JSX), in a top-level statement after
   one that awaits whenever it completes (`await x;`, `const v = await x;`), a signal's call
   whose setter is used, a memo's call that changes (`Calls::changes`, `Timing::changes`), a
-  store's member at a path the module writes, a rendered component's prop; not when the code
+  store's member at a path the module writes, a rendered component's prop (not one constant at
+  every render site, `CheckCx::parameter_member_constant`); not when the code
   before the `await` may read the same source under any name (Solid tracks the source, not the
   name): it names the binding or a plain alias of it (`const q = props`, `const get = s`:
   `Calls::canonical`), or may run code the module declares: calls it (a derived function, a
@@ -797,7 +800,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   may read it. Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
   A third kind: a member of a rendered component's props object (the parameter, `merge`/`omit`
   of it, an alias) assigned or updated, the object itself the target's object (not a member of a
-  member, `delete` or a destructuring target), where TypeScript accepts the write. In Solid
+  member, `delete` or a destructuring target, nor a write the modes fact proves never runs in
+  either build, `CheckCx::reach`), where TypeScript accepts the write. In Solid
   2.0.4 a prop passed as an expression is a getter without a setter (the write throws in strict
   code), a `merge`/`omit` result ignores it, and a write that lands notifies nothing. No fix.
 - `solid/removed-api`: Solid 1.x APIs and forms that fail under Solid 2.0.4. An import of a 1.x

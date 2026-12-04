@@ -88,4 +88,27 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
             items(n, "", |i| format!("{{x{i}}}"))
         )
     ),
+    // audit 3 FP-3: one component called directly n times with an object literal of constants,
+    // and one mapped over a `const` array of n rows n times (`ROWS.map(Row)`): each binding's
+    // uses are scanned once (`solid_semantic::prop_constancy`), each answer a lookup.
+    construct!("prop-constancy-calls", Siblings, Module, |n| format!(
+        "function Card(props) {{ const t = props.t; return <b>{{t}}</b>; }}\nconst ROWS = [{}];\nfunction Row(item) {{ const l = item.l; return <li>{{l}}</li>; }}\nexport const App = () => <div>{}</div>;",
+        items(n, ", ", |i| format!("{{ l: \"{i}\" }}")),
+        items(n, "", |i| format!(
+            "{{Card({{ t: \"{i}\", k{i}: 1 }})}}{{ROWS.map(Row)}}"
+        ))
+    )),
+    // audit 3 FP-4: n functions of one `const` object, each rendered by a member tag passing a
+    // constant, and one component given n spreads of a `const` object of n constants: each
+    // object's uses scanned once, each spread's keys added once per component.
+    construct!("prop-constancy-members", Siblings, Module, |n| format!(
+        "const ui = {{ {} }};\nconst shared = {{ {} }};\nfunction C(props) {{ const t = props.k0; return <u>{{t}}</u>; }}\nexport const App = () => <div>{}</div>;",
+        items(n, ", ", |i| format!(
+            "K{i}: (p) => {{ const s = p.s; return <b>{{s}}</b>; }}"
+        )),
+        items(n, ", ", |i| format!("k{i}: \"{i}\"")),
+        items(n, "", |i| format!(
+            "<ui.K{i} s={{{i}}} /><C {{...shared}} />"
+        ))
+    )),
 ];

@@ -434,15 +434,16 @@ fn called_in_a_re_evaluated_child_is_not_a_component() {
         }
     }
     // Rendered as a tag, passed on, exported, called in setup code, in an attribute or in a
-    // callback: a component.
+    // callback: a component. (Its argument's value not proven constant where nothing else
+    // keeps the report: `Row({ v: 1 })` holds a constant, audit 3 FP-3.)
     for source in [
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
         "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
         "export function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: 1 }); return <ul>{row}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: 1 })} />; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: 1 }))}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: 1 })}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: v() }); return <ul>{row}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: v() })} />; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: v() }))}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: v() })}</ul>; }",
     ] {
         assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
     }
@@ -1765,4 +1766,143 @@ fn the_fix_conditions_are_linear_in_nested_components() {
             assert_eq!(found.len(), *n);
         },
     );
+}
+
+/// Audit 3 FP-5 (L6): a write the modes fact proves never runs in either build
+/// (`CheckCx::reach`) is not reported; one that may run, or runs in one build, still is.
+#[test]
+fn dead_writes_to_props_not_reported() {
+    let source = format!(
+        "{WRITES_PRELUDE}const DEBUG = false;
+function Child(props) {{
+  if (false) props.a = 1;
+  if (DEBUG) props.b = 1;
+  if (!DEBUG && DEBUG) props.c++;
+  0 && (props.d = 1);
+  const f = () => {{ if (DEBUG) props.e = 1; }};
+  function never() {{ props.f = 1; }}
+  if (s()) {{ return <b />; }}
+  return <p onClick={{f}}>{{props.label}}</p>;
+  props.g = 1;
+}}
+export const App = () => <Child label={{s()}} />;"
+    );
+    assert_eq!(prop_writes(&source), Vec::<String>::new());
+    // Each may run: a condition on runtime data, the environment (`isServer`: it runs on the
+    // server), a two-valued constant whose values disagree (#149: never folded), a finalizer,
+    // a callback.
+    let source = format!(
+        "import {{ isServer }} from '@solidjs/web';\n{WRITES_PRELUDE}const RANDOM = Math.random() > 2;
+function Child(props) {{
+  if (s() === 'x') props.a = 1;
+  if (RANDOM) props.b = 1;
+  if (isServer) props.c = 1;
+  const ok = !props.user;
+  if (ok) props.d = 1;
+  const v = props.k ? 1 : 0;
+  if (v) props.e = 1;
+  queueMicrotask(() => {{ props.f = 1; }});
+  try {{ return <p>{{props.label}}</p>; }} finally {{ props.g = 1; }}
+}}
+export const App = () => <Child label={{s()}} />;"
+    );
+    assert_eq!(
+        prop_writes(&source),
+        [
+            "props.a", "props.b", "props.c", "props.d", "props.e", "props.f", "props.g"
+        ]
+    );
+}
+
+/// Audit 3 FP-2: a props member read after an `await` is not reported when the prop is
+/// constant at every render site (`CheckCx::parameter_member_constant`).
+#[test]
+fn reads_after_await_of_constant_props_not_reported() {
+    let component = "function User(props) {\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\n";
+    for app in [
+        "export const App = () => <><User suffix=\"!\" b={1} /><User suffix={LABEL} /></>;",
+        "export const App = () => <For each={items()}>{(item) => <User suffix={item} />}</For>;",
+        "export const App = () => <><User suffix=\"!\" b={1} />{User({ suffix: \"?\", b: 2 })}</>;",
+    ] {
+        let source = format!(
+            "{AWAIT_PRELUDE}import {{ For }} from 'solid-js';\nconst LABEL = 'l';\nconst [items] = createSignal(['a']);\n{component}{app}"
+        );
+        assert_eq!(after_await(&source), Vec::<String>::new(), "{app}");
+    }
+    // Every hole keeps the report: a value not proven at one tag, a spread, an exported
+    // component, an alias of the props, a write, a hand-off, `arguments`, a computed key.
+    for (component, app) in [
+        (
+            component,
+            "export const App = () => <><User suffix=\"!\" /><User suffix={s()} b={s()} /></>;",
+        ),
+        (
+            component,
+            "export const App = (p) => <User suffix=\"!\" b={1} {...p} />;",
+        ),
+        (
+            component,
+            "export const App = () => <><User suffix=\"!\" b={1} />{User({ suffix: s(), b: s() })}</>;",
+        ),
+        (
+            "export function User(props) {\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\n",
+            "export const App = () => <User suffix=\"!\" b={1} />;",
+        ),
+        (
+            "function User(props) {\n  const p = props;\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}{p.x}</p>;\n}\n",
+            "export const App = () => <User suffix=\"!\" b={1} />;",
+        ),
+        (
+            "function User(props) {\n  props.x = 1;\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\n",
+            "export const App = () => <User suffix=\"!\" b={1} />;",
+        ),
+        (
+            "function User(props) {\n  keep(props);\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\nfunction keep(p) { p.suffix = s(); }\n",
+            "export const App = () => <User suffix=\"!\" b={1} />;",
+        ),
+        (
+            "function User(props) {\n  const a = arguments;\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}{a.length}</p>;\n}\n",
+            "export const App = () => <User suffix=\"!\" b={1} />;",
+        ),
+    ] {
+        let source = format!("{AWAIT_PRELUDE}const LABEL = 'l';\n{component}{app}");
+        assert_eq!(
+            after_await(&source),
+            ["props.suffix", "props['b']"],
+            "{component}{app}"
+        );
+    }
+    let source = format!(
+        "{AWAIT_PRELUDE}const K = 'b';\nfunction User(props) {{\n  const d = createMemo(async () => {{ await 0; return props[K]; }});\n  return <p>{{d()}}</p>;\n}}\nexport const App = () => <User b={{1}} />;"
+    );
+    assert_eq!(after_await(&source), ["props[K]"]);
+}
+
+/// Audit 3 FP-3 and FP-4: a direct call with an object literal of constants, a row callback
+/// over a `const` array of such literals, a member tag of a `const` object, a spread of a
+/// `const` object of constants: the props never change (`solid_semantic::prop_constancy`).
+#[test]
+fn constant_props_through_calls_rows_member_tags_and_spreads() {
+    for source in [
+        "function Card(props) { const title = props.title; return <h1>{title}</h1>; }\nexport default function App() { const node = Card({ title: 'static' }); return <div>{node}</div>; }",
+        "const ROWS = [{ label: 'a' }, { label: 'b' }];\nfunction Row(item) { const label = item.label; return <li onClick={() => console.log(label)}>{label}</li>; }\nexport default function App() { return <ul>{ROWS.map(Row)}</ul>; }",
+        "const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App() { return <div><icons.Close size={16} /></div>; }",
+        "const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nexport default function App() { return <><C {...shared} /><C {...{ t: 'lit' }} /></>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // The same with one value not proven, or the literal reachable by other code: reported.
+    for source in [
+        "import { createSignal } from 'solid-js';\nconst [v] = createSignal('a');\nfunction Card(props) { const title = props.title; return <h1>{title}</h1>; }\nexport default function App() { const node = Card({ title: 'static' }); return <div>{node}<Card title={v()} /></div>; }",
+        "const ROWS = [{ label: 'a' }];\nfunction Row(item) { const label = item.label; return <li>{label}</li>; }\nexport default function App(p) { ROWS.push(p.row); return <ul>{ROWS.map(Row)}</ul>; }",
+        "const ROWS = [{ label: 'a' }];\nfunction Row(item) { const label = item.label; return <li>{label}</li>; }\nexport default function App(p) { const r = ROWS[0]; r.label = p.x; return <ul>{ROWS.map(Row)}</ul>; }",
+        "const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App(p) { return <div><icons.Close size={p.size} /></div>; }",
+        "import { Dynamic } from '@solidjs/web';\nconst icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App(p) { return <div><icons.Close size={16} /><Dynamic component={icons.Close} size={p.size} /></div>; }",
+        "export const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App() { return <div><icons.Close size={16} /></div>; }",
+        "const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nexport default function App(p) { shared.t = p.t; return <C {...shared} />; }",
+        "const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nfunction D(props) { props.t = 1; return <b />; }\nexport default function App() { return <><D {...shared} /><C {...shared} /></>; }",
+        "export const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nexport default function App() { return <C {...shared} />; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
 }

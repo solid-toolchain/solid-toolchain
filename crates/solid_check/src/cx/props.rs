@@ -19,7 +19,9 @@
 //! ([`CheckCx::props_unwritten`], opus-pr151 B1): no member written (`Calls::uses`'
 //! `Member { write: true }`, at any key and depth), and no reference that may hand the object
 //! on (`solid_semantic::prop_constancy::HandedOn`: anything but a member read that is not a
-//! method's receiver, an object pattern's initializer, a JSX spread, or the initializer of
+//! method's receiver, an object pattern's initializer, a JSX spread at a tag that also passes
+//! an attribute or a kept child (else the component may get the object itself:
+//! `createComponent(D, props)`, or `merge`'s one truthy source), or the initializer of
 //! another of its props objects); and, for a `function`, its code never reads its `arguments`
 //! (`arguments[0]` is the props object: `solid_semantic::origins::reads_arguments`' rule).
 
@@ -28,7 +30,7 @@ use std::cell::{OnceCell, RefCell};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_semantic::{ScopeId, SymbolId};
-use solid_semantic::calls::{FnId, UseKind};
+use solid_semantic::calls::{FnId, Tracked, UseKind};
 use solid_semantic::prop_constancy::{Constancy, HandedOn, PropConstancy, Unproven};
 use solid_semantic::snapshots::{Captures, Snapshot};
 
@@ -41,6 +43,10 @@ pub(crate) struct Cells {
     alone: RefCell<FxHashMap<FnId, bool>>,
     /// [`CheckCx::props_unwritten`]'s answers, by function: each asked once.
     unwritten: RefCell<FxHashMap<FnId, bool>>,
+    /// [`CheckCx::parameter_member_constant`]'s unwritten test, by function: each asked once.
+    /// Keyed by the function though computed from the parameter: `Calls::tracked` gives `Props`
+    /// to a function's first parameter only, so one function has one such parameter.
+    parameter: RefCell<FxHashMap<FnId, bool>>,
     /// The scopes of the `function`s whose code reads their `arguments`, found once.
     arguments: OnceCell<FxHashSet<ScopeId>>,
     /// Where each binding may be handed on, found once.
@@ -117,10 +123,34 @@ impl CheckCx<'_, '_> {
         if let Some(&unwritten) = self.shared.props.unwritten.borrow().get(&id) {
             return unwritten;
         }
+        let objects: Vec<SymbolId> = captures
+            .props()
+            .iter()
+            .map(|object| object.symbol)
+            .collect();
+        let function = matches!(component, ComponentFn::Function(_));
+        let unwritten = self.objects_unwritten(&objects, function, component.scope());
+        self.shared
+            .props
+            .unwritten
+            .borrow_mut()
+            .insert(id, unwritten);
+        unwritten
+    }
+
+    /// [`CheckCx::props_unwritten`]'s test, over the props objects `objects` of a function
+    /// whose scope is `scope` (`function`: a non-arrow `function`, which has its own
+    /// `arguments`): no member written, none handed on but to another of `objects`, and no
+    /// `arguments` read. Linear in the objects' uses.
+    fn objects_unwritten(
+        &self,
+        objects: &[SymbolId],
+        function: bool,
+        scope: Option<ScopeId>,
+    ) -> bool {
         let calls = self.calls();
-        let objects = captures.props();
-        let written = objects.iter().any(|object| {
-            calls.uses(object.symbol).iter().any(|(_, used)| {
+        let written = objects.iter().any(|&object| {
+            calls.uses(object).iter().any(|(_, used)| {
                 solid_kernel::work::tick();
                 matches!(used.kind, UseKind::Member { write: true })
             })
@@ -129,26 +159,58 @@ impl CheckCx<'_, '_> {
         // props objects (a set of them, built once for the component: a lookup per hand-off).
         let handed = !written && {
             let handed = self.handed_on();
-            let symbols: FxHashSet<SymbolId> = objects.iter().map(|object| object.symbol).collect();
-            objects.iter().any(|object| {
-                handed.escapes(object.symbol)
-                    || handed.into(object.symbol).iter().any(|into| {
+            let symbols: FxHashSet<SymbolId> = objects.iter().copied().collect();
+            objects.iter().any(|&object| {
+                handed.escapes(object)
+                    || handed.into(object).iter().any(|into| {
                         solid_kernel::work::tick();
                         !symbols.contains(into)
                     })
             })
         };
-        let arguments = matches!(component, ComponentFn::Function(_))
-            && component
-                .scope()
-                .is_none_or(|scope| self.reads_arguments().contains(&scope));
-        let unwritten = !written && !handed && !arguments;
-        self.shared
-            .props
-            .unwritten
-            .borrow_mut()
-            .insert(id, unwritten);
-        unwritten
+        let arguments =
+            function && scope.is_none_or(|scope| self.reads_arguments().contains(&scope));
+        !written && !handed && !arguments
+    }
+
+    /// Whether `props.key`, read on `parameter` itself, never changes: `parameter` is the props
+    /// parameter of a rendered component ([`Calls::tracked`](solid_semantic::Calls::tracked)
+    /// is `Props`), the component's only props object (nothing takes it in a declarator: no
+    /// alias, no `merge`/`omit` of it, [`HandedOn::into`] empty), unwritten
+    /// ([`CheckCx::props_unwritten`]'s test over that one object), rendered by this module's
+    /// tags alone, and the key constant at every render site ([`CheckCx::prop_constant`]).
+    /// For a reader that holds a read of the parameter but not its function (the after-`await`
+    /// kind of `solid/reactivity`, asked from a call inside the component). The function is
+    /// found from the parameter's scope; the answer is kept by function.
+    pub fn parameter_member_constant(&self, parameter: SymbolId, key: &str) -> bool {
+        let calls = self.calls();
+        if calls.tracked(parameter) != Some(Tracked::Props) {
+            return false;
+        }
+        let scoping = &self.facts.scoping;
+        let scope = scoping.symbol_scope_id(parameter);
+        let flags = scoping.scope_flags(scope);
+        if !flags.is_function() {
+            return false;
+        }
+        let Some(id) = calls.function(scoping.get_node_id(scope)) else {
+            return false;
+        };
+        if !self.renders_alone(id) {
+            return false;
+        }
+        let cached = self.shared.props.parameter.borrow().get(&id).copied();
+        let unwritten = cached.unwrap_or_else(|| {
+            let unwritten = self.handed_on().into(parameter).is_empty()
+                && self.objects_unwritten(&[parameter], !flags.is_arrow(), Some(scope));
+            self.shared
+                .props
+                .parameter
+                .borrow_mut()
+                .insert(id, unwritten);
+            unwritten
+        });
+        unwritten && self.prop_constant(id, key).is_constant()
     }
 
     /// Where each binding of the module may be handed on ([`HandedOn`]), one walk on first use.

@@ -5,7 +5,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 use solid_semantic::Shadowing;
-use solid_semantic::jsx::is_component_tag;
+use solid_semantic::jsx::{component_child_kept, is_component_tag};
 
 use crate::build::{Builder, is_condition_shape, is_plain_zero_arg_call};
 use crate::text::{decode_html_entities, trim_jsx_text};
@@ -347,18 +347,20 @@ impl Builder<'_, '_> {
         let mut planned = Vec::with_capacity(children.len());
         for child in children {
             match child {
+                // Dropped by the transform (`solid_semantic::jsx::component_child_kept`, which the
+                // facts read too: whether a tag passes a children source at all).
+                child if !component_child_kept(child) => {}
                 JSXChild::Text(text) => {
                     let value = decode_html_entities(&trim_jsx_text(&text.value));
-                    if !value.is_empty() {
-                        planned.push(ComponentChild::Text {
-                            value,
-                            span: text.span,
-                        });
-                    }
+                    debug_assert!(!value.is_empty(), "a kept text child decodes to text");
+                    planned.push(ComponentChild::Text {
+                        value,
+                        span: text.span,
+                    });
                 }
                 JSXChild::ExpressionContainer(container) => {
                     let Some(expression) = container.expression.as_expression() else {
-                        continue;
+                        unreachable!("a kept container holds an expression");
                     };
                     let dynamic = self.dynamic(expression)?.is_dynamic(true, true);
                     let condition = if dynamic
