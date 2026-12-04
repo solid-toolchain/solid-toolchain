@@ -1502,12 +1502,19 @@ impl Resolver for NodeResolver {
         programs.sort_unstable();
         programs.dedup();
         let complete = universe.everything && universe.complete && universe.certain;
+        let run = universe.run_configs.as_ref().map(|run| {
+            let mut run: Vec<String> = run.iter().map(|path| normalized(path)).collect();
+            run.sort_unstable();
+            run.dedup();
+            run
+        });
         Some(Arc::new(solid_project::ProgramConfigs {
             configs,
             bases,
             complete,
             programs,
             programs_complete: complete && !universe.reporting_option,
+            run,
             caches: universe.caches().to_vec(),
             // The posture is part of what a membership answer was read from.
             digest: universe.digest ^ inferred_salt(inferred),

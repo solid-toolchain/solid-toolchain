@@ -172,6 +172,11 @@ pub(crate) struct Programs {
     /// what it reports ([`Scan::reporting_option`]): a program none of
     /// [`Programs::program_configs`] describes.
     pub reporting_option: bool,
+    /// Of [`Programs::program_configs`], those the workspace's builds type-check
+    /// ([`run_configs`]): what the `package.json` scripts' compilers run, with every config
+    /// their references reach. `None` when that cannot be told. Read only with
+    /// [`Programs::everything`].
+    pub run_configs: Option<Vec<PathBuf>>,
     /// A hash of every file read (its path and its bytes), the search's completeness and
     /// certainty: what the configs are, as read.
     pub digest: u128,
@@ -580,6 +585,13 @@ struct Scan {
     references: Vec<String>,
     /// The paths its `package.json` scripts pass to `tsc -p`/`--project`/`-b`/`--build`.
     projects: Vec<String>,
+    /// The programs its `package.json` scripts' compilers type-check ([`crate::scripts`]).
+    runs: Vec<crate::scripts::Run>,
+    /// What some command line of it type-checks cannot be told: a script's compiler run
+    /// elsewhere or with what may expand ([`crate::scripts::Script::runs_unsure`]), a
+    /// `package.json` that names a compiler and does not parse, or a task runner's file
+    /// ([`is_task_file`]) that names a compiler.
+    runs_unsure: bool,
     /// It names `compilerOptions`: `tsc -p` can open it as a program, whatever its name.
     compiler_options: bool,
     /// A command line in it runs a TypeScript compiler (`tsc`, `tsgo`, `vue-tsc`) with an
@@ -606,6 +618,8 @@ impl Scan {
             && self.extends.is_empty()
             && self.references.is_empty()
             && self.projects.is_empty()
+            && self.runs.is_empty()
+            && !self.runs_unsure
     }
 }
 
@@ -641,30 +655,45 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
     // parsed when a script may name a project, a build or a response file.
     let escaped = text.contains('\\');
     let names = |name: &str| escaped || lower.contains(name);
-    let compiler_options = names("compileroptions");
+    let mut compiler_options = names("compileroptions");
     let reporting_option = names_reporting_option(&lower);
-    let manifest = path
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("package.json"))
-        && (escaped || names_project_flag(&lower));
+    let name = path.file_name().unwrap_or_default();
+    let is_manifest = name.eq_ignore_ascii_case("package.json");
+    let manifest = is_manifest && (escaped || names_project_flag(&lower));
+    // A `package.json` naming a compiler is parsed for what its scripts run (the type layer's
+    // judges); one parsed for that alone is never uncertain for the coverage proof, only unsure
+    // of what it runs.
+    let runner = is_manifest && crate::scripts::names_compiler(&lower);
+    let runs_unsure = is_task_file(name) && crate::scripts::names_compiler(&lower);
     let emits_js = (names("allowjs") || names("noemit")) && may_emit_js(&text, &lower);
-    if !(names("checkjs")
-        || names("nocheck")
-        || names("extends")
-        || names("references")
-        || manifest)
-    {
+    let strict =
+        names("checkjs") || names("nocheck") || names("extends") || names("references") || manifest;
+    if !(strict || runner) {
         return Scan {
             compiler_options,
             reporting_option,
             emits_js,
+            runs_unsure,
             ..Scan::default()
         };
     }
-    let uncertain = || Scan {
-        compiler_options,
-        reporting_option,
-        ..Scan::uncertain()
+    let uncertain = || {
+        if strict {
+            Scan {
+                compiler_options,
+                reporting_option,
+                runs_unsure: true,
+                ..Scan::uncertain()
+            }
+        } else {
+            Scan {
+                compiler_options,
+                reporting_option,
+                emits_js,
+                runs_unsure: true,
+                ..Scan::default()
+            }
+        }
     };
     if text.len() > MAX_PARSED {
         return uncertain();
@@ -676,11 +705,17 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
     let Ok(Strict(serde_json::Value::Object(top))) = serde_json::from_str::<Strict>(&text) else {
         return uncertain();
     };
+    if escaped {
+        // An escape made every name count as written; parsed, only a key says it (decoded:
+        // `"compiler\u004Fptions"` is one). TypeScript reads no option from a value.
+        compiler_options = !field(&top, "compilerOptions").is_empty();
+    }
     let directory = path.parent().unwrap_or(Path::new("/"));
     let mut found = Scan {
         compiler_options,
         reporting_option,
         emits_js,
+        runs_unsure,
         ..Scan::default()
     };
     for options in field(&top, "compilerOptions") {
@@ -722,24 +757,55 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
             }
         }
     }
-    if manifest {
+    if manifest || runner {
         for scripts in field(&top, "scripts") {
-            for script in scripts
-                .as_object()
-                .into_iter()
-                .flat_map(|scripts| scripts.values())
-            {
-                if let Some(script) = script.as_str()
-                    && !script_projects(script, directory, &mut found.projects)
-                {
-                    found.uncertain = true;
-                    found.flag = true;
-                    found.checks = true;
+            let Some(scripts) = scripts.as_object() else {
+                found.runs_unsure |= runner;
+                continue;
+            };
+            for script in scripts.values() {
+                let Some(script) = script.as_str() else {
+                    found.runs_unsure |= runner;
+                    continue;
+                };
+                let read = crate::scripts::read(script, directory);
+                found.runs_unsure |= read.runs_unsure;
+                found.runs.extend(read.runs);
+                if manifest {
+                    found.projects.extend(read.projects);
+                    if !read.certain {
+                        found.uncertain = true;
+                        found.flag = true;
+                        found.checks = true;
+                        found.runs_unsure = true;
+                    }
                 }
             }
         }
     }
     found
+}
+
+/// Whether a file of this name may hold a task runner's commands, which may run a compiler on a
+/// config of their choosing (nx's `project.json`, a VS Code `tasks.json`, `turbo.json`, a Deno
+/// config's tasks): one that names a compiler leaves what the workspace's builds type-check
+/// unsure ([`Scan::runs_unsure`]).
+fn is_task_file(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "project.json"
+            | "nx.json"
+            | "workspace.json"
+            | "angular.json"
+            | "turbo.json"
+            | "tasks.json"
+            | "deno.json"
+            | "deno.jsonc"
+            | "lerna.json"
+            | "rush.json"
+            | "moon.json"
+    )
 }
 
 /// Whether the file at `text` (`lower`: lower-cased), which names `allowJs` or `noEmit`, may
@@ -782,7 +848,7 @@ fn may_emit_js(text: &str, lower: &str) -> bool {
     lower.matches("allowjs").count() != allowed
 }
 
-/// Whether `lower` (a file's text, lower-cased) may hold a script token [`script_projects`]
+/// Whether `lower` (a file's text, lower-cased) may hold a script token [`crate::scripts::read`]
 /// reads: `-project`, `-build` (any number of dashes), `-p`/`-b` ending where a token does
 /// (whitespace, a shell separator, a string's end, an escape such as `\t`), or a response file
 /// (`@args` after whitespace). A `package.json` that holds none is not parsed for its scripts.
@@ -802,12 +868,14 @@ fn names_project_flag(lower: &str) -> bool {
 }
 
 /// Whether `lower` (a file's text, lower-cased) may run a TypeScript compiler with an option that
-/// changes what it reports: a `tsc`, `tsgo` or `vue-tsc` token followed, in the same command,
-/// by an option other than those that only pick the project or the output. Read loosely (any
-/// such token anywhere in the text): a doubt, never a proof.
+/// changes what it reports: a `tsc`, `tsgo` or `vue-tsc` token followed, in the same command
+/// of the same JSON string (an unescaped `"` ends one: the next script is another command
+/// line), by an option other than those that only pick the project or the output, or skip the
+/// declaration files' own check (`--skipLibCheck`: a source file reports the same). Read
+/// loosely (any such token anywhere in the text): a doubt, never a proof.
 fn names_reporting_option(lower: &str) -> bool {
-    // Options that change no diagnostic of a file's semantic check.
-    const NEUTRAL: [&str; 24] = [
+    // Options that change no diagnostic of a source file's semantic check.
+    const NEUTRAL: [&str; 26] = [
         "p",
         "project",
         "b",
@@ -832,30 +900,35 @@ fn names_reporting_option(lower: &str) -> bool {
         "emitdeclarationonly",
         "sourcemap",
         "preservewatchoutput",
+        "skiplibcheck",
+        "skipdefaultlibcheck",
     ];
     if !(lower.contains("tsc") || lower.contains("tsgo")) {
         return false;
     }
-    let tokens: Vec<&str> = lower
-        .split(|c: char| c.is_whitespace() || matches!(c, '"' | ',' | '[' | ']' | '{' | '}'))
-        .filter(|token| !token.is_empty())
-        .collect();
-    let mut compiler = false;
-    for token in tokens {
-        if matches!(token, "&&" | "||" | "|" | ";" | "&") || token.ends_with([';', '&', '|']) {
-            compiler = false;
-            continue;
-        }
-        let name = token.rsplit('/').next().unwrap_or(token);
-        if matches!(name, "tsc" | "tsgo" | "vue-tsc") {
-            compiler = true;
-            continue;
-        }
-        if compiler && let Some(flag) = token.strip_prefix('-') {
-            let flag = flag.trim_start_matches('-');
-            let flag = flag.split('=').next().unwrap_or(flag);
-            if !flag.is_empty() && !NEUTRAL.contains(&flag) {
-                return true;
+    // An escaped quote is inside a string: only an unescaped one ends it.
+    let text = lower.replace(r"\\", "  ").replace(r#"\""#, "  ");
+    for string in text.split('"') {
+        let mut compiler = false;
+        for token in string
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}'))
+            .filter(|token| !token.is_empty())
+        {
+            if matches!(token, "&&" | "||" | "|" | ";" | "&") || token.ends_with([';', '&', '|']) {
+                compiler = false;
+                continue;
+            }
+            let name = token.rsplit('/').next().unwrap_or(token);
+            if matches!(name, "tsc" | "tsgo" | "vue-tsc") {
+                compiler = true;
+                continue;
+            }
+            if compiler && let Some(flag) = token.strip_prefix('-') {
+                let flag = flag.trim_start_matches('-');
+                let flag = flag.split('=').next().unwrap_or(flag);
+                if !flag.is_empty() && !NEUTRAL.contains(&flag) {
+                    return true;
+                }
             }
         }
     }
@@ -870,63 +943,6 @@ fn names_check_js_flag(value: &serde_json::Value) -> bool {
         serde_json::Value::Object(object) => object.values().any(names_check_js_flag),
         _ => false,
     }
-}
-
-/// The paths a script passes to `-p`/`--project` (one) or `-b`/`--build` (those that follow),
-/// with any number of dashes (TypeScript takes `--p`, `-project`), into `found`, whatever the
-/// command (following a path that is no config reads nothing); `false` when one cannot be read
-/// as a path (a variable, quoting, an escape, a substitution: it may name any file), or a
-/// response file (`@args`, relative to `directory`) exists: it may hold any option. A response
-/// file is in `found` too, existing or not, so its creation is heard.
-fn script_projects(script: &str, directory: &Path, found: &mut Vec<String>) -> bool {
-    let tokens: Vec<&str> = script
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
-        .filter(|token| !token.is_empty())
-        .collect();
-    let mut certain = true;
-    let mut push = |value: &str| {
-        if value.contains([
-            '$', '`', '\'', '"', '*', '?', '{', '}', '[', ']', '~', '<', '>', '(', ')', '%', '!',
-            '\\',
-        ]) {
-            certain = false;
-        } else {
-            found.push(value.to_owned());
-        }
-    };
-    let mut response = false;
-    let mut at = 0;
-    while at < tokens.len() {
-        let token = tokens[at].to_ascii_lowercase();
-        at += 1;
-        if let Some(file) = tokens[at - 1]
-            .strip_prefix('@')
-            .filter(|file| !file.is_empty())
-        {
-            // A response file (`tsc @args`); a package name (`--filter @scope/app`) names none.
-            response |= directory.join(file).is_file();
-            push(file);
-            continue;
-        }
-        let flag = match token.strip_prefix('-') {
-            Some(flag) => flag.trim_start_matches('-'),
-            None => continue,
-        };
-        if let Some(value) = flag.strip_prefix("project=") {
-            push(&tokens[at - 1][tokens[at - 1].len() - value.len()..]);
-        } else if flag == "p" || flag == "project" {
-            if let Some(value) = tokens.get(at) {
-                push(value);
-                at += 1;
-            }
-        } else if flag == "b" || flag == "build" {
-            while let Some(value) = tokens.get(at).filter(|value| !value.starts_with('-')) {
-                push(value);
-                at += 1;
-            }
-        }
-    }
-    certain && !response
 }
 
 /// A JSON value parsed strictly: a duplicate key in any object (keys compared whatever their
@@ -1180,10 +1196,16 @@ pub(crate) fn discover(
                         || path
                             .file_name()
                             .is_some_and(|name| is_config_like(name.as_encoded_bytes())))
+                    // A path a reference or a script names that is no file opens no program
+                    // (`tsc -p missing.json` fails): its creation is heard all the same.
+                    && path.is_file()
             })
             .map(|(path, _)| path.clone())
             .collect();
     }
+    let run_configs = everything
+        .then(|| run_configs(&files, &known, &reads, &program_configs))
+        .flatten();
     let reporting_option = reads.iter().any(|read| read.scan.reporting_option);
     if everything && checks {
         let extended: FxHashSet<&PathBuf> = reads
@@ -1256,6 +1278,7 @@ pub(crate) fn discover(
         base_configs,
         program_configs,
         reporting_option,
+        run_configs,
         digest,
         no_check,
         caches: caches
@@ -1315,6 +1338,73 @@ pub(crate) fn discover(
         read_programs(oxc, roots, &files, &chains, &mut programs);
     }
     programs
+}
+
+/// The configs the workspace's builds type-check: each program a `package.json` script's
+/// compiler runs ([`crate::scripts::Run`], from the `package.json`'s directory), and every
+/// config their `references` reach (`tsc -b` builds them; for `tsc -p`, more judges are only
+/// more cautious). `None` when that cannot be told: no script runs a compiler, a command line
+/// is unsure of what it runs ([`Scan::runs_unsure`]), a compiler's config does not exist where
+/// it was read, or a config run that is not among `programs` (one the search did not read,
+/// under `node_modules` or beyond its roots), whose program the type layer cannot open.
+///
+/// Only these configs, with the default project, may veto a file, so a run read wrong takes a
+/// judge away and turns a rejected file into a wrong "accepted". Every compiler run that is
+/// not resolved to an existing config in a known directory makes the answer `None`, never a
+/// narrower set: a `-p` path missing from the `package.json`'s directory means the compiler
+/// ran elsewhere (`yarn workspace web tsc -p …`, `lerna exec`, `nx exec`, a runner nobody
+/// listed) or the path was spelled for another shell (`cmd.exe`'s `x.json^`).
+fn run_configs(
+    files: &[PathBuf],
+    known: &FxHashMap<PathBuf, usize>,
+    reads: &[Read],
+    programs: &[PathBuf],
+) -> Option<Vec<PathBuf>> {
+    // No script running a compiler tells nothing of what the build checks (a `tsc -b` typed
+    // by hand, a CI step): every program judges.
+    if reads.iter().any(|read| read.scan.runs_unsure)
+        || reads.iter().all(|read| read.scan.runs.is_empty())
+    {
+        return None;
+    }
+    let mut queue: Vec<PathBuf> = Vec::new();
+    for (path, read) in files.iter().zip(reads) {
+        let directory = path.parent().unwrap_or(Path::new("/"));
+        for run in &read.scan.runs {
+            solid_kernel::work::tick();
+            let config = match run {
+                crate::scripts::Run::Config(spec) => Some(referenced_path(directory, spec)),
+                // As `tsc` finds it: the first `tsconfig.json` from the directory upward.
+                crate::scripts::Run::Nearest => directory
+                    .ancestors()
+                    .map(|directory| directory.join("tsconfig.json"))
+                    .find(|config| config.is_file()),
+            };
+            // A run whose config is not there: the compiler ran elsewhere, or read another
+            // path. What it checks cannot be told.
+            queue.push(config.filter(|config| config.is_file())?);
+        }
+    }
+    let programs: FxHashSet<&PathBuf> = programs.iter().collect();
+    let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
+    let mut found = Vec::new();
+    while let Some(config) = queue.pop() {
+        solid_kernel::work::tick();
+        if !seen.insert(config.clone()) || !config.is_file() {
+            // A reference that is no file builds nothing (`tsc` reports it); the runs
+            // themselves were checked above.
+            continue;
+        }
+        if !programs.contains(&config) {
+            return None;
+        }
+        if let Some(&at) = known.get(&config) {
+            queue.extend(reads[at].referenced.iter().cloned());
+        }
+        found.push(config);
+    }
+    found.sort();
+    Some(found)
 }
 
 /// The JSON files [`discover`] read, in order, and what each says.

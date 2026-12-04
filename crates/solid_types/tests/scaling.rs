@@ -94,6 +94,7 @@ impl Resolver for Universe {
         Some(Arc::new(ProgramConfigs {
             programs: configs.clone(),
             programs_complete: true,
+            run: None,
             configs,
             bases: Vec::new(),
             complete: true,

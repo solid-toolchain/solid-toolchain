@@ -172,6 +172,8 @@ fn configs_of_other_names_are_read() {
         "tsc -b configs/check.cfg && vite build",
         "vue-tsc -p ./configs/check.cfg --noEmit",
         "tsc -p configs",
+        // Double quotes around a path that expands nothing: the path.
+        "tsc -p \\\"configs/check.cfg\\\"",
     ] {
         let manifest = format!(r#"{{ "name": "app", "scripts": {{ "typecheck": "{script}" }} }}"#);
         let fixture = Fixture::new(&[
@@ -189,10 +191,12 @@ fn configs_of_other_names_are_read() {
             assert_ne!(found, JsPrograms::Unchecked, "{script}");
         }
     }
-    // A path the search cannot follow (a variable, quoting): it may name any file.
+    // A path the search cannot follow (a variable, a single quote `cmd.exe` keeps, a
+    // substitution): it may name any file.
     for script in [
         "tsc -p $TSCONFIG",
-        "tsc -p \\\"configs/x.cfg\\\"",
+        "tsc -p 'configs/x.cfg'",
+        "tsc -p \\\"$DIR/x.cfg\\\"",
         "tsc --project=`pwd`/x",
     ] {
         let manifest = format!(r#"{{ "name": "app", "scripts": {{ "typecheck": "{script}" }} }}"#);

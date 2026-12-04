@@ -2719,6 +2719,31 @@ compiles of a module still share an entry).
     attribute (at the name, or at the value for some types: `() => string`), as its gate
     (`report_where_accepted`) or, for a string written in place, its non-gate form; held by
     `tests/no_innerhtml.rs`, whose rows also hold that it asks no type of the value.
+  - **Which programs judge a file (#103).** `Ask::Rejected` reads the file's default project
+    and every other program holding it that the workspace's builds type-check
+    (`ProgramConfigs::run`): what the `package.json` scripts' compilers run, read as a shell
+    splits them (`solid_resolve`'s `scripts`: `&&`, `||`, `;`, `|` and redirections end a
+    command, so `tsc -b && echo ok` builds `.` alone; double quotes are read; `pnpm run
+    "/^dev:.*/"` runs nothing itself), `tsc -p X`, `tsc -b` with every word that is no option
+    (`tsc -b --verbose X` builds `X`) and every config their references reach, a plain
+    `tsc`'s nearest `tsconfig.json` upward, and a quoted command line run as it is (`sh -c
+    "tsc -p X"`, `concurrently "tsc -p X" vite`). A program no build runs (codeimage's
+    catch-all root `tsconfig.json`, with no `include` and no `jsx`) holds the file but cannot
+    veto it. The run set is trusted only when every compiler invocation was resolved to an
+    existing config in a known directory: a misread run takes a judge away and turns a
+    rejected file into a wrong "accepted", so any doubt widens the set back to every program,
+    never narrows it. Every program judges, as before, when no script runs a compiler; when
+    one runs it after a `cd`, under an option that moves it (`--dir`, `--filter`, `-r`,
+    `--cwd`, `--prefix`, `--workspace`) or behind any word that is not a runner known to run
+    it as it is (`yarn workspace web tsc`, `lerna exec`, `nx exec`, `yarn workspaces
+    foreach`); when a config it names does not exist from the `package.json`'s directory
+    (it ran elsewhere, or `cmd.exe` read `x.json^`); for a path that may expand, a response
+    or source file, a compiler inside a quoted word not read as a command line (`echo
+    "tsc"`, `tsc-watch --onSuccess "tsc -p X"`); and for a task runner's file such as nx's
+    `project.json` naming a compiler. A program is opened only from a file: a JSON file
+    naming `compilerOptions` only through an escape elsewhere (smail's `package.json`) is
+    none. Blind spots: CI files, Makefiles, a compiler typed by hand, which run what the
+    scripts do not show (a strict config only CI checks can still look accepted).
   - **Invalidation.** `Ask::Rejected` answers live with the file's other answers (closure,
     signatures, environment). An `Ask::Checked` answer also depends on every import edge into
     the file and on the universe: in a process, every file's membership answers become

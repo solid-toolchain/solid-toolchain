@@ -29,6 +29,7 @@ mod packages;
 mod programs;
 mod resolver;
 mod runtime;
+mod scripts;
 
 pub use manifest::rewrite_manifest;
 pub(crate) use packages::parallel_map;

@@ -525,3 +525,84 @@ fn the_universe_scales_linearly() {
         );
     }
 }
+
+/// The programs (`ProgramConfigs::programs`) and those the builds type-check
+/// (`ProgramConfigs::run`) of a repository holding `files`, relative to its root.
+fn run_and_programs(files: &[(&str, &str)]) -> (Option<Vec<String>>, Vec<String>) {
+    let mut all = files.to_vec();
+    all.push(GIT);
+    let fixture = Fixture::new(&all);
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![fixture.root.clone()]);
+    let configs = resolver.program_configs().expect("a universe");
+    let prefix = format!("{}/", fixture.path("").trim_end_matches('/'));
+    let strip = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .map(|config| config.strip_prefix(&prefix).unwrap_or(config).to_owned())
+            .collect()
+    };
+    (configs.run.as_deref().map(strip), strip(&configs.programs))
+}
+
+/// #103: the configs a `package.json`'s scripts type-check, read as a shell splits them, and
+/// the programs a file can be held by: no `package.json` (an escape in a script once made it
+/// one, holding every file with no `jsx`), no path a script names that is no file
+/// (`tsc -b && echo ok` once listed `echo` and `ok`).
+#[test]
+fn the_configs_the_scripts_build_are_the_run_set() {
+    const PLAIN: &str = r#"{ "compilerOptions": { "strict": true }, "include": ["src"] }"#;
+    const SOLUTION: &str = r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" }] }"#;
+    let manifest =
+        |script: &str| format!(r#"{{ "name": "app", "scripts": {{ "tc": "{script}" }} }}"#);
+    let cases: Vec<(String, Files<'_>, Option<Vec<&str>>)> = vec![
+        (manifest("tsc -b && echo ok"), vec![("tsconfig.json", PLAIN)], Some(vec!["tsconfig.json"])),
+        (manifest("tsc --noEmit && echo ok"), vec![("tsconfig.json", PLAIN)], Some(vec!["tsconfig.json"])),
+        // No script runs a compiler: what the build checks is not told.
+        (manifest("vite build"), vec![("tsconfig.json", PLAIN)], None),
+        (
+            manifest("npm run x && tsc -p tsconfig.app.json"),
+            vec![("tsconfig.json", PLAIN), ("tsconfig.app.json", PLAIN)],
+            Some(vec!["tsconfig.app.json"]),
+        ),
+        (
+            manifest("tsc -b tsconfig.app.json tsconfig.node.json"),
+            vec![("tsconfig.json", PLAIN), ("tsconfig.app.json", PLAIN), ("tsconfig.node.json", PLAIN)],
+            Some(vec!["tsconfig.app.json", "tsconfig.node.json"]),
+        ),
+        // smail: a solution built with its references; `pnpm run "/^dev:.*/"` runs no compiler.
+        (
+            r#"{ "name": "app", "scripts": { "dev": "pnpm run \"/^dev:.*/\"", "typecheck": "tsc -b && pnpm --filter w run typecheck" } }"#.to_owned(),
+            vec![("tsconfig.json", SOLUTION), ("tsconfig.app.json", PLAIN), ("tsconfig.node.json", PLAIN)],
+            Some(vec!["tsconfig.app.json", "tsconfig.json", "tsconfig.node.json"]),
+        ),
+        // A plain `tsc` in a package builds the nearest `tsconfig.json` upward.
+        (
+            r#"{ "name": "root", "scripts": { "typecheck": "pnpm --filter=@x/* --recursive typecheck" } }"#.to_owned(),
+            vec![
+                ("tsconfig.json", PLAIN),
+                ("apps/web/package.json", r#"{ "name": "@x/web", "scripts": { "typecheck": "tsc --noEmit --skipLibCheck" } }"#),
+                ("apps/web/tsconfig.json", PLAIN),
+                ("apps/lib/package.json", r#"{ "name": "@x/lib", "scripts": { "build": "tsc" } }"#),
+            ],
+            Some(vec!["apps/web/tsconfig.json", "tsconfig.json"]),
+        ),
+        // Unsure: the compiler runs elsewhere, a path may expand, a task runner names one.
+        (manifest("cd apps && tsc"), vec![("tsconfig.json", PLAIN)], None),
+        (manifest("tsc -p $CONFIG"), vec![("tsconfig.json", PLAIN)], None),
+        (
+            manifest("vite build"),
+            vec![("tsconfig.json", PLAIN), ("project.json", r#"{ "targets": { "tc": { "executor": "@nx/js:tsc" } } }"#)],
+            None,
+        ),
+    ];
+    for (manifest, configs, expected) in cases {
+        let mut files = vec![("package.json", manifest.as_str())];
+        files.extend(configs);
+        let (run, programs) = run_and_programs(&files);
+        assert_eq!(run, expected.map(|list| names(&list)), "{manifest}");
+        assert!(
+            programs.iter().all(|program| program.contains("tsconfig")),
+            "{manifest}: {programs:?}"
+        );
+    }
+}
