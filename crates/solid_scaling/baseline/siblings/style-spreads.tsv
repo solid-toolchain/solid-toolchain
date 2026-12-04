@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/style-spreads@native	-914 559511 -12 212	-908 561018 -12 219	-914 570230 -12 217	-892 551219 -12 192	-892 551221 -12 192	-922 558252 -12 204	-1182 695614 -18 2042
+siblings/style-spreads@component-props	-918 559608 -13 178	-918 559608 -13 178	-918 570336 -13 183	-904 550456 -11 177	-904 550456 -11 177	-918 560670 -13 178	-589 393612 -7 319
+siblings/style-spreads@spread	-914 561096 -12 213	-908 562603 -12 220	-914 571848 -12 218	-888 552778 -12 193	-888 552780 -12 193	-922 559834 -12 205	-1182 697858 -18 2051
+siblings/style-spreads@svg	-914 562548 -12 227	-908 564056 -12 234	-914 573393 -12 232	-916 556361 -11 230	-904 557893 -11 240	-908 562269 -12 220	-1182 699559 -18 2048
+siblings/style-spreads@input	-914 559428 -12 209	-908 560935 -12 216	-914 570147 -12 214	-892 551246 -12 192	-892 551248 -12 192	-922 558279 -12 204	-1182 695921 -18 2042
+siblings/style-spreads@custom-element	-910 560920 -12 218	-908 562441 -12 227	-910 571639 -12 223	-892 551303 -12 192	-892 551305 -12 192	-922 558336 -12 204	-1182 694605 -18 2040

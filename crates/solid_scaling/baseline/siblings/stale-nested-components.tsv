@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/stale-nested-components@top	1765 1042616 -3 2126	1852 1074470 -2 2197	1761 1075676 -4 2135	1461 982943 0 1403	1445 1036537 -5 2181	1323 1014039 -6 1207	1214 991182 -29 2600
+siblings/stale-nested-components@function	1553 863987 -6 2067	1643 895845 -5 2138	1549 896171 -7 2076	1296 805036 -3 1347	1264 857864 -10 2125	1199 835394 -9 1148	1592 953334 -29 2613
+siblings/stale-nested-components@component-body	1751 1052298 -2 2149	1813 1084298 -2 2219	1747 1085684 -3 2158	1490 992442 0 1422	1479 1047106 -4 2213	1392 1022866 -4 1218	1640 1000459 -29 2626
+siblings/stale-nested-components@effect	1785 867833 -6 2067	1872 899691 -5 2138	1781 900191 -7 2076	1479 808888 -3 1347	1447 861716 -10 2125	1331 839240 -9 1148	1724 990943 -29 2619

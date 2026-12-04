@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/mapped-optional-chain@const	-34 202034 -5 120	-26 202671 -5 123	-34 209559 -5 125	-34 202305 -5 121	-30 203777 -5 130	-34 201147 -5 107	-39 180500 -6 239
+siblings/mapped-optional-chain@attribute	-184 284394 -13 229	-164 285193 -12 235	-184 293362 -13 234	-186 284145 -13 219	-166 286711 -13 231	-178 282683 -13 195	-47 218826 -8 258
+siblings/mapped-optional-chain@class	-166 285323 -13 237	-159 286122 -12 241	-166 294291 -13 242	-174 285829 -13 223	-157 288403 -12 238	-178 282690 -13 195	-47 218843 -8 258
+siblings/mapped-optional-chain@child	-191 282241 -14 206	-170 283777 -14 212	-191 291211 -14 211	-174 282916 -14 207	-168 286315 -14 225	-182 280422 -14 181	-62 291652 -11 542
+siblings/mapped-optional-chain@show-callback	-174 295027 -13 192	-171 295669 -13 195	-174 304070 -13 198	-162 294844 -10 187	-170 296328 -13 196	-176 294148 -13 179	-52 267820 -9 349
+siblings/mapped-optional-chain@memo	-34 206319 -5 122	-30 206956 -5 125	-34 213947 -5 127	-34 206584 -5 123	-34 208056 -5 132	-34 205432 -5 109	-39 185959 -6 242
+siblings/mapped-optional-chain@handler	-190 288199 -13 225	-164 289850 -12 235	-190 296968 -13 231	-91 256367 -10 169	-101 258547 -10 187	-71 284098 -7 180	-47 221874 -8 258

@@ -1,12 +1,13 @@
-//! The per-PR instruction cover (`cover.txt`): the shapes the `scaling` job measures under
-//! callgrind on every pull request that touches code, in all seven workloads, as the backstop
+//! The per-PR instruction cover: the shapes the `scaling-cover` job measures under callgrind on every pull request that touches code, in all seven workloads, as the backstop
 //! for what the exact meters cannot see (the standard library's closure-free scans, raw copies).
 //!
 //! Chosen by a greedy set cover, deterministic: every construct of the catalog and every pair of
 //! a pattern and a context appear in at least one chosen shape. At each step the shape that
 //! covers the most of what is still uncovered wins; among equals, the shape with the most
 //! instruction pins (a known cost the cover then watches), then the first in catalog order.
-//! `solid-scaling cover` prints the file; `tests/cover.rs` keeps the committed one equal to it.
+//! Never committed: a function of the catalog and `pins/instructions.tsv`, generated wherever it
+//! is used (`--cover`), so two pull requests adding shapes never conflict on it. `solid-scaling
+//! cover` prints it; `tests/cover.rs` checks what it holds.
 
 use std::collections::BTreeSet;
 
@@ -58,15 +59,7 @@ pub fn generate() -> Vec<Shape> {
     chosen
 }
 
-/// The committed cover's shape names (`cover.txt`, without its comments).
-pub fn committed() -> Vec<&'static str> {
-    include_str!("../cover.txt")
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        .collect()
-}
-
-/// The file `solid-scaling cover` prints: a header with what the cover holds, then a shape per
+/// What `solid-scaling cover` prints: a header with what the cover holds, then a shape per
 /// line.
 pub fn file() -> String {
     let all = shapes::all();
@@ -98,7 +91,7 @@ pub fn file() -> String {
         .filter(|pin| names.contains(&pin.shape))
         .count();
     let mut out = format!(
-        "# The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).\n\
+        "# The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; generated, never committed).\n\
          # {} of {} shapes, under the {} workloads: {} cases. Every construct ({}) and every pattern@context pair ({})\n\
          # appears at least once. Instruction pins: {} of {} pinned (workload, construct) families and {} of {} pinned\n\
          # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.\n",

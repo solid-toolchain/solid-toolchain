@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+nesting/mapped-member-chain@const	4 801383 -1 126	4 802019 -1 129	4 838461 -1 131	4 802359 -1 127	4 803831 -1 136	4 800496 -1 113	4 675529 -1 240
+nesting/mapped-member-chain@attribute	-7 1004346 0 234	-1 1005142 0 239	-7 1043635 0 239	-15 1004806 -2 224	-1 1007371 0 236	-1 1002624 0 200	4 840285 -1 258
+nesting/mapped-member-chain@class	-5 1005273 0 242	-3 1006065 0 245	-5 1044562 0 247	-1 1006489 0 228	-5 1009055 0 242	-1 1002631 0 200	4 840309 -1 258
+nesting/mapped-member-chain@child	-9 1002177 -2 211	7 1003714 0 217	-9 1041468 -2 216	-16 1003570 -2 212	0 1006969 0 230	-13 1000360 -2 186	-568 1019445 -4 1347
+nesting/mapped-member-chain@show-callback	-13 1007799 -2 198	1 1008441 0 201	-13 1046395 -2 204	-13 1008321 -2 193	-13 1009805 -2 202	-13 1006921 -2 185	4 855691 -1 266
+nesting/mapped-member-chain@memo	4 803913 -1 126	4 804551 -1 129	4 841094 -1 131	4 804883 -1 127	4 806355 -1 136	4 803026 -1 113	4 677879 -1 241
+nesting/mapped-member-chain@handler	-3 1004705 0 231	5 1006350 0 240	-3 1043027 0 237	-16 874790 -2 175	-4 876970 0 193	-13 1000582 -2 186	4 841662 -1 257

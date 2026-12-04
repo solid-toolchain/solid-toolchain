@@ -11,7 +11,8 @@ name: scaling (report)
 #
 # Record mode (`-f record=true`, optionally `-f filter=<text>`): `--record` on the runner itself,
 # the platform the pins and the baseline are CI's on. The `scaling-record-<engine>` artifact holds
-# what it wrote: pins/counters.tsv, pins/allocations.tsv and baseline.tsv (work), the pin lines
+# what it wrote: pins/counters.tsv, pins/allocations.tsv and the baseline/ directory (work, one
+# file per construct; copy back only the files that changed), the pin lines
 # (instructions: pins/instructions.tsv's lines). Use it for pins near a threshold (an instruction
 # ratio within a few hundredths of 2.2, a dip that moves between machines): a local arm64
 # container does not reproduce the runner's dips.
@@ -136,8 +137,8 @@ jobs:
         run: |
           mkdir -p record
           if [ "${{ inputs.engine }}" = work ]; then
-            cp crates/solid_scaling/pins/counters.tsv crates/solid_scaling/pins/allocations.tsv \
-              crates/solid_scaling/baseline.tsv record/
+            cp crates/solid_scaling/pins/counters.tsv crates/solid_scaling/pins/allocations.tsv record/
+            cp -R crates/solid_scaling/baseline record/baseline
           else
             grep -P '^[a-z-]+\t' record-stdout.txt > record/instructions-pin-lines.tsv || true
           fi

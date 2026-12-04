@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/innerhtml-repeated@native	-140 634098 -5 1506	-140 636843 -5 1518	-140 657083 -5 1511	-140 631728 -5 1363	-140 633948 -5 1374	-43 1012320 -5 2374	-7038 1274027 -24 7932
+siblings/innerhtml-repeated@component-props	-195 716603 -5 666	-195 716603 -5 666	-195 739597 -5 671	-187 710485 -5 657	-187 710485 -5 657	-197 717522 -5 666	-66 627352 -3 334
+siblings/innerhtml-repeated@spread	-199 722511 -6 965	-197 724016 -6 972	-199 745529 -6 970	-188 783438 -7 822	-188 783440 -7 822	-181 748805 -6 1656	-6876 1164412 -21 7305
+siblings/innerhtml-repeated@svg	-144 642572 -6 1918	-144 645315 -6 1930	-144 665683 -6 1923	-140 634210 -5 1368	-140 636436 -5 1382	-39 1016353 -3 2392	-7038 1278067 -24 7938
+siblings/innerhtml-repeated@input	-140 636397 -5 1498	-140 637871 -5 1507	-140 659382 -5 1503	-140 633394 -5 1349	-140 635343 -5 1361	-43 1013887 -5 2374	-493 1271807 -24 7593
+siblings/innerhtml-repeated@custom-element	-140 635526 -5 1514	-140 638273 -5 1524	-140 658511 -5 1519	-140 632018 -5 1365	-140 634238 -5 1376	-43 1012411 -5 2374	-341 1210448 -22 6557

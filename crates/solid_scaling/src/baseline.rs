@@ -1,4 +1,4 @@
-//! The per-case baseline (`baseline.tsv`): every case's curvature `Q` and `W(4n)` by both exact
+//! The per-case baseline (`baseline/<pattern>/<construct>.tsv`): every case's curvature `Q` and `W(4n)` by both exact
 //! meters, as recorded. The pins and the curvature bound say whether a case is super-linear at
 //! all; the baseline says whether this pull request made any case's quadratic part larger. A
 //! case whose `Q` moved past [`tolerance`] of its baseline fails, whatever its `W(4n)`: a small
@@ -8,20 +8,28 @@
 //! (linear work per child, `Vec` presizing removed, a hash set growing with the module, sets
 //! presized) moved `Q` by at most 5 counter units and 1 allocation in any case.
 //!
-//! The file, one line per shape (547 lines):
+//! One file per construct (`baseline/siblings/inputs.tsv` holds every `siblings/inputs@…`
+//! shape), so two pull requests that add or re-record different constructs touch different
+//! files and never conflict. Each file, one line per shape, in catalog order:
 //!
 //! ```text
 //! <shape> TAB <workload 1> TAB … TAB <workload 7>
 //! ```
 //!
 //! each workload's field `Q_counters W4n_counters Q_allocations W4n_allocations` (spaces), in
-//! [`Workload::ALL`]'s order (the header comment names it). `--record` writes it: every case
-//! measured gets today's numbers, so small moves within the tolerance cannot add up across pull
-//! requests into a spurious failure; the cases not measured (`--filter`) keep theirs. The run
-//! prints what moved past the tolerance, and the drift it refreshed within it.
+//! [`Workload::ALL`]'s order (the header comment names it). Loading reads every file; a file or
+//! a line for a construct or a shape the catalog no longer has is an error, as is a line in
+//! another construct's file.
+//!
+//! `--record` writes an entry only when it must: a case past its tolerance, a new case, or a
+//! case whose `Q` moved by more than half its tolerance ([`refreshes`]: the drift is refreshed
+//! long before it could add up to a spurious failure). An entry whose `Q` moved less, or whose
+//! `W(4n)` alone moved (linear work), keeps its bytes, and only the files whose text changed are
+//! written: a rule pull request's record does not touch the constructs it did not change.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use crate::shapes::{self, Shape};
 use crate::workloads::Workload;
@@ -40,6 +48,30 @@ pub const FLOOR: i128 = 128;
 /// How far a case's `Q` may move from its baseline `Q`: `max(2% of |Q|, FLOOR)`.
 pub fn tolerance(baseline: i128) -> i128 {
     (baseline.abs() * SLACK_PERCENT / 100).max(FLOOR)
+}
+
+/// Whether `--record` rewrites an entry that is within its tolerance: when its `Q` moved by more
+/// than half of it. Smaller moves keep the entry's bytes (no churn in files a pull request did
+/// not change); a refreshed entry starts from today's `Q`, so drift reaches the tolerance only
+/// when one pull request moves a case by more than half of it, which its own record refreshes.
+pub fn refreshes(baseline: i128, today: i128) -> bool {
+    2 * (today - baseline).abs() > tolerance(baseline)
+}
+
+/// The file a shape's line goes in, relative to [`Baseline::dir`] without `.tsv`: its pattern and
+/// construct (`siblings/inputs@for` → `siblings/inputs`).
+pub fn file_of(shape: &str) -> &str {
+    shape.split_once('@').map_or(shape, |(file, _)| file)
+}
+
+/// The header every file starts with.
+fn header() -> String {
+    format!(
+        "# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per\n\
+         # workload ({}) `Q W(4n)` by counters, then by allocations.\n\
+         # Written by `solid-scaling work --record`; review its diff.\n",
+        Workload::ALL.map(|workload| workload.name()).join(", ")
+    )
 }
 
 /// One case's recorded numbers by one exact meter.
@@ -105,19 +137,89 @@ fn slot(meter: Meter) -> usize {
 }
 
 impl Baseline {
-    pub fn path() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.tsv")
+    /// The committed files' directory, `crates/solid_scaling/baseline`.
+    pub fn dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline")
     }
 
+    /// The committed baseline: every file under [`Baseline::dir`].
     pub fn committed() -> Baseline {
-        Baseline::parse(include_str!("../baseline.tsv"))
+        Baseline::parse_files(&Baseline::read(&Baseline::dir()))
     }
 
+    /// The files under `dir` by name (`siblings/inputs`; any other file under it is listed too,
+    /// by its path, for the parse to reject).
+    pub fn read(dir: &Path) -> BTreeMap<String, String> {
+        let mut files = BTreeMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(at) = pending.pop() {
+            let listing = std::fs::read_dir(&at)
+                .unwrap_or_else(|error| panic!("the baseline directory {}: {error}", at.display()));
+            for entry in listing {
+                let path = entry.expect("a baseline directory entry").path();
+                if path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+                {
+                    // `.DS_Store` and the like.
+                    continue;
+                }
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let relative = path
+                    .strip_prefix(dir)
+                    .expect("under the baseline directory")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let name = relative
+                    .strip_suffix(".tsv")
+                    .map_or_else(|| relative.clone(), str::to_owned);
+                let text = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                files.insert(name, text);
+            }
+        }
+        files
+    }
+
+    /// The baseline of several files by name (as [`Baseline::read`] gives them): each holds the
+    /// lines of the construct it is named after, and the catalog has that construct.
+    pub fn parse_files(files: &BTreeMap<String, String>) -> Baseline {
+        let constructs: HashSet<String> = shapes::all()
+            .iter()
+            .map(|shape| file_of(&shape.name()).to_owned())
+            .collect();
+        let mut baseline = Baseline {
+            entries: HashMap::new(),
+            errors: Vec::new(),
+        };
+        for (name, text) in files {
+            if !constructs.contains(name) {
+                baseline.errors.push(format!(
+                    "baseline/{name}.tsv: no construct of the catalog is {name} (a removed construct's file: delete it)"
+                ));
+                continue;
+            }
+            baseline.add(&format!("baseline/{name}.tsv"), Some(name), text);
+        }
+        baseline
+    }
+
+    /// The baseline of one text holding any shapes' lines.
     pub fn parse(text: &str) -> Baseline {
-        let shapes: std::collections::HashSet<String> =
-            shapes::all().iter().map(Shape::name).collect();
-        let mut entries = HashMap::new();
-        let mut errors = Vec::new();
+        let mut baseline = Baseline {
+            entries: HashMap::new(),
+            errors: Vec::new(),
+        };
+        baseline.add("baseline", None, text);
+        baseline
+    }
+
+    fn add(&mut self, file: &str, construct: Option<&str>, text: &str) {
+        let shapes: HashSet<String> = shapes::all().iter().map(Shape::name).collect();
+        let Baseline { entries, errors } = self;
         for line in text.lines() {
             if line.trim().is_empty() || line.starts_with('#') {
                 continue;
@@ -125,12 +227,19 @@ impl Baseline {
             let fields: Vec<&str> = line.split('\t').collect();
             let shape = fields[0];
             if !shapes.contains(shape) {
-                errors.push(format!("baseline.tsv: no shape is named {shape}"));
+                errors.push(format!("{file}: no shape is named {shape}"));
+                continue;
+            }
+            if construct.is_some_and(|construct| construct != file_of(shape)) {
+                errors.push(format!(
+                    "{file}: {shape} belongs in baseline/{}.tsv",
+                    file_of(shape)
+                ));
                 continue;
             }
             if fields.len() != 1 + Workload::ALL.len() {
                 errors.push(format!(
-                    "baseline.tsv: {shape}: {} workloads, not {}",
+                    "{file}: {shape}: {} workloads, not {}",
                     fields.len() - 1,
                     Workload::ALL.len()
                 ));
@@ -157,16 +266,15 @@ impl Baseline {
                 match parsed {
                     Some(entry) => {
                         if entries.insert(name, entry).is_some() {
-                            errors.push(format!("baseline.tsv: {shape} is listed twice"));
+                            errors.push(format!("{file}: {shape} is listed twice"));
                         }
                     }
                     None => errors.push(format!(
-                        "baseline.tsv: {name}: not `Q W(4n) Q W(4n)` (counters, allocations): {field:?}"
+                        "{file}: {name}: not `Q W(4n) Q W(4n)` (counters, allocations): {field:?}"
                     )),
                 }
             }
         }
-        Baseline { entries, errors }
     }
 
     pub fn get(&self, case: &Case, meter: Meter) -> Option<Entry> {
@@ -235,16 +343,18 @@ impl Baseline {
     }
 
     /// The baseline with today's measures recorded (`measured`: each meter's, the same cases in
-    /// the same order): every case measured gets today's numbers (within its tolerance too: no
-    /// drift accumulates); cases not measured keep theirs. A new shape is written once all its
-    /// workloads are measured. The file's text, and a summary of what changed.
-    pub fn record(&self, measured: [&[(Case, Growth)]; 2]) -> (String, String) {
+    /// the same order): a case past its tolerance, a new case, or one whose `Q` moved by more
+    /// than half its tolerance ([`refreshes`]) gets today's numbers; every other entry keeps its
+    /// own, so its line keeps its bytes. A new shape is written once all its workloads are
+    /// measured. Every construct's file by name (as [`Baseline::read`] names them; written with
+    /// [`Baseline::write`]), and a summary of what changed.
+    pub fn record(&self, measured: [&[(Case, Growth)]; 2]) -> (BTreeMap<String, String>, String) {
         let mut entries = self.entries.clone();
         let mut changes: Vec<(i128, String)> = Vec::new();
         let mut added = 0;
-        // The drift refreshed within the tolerance: entries, the sum and the largest |ΔQ|, and
-        // the entries whose W(4n) alone moved.
-        let (mut drifted, mut drift, mut largest, mut w4n_only) = (0usize, 0i128, 0i128, 0usize);
+        // The drift refreshed (past half the tolerance): entries, the sum and the largest |ΔQ|;
+        // and the entries that moved less, kept as they were.
+        let (mut drifted, mut drift, mut largest, mut kept) = (0usize, 0i128, 0i128, 0usize);
         for (meter_slot, meter) in [Meter::Counters, Meter::Allocations]
             .into_iter()
             .enumerate()
@@ -255,15 +365,16 @@ impl Baseline {
                 let name = case.name();
                 if matches!(check, Check::Same | Check::Within) {
                     let entry = entries.get_mut(&name).expect("a case in the baseline");
-                    let moved = (today.curvature - entry[meter_slot].curvature).abs();
-                    if moved != 0 {
+                    let was = entry[meter_slot];
+                    if refreshes(was.curvature, today.curvature) {
+                        let moved = (today.curvature - was.curvature).abs();
                         drifted += 1;
                         drift += moved;
                         largest = largest.max(moved);
-                    } else if today.w4n != entry[meter_slot].w4n {
-                        w4n_only += 1;
+                        entry[meter_slot] = today;
+                    } else if today != was {
+                        kept += 1;
                     }
-                    entry[meter_slot] = today;
                     continue;
                 }
                 if check == Check::Missing && entries.contains_key(&name) {
@@ -300,12 +411,7 @@ impl Baseline {
             }
         }
         let mut partial: Vec<String> = Vec::new();
-        let mut text = format!(
-            "# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per\n\
-             # workload ({}) `Q W(4n)` by counters, then by allocations.\n\
-             # Written by `solid-scaling work --record`; review its diff.\n",
-            Workload::ALL.map(|workload| workload.name()).join(", ")
-        );
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
         for shape in shapes::all() {
             let shape = shape.name();
             let fields: Vec<String> = Workload::ALL
@@ -319,6 +425,9 @@ impl Baseline {
                 })
                 .collect();
             if fields.len() == Workload::ALL.len() {
+                let text = files
+                    .entry(file_of(&shape).to_owned())
+                    .or_insert_with(header);
                 let _ = writeln!(text, "{shape}\t{}", fields.join("\t"));
             } else if !fields.is_empty() {
                 partial.push(format!(
@@ -331,7 +440,7 @@ impl Baseline {
         let rose = changes.iter().filter(|(moved, _)| *moved > 0).count();
         let fell = changes.len() - rose;
         let mut summary = format!(
-            "baseline recorded: {} entries past their tolerance ({rose} rose, {fell} fell), {added} new; drift refreshed within the tolerance: {drifted} entries (|ΔQ| {drift} in all, at most {largest}), {w4n_only} more with W(4n) alone moved",
+            "baseline recorded: {} entries past their tolerance ({rose} rose, {fell} fell), {added} new; drift refreshed past half the tolerance: {drifted} entries (|ΔQ| {drift} in all, at most {largest}); {kept} more moved less (Q within half its tolerance, or W(4n) alone) and keep their numbers",
             changes.len()
         );
         for shape in &partial {
@@ -347,6 +456,42 @@ impl Baseline {
         if changes.len() > 20 {
             let _ = write!(summary, "\n  … and {} more", changes.len() - 20);
         }
-        (text, summary)
+        (files, summary)
+    }
+
+    /// Writes `files` (by name, as [`Baseline::record`] gives them) under `dir`: only those whose
+    /// text differs from what is there, and removes the files `files` does not hold (a removed
+    /// construct's). The paths written and removed, relative to `dir`.
+    pub fn write(dir: &Path, files: &BTreeMap<String, String>) -> (Vec<String>, Vec<String>) {
+        let on_disk = if dir.exists() {
+            Baseline::read(dir)
+        } else {
+            BTreeMap::new()
+        };
+        let path = |name: &str| dir.join(format!("{name}.tsv"));
+        let mut written = Vec::new();
+        for (name, text) in files {
+            if on_disk.get(name) != Some(text) {
+                let path = path(name);
+                std::fs::create_dir_all(path.parent().expect("a file in a directory"))
+                    .expect("the baseline directory");
+                std::fs::write(&path, text)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                written.push(format!("{name}.tsv"));
+            }
+        }
+        let mut removed = Vec::new();
+        for name in on_disk.keys().filter(|name| !files.contains_key(*name)) {
+            // Not a `.tsv` (listed by its own path): removed as named.
+            let path = if dir.join(name).is_file() {
+                dir.join(name)
+            } else {
+                path(name)
+            };
+            std::fs::remove_file(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            removed.push(name.clone());
+        }
+        (written, removed)
     }
 }

@@ -16,7 +16,8 @@
 //! solid-scaling list
 //!     every case.
 //! solid-scaling cover
-//!     prints cover.txt, the per-PR instruction cover (src/cover.rs); --cover limits work,
+//!     prints the per-PR instruction cover (src/cover.rs: generated from the catalog and the
+//!     instruction pins, never committed); --cover limits work,
 //!     instructions and list to its shapes.
 //! solid-scaling run <workload> <shape> <size>
 //!     one case at one size, once (for a profiler).
@@ -28,8 +29,9 @@
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
 //! super-linear case instead of failing: into pins/counters.tsv and pins/allocations.tsv (review
 //! the diff; a new super-linear case is a bug to fix, not a pin to add), with every measured
-//! case's curvature into baseline.tsv (printing what moved past its tolerance and the drift it
-//! refreshed), or for the instruction meter on stdout. With `--filter`, the cases left out keep
+//! case's curvature that must change into baseline/<pattern>/<construct>.tsv (past its
+//! tolerance, new, or moved by more than half of it; only the files that change are written,
+//! printing what moved past its tolerance and the drift it refreshed), or for the instruction meter on stdout. With `--filter`, the cases left out keep
 //! their pins and baseline entries, and a new shape is written once all its workloads are
 //! measured. It refuses to run off arm64 Linux, CI's platform, unless `--off-ci-platform`.
 //! Exit status 1 when the gate fails.
@@ -92,11 +94,14 @@ fn main() {
             .cloned()
     };
     let filter = value("--filter");
-    // `--cover`: the per-PR instruction cover's shapes only (cover.txt).
-    let cover: Option<Vec<&str>> = args
-        .iter()
-        .any(|arg| arg == "--cover")
-        .then(solid_scaling::cover::committed);
+    // `--cover`: the per-PR instruction cover's shapes only (generated from the catalog and the
+    // instruction pins, src/cover.rs).
+    let cover: Option<Vec<String>> = args.iter().any(|arg| arg == "--cover").then(|| {
+        solid_scaling::cover::generate()
+            .iter()
+            .map(solid_scaling::shapes::Shape::name)
+            .collect()
+    });
     let cases: Vec<Case> = Case::all()
         .into_iter()
         .filter(|case| {
@@ -105,7 +110,7 @@ fn main() {
                 .is_none_or(|filter| case.name().contains(filter.as_str()))
                 && cover
                     .as_ref()
-                    .is_none_or(|cover| cover.contains(&case.shape.name().as_str()))
+                    .is_none_or(|cover| cover.contains(&case.shape.name()))
         })
         .collect();
     let jobs = value("--jobs")
@@ -817,10 +822,25 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
         failed |= !judgement.failures.is_empty() || !baseline_failures.is_empty();
     }
     if record && let [counters, allocations] = exact[..] {
-        let (text, summary) = baseline.record([counters, allocations]);
-        std::fs::write(Baseline::path(), text).expect("the baseline file");
+        let (files, summary) = baseline.record([counters, allocations]);
+        let (written, removed) = Baseline::write(&Baseline::dir(), &files);
         eprintln!("{summary}");
-        eprintln!("written to {}", Baseline::path().display());
+        eprintln!(
+            "{}: {} of {} files written{}{}",
+            Baseline::dir().display(),
+            written.len(),
+            files.len(),
+            if written.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", written.join(", "))
+            },
+            if removed.is_empty() {
+                String::new()
+            } else {
+                format!("; removed {}", removed.join(", "))
+            }
+        );
     }
     if let Some(path) = value("--report") {
         std::fs::write(path, &report_text).expect("the report");
@@ -830,7 +850,7 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
     }
     if failed {
         eprintln!(
-            "the scaling gate fails (--report writes the report; a case that changed for a good reason: --record, then review the pins' and baseline.tsv's diff)"
+            "the scaling gate fails (--report writes the report; a case that changed for a good reason: --record, then review the pins' and baseline/'s diff)"
         );
         std::process::exit(1);
     }

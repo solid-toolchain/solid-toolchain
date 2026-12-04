@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+size/long-commented-options@const	-48 2893623 0 64	-48 2893623 0 64	-48 3014904 0 69	-48 2895416 0 62	-48 2895416 0 62	-48 2893624 0 64	-82 2718435 -2 2170
+size/long-commented-options@attribute	-27 3067095 0 191	-23 3067762 0 194	-27 3191385 0 196	-23 3066638 0 183	-23 3068117 0 189	-23 3066383 0 168	-86 3022268 -3 2198
+size/long-commented-options@class	-19 3068019 0 197	-23 3068700 0 202	-19 3192309 0 202	-23 3067663 0 184	-23 3069177 0 191	-23 3066390 0 168	-86 3022286 -3 2198
+size/long-commented-options@child	-23 3065524 0 172	-23 3066953 0 178	-23 3189816 0 177	-23 3065526 0 172	-23 3067798 0 184	-23 3064671 0 158	-86 3022185 -3 2198
+size/long-commented-options@show-callback	-23 3069970 0 146	-23 3069970 0 146	-23 3192769 0 152	-27 3069070 0 137	-27 3069070 0 137	-19 3069989 0 146	-86 3029039 -3 2208
+size/long-commented-options@memo	-42 2896138 0 65	-42 2896138 0 65	-42 3017522 0 70	-42 2897925 0 63	-42 2897925 0 63	-42 2896139 0 65	-82 2721638 -2 2175
+size/long-commented-options@handler	-23 3067270 0 187	-19 3068787 0 194	-23 3189791 0 192	-23 2585037 0 160	-23 2587101 0 178	-23 3064208 0 153	-86 3023969 -3 2198

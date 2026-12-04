@@ -17,7 +17,7 @@
 //! - `universal-input-scan`: the universal emitter scanning the earlier siblings at each
 //!   `<input>` inside an `<li>` (review round 3): one case, `universal siblings/inputs@for`,
 //!   `Q` 815 → 13,103, still under that case's curvature bound (43,941) and outside the
-//!   instruction cover: the per-case baseline (`baseline.tsv`, +12,288 past a tolerance of 128).
+//!   instruction cover: the per-case baseline (`baseline/`, +12,288 past a tolerance of 128).
 //!
 //! Not caught by the exact meters, by design (the standard library is not instrumented, and a
 //! copy is one allocation whatever its length): only the instruction gate sees them, per pull

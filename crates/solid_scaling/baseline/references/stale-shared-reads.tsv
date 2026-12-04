@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+references/stale-shared-reads@top	-827 1922085 -2 455	-819 1923591 -2 462	-827 1976174 -2 460	-797 1897812 0 171	-815 1899369 -3 188	-805 1926380 -2 421	-55 2052781 -14 4778
+references/stale-shared-reads@function	-164 1508503 -3 397	-170 1510009 -3 404	-164 1561714 -3 402	-152 1484207 -3 115	-144 1485752 -3 132	-154 1512808 -3 363	-55 1978055 -14 4787
+references/stale-shared-reads@component-body	-762 1932143 -2 477	-744 1933814 -2 484	-762 1986556 -2 482	-761 1907672 -3 188	-749 1910313 -3 218	-744 1935583 -2 431	-51 2061194 -14 4799
+references/stale-shared-reads@effect	-164 1512403 -3 397	-160 1513909 -3 404	-164 1565788 -3 402	-148 1488112 -3 115	-140 1489657 -3 132	-150 1516708 -3 363	-51 2039027 -14 4799

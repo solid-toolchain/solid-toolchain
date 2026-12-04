@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/mode-blind-evals@top	-5 2255541 -6 76	-5 2255541 -6 76	-5 2342982 -6 81	-5 2251905 -6 74	-5 2251905 -6 74	-5 2255542 -6 76	67 2120599 -6 234
+siblings/mode-blind-evals@function	-5 2269003 -6 76	-5 2269003 -6 76	-5 2355535 -6 81	-5 2265341 -6 74	-5 2265341 -6 74	-5 2269004 -6 76	43 2358852 -11 313
+siblings/mode-blind-evals@component-body	-42 2694751 -9 177	-42 2695424 -9 180	-42 2782485 -9 182	-38 2690969 -9 168	-40 2692521 -9 184	-38 2693979 -9 163	44 2591551 -11 330
+siblings/mode-blind-evals@effect	-5 2272369 -6 76	-5 2272369 -6 76	-5 2359075 -6 81	-5 2268712 -6 74	-5 2268712 -6 74	-5 2272370 -6 76	1 2619094 -21 440

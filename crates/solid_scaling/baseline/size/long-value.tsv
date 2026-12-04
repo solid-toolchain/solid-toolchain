@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+size/long-value@native	0 138507 0 166	0 139157 0 169	0 140577 0 171	0 330910 0 155	50 332940 2 172	0 293631 0 143	25 74303 1 242
+size/long-value@component-props	0 294074 0 132	0 294074 0 132	0 296153 0 137	0 293227 0 123	0 293227 0 123	0 294094 0 132	25 74539 1 245
+size/long-value@spread	50 298070 2 170	50 299575 2 177	50 300173 2 175	0 329052 0 150	0 329054 0 150	50 297270 2 157	25 75441 1 242
+size/long-value@svg	0 140941 0 172	0 141586 0 175	0 143137 0 177	0 333384 0 159	50 335420 2 177	50 298478 2 159	-25 76593 -1 243
+size/long-value@input	0 138440 0 163	0 139090 0 166	0 140510 0 168	0 330816 0 153	50 332849 2 170	0 293662 0 143	25 74307 1 242
+size/long-value@custom-element	0 140779 0 176	0 141433 0 179	0 142849 0 181	0 331183 0 156	50 333222 2 173	0 293716 0 143	25 74317 1 241

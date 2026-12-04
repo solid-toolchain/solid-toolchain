@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/script-url-attributes@native	-80 643826 -4 2257	-80 644486 -4 2260	-80 669559 -4 2262	-80 640486 -4 1735	-80 641962 -4 1745	-5 827116 -1 2220	-51 805857 -2 1394
+siblings/script-url-attributes@component-props	-98 812426 -3 1161	-98 812426 -3 1161	-98 838168 -3 1166	-98 807458 -3 1152	-98 807458 -3 1152	-98 813983 -3 1161	-51 666967 -2 318
+siblings/script-url-attributes@spread	-102 822095 -4 1718	-102 823600 -4 1725	-102 847861 -4 1723	-101 999921 -6 5292	-101 999923 -6 5292	-3 826252 -1 2217	-51 807225 -2 1394
+siblings/script-url-attributes@svg	-84 658802 -5 3313	-84 659462 -5 3316	-84 684661 -5 3318	-80 642964 -4 1740	-80 644440 -4 1750	-5 831127 -1 2235	-51 808506 -2 1394
+siblings/script-url-attributes@input	-80 650925 -4 2254	-80 651585 -4 2257	-80 676658 -4 2259	-80 647562 -4 1733	-80 649037 -4 1743	-5 830219 -1 2220	-68 1311581 -8 8210
+siblings/script-url-attributes@custom-element	-80 645231 -4 2262	-80 645903 -4 2267	-80 670964 -4 2267	-80 640769 -4 1737	-80 642252 -4 1747	-5 827207 -1 2220	-51 794589 -2 881
