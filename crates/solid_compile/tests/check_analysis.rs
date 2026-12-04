@@ -291,3 +291,50 @@ fn the_compile_s_build() {
         assert_eq!(found.len(), reported, "{build:?}: {found:#?}");
     }
 }
+
+/// `solid/no-module-scope-reactive-primitive` reports in an SSR compile (the server build of a
+/// server render, `TransformOptions::render_config`), and in no DOM compile nor test file.
+#[test]
+fn module_scope_state_in_the_ssr_compile() {
+    use solid_compile::SsrOptions;
+    use solid_compile::check::check;
+    let built_ins = solid_compile::default_built_ins();
+    let source = "import { createSignal } from \"solid-js\";\nconst [a, setA] = createSignal(0);\nfunction Child(props) { setA(props.v); return <p>{a()}</p>; }\nexport function App(props) { return <div><Child v={props.v} /></div>; }\n";
+    let rules = [RuleSetting::new(
+        solid_check::rule("solid/no-module-scope-reactive-primitive").unwrap(),
+        Severity::Warning,
+    )];
+    let ssr = || {
+        Generate::Ssr(SsrOptions {
+            module_name: "@solidjs/web",
+            hydratable: true,
+            validate: true,
+            wrap_conditionals: true,
+            memo_wrapper: Some("memo"),
+            component_names: false,
+            location_base: None,
+            hoist_props: true,
+            dev: false,
+        })
+    };
+    // A test runner's file (sol-pr11 5: Vitest's `environment: "node"` compiles it for the
+    // server, and serves no requests): silent, by its path.
+    for (generate, filename, reported) in [
+        (ssr(), "view.jsx", vec!["createSignal(0)"]),
+        (ssr(), "State.test.jsx", vec![]),
+        (ssr(), "src/__tests__/view.jsx", vec![]),
+        (options(&built_ins).generate, "view.jsx", vec![]),
+    ] {
+        let transform = TransformOptions {
+            filename: Some(filename),
+            generate,
+            ..options(&built_ins)
+        };
+        let found = check(source, &CheckOptions::new(&transform, &rules)).unwrap();
+        let found: Vec<&str> = found
+            .iter()
+            .map(|diagnostic| &source[diagnostic.span.start as usize..diagnostic.span.end as usize])
+            .collect();
+        assert_eq!(found, reported);
+    }
+}

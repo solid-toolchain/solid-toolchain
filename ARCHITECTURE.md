@@ -583,6 +583,13 @@ every one tested reported and not reported, every fix applied and re-checked):
   transform never runs that pass and `transformDirectives` runs no rules; in Vite the pass
   rejects a capturing module before the JSX compile's rules see it: one report per channel. No
   fix.
+- `solid/no-module-scope-reactive-primitive`: a proven `createSignal(value)` (`Calls::primitive`,
+  `value_first`, its setter bound) created in the module's own body where the server build runs
+  it (`CheckCx::reach`), in an SSR compile (`module_build` the server's, `server_render` true;
+  a project host and a test runner's file are silent), whose setter's only use (`Calls::uses`)
+  is a call with a parameter or member read (`CheckCx::value`'s source) in a component this
+  module renders by a tag (`Calls::runs`: `Scheduled(Render)`) held directly by an export, at a
+  point and from a tag M proves runs in the server build. No fact added; no fix. One walk of the module, only when a write survives (`Check::run`).
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).

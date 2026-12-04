@@ -480,6 +480,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
 - [`no-innerhtml`](../rules/no-innerhtml.md): rebuilt on the text, writers and printed-text facts and TypeScript's verdict on the attribute; its fix held to Solid 2.0.4
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
+- [`no-module-scope-reactive-primitive`](../rules/no-module-scope-reactive-primitive.md): an SSR compile's top-level signal a server-rendered component writes; call graph, mode facts, the host's build
 - [`no-restated-default-options`](../rules/no-restated-default-options.md): Solid 2.0.4's defaults table, props and primitive options; fixes held to Solid 2.0.4
 - [`no-single-arg-create-effect`](../rules/no-single-arg-create-effect.md): where the build that runs it throws and TypeScript does not check; the host's build, the mode facts
 - [`no-unassigned-vars`](../rules/no-unassigned-vars.md)

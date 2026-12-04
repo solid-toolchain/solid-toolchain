@@ -43,7 +43,8 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
 - The runner, `runner/*.cjs`: `worker.cjs` (one case per stdin line, the scenarios),
   `run.cjs` (one run: module loader, render/SSR/hydrate/spec, the log), `runtime.cjs` (the
   runtime bundles and their instrumentation), `host.cjs` (virtual timers, seeded `Math`, fixed
-  clock, a fresh document), `stubs.cjs`, `vitest.cjs`, `serialize.cjs`, `compare.cjs`.
+  clock, a fresh document), `stubs.cjs`, `vitest.cjs`, `serialize.cjs`, `compare.cjs`;
+  `requests.cjs` (two server requests on one module evaluation).
 - `pairs/<case>/`: hand-written variant pairs, the harness's own tests (below).
 
 ## Design
@@ -400,6 +401,13 @@ esbuild load for 20 platform and condition rows against `Build::of_resolution`, 
 alias to a compatibility module with its siblings (`baseUrl`, an extended config, a linked
 directory, a package installed under the name, a `browser` field), which a browser bundle
 follows without throwing and the rule leaves alone;
+`tests/no_module_scope_reactive_primitive.rs`: `solid/no-module-scope-reactive-primitive` and
+Solid 2.0.4's server build (`runner/requests.cjs`): each probe compiled in SSR mode, its module
+evaluated once and two requests rendered after each other, in production and development; a
+probe leaks when request B's HTML differs from a fresh evaluation's. Every report leaks; the
+silent probes are guarded writes (no leak) and the rule's documented misses (leaks: an updater,
+a store's draft function, a constant, an exported writer, a component between the export and
+the writer, a flow's children, code after a `switch` on data). A store's value write is no probe: the server setter throws on it;
 `tests/no_restated_default_options.rs`: `solid/no-restated-default-options` and Solid 2.0.4's
 defaults table (`solid_semantic::defaults`): each reported shape against its fix as a pair
 (DOM, SSR, hydration, `lowerShow` on and off: no difference, no error logged), each important
