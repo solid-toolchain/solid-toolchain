@@ -37,6 +37,12 @@
 //! build's environment, [`environment_read`] (`import.meta.env.VITE_ID`, through type
 //! assertions and parentheses): the bundler's value for this build, the same at every read.
 //!
+//! And [`Origins::literal_object`]: a `const` never written whose initializer is an object or
+//! array literal (an ordinary object, never a proxy); [`Origins::built_array`]: the fresh array
+//! an expression is when the realm's built-ins make it in place (the shapes
+//! [`Origins::is_array`] knows by syntax: a literal, `Array(…)`, `new Array(…)`, `Array.of`,
+//! `Array.from`, `Object.keys/values/entries`), with what its items come from.
+//!
 //! A type assertion (`x as T`, `<T>x`) gives a value the asserted type: it is known only when
 //! that type is written as an array type (`T[]`, a tuple, `readonly` either) or `as const` on
 //! an array. Anything else (a call's result, a member read, a parameter, an import) is not
@@ -107,6 +113,34 @@ pub struct Origins {
     constant_accessors: FxHashSet<SymbolId>,
     /// The `const`s holding a read of the build's environment ([`Origins::environment`]).
     environment: FxHashSet<SymbolId>,
+    /// The `const`s holding an object or array literal ([`Origins::literal_object`]).
+    literal_objects: FxHashSet<SymbolId>,
+}
+
+/// A fresh array the realm's built-ins make where it is written ([`Origins::built_array`]),
+/// and what its items come from.
+#[derive(Clone, Copy, Debug)]
+pub enum BuiltArray<'b, 'a> {
+    /// An array literal: its elements (and what its spreads iterate).
+    Literal(&'b ArrayExpression<'a>),
+    /// `Array(…)`, `new Array(…)` or `Array.of(…)` of the globals: the arguments are the items
+    /// (or the length), and nothing of them is read.
+    Values(&'b [Argument<'a>]),
+    /// `Object.keys(…)` of the globals: the built-in enumerates its first argument's own keys
+    /// (reading no value).
+    Keys(&'b [Argument<'a>]),
+    /// `Array.from(…)`, or `Object.values/entries(…)` of the globals: the built-in reads its
+    /// first argument (iterates it, or reads its own values) and calls the rest
+    /// (`Array.from`'s map function).
+    Read(&'b [Argument<'a>]),
+}
+
+/// How a call of the globals makes a fresh array from its arguments ([`maker`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Maker {
+    Values,
+    Keys,
+    Read,
 }
 
 /// Whether a binding is known to be one of Solid's accessors, known not to be one, or not known.
@@ -133,6 +167,7 @@ impl Origins {
             constants: FxHashSet::default(),
             constant_accessors: FxHashSet::default(),
             environment: FxHashSet::default(),
+            literal_objects: FxHashSet::default(),
         };
         collect.visit_program(program);
         let Collect {
@@ -142,6 +177,7 @@ impl Origins {
             constants,
             constant_accessors,
             environment,
+            literal_objects,
             ..
         } = collect;
         // An array through the bindings its initializer names (a cycle is not one), decided
@@ -200,6 +236,7 @@ impl Origins {
             constants,
             constant_accessors,
             environment,
+            literal_objects,
         }
     }
 
@@ -262,6 +299,40 @@ impl Origins {
         self.environment.contains(&symbol)
     }
 
+    /// Whether `symbol` is a `const` never written whose initializer (through parentheses and
+    /// TypeScript's wrappers) is an object or array literal: an ordinary object, never a proxy,
+    /// so enumerating its own keys (`Object.keys`) runs no code and subscribes to nothing,
+    /// whatever is later written to it. Its values may be getters: a read of them is not
+    /// covered.
+    pub fn literal_object(&self, symbol: SymbolId) -> bool {
+        self.literal_objects.contains(&symbol)
+    }
+
+    /// The fresh array `expression` is when the realm's built-ins make it where it is
+    /// written (through parentheses and TypeScript's wrappers): an array literal, or a call of
+    /// the globals `Array`, `Array.of`, `Array.from`, `Object.keys`, `Object.values`,
+    /// `Object.entries` (not optional), or `new Array(…)` ([`BuiltArray`]). The matches
+    /// [`Origins::is_array`] knows these by.
+    pub fn built_array<'b, 'a>(
+        scoping: &Scoping,
+        expression: &'b Expression<'a>,
+    ) -> Option<BuiltArray<'b, 'a>> {
+        match without_types(expression) {
+            Expression::ArrayExpression(array) => Some(BuiltArray::Literal(array)),
+            Expression::CallExpression(call) if !call.optional => {
+                maker(scoping, &call.callee).map(|maker| match maker {
+                    Maker::Values => BuiltArray::Values(&call.arguments),
+                    Maker::Keys => BuiltArray::Keys(&call.arguments),
+                    Maker::Read => BuiltArray::Read(&call.arguments),
+                })
+            }
+            Expression::NewExpression(new) => matches!(&new.callee,
+                Expression::Identifier(callee) if global(scoping, callee, "Array"))
+            .then_some(BuiltArray::Values(&new.arguments)),
+            _ => None,
+        }
+    }
+
     /// Whether `expression`'s value is known to be an array (see the module documentation):
     /// an array literal; `Array.from(…)`, `Array.of(…)`, `Array(n)`, `new Array(n)`,
     /// `Object.keys/values/entries(…)` of the globals; `filter`, `map`, `slice`, `concat`,
@@ -302,6 +373,7 @@ struct Collect<'s> {
     constants: FxHashSet<SymbolId>,
     constant_accessors: FxHashSet<SymbolId>,
     environment: FxHashSet<SymbolId>,
+    literal_objects: FxHashSet<SymbolId>,
 }
 
 impl Collect<'_> {
@@ -417,6 +489,14 @@ impl<'a> Visit<'a> for Collect<'_> {
             }
             if constant && environment_read(without_types(init)) {
                 self.environment.insert(symbol);
+            }
+            if constant
+                && matches!(
+                    without_types(init),
+                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
+                )
+            {
+                self.literal_objects.insert(symbol);
             }
             let declared = match &declarator.type_annotation {
                 None => Declared {
@@ -698,22 +778,51 @@ fn is_const_type(ty: &TSType<'_>) -> bool {
 
 fn array_call(scoping: &Scoping, call: &CallExpression<'_>) -> ArrayOrigin {
     let known = ArrayOrigin::Known;
+    if maker(scoping, &call.callee).is_some() {
+        return known(true);
+    }
     match &call.callee {
-        Expression::Identifier(callee) => known(global(scoping, callee, "Array")),
+        Expression::StaticMemberExpression(member) => match &member.object {
+            Expression::Identifier(object)
+                if global(scoping, object, "Array") || global(scoping, object, "Object") =>
+            {
+                known(false)
+            }
+            object if ARRAY_RESULTS.contains(&member.property.name.as_str()) => {
+                array_origin(scoping, object)
+            }
+            _ => known(false),
+        },
+        _ => known(false),
+    }
+}
+
+/// Whether a call of `callee` makes a fresh array, the global `Array` itself, `Array.of`,
+/// `Array.from`, `Object.keys`, `Object.values` or `Object.entries` (nothing in scope binds
+/// `Array` or `Object`), and how ([`Maker`]).
+fn maker(scoping: &Scoping, callee: &Expression<'_>) -> Option<Maker> {
+    match callee {
+        Expression::Identifier(callee) => global(scoping, callee, "Array").then_some(Maker::Values),
         Expression::StaticMemberExpression(member) => {
             let method = member.property.name.as_str();
             match &member.object {
                 Expression::Identifier(object) if global(scoping, object, "Array") => {
-                    known(matches!(method, "from" | "of"))
+                    match method {
+                        "of" => Some(Maker::Values),
+                        "from" => Some(Maker::Read),
+                        _ => None,
+                    }
                 }
-                Expression::Identifier(object) if global(scoping, object, "Object") => {
-                    known(matches!(method, "keys" | "values" | "entries"))
-                }
-                object if ARRAY_RESULTS.contains(&method) => array_origin(scoping, object),
-                _ => known(false),
+                Expression::Identifier(object) if global(scoping, object, "Object") => match method
+                {
+                    "keys" => Some(Maker::Keys),
+                    "values" | "entries" => Some(Maker::Read),
+                    _ => None,
+                },
+                _ => None,
             }
         }
-        _ => known(false),
+        _ => None,
     }
 }
 

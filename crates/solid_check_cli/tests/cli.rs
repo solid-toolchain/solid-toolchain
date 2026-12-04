@@ -895,8 +895,6 @@ fn without_a_type_layer_the_facts_decide() {
 /// good one stays), removed (the defaults again), and with `--config` a file outside the root.
 #[test]
 fn watch_reloads_the_configuration() {
-    use std::time::Duration;
-
     let dir = std::env::temp_dir().join(format!(
         "solid-check-cli-{}-watch-config",
         std::process::id()
@@ -915,33 +913,36 @@ fn watch_reloads_the_configuration() {
     let _ = std::fs::remove_dir_all(&outside);
     std::fs::create_dir_all(&outside).unwrap();
 
-    // Lets the watcher settle between edits (events within 30 ms are one batch).
-    let pause = || std::thread::sleep(Duration::from_millis(300));
+    // No fixed delay between edits (#156: one was too short under load): each edit waits for
+    // what the watcher prints once it handled it, the report it changed or, where no report
+    // changes, the `--timings` line naming the configuration it reloaded. A write the watcher
+    // has not seen yet is written again (a stream that just started may miss an event).
     let rule = "solid/no-destructure";
 
     // Without a file: `solid/v2-strict`, an error.
-    let watch = Watch::start(&dir, &[]);
+    let watch = Watch::start(&dir, &["--timings"]);
     watch.started("  error  ");
-    pause();
     let config = dir.join("solid-check.json");
-    std::fs::write(&config, format!(r#"{{ "rules": {{ "{rule}": "warn" }} }}"#)).unwrap();
-    let seen = watch.until(rule);
+    let warn = format!(r#"{{ "rules": {{ "{rule}": "warn" }} }}"#);
+    let seen = watch.after(|| std::fs::write(&config, &warn).unwrap(), rule);
     assert!(
         seen.last().unwrap().contains("  warning  "),
         "created: {seen:#?}"
     );
-    pause();
-    std::fs::write(&config, format!(r#"{{ "rules": {{ "{rule}": "off" }} }}"#)).unwrap();
-    watch.until("src/greeting.tsx: no problems");
-    pause();
+    let off = format!(r#"{{ "rules": {{ "{rule}": "off" }} }}"#);
+    watch.after(
+        || std::fs::write(&config, &off).unwrap(),
+        "src/greeting.tsx: no problems",
+    );
     // Not a configuration: reported, and the last good one stays (nothing printed for it).
-    std::fs::write(&config, r#"{ "rules": { "solid/no-destructure": 7 } }"#).unwrap();
-    let seen = watch.until("the previous configuration stays");
+    let seen = watch.after(
+        || std::fs::write(&config, r#"{ "rules": { "solid/no-destructure": 7 } }"#).unwrap(),
+        "the previous configuration stays",
+    );
     assert!(
         seen.last().unwrap().contains("unknown level `7`"),
         "{seen:#?}"
     );
-    pause();
     std::fs::remove_file(&config).unwrap();
     // The diagnostic line itself (the configuration error above also names the rule).
     let seen = watch.until("  error  ");
@@ -954,7 +955,13 @@ fn watch_reloads_the_configuration() {
     let flag = format!("{rule}=warn");
     let watch = Watch::start(
         &dir,
-        &["--config", config.to_str().unwrap(), "--rule", &flag],
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "--rule",
+            &flag,
+            "--timings",
+        ],
     );
     let seen = watch.started(rule);
     assert!(
@@ -962,13 +969,17 @@ fn watch_reloads_the_configuration() {
             .any(|line| line.contains(rule) && line.contains("  warning  ")),
         "{seen:#?}"
     );
-    pause();
-    std::fs::write(
-        &config,
-        r#"{ "extends": "solid/v2", "rules": { "solid/reactivity": "error" } }"#,
-    )
-    .unwrap();
-    pause();
+    // The reload changes no report: its notice is the `--timings` line naming the file.
+    watch.after(
+        || {
+            std::fs::write(
+                &config,
+                r#"{ "extends": "solid/v2", "rules": { "solid/reactivity": "error" } }"#,
+            )
+            .unwrap()
+        },
+        "lint.json",
+    );
     std::fs::write(
         dir.join("src/greeting.tsx"),
         "export const Greeting = (props) => { const name = props.name; return <h1>{name}</h1>; };\n",
@@ -1026,7 +1037,7 @@ impl Watch {
     }
     /// Waits for a line containing `text`; the lines seen meanwhile.
     fn until(&self, text: &str) -> Vec<String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut seen = Vec::new();
         while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
             match self.lines.recv_timeout(left) {
@@ -1042,10 +1053,37 @@ impl Watch {
         }
         panic!("no line with `{text}` in {seen:#?}");
     }
+    /// Runs `edit`, then waits for a line containing `text`, running `edit` again each few
+    /// seconds while none came (an event the watcher missed), within a generous deadline; the
+    /// lines seen meanwhile. For an edit that can be repeated.
+    fn after(&self, edit: impl Fn(), text: &str) -> Vec<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < deadline {
+            edit();
+            let retry = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while let Some(left) = retry.checked_duration_since(std::time::Instant::now()) {
+                match self.lines.recv_timeout(left) {
+                    Ok(line) => {
+                        let done = line.contains(text);
+                        seen.push(line);
+                        if done {
+                            return seen;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        panic!("the watcher exited before `{text}`: {seen:#?}")
+                    }
+                }
+            }
+        }
+        panic!("no line with `{text}` in {seen:#?}");
+    }
     /// Waits for the start: the first report and `watching`, in either order (one is on
     /// stdout, the other on stderr, read by two threads); the lines seen meanwhile.
     fn started(&self, report: &str) -> Vec<String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let (mut reported, mut watching) = (false, false);
         let mut seen = Vec::new();
         while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
@@ -2139,20 +2177,32 @@ fn watch_follows_a_redirected_solid() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+/// The importer the alias tests watch: `components-return-once` reports the guard only where
+/// a prop decides it, and `props.on` is read only where `typeof FLAG` is known, so the report
+/// shows `FLAG` read as a constant, and an opaque import leaves the file with no problems.
+fn constant_probe(specifier: &str, name: &str) -> String {
+    format!(
+        "import {{ FLAG }} from \"{specifier}\";\nexport function {name}(props) {{\n  if (typeof FLAG === \"boolean\" && props.on) return null;\n  return <b>x</b>;\n}}\n"
+    )
+}
+
+/// Whether `seen` reports the constant probe in `file`.
+fn probe_reported(seen: &[String], file: &str) -> bool {
+    seen.iter()
+        .any(|line| line.contains(file) && line.contains("components-return-once"))
+        || seen
+            .windows(2)
+            .any(|pair| pair[0].contains(file) && pair[1].contains("components-return-once"))
+}
+
 /// `--watch` follows the aliases an imported constant is read through: an edit of the
 /// `package.json` `imports` (a `node` condition to a file of another value, the browser target
-/// unchanged) or of the tsconfig `paths` (a fallback target) rechecks the importer, which
-/// reports the early return the constant had silenced, and is silent again once undone.
+/// unchanged) or of the tsconfig `paths` (a fallback target) rechecks the importer, whose
+/// constant becomes opaque (no problems: [`constant_probe`]), and known again once undone.
 #[test]
 fn watch_follows_the_aliases_of_imported_constants() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let imports = r##"{ "type": "module", "imports": { "#c": "./src/c.js" } }"##;
     let paths = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "paths": { "@/*": ["./src/*"] } } }"#;
-    let early = |specifier: &str| {
-        format!(
-            "import {{ FLAG }} from \"{specifier}\";\nexport function B() {{\n  if (FLAG) return null;\n  return <b>x</b>;\n}}\n"
-        )
-    };
     let dir = layout(
         "watch-alias-constants",
         &[
@@ -2161,57 +2211,56 @@ fn watch_follows_the_aliases_of_imported_constants() {
             ("tsconfig.json", paths),
             ("src/c.js", "export const FLAG = false;\n"),
             ("src/d.js", "export const FLAG = true;\n"),
-            ("src/a.jsx", &early("#c")),
-            ("src/e.jsx", &early("@/c.js")),
+            ("src/a.jsx", &constant_probe("#c", "A")),
+            ("src/e.jsx", &constant_probe("@/c.js", "E")),
             ("src/z.js", UNASSIGNED),
         ],
     );
     let watch = Watch::start(&dir, &[]);
     let seen = watch.started("no-unassigned-vars");
     assert!(
-        !seen
-            .iter()
-            .any(|line| line.contains("components-return-once")),
+        probe_reported(&seen, "src/a.jsx") && probe_reported(&seen, "src/e.jsx"),
         "{seen:#?}"
     );
-    pause();
-    std::fs::write(
-        dir.join("package.json"),
-        r##"{ "type": "module", "imports": { "#c": { "node": "./src/d.js", "default": "./src/c.js" } } }"##,
-    )
-    .unwrap();
-    let seen = watch.until("components-return-once");
-    assert!(
-        seen.iter().any(|line| line.contains("src/a.jsx")),
-        "{seen:#?}"
+    watch.after(
+        || {
+            std::fs::write(
+                dir.join("package.json"),
+                r##"{ "type": "module", "imports": { "#c": { "node": "./src/d.js", "default": "./src/c.js" } } }"##,
+            )
+            .unwrap()
+        },
+        "src/a.jsx: no problems",
     );
-    pause();
-    std::fs::write(dir.join("package.json"), imports).unwrap();
-    watch.until("src/a.jsx: no problems");
-    pause();
-    std::fs::write(
-        dir.join("tsconfig.json"),
-        paths.replace(r#"["./src/*"]"#, r#"["./gen/*", "./src/*"]"#),
-    )
-    .unwrap();
-    let seen = watch.until("components-return-once");
-    assert!(
-        seen.iter().any(|line| line.contains("src/e.jsx")),
-        "{seen:#?}"
+    let seen = watch.after(
+        || std::fs::write(dir.join("package.json"), imports).unwrap(),
+        "components-return-once",
     );
-    pause();
-    std::fs::write(dir.join("tsconfig.json"), paths).unwrap();
-    watch.until("src/e.jsx: no problems");
+    assert!(probe_reported(&seen, "src/a.jsx"), "{seen:#?}");
+    watch.after(
+        || {
+            std::fs::write(
+                dir.join("tsconfig.json"),
+                paths.replace(r#"["./src/*"]"#, r#"["./gen/*", "./src/*"]"#),
+            )
+            .unwrap()
+        },
+        "src/e.jsx: no problems",
+    );
+    let seen = watch.after(
+        || std::fs::write(dir.join("tsconfig.json"), paths).unwrap(),
+        "components-return-once",
+    );
+    assert!(probe_reported(&seen, "src/e.jsx"), "{seen:#?}");
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
 /// `--watch` after an edit of an `imports` condition target the graph did not pick (#125
 /// review B1): `#c` names `b.js` for the browser, `n.js` elsewhere, and the import is a
-/// constant only while both agree. `n.js` turned `true` reports the early return, as a fresh
-/// run does; back to `false`, silent again.
+/// constant only while both agree. `n.js` turned `true` makes it opaque (no problems, as a
+/// fresh run has); back to `false`, the constant is known again ([`constant_probe`]).
 #[test]
 fn watch_follows_a_condition_target_the_graph_did_not_pick() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let dir = layout(
         "watch-alias-conditions",
         &[
@@ -2222,47 +2271,32 @@ fn watch_follows_a_condition_target_the_graph_did_not_pick() {
             ),
             ("src/b.js", "export const FLAG = false;\n"),
             ("src/n.js", "export const FLAG = false;\n"),
-            (
-                "src/App.jsx",
-                "import { FLAG } from \"#c\";\nexport function App() { if (FLAG) return null; return <div />; }\n",
-            ),
+            ("src/App.jsx", &constant_probe("#c", "App")),
             ("src/z.js", UNASSIGNED),
         ],
     );
     let watch = Watch::start(&dir, &[]);
     let seen = watch.started("no-unassigned-vars");
-    assert!(
-        !seen
-            .iter()
-            .any(|line| line.contains("components-return-once")),
-        "{seen:#?}"
+    assert!(probe_reported(&seen, "src/App.jsx"), "{seen:#?}");
+    watch.after(
+        || std::fs::write(dir.join("src/n.js"), "export const FLAG = true;\n").unwrap(),
+        "src/App.jsx: no problems",
     );
-    pause();
-    std::fs::write(dir.join("src/n.js"), "export const FLAG = true;\n").unwrap();
-    let seen = watch.until("components-return-once");
-    assert!(
-        seen.iter().any(|line| line.contains("src/App.jsx")),
-        "{seen:#?}"
+    let seen = watch.after(
+        || std::fs::write(dir.join("src/n.js"), "export const FLAG = false;\n").unwrap(),
+        "components-return-once",
     );
-    pause();
-    std::fs::write(dir.join("src/n.js"), "export const FLAG = false;\n").unwrap();
-    watch.until("src/App.jsx: no problems");
+    assert!(probe_reported(&seen, "src/App.jsx"), "{seen:#?}");
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `--watch` after a file is created or removed beside the one a constant is read through
 /// (#115's one-file rule): `c.js` or `c.mjs` beside `c.ts` makes `./c` and `#c` (`./src/c`)
-/// opaque, as a fresh run does (Vite takes the `.mjs` and `.js` first); removed, they are
-/// constant again. `c.mjs` is no file the project holds.
+/// opaque, as a fresh run does (Vite takes the `.mjs` and `.js` first: no problems, see
+/// [`constant_probe`]); removed, they are constant again. `c.mjs` is no file the project holds.
 #[test]
 fn watch_follows_a_sibling_of_a_constant_s_module() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
-    let early = |specifier: &str| {
-        format!(
-            "import {{ FLAG }} from \"{specifier}\";\nexport function B() {{\n  if (FLAG) return null;\n  return <b>x</b>;\n}}\n"
-        )
-    };
     let dir = layout(
         "watch-alias-siblings",
         &[
@@ -2272,37 +2306,23 @@ fn watch_follows_a_sibling_of_a_constant_s_module() {
                 r##"{ "type": "module", "imports": { "#c": "./src/c" } }"##,
             ),
             ("src/c.ts", "export const FLAG = false;\n"),
-            ("src/a.jsx", &early("./c")),
-            ("src/e.jsx", &early("#c")),
+            ("src/a.jsx", &constant_probe("./c", "A")),
+            ("src/e.jsx", &constant_probe("#c", "E")),
             ("src/z.js", UNASSIGNED),
         ],
     );
     let watch = Watch::start(&dir, &[]);
     let seen = watch.started("no-unassigned-vars");
     assert!(
-        !seen
-            .iter()
-            .any(|line| line.contains("components-return-once")),
+        probe_reported(&seen, "src/a.jsx") && probe_reported(&seen, "src/e.jsx"),
         "{seen:#?}"
     );
     for sibling in ["src/c.js", "src/c.mjs"] {
-        pause();
-        std::fs::write(dir.join(sibling), "export const FLAG = true;\n").unwrap();
-        let mut seen = watch.until("components-return-once");
-        if !(seen.iter().any(|line| line.contains("src/a.jsx"))
-            && seen.iter().any(|line| line.contains("src/e.jsx")))
-        {
-            seen.extend(watch.until("components-return-once"));
-        }
-        assert!(
-            seen.iter().any(|line| line.contains("src/a.jsx"))
-                && seen.iter().any(|line| line.contains("src/e.jsx")),
-            "{sibling}: {seen:#?}"
+        let mut seen = watch.after(
+            || std::fs::write(dir.join(sibling), "export const FLAG = true;\n").unwrap(),
+            "no problems",
         );
-        pause();
-        std::fs::remove_file(dir.join(sibling)).unwrap();
-        let mut seen = watch.until("no problems");
-        if !(seen
+        while !(seen
             .iter()
             .any(|line| line.contains("src/a.jsx: no problems"))
             && seen
@@ -2311,14 +2331,11 @@ fn watch_follows_a_sibling_of_a_constant_s_module() {
         {
             seen.extend(watch.until("no problems"));
         }
-        assert!(
-            seen.iter()
-                .any(|line| line.contains("src/a.jsx: no problems"))
-                && seen
-                    .iter()
-                    .any(|line| line.contains("src/e.jsx: no problems")),
-            "{sibling}: {seen:#?}"
-        );
+        std::fs::remove_file(dir.join(sibling)).unwrap();
+        let mut seen = watch.until("components-return-once");
+        while !(probe_reported(&seen, "src/a.jsx") && probe_reported(&seen, "src/e.jsx")) {
+            seen.extend(watch.until("components-return-once"));
+        }
     }
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();

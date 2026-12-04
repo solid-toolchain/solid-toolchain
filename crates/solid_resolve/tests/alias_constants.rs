@@ -66,13 +66,16 @@ fn reported(project: &Project<NodeResolver>, fixture: &Fixture, path: &str) -> V
         .collect()
 }
 
-/// The importer: an `innerHTML` and an early return, through `specifier`.
+/// The importer: an `innerHTML` and an early return, through `specifier`. The return is
+/// reported only where a prop decides it, and `props.on` is read only where `typeof FLAG` is
+/// known (`FLAG` read as a constant): the report shows the constant reached the importer
+/// ([`KNOWN`]); an opaque import leaves the condition unknown, and silent ([`OPAQUE`]).
 fn app(specifier: &str) -> String {
     format!(
         r#"import {{ HTML, FLAG }} from "{specifier}";
 export const A = () => <div innerHTML={{HTML}} />;
-export function B() {{
-  if (FLAG) return null;
+export function B(props) {{
+  if (typeof FLAG === "boolean" && props.on) return null;
   return <b>x</b>;
 }}
 "#
@@ -82,17 +85,20 @@ export function B() {{
 const C: &str = "export const HTML = \"<b>smail_inbox</b>\";\nexport const FLAG = false;\n";
 const OTHER: &str = "export const HTML = \"<i>other</i>\";\nexport const FLAG = true;\n";
 
-/// In a `.tsx` file `no-innerhtml` leaves an unknown value to TypeScript (D12): an opaque
-/// import shows in the early return alone ([`package_imports_read_a_constant_in_javascript`]
-/// has both rules).
-const OPAQUE: [&str; 1] = ["solid/components-return-once: return null;"];
+/// A constant read: the early return, decided by the prop the constant lets run (in a `.tsx`
+/// file `no-innerhtml` leaves an unknown value to TypeScript, D12, and a constant's markup is
+/// static: [`package_imports_read_a_constant_in_javascript`] has both rules).
+const KNOWN: [&str; 1] = ["solid/components-return-once: return null;"];
 
-fn silent(files: &[(&str, &str)]) {
+/// An opaque import: nothing (the condition is unknown).
+const OPAQUE: [&str; 0] = [];
+
+fn known(files: &[(&str, &str)]) {
     let fixture = Fixture::new(files);
     let (project, _) = load(&fixture);
     assert_eq!(
         reported(&project, &fixture, "src/a.tsx"),
-        Vec::<String>::new(),
+        KNOWN,
         "{files:#?}"
     );
 }
@@ -108,22 +114,22 @@ fn opaque(files: &[(&str, &str)]) {
 }
 
 /// The audit's reproducer (eslint-audit-2 (d)1, smail `app/document.tsx:39`): the same
-/// constant read through `./c.js` and through `#c` is silent both ways.
+/// constant read through `./c.js` and through `#c` is known both ways.
 #[test]
 fn package_imports_read_a_constant() {
     let package = r##"{ "type": "module", "imports": { "#c": "./src/c.js" } }"##;
-    silent(&[
+    known(&[
         ("package.json", package),
         ("src/c.js", C),
         ("src/a.tsx", &app("./c.js")),
     ]);
-    silent(&[
+    known(&[
         ("package.json", package),
         ("src/c.js", C),
         ("src/a.tsx", &app("#c")),
     ]);
     // A pattern; and `./c.js` naming `c.ts`, as a relative import does.
-    silent(&[
+    known(&[
         (
             "package.json",
             r##"{ "imports": { "#lib/*": "./src/*" } }"##,
@@ -132,7 +138,7 @@ fn package_imports_read_a_constant() {
         ("src/a.tsx", &app("#lib/c.js")),
     ]);
     // Conditions that pick files of the same value.
-    silent(&[
+    known(&[
         (
             "package.json",
             r##"{ "imports": { "#c": { "browser": "./src/c.js", "node": "./src/d.js", "default": "./src/c.js" } } }"##,
@@ -142,7 +148,7 @@ fn package_imports_read_a_constant() {
         ("src/a.tsx", &app("#c")),
     ]);
     // A `types` condition names no value.
-    silent(&[
+    known(&[
         (
             "package.json",
             r##"{ "imports": { "#c": { "types": "./src/c.d.ts", "default": "./src/c.js" } } }"##,
@@ -175,7 +181,7 @@ fn package_imports_read_a_constant_in_javascript() {
                 app("#c")
                     .replace("HTML, FLAG", "HTML as D, FLAG as F2")
                     .replace("{HTML}", "{D}")
-                    .replace("(FLAG)", "(F2)")
+                    .replace("typeof FLAG", "typeof F2")
                     .replace("const A", "const A2")
                     .replace("function B", "function B2")
             ),
@@ -190,14 +196,14 @@ fn package_imports_read_a_constant_in_javascript() {
     let (project, _) = load(&fixture);
     assert_eq!(
         reported(&project, &fixture, "src/a.jsx"),
-        Vec::<String>::new()
+        [
+            "solid/components-return-once: return null;",
+            "solid/components-return-once: return null;"
+        ]
     );
     assert_eq!(
         reported(&project, &fixture, "src/b.jsx"),
-        [
-            "solid/no-innerhtml: innerHTML={HTML}",
-            "solid/components-return-once: return null;"
-        ]
+        ["solid/no-innerhtml: innerHTML={HTML}"]
     );
 }
 
@@ -274,13 +280,13 @@ const PATHS: &str =
 #[test]
 fn tsconfig_paths_read_a_constant() {
     // A wildcard.
-    silent(&[
+    known(&[
         ("tsconfig.json", PATHS),
         ("src/c.ts", C),
         ("src/a.tsx", &app("@/c")),
     ]);
     // A directory's `index`, under a `baseUrl`.
-    silent(&[
+    known(&[
         (
             "tsconfig.json",
             r##"{ "compilerOptions": { "jsx": "preserve", "baseUrl": "./src", "paths": { "~/*": ["./*"] } } }"##,
@@ -289,7 +295,7 @@ fn tsconfig_paths_read_a_constant() {
         ("src/a.tsx", &app("~/flags")),
     ]);
     // An exact key.
-    silent(&[
+    known(&[
         (
             "tsconfig.json",
             r##"{ "compilerOptions": { "jsx": "preserve", "paths": { "flags": ["./src/c.ts"] } } }"##,
@@ -370,7 +376,7 @@ fn tsconfig_paths_a_host_may_read_otherwise_stay_opaque() {
 
 #[test]
 fn a_re_export_chain_through_aliases() {
-    silent(&[
+    known(&[
         ("package.json", r##"{ "imports": { "#c": "./src/c.js" } }"##),
         ("tsconfig.json", PATHS),
         ("src/c.js", C),
@@ -409,7 +415,7 @@ fn an_edit_of_the_imports_or_the_paths_reaches_the_importer() {
         ("src/e.tsx", &app("@/b")),
     ]);
     let (mut project, mut packages) = load(&fixture);
-    let quiet: Vec<String> = Vec::new();
+    let quiet = KNOWN;
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), quiet);
     assert_eq!(reported(&project, &fixture, "src/e.tsx"), quiet);
     let mut edit = |project: &mut Project<NodeResolver>, path: &str, text: &str| {
@@ -475,10 +481,7 @@ fn every_import_resolved_again_reaches_the_importer() {
         ("src/a.tsx", &app("#c")),
     ]);
     let (mut project, _) = load_with(&fixture, false);
-    assert_eq!(
-        reported(&project, &fixture, "src/a.tsx"),
-        Vec::<String>::new()
-    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), KNOWN);
     fixture.write(
         "package.json",
         r##"{ "imports": { "#c": { "node": "./src/d.js", "default": "./src/c.js" } } }"##,
@@ -518,7 +521,7 @@ fn an_edit_of_a_condition_target_the_graph_did_not_pick_reaches_the_importer() {
         ("src/a.tsx", &app("#c")),
     ]);
     let (mut project, mut packages) = load(&fixture);
-    let quiet: Vec<String> = Vec::new();
+    let quiet = KNOWN;
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), quiet);
     edit(&mut project, &mut packages, &fixture, "src/n.js", OTHER);
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
@@ -552,10 +555,7 @@ fn a_name_that_becomes_a_constant_is_asked_again() {
     let (mut project, mut packages) = load(&fixture);
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
     edit(&mut project, &mut packages, &fixture, "src/c.js", C);
-    assert_eq!(
-        reported(&project, &fixture, "src/a.tsx"),
-        Vec::<String>::new()
-    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), KNOWN);
     edit(
         &mut project,
         &mut packages,
@@ -579,7 +579,7 @@ fn a_sibling_created_or_removed_reaches_the_importer() {
             ("src/a.tsx", &app(specifier)),
         ]);
         let (mut project, mut packages) = load(&fixture);
-        let quiet: Vec<String> = Vec::new();
+        let quiet = KNOWN;
         assert_eq!(
             reported(&project, &fixture, "src/a.tsx"),
             quiet,
@@ -625,18 +625,12 @@ fn a_sibling_created_or_removed_reaches_the_importer() {
         ("src/a.tsx", &app("#c")),
     ]);
     let (mut project, mut packages) = load(&fixture);
-    assert_eq!(
-        reported(&project, &fixture, "src/a.tsx"),
-        Vec::<String>::new()
-    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), KNOWN);
     edit(&mut project, &mut packages, &fixture, "src/c.js", OTHER);
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
     fixture.remove("src/c.js");
     project.remove(&fixture.path("src/c.js"));
-    assert_eq!(
-        reported(&project, &fixture, "src/a.tsx"),
-        Vec::<String>::new()
-    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), KNOWN);
     fixture.write("src/c.mjs", OTHER);
     project.disk_changed(&[&fixture.path("src/c.mjs")]);
     assert_eq!(reported(&project, &fixture, "src/a.tsx"), OPAQUE);
@@ -646,7 +640,7 @@ fn a_sibling_created_or_removed_reaches_the_importer() {
 /// the rename appearing makes the name one, and the reader is asked again.
 #[test]
 fn a_rename_that_makes_a_name_a_constant_is_asked_again() {
-    let reader = "import { ON } from \"#m\";\nexport function B() {\n  if (ON) return null;\n  return <b>x</b>;\n}\n";
+    let reader = "import { ON } from \"#m\";\nexport function B(props) {\n  if (typeof ON === \"boolean\" && props.on) return null;\n  return <b>x</b>;\n}\n";
     let fixture = Fixture::new(&[
         ("package.json", r##"{ "imports": { "#m": "./src/m.js" } }"##),
         ("src/c.js", C),
@@ -662,8 +656,5 @@ fn a_rename_that_makes_a_name_a_constant_is_asked_again() {
         "src/m.js",
         "export { FLAG as ON } from \"./c.js\";\n",
     );
-    assert_eq!(
-        reported(&project, &fixture, "src/a.tsx"),
-        Vec::<String>::new()
-    );
+    assert_eq!(reported(&project, &fixture, "src/a.tsx"), KNOWN);
 }

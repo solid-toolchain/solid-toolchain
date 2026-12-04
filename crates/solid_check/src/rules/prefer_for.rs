@@ -4,10 +4,14 @@
 //! The compiler inserts the mapped array as one expression in an effect: every change of what it
 //! reads re-runs the map and creates every element again. Reported only where the compiler's
 //! facts say so: the child is re-evaluated (it reads something reactive, and no `/*@static*/`
-//! marks it) and holds JSX (a map to strings creates no elements), and the array is not one
-//! whose items never change (`solid_semantic::origins`: a literal of constants,
-//! `["sm", "md"].map(...)`, or a `const` holding one, `SIZES.map(...)`), which maps the same
-//! items on every run.
+//! marks it) and holds JSX (a map to strings creates no elements), and the list is not a plain
+//! list ([`plain_list`]: a literal of constants, `["sm", "md"].map(...)`, or a `const`
+//! holding one, `SIZES.map(...)`; a fresh array the built-ins make from values that read
+//! nothing, `Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`): evaluating it
+//! subscribes to nothing, and re-running is never triggered by its mutation (a plain array is
+//! no reactive source), so Solid 2.0.4 runs each row of such a `.map` once, as `<For>` does
+//! (audit 3, item 9): there is nothing `<For>` keeps. Where the callback's own reads re-run
+//! the child, `<For>` would keep stale rows instead.
 //! `<For each={items}>{item => <li />}</For>` keeps the elements of the items that stay.
 //!
 //! The fix is offered when `<For>` written there can render the runtime's built-in
@@ -106,9 +110,7 @@ impl Check for PreferFor {
         let Some((array, callback, call, method)) = map_call(expression) else {
             return;
         };
-        if !re_evaluated_with_jsx(cx, expression)
-            || cx.origins().constant_array(&cx.facts.scoping, array)
-        {
+        if !re_evaluated_with_jsx(cx, expression) || plain_list(cx, array) {
             return;
         }
         // The report and its fix need the receiver proven an array: `<For>` over anything else
@@ -186,6 +188,110 @@ fn re_evaluated_with_jsx(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> b
         .get(expression.node_id())
         .is_some_and(|dynamic| dynamic.has_jsx && dynamic.without_tags && !dynamic.marked)
         && !cx.reruns(expression).is_no()
+}
+
+/// Whether `array` is a plain list: an ordinary array whose evaluation subscribes to nothing
+/// (evaluating it reads no reactive source, iterating it runs no getter), whose mutation (a
+/// member, `push`, `sort`, `Object.assign` of its source) re-runs nothing either: a plain array
+/// is no reactive source. One of:
+///
+/// - an array literal of constants, or a `const` holding one (`Origins::constant_array`); an
+///   array (`Origins::is_array`) the evaluation fact settles as constant
+///   (`Reruns::No(Settled::Constant)`: a `const` never written holding an array literal, closed
+///   data): iterating an array runs no getter of its own;
+/// - a fresh array the realm's built-ins make in place (`Origins::built_array`): an array
+///   literal whose elements read nothing (`Reruns::No`) and whose spreads iterate such a list;
+///   `Array(n)`, `new Array(n)`, `Array.of(…)` of values that read nothing; `Array.from(x)` (no
+///   map function) or `Object.keys/values/entries(x)` of such a list or of an object literal
+///   written there with data properties only (no getter, setter, method, spread, computed key
+///   or `__proto__`) that reads nothing; and `Object.keys(o)` of a `const` holding an object or
+///   array literal (`Origins::literal_object`: an ordinary object, whose own keys are
+///   enumerated without running code).
+///
+/// The realm's built-ins are intact (the evaluation fact's premise). One walk of the list.
+fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
+    use solid_semantic::origins::{BuiltArray, Origins};
+    let scoping = &cx.facts.scoping;
+    let origins = cx.origins();
+    let item = |node: &Expression<'_>| cx.reruns(node).is_no();
+    let mut work = vec![array];
+    while let Some(list) = work.pop() {
+        solid_kernel::work::tick();
+        // The evaluation fact settles which value a binding holds, not what reading it
+        // runs: only an array (no accessor of its own) is iterated without running code.
+        if origins.constant_array(scoping, list)
+            || (origins.is_array(scoping, list) && cx.reruns(list).constant())
+        {
+            continue;
+        }
+        let built = Origins::built_array(scoping, list);
+        match built {
+            Some(BuiltArray::Literal(literal)) => {
+                for element in &literal.elements {
+                    match element {
+                        ArrayExpressionElement::SpreadElement(spread) => {
+                            work.push(&spread.argument);
+                        }
+                        ArrayExpressionElement::Elision(_) => {}
+                        element => {
+                            if !element.as_expression().is_some_and(item) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            Some(BuiltArray::Values(arguments)) => {
+                if !arguments
+                    .iter()
+                    .all(|argument| argument.as_expression().is_some_and(item))
+                {
+                    return false;
+                }
+            }
+            Some(BuiltArray::Keys(arguments) | BuiltArray::Read(arguments)) => {
+                let keys = matches!(built, Some(BuiltArray::Keys(_)));
+                let [argument] = arguments else {
+                    return false;
+                };
+                let Some(source) = argument.as_expression() else {
+                    return false;
+                };
+                match super::unwrap_ts(source) {
+                    Expression::ObjectExpression(object) => {
+                        if !data_only(object) || !item(source) {
+                            return false;
+                        }
+                    }
+                    // `Object.keys` enumerates own keys only (strings): no getter of the
+                    // literal's runs.
+                    Expression::Identifier(identifier)
+                        if keys
+                            && cx.reruns(source).is_no()
+                            && identifier
+                                .reference_id
+                                .get()
+                                .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                                .is_some_and(|symbol| origins.literal_object(symbol)) => {}
+                    _ => work.push(source),
+                }
+            }
+            None => return false,
+        }
+    }
+    true
+}
+
+/// An object literal of data properties only: static keys (not `__proto__`), no getter,
+/// setter, method, spread or computed key. Reading its members, or iterating it, runs no code.
+fn data_only(object: &ObjectExpression<'_>) -> bool {
+    object.properties.iter().all(|property| match property {
+        // A computed key is no static one.
+        ObjectPropertyKind::ObjectProperty(property) => {
+            static_key(&property.key).is_some_and(|key| key != "__proto__")
+        }
+        ObjectPropertyKind::MethodProperty(_) | ObjectPropertyKind::SpreadProperty(_) => false,
+    })
 }
 
 /// The `.map` call a child expression is, through an optional chain: the array, the callback,

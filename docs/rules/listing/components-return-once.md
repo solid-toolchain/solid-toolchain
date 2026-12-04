@@ -2,14 +2,14 @@
 
 ## check-readme
 
-| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`; the build's environment, `import.meta.env.NAME` or a `const` holding it; a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, a value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded identifier), text children or nothing at the key, no spread, the props never written); a context's value at a key constant at every provider, by context constancy (`CheckCx::context_read`: a context of this module's own, not exported, every provider a tag of it passing an object literal holding the key as a constant, the default too, the value never written, called through or handed on)) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they can be the built-ins there (imported in the same fix when the file does not import them, so TypeScript resolves them; under the file's own alias when it has one) and no branch reads what the condition narrows (TypeScript types a child outside the condition, #124); always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
+| `solid/components-return-once` | an early `return` in a component, or a final `return` of a ternary or logical expression, decided by a condition that changes, proven or under the props premise (an `if`'s test, a `switch`'s discriminant against a `case`, a loop's test or iterated value but a `do … while`'s or a literal's; a ternary's first test, a logical's left): it reads, whenever it is evaluated, a source that changes (`CheckCx::reruns` `Yes`, an `untrack`ed read too), a member of the props not constant at every render site (the props premise; `CheckCx::props_member_constant`), a snapshot of such a read (`Captures::snapshot`), or a local the props pattern binds; not an unknown condition (`matchMedia`, `localStorage`, a module `let`, an imported context: they may never change), a truthiness settled whatever the rest holds (`x && false`, `x \|\| FORCE`, `[s()]`, `typeof`), a branch the constants never take, a return a finalizer overrides, a function only ever called with primitives, or used only as the rows of a `const` list of constants (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they can be the built-ins there (imported in the same fix when the file does not import them, so TypeScript resolves them; under the file's own alias when it has one) and no branch, nor a later `<Match>` test, reads what the condition narrows (TypeScript types a child outside the condition, #124: through a `const` alias of the condition too, a `this is` method's object, a destructured union's other locals; the props object itself unless its type is proven not a union); always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
 
 ## check-readme-decisions
 
 | `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition), and how the fix writes and imports it | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with; `CheckCx::built_ins_for_fix` on the import facts (an alias of Solid's export, a type of that name at the top level, the declaration to join) |
 | `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
-| `components-return-once` | a branch reads what the condition narrows (no `<Show>`/`<Match>`) | references: an identifier or `this` and its static members, by symbol | kept: TypeScript's narrowing is syntactic too (a test's references, a call's arguments, the object of a member tested, except on the props objects unless compared with a literal: `solid_semantic::snapshots::props_objects`); no type is asked |
-| `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, `typeof` of a host's own global (`window`, `document`, `process`, …), `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes; also the build's environment (`import.meta.env.NAME`, or a `const` holding it: `Origins::environment`) a props member at a key constant at every render site (`CheckCx::prop_constancy`); a context's value at a key constant at every provider and in the default (`CheckCx::context_read`); and `!`, `&&`, `||`, `??` and comparisons over these |
+| `components-return-once` | a branch reads what the condition narrows (no `<Show>`/`<Match>`) | references: an identifier or `this` and its static members, by symbol | kept: TypeScript's narrowing is syntactic too (a test's references, a call's arguments, a method's object, the object of a member tested, except on the props objects unless compared with a literal or the props' type may be a union; a `const` the test reads followed to its initializer, TS 4.4's aliased conditions, one not found withholding the fix; a later `<Match>` test as a branch; the other locals of a destructuring, by their shared declaration: `solid_semantic::snapshots::props_objects`, the parameter's written type an object type literal, an interface or a top-level alias of these, or a plain parameter of a `function` with no default); no type is asked; a trie of the narrowed paths, linear in what is read |
+| `components-return-once` | a condition that changes (reported) | everything not proven constant | the evaluation fact's `Reruns::Yes` (`CheckCx::reruns`), at any part evaluated whenever the condition is, and through a proven `untrack(fn)`; else, through the operators, members, calls and literals evaluated whenever the condition is (not a logical's right or a conditional's branch the constants do not select, nothing after a `?.`), a props member (the props premise, unless `CheckCx::props_member_constant`), a snapshot (`CheckCx::captures`: not a candidate's, of a computed source that changes, not `CheckCx::snapshot_constant`), a local the props pattern binds (unless `CheckCx::prop_constant`); none under the props premise when every use calls the function with primitives (`FunctionUse::primitive_calls_only`), or a member constant at every site counting rows of a `const` list of constants (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`, `CheckCx::prop_constancy`); a truthiness settled whatever the unknown parts hold is no change, and a branch it never takes is not walked |
 
 ## check-readme-facts
 
@@ -21,20 +21,32 @@
 
 ## architecture
 
-- `solid/components-return-once`: an early `return` in a component; a final `return` of a
-  ternary or logical expression (not when only conditions that never change decide it,
-  the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
-  `import.meta.env.NAME`; a member of the props at a key the per-prop constancy fact,
-  `CheckCx::prop_constancy`, proves constant at every render site; a context's value at a key
-  the context constancy fact, `CheckCx::context_read`, proves constant at every provider and in
-  the default), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+- `solid/components-return-once`: an early `return` in a component, or a final `return` of
+  a ternary or logical expression, decided by a condition that changes (an enclosing `if`'s
+  test, a `switch`'s discriminant against a `case`, a loop's test or iterated value, not a
+  `do … while`'s nor an array literal's; a ternary's first test, a logical's left): it reads,
+  whenever it is evaluated, a source that changes (the evaluation fact's `Reruns::Yes`, an
+  `untrack`ed read too), or, under the props premise, a member of the props at a key not
+  constant at every render site (`CheckCx::props_member_constant`), a snapshot of such a read
+  (`Captures::snapshot`), or a local the props parameter's pattern binds. Unknown conditions
+  (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
+  they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
+  `x || FORCE`, `[s()]`, `typeof x`), a branch the constants never take, a return a
+  finalizer overrides, a function only ever called with primitives
+  (`FunctionUse::primitive_calls_only`) or used only as the rows of a `const` list of constants
+  (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns (the
+  first such statement at the top of the body). Fixed with `<Show>` (`<Show
+  when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
   `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every
   branch they make a child is never a function (a function child is a render callback; #61) and
-  no branch reads what the condition narrows (`x`, `x.y`, a member's object: TypeScript types
-  a child outside the condition, so `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
+  no branch, nor a later `<Match>` test, reads what the condition narrows (`x`, `x.y`, a
+  member's object, a `this is` method's object, what a `const` alias of the condition reads,
+  another local of the same destructuring, the props object unless its written type is proven
+  not a union: TypeScript types a child outside the condition, so
+  `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:

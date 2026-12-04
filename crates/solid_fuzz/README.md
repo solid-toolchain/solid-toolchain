@@ -182,6 +182,24 @@ a listed input fails the gate.
 
 None: the gate's `KNOWN` list is empty. A new failure fails the gate.
 
+### Fixed findings (audit 3, item 8)
+
+The third eslint audit's `components-return-once` fixes that failed `tsc --strict` (FP-CRO1 to
+FP-CRO3: narrowings #126 missed), each a reproduction in `fixes/` that fails the gate's type
+half before and passes after (the rule offers the fragment alone there):
+
+- `components-return-once-later-match.tsx` (FP-CRO1): a later `<Match when>` read what an
+  earlier test narrowed (`!props.user ? … : props.user.admin ? …`): TS18048.
+- `components-return-once-destructured-union.tsx` (FP-CRO2): a destructured discriminated
+  union, the test reading `kind`, the branch `payload`: TS18047.
+- `components-return-once-truthy-union.tsx` (FP-CRO3, #124's remaining gap): props told
+  apart by a prop's truthiness (`props.ok ? props.value : props.error`): TS2339.
+- From #161's review: `components-return-once-aliased-condition.tsx` (B2: a `const` alias of
+  the condition, `const none = !props.user`, narrows a readonly prop for TypeScript 4.4+:
+  TS18048, TS2339), `components-return-once-default-union.tsx` (B3: a default parameter of a
+  union type: TS2339), `components-return-once-this-guard.tsx` (S1: a `this is` method guard,
+  `props.shape.isCircle()`: TS2339).
+
 ### Fixed findings (#146)
 
 The third eslint audit's wrong fixes (items 2, 3 and 6), each a reproduction in `fixes/` that

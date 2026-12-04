@@ -163,7 +163,7 @@ fn a_binding_that_may_change_stays_reported() {
         // Written later, `let`, or not a literal of constants.
         "let SIZES = ['sm', 'md'];\nconst a = <ul>{SIZES.map((size) => <li class={size()}>{size}</li>)}</ul>;",
         "const SIZES = ['sm', 'md'];\nconst a = <ul>{[...SIZES, x()].map((size) => <li>{size}</li>)}</ul>;",
-        "const ROWS = [{ id: 1 }];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>;",
+        "const ROWS = [{ id: first() }];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>;",
         "const ROWS = [count()];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row}</li>)}</ul>;",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
@@ -250,7 +250,7 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
         ),
         // A `const` holding one, mapped to elements that read a signal.
         (
-            "function A() { const ROWS = [{ id: 1 }]; return <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>; }",
+            "function A() { const ROWS = [{ id: first() }]; return <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>; }",
             "ROWS",
         ),
         // `Array.from` and an array method's result.
@@ -546,4 +546,53 @@ fn the_proof_is_linear_in_the_row() {
             assert_eq!(found[0].suggestions.len(), 1);
         },
     );
+}
+
+/// Audit 3, item 9: a list proven never to change. `.map` over it runs each row once and never
+/// again (Solid 2.0.4: the same first `<li>` after unrelated updates, as under `<For>`), so
+/// there is nothing `<For>` keeps: not reported, typed or not.
+#[test]
+fn lists_that_never_change_not_reported() {
+    let prelude = "import { createSignal, createStore } from 'solid-js';\nconst [n, setN] = createSignal(3);\nexport const bump = () => setN(4);\nconst CONFIG = { a: 1, b: 2 };\nconst GET = { get a() { return n(); } };\nconst ROWS = [{ id: 1 }];\n";
+    for body in [
+        "export const a = <ul>{Array.from({ length: 5 }).map((_, i) => <li class={n()}>{i}</li>)}</ul>;",
+        "export const a = <ul>{[...Array(3)].map(() => <li class={n()} />)}</ul>;",
+        "export const a = <ul>{Object.keys(CONFIG).map((k) => <li class={n()}>{k}</li>)}</ul>;",
+        // Own keys only: a getter of the literal's never runs.
+        "export const a = <ul>{Object.keys(GET).map((k) => <li class={n()}>{k}</li>)}</ul>;",
+        "export const a = <ul>{Object.entries({ a: 1, b: 2 }).map(([k]) => <li class={n()}>{k}</li>)}</ul>;",
+        "export const a = <ul>{Array.of(1, 2).map((v) => <li class={n()}>{v}</li>)}</ul>;",
+        "export const a = <ul>{new Array(2).map((v) => <li class={n()}>{v}</li>)}</ul>;",
+        "export const a = <ul>{(Array.from({ length: 2 }) as number[]).map((v) => <li class={n()}>{v}</li>)}</ul>;",
+        // A `const` holding an array literal (of objects too), iterated or spread.
+        "export const a = <ul>{ROWS.map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(ROWS).map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
+        "export const a = <ul>{[...ROWS, { id: 2 }].map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_none(RULE, &source);
+        assert!(arrays(&source).is_empty(), "{source}");
+    }
+}
+
+/// Controls for item 9: a list whose making reads a source, runs a getter or a callback, or
+/// whose own keys a store's proxy enumerates (tracked) stays reported.
+#[test]
+fn lists_that_may_change_stay_reported() {
+    let prelude = "import { createSignal, createStore } from 'solid-js';\nconst [n, setN] = createSignal(3);\nexport const bump = () => setN(4);\nconst [state, setState] = createStore({ a: 1 });\nexport const write = () => setState('b', 2);\nconst CONFIG = { a: 1, b: 2 };\nconst GET = { get a() { return n(); } };\n";
+    for body in [
+        "export const a = <ul>{Array.from({ length: n() }).map((_, i) => <li>{i}</li>)}</ul>;",
+        "export const a = <ul>{Array.from({ get length() { return n(); } }).map((_, i) => <li>{i}</li>)}</ul>;",
+        "export const a = <ul>{Array.from({ length: 5 }, () => n()).map((v) => <li>{v}</li>)}</ul>;",
+        "export const a = <ul>{Array(n()).map((_, i) => <li>{i}</li>)}</ul>;",
+        "export const a = <ul>{[...Array(n())].map((_, i) => <li>{i}</li>)}</ul>;",
+        "export const a = <ul>{Object.keys(state).map((k) => <li>{k}</li>)}</ul>;",
+        // Values run a getter: a binding's literal may hold one.
+        "export const a = <ul>{Object.values(GET).map((v) => <li>{v}</li>)}</ul>;",
+        "export const a = <ul>{Object.values(CONFIG).map((v) => <li>{v}</li>)}</ul>;",
+        "export const a = <ul>{Object.values({ get a() { return n(); } }).map((v) => <li>{v}</li>)}</ul>;",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
 }
