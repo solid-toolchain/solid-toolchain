@@ -249,7 +249,8 @@ fn an_imported_environment_read_is_constant_per_build() {
 }
 
 /// #149 (review S2): a test of the environment that converts nothing is the build's too, through
-/// an import, and through a `const` of the component holding it.
+/// an import (the summary records it, `Constant::Environment`), and through a `const` of the
+/// component holding it: nothing reported.
 #[test]
 fn an_imported_environment_test_is_constant_per_build() {
     let p = project(&[

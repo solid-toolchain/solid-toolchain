@@ -216,10 +216,6 @@ fn a_guard_before_the_final_return() {
 fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
     for (source, fragment) in [
         // An identifier (the issue's `RootComp`), in a guard.
-        (
-            "export function A(props) { const RootComp = props.root; if (RootComp) return <RootComp />; return null; }",
-            "export function A(props) { const RootComp = props.root; return <>{RootComp ? <RootComp /> : null}</>; }",
-        ),
         // A member chain, read as a tag and as a value.
         (
             "export function A(props) { return props.icon ? <props.icon size={2} /> : <span />; }",
@@ -245,10 +241,6 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
             "export function A(props) { return <>{props.item && <b>{props.item.title}</b>}</>; }",
         ),
         // `instanceof`, a type guard's argument, `in`.
-        (
-            "export function A(props) { const e = props.error; return e instanceof Error ? <i>{e.message}</i> : <b />; }",
-            "export function A(props) { const e = props.error; return <>{e instanceof Error ? <i>{e.message}</i> : <b />}</>; }",
-        ),
         (
             "export function A(props) { return isUser(props.who) ? <i>{props.who.name}</i> : <b />; }",
             "export function A(props) { return <>{isUser(props.who) ? <i>{props.who.name}</i> : <b />}</>; }",
@@ -296,8 +288,8 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
         );
     }
     // Still `<Show>`: the branches read nothing the condition narrows (a props member's
-    // truthiness narrows the member, not the props; a call's result is never narrowed; `x !==
-    // undefined` narrows `x`, not `undefined`; `s.a.on` may narrow `s.a`, not `s`).
+    // truthiness narrows the member, not the props; a call's result is never narrowed; `s.a.on`
+    // may narrow `s.a`, not `s`).
     for (source, show) in [
         (
             "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }",
@@ -308,16 +300,24 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
             "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!props.post()} fallback={<h2>{props.post().title}</h2>}><p /></Show>; }",
         ),
         (
-            "export function A(props) { const v = props.v; return v !== undefined ? <i>{props.w}</i> : <b>{undefined}</b>; }",
-            "import { Show } from \"solid-js\";\nexport function A(props) { const v = props.v; return <Show when={v !== undefined} fallback={<b>{undefined}</b>}><i>{props.w}</i></Show>; }",
-        ),
-        (
             "export function A(props) { const s = props.s; return s.a.on ? <i>{s.b}</i> : null; }",
             "import { Show } from \"solid-js\";\nexport function A(props) { const s = props.s; return <Show when={s.a.on}><i>{s.b}</i></Show>; }",
         ),
     ] {
         let diagnostics = check(RULE, source);
         assert_eq!(fixed_by(RULE, source, &diagnostics[0], 0), show, "{source}");
+    }
+    // No fix at all where the condition reads a `const` holding a snapshot of a changing prop
+    // as a whole (#149 B3): moved into JSX it reads the same snapshot (`s.a.on` above reads a
+    // member again, `"error" in r` the object's keys).
+    for source in [
+        "export function A(props) { const RootComp = props.root; if (RootComp) return <RootComp />; return null; }",
+        "export function A(props) { const e = props.error; return e instanceof Error ? <i>{e.message}</i> : <b />; }",
+        "export function A(props) { const v = props.v; return v !== undefined ? <i>{props.w}</i> : <b>{undefined}</b>; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
 }
 
@@ -772,8 +772,13 @@ fn more_narrowings_the_show_fix_would_lose() {
             "{source}: {fixes:?}"
         );
     }
-    // An alias whose condition the branches do not read keeps `<Show>`.
+    // #149 B3: an alias holding a snapshot of a changing prop is reported with no fix (moved
+    // into JSX it reads the same snapshot); an alias the evidence does not rest on (Solid's
+    // `isServer`) keeps `<Show>` where the branches read nothing.
     let source = "export function A(props: { on: boolean }) { const on = props.on; if (!on) return null; return <i />; }";
+    let diagnostics = check(RULE, source);
+    assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    let source = "import { isServer } from 'solid-js';\nexport function A(props: { off?: boolean }) { const client = !isServer; if (props.off || !client) return null; return <i />; }";
     let diagnostics = check(RULE, source);
     assert!(
         diagnostics[0].suggestions[0].message.contains("<Show>"),
@@ -802,4 +807,137 @@ fn the_narrowing_check_is_linear() {
     support::scaling::assert_linear("narrowed_in, n tested and n read", 256, source, |source| {
         check(RULE, source).len()
     });
+}
+
+/// #149 (audit 3, FN-CRO1): a `const` the component's run initializes decides its return as its
+/// initializer would, written in place: holding a choice made from a prop or a signal (`const
+/// ok = !props.user`), it holds a snapshot, as `const on = props.on` does, and is reported.
+/// These were all silent. The report has no fix (#149 B3): moved into JSX, `ok` reads the same
+/// snapshot.
+#[test]
+fn a_const_holding_a_choice_is_a_snapshot() {
+    let prelude = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nexport const bump = () => setS(1);\n";
+    for body in [
+        "export function V2(props) { const ok = props.user === 1; if (ok) return null; return <b>x</b>; }",
+        "export function V3(props) { const ok = !props.user; if (ok) return null; return <b>x</b>; }",
+        "export function V5() { const ok = s() === 1; if (ok) return null; return <b>x</b>; }",
+        "export function V9(props) { const big = props.n > 1; return big ? <i /> : <b />; }",
+        "export function V10(props) { const ok = props.a !== undefined && props.b === 2; if (!ok) return null; return <b>x</b>; }",
+        "export function V11(props) { const kind = props.wide ? 'wide' : 'narrow'; if (kind === 'wide') return <i />; return <b />; }",
+        "export function V12(props) { const kind = props.wide ? 'ab' : 'c'; if (kind.length > 1) return <i />; return <b />; }",
+        // Through another `const` of the component.
+        "export function V14(props) { const u = props.user; const ok = u !== undefined; if (!ok) return null; return <b>x</b>; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // Chosen by what never changes: still silent.
+    for body in [
+        "const PICK = typeof window === 'undefined' ? 'server' : 'client';\nexport function A() { if (PICK === 'server') return null; return <b>x</b>; }",
+        "import { isServer } from '@solidjs/web';\nexport function A() { const on = isServer ? 1 : 2; if (on === 1) return null; return <b>x</b>; }",
+        "const DEBUG = false;\nexport function A() { const on = !DEBUG; if (on) return null; return <b>x</b>; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_none(RULE, &source);
+    }
+}
+
+/// #149 B1 (review of #157): a `const` the component initializes is decided exactly as its
+/// initializer written in place: by the evaluation fact (a Solid namespace member, closed data
+/// nothing writes), the props premise (a prop constant at every render site), the context
+/// premise, the build's environment. Each of these was silent before #157, which reported them;
+/// each inline form is silent.
+#[test]
+fn a_const_decides_as_its_initializer_written_in_place() {
+    for source in [
+        // A Solid namespace member.
+        "import * as Web from '@solidjs/web';\nexport function C() { const ssr = Web.isServer === true; if (ssr) return null; return <b />; }",
+        "import * as Web from '@solidjs/web';\nexport function B() { if (Web.isServer) return null; return <b />; }",
+        // Closed data nothing writes.
+        "const CONFIG = { theme: 'dark', n: 2 };\nexport function P3() { const dark = CONFIG.theme === 'dark'; if (dark) return <b />; return <i />; }",
+        "const CONFIG = { theme: 'dark', n: 2 };\nexport function P4() { const big = CONFIG.n > 1; if (big) return <b />; return <i />; }",
+        "const CONFIG = { theme: 'dark', n: 2 };\nexport function P5() { if (CONFIG.n > 1) return <b />; return <i />; }",
+        "const CONFIG = { theme: 'dark', n: 2 };\nexport function P9() { const c = CONFIG.n > 1 ? 'x' : 'y'; if (c === 'x') return <b />; return <i />; }",
+        // A prop constant at every render site.
+        "function Avatar(props) { const missing = !props.user; if (missing) return null; return <img alt={props.user} />; }\nfunction AvatarDirect(props) { if (!props.user) return null; return <img alt={props.user} />; }\nfunction Card(props) { const big = props.size > 2; if (big) return <b />; return <i />; }\nfunction CardDirect(props) { if (props.size > 2) return <b />; return <i />; }\nexport function App() { return <><Avatar user=\"ann\" /><AvatarDirect user=\"ann\" /><Card size={3} /><Card size={1} /><CardDirect size={3} /></>; }",
+        // A context value constant at every provider and the default.
+        "import { createContext, useContext } from 'solid-js';\nconst Ctx = createContext({ mode: 'a' });\nfunction P7() { const ctx = useContext(Ctx); const isA = ctx.mode === 'a'; if (isA) return <b />; return <i />; }\nfunction P8() { const ctx = useContext(Ctx); if (ctx.mode === 'a') return <b />; return <i />; }\nexport function App2() { return <Ctx value={{ mode: 'a' }}><P7 /><P8 /></Ctx>; }",
+        // The build's environment, through two `const`s.
+        "export function E() { const mode = import.meta.env.MODE; const dev = mode === 'development'; if (!dev) return null; return <b />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// #149 B2 (review of #157): a `const` declared outside the component (the module, an enclosing
+/// function) is initialized before the component runs and never written: whatever it was read
+/// from, it holds one value for the component's whole life, and its fix would read that same
+/// value. Not reported, whether the constants know it as a choice (`Settled::Fixed`) or not
+/// (a snapshot, S1): runtime `opus-module-choice` saw no difference.
+#[test]
+fn a_const_declared_outside_the_component_never_changes_during_it() {
+    for source in [
+        "const PICK = window.innerWidth > 600;\nexport function V13() { if (PICK) return null; return <b>x</b>; }",
+        "const isMac = navigator.platform === 'MacIntel';\nexport function Kbd() { if (isMac) return <kbd>Cmd</kbd>; return <kbd>Ctrl</kbd>; }",
+        "const plat = navigator.platform;\nexport function Kbd() { if (plat === 'MacIntel') return <kbd>Cmd</kbd>; return <kbd>Ctrl</kbd>; }",
+        "const dev = process.env.NODE_ENV !== 'production';\nexport function Debug() { if (!dev) return null; return <pre>debug</pre>; }",
+        "const flag = globalThis.__FLAG__ === true;\nexport function A5() { if (!flag) return null; return <b />; }",
+        "const testMode = import.meta.env.MODE === 'test' || process.env.VITEST === 'true';\nexport function A6() { if (testMode) return null; return <b />; }",
+        "import { LEGACY } from './flags.js';\nconst legacyOff = !LEGACY;\nexport function G3() { if (legacyOff) return null; return <b />; }",
+        "const debug = new URL(location.href).searchParams.get('debug') === '1';\nexport function H3() { if (debug) return <pre>debug</pre>; return null; }",
+        "import { createSignal } from 'solid-js';\nconst [mode] = createSignal('dark');\nconst darkAtLoad = mode() === 'dark';\nexport function M() { if (darkAtLoad) return <b>dark</b>; return <i>light</i>; }",
+        "import { createSignal } from 'solid-js';\nconst [t, setT] = createSignal('OLD');\nexport const write = () => setT('NEW');\nconst PICK = t() === 'OLD';\nexport function Box() { if (PICK) return <s>a</s>; return <u>b</u>; }",
+        // An enclosing function's `const`.
+        "export function make(options) { const compact = options.size < 2; return function Item() { if (compact) return <i />; return <b />; }; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A parameter of the component is its own run's: a prop's value read once, reported (with
+    // no fix: moved into JSX it reads the same value, #149 B3).
+    let source = "export function A({ on }) { if (!on) return null; return <b />; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+}
+
+/// The fix gate's reproduction (`solid_fuzz/fixes`, #149 B3): reported, with no fix.
+#[test]
+fn the_snapshot_reproduction_is_reported_without_a_fix() {
+    let source = include_str!("../../solid_fuzz/fixes/components-return-once-snapshot-const.tsx");
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(diagnostics[0].suggestions.is_empty());
+}
+
+/// #149: the `const`s a component initializes are decided once each, in source order, and
+/// every test asks a lookup: a chain of n `const`s, each read by a nested `if`, costs linear work.
+#[test]
+fn aliases_decided_once_cost_linear_work() {
+    let chain = |n: usize| {
+        let mut source = String::from("export function Gate(props) {\n  const c0 = props.on;\n");
+        for index in 1..n {
+            source.push_str(&format!("  const c{index} = c{} === {index};\n", index - 1));
+        }
+        for index in 0..n {
+            source.push_str(&format!("  if (c{index}) {{\n"));
+        }
+        source.push_str("  return <i />;\n");
+        for _ in 0..n {
+            source.push_str("  }\n");
+        }
+        source.push_str("  return <b />;\n}\n");
+        support::Analyzed::new(
+            source,
+            solid_kernel::SourceType::tsx(),
+            support::dom_options(),
+        )
+    };
+    support::scaling::assert_linear(
+        "components-return-once: a chain of consts",
+        32,
+        chain,
+        |a| a.run(RULE),
+    );
 }

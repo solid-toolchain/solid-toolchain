@@ -987,7 +987,7 @@ fn data_literal(
         // Getters, setters and methods are another variant in oxc
         // (`ObjectPropertyKind::MethodProperty`), so an `ObjectProperty` is always a data
         // property: no test of its kind is needed, and none could be made. The evaluation
-        // fact answers `Settled::Constant` for any function value, so a getter taken for a
+        // fact answers `Settled::Invariant` for any function value, so a getter taken for a
         // data property would read as a constant: `getters_and_methods_are_another_variant`
         // (tests/prop_constancy.rs) pins the parser's split. `literal_spread` and the
         // member-holder walk rely on it too.

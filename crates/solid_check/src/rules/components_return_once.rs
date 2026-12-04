@@ -14,7 +14,9 @@
 //! there), or, under the props premise (Solid's contract: a parent may pass any prop as a
 //! getter), a member of the component's props at a key not constant at every render site
 //! (`CheckCx::props_member_constant`), a snapshot of such a read (a `const` holding it,
-//! `Captures::snapshot`), or a local an object pattern of a prop binds; through operators,
+//! `Captures::snapshot`, or a `const` the component initializes from such a condition read
+//! once, `const ok = u !== undefined` over `const u = props.user`: [`Evidence::aliases`],
+//! #149), or a local an object pattern of a prop binds; through operators,
 //! members, calls and literals evaluated whenever the condition is. Not reported (audit 3, item
 //! 8, "Unknown stays silent"): a condition nothing shows can change (`matchMedia(…).matches`,
 //! `localStorage`, a module `let`, an imported context or flag, a global: it may hold the same
@@ -43,6 +45,11 @@
 //! itself, so nothing runs between them: the pair becomes `return <Show when={cond}
 //! fallback={b}>a</Show>;` or `return <>{cond ? a : b}</>;`. Any other early return has no fix
 //! (what runs between it and the final return would run conditionally in the original).
+//!
+//! No fix where the condition reads a binding holding a snapshot as a whole
+//! ([`Evidence::stale`]: `const ok = !props.user`, `({ on }) => …`): in JSX it reads the same
+//! snapshot, so the fix would change nothing at run time and only silence the report (#149).
+//! The report stands: the source it was read from is what to move into JSX.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -164,7 +171,7 @@ impl<'a> Scan<'_, '_, 'a> {
             if last.is_none_or(|last| last.span != span) {
                 let suggestions = if early == 1 {
                     self.props(component);
-                    self.guard(statements, last, span, scope)
+                    self.guard(statements, last, span, scope, &evidence)
                 } else {
                     Vec::new()
                 };
@@ -181,15 +188,29 @@ impl<'a> Scan<'_, '_, 'a> {
                 if !evidence.decides(&conditional.test) {
                     return;
                 }
-                self.props(component);
-                self.conditional(conditional, scope)
+                let mut tests = vec![&conditional.test];
+                let mut next = &conditional.alternate;
+                while let Expression::ConditionalExpression(inner) = next {
+                    tests.push(&inner.test);
+                    next = &inner.alternate;
+                }
+                if evidence.stale(&tests) {
+                    Vec::new()
+                } else {
+                    self.props(component);
+                    self.conditional(conditional, scope)
+                }
             }
             Expression::LogicalExpression(logical) => {
                 if !evidence.decides(&logical.left) {
                     return;
                 }
-                self.props(component);
-                self.logical(logical, scope)
+                if evidence.stale(&[&logical.left]) {
+                    Vec::new()
+                } else {
+                    self.props(component);
+                    self.logical(logical, scope)
+                }
             }
             _ => return,
         };
@@ -233,6 +254,7 @@ impl<'a> Scan<'_, '_, 'a> {
         last: Option<&ReturnStatement<'a>>,
         early: Span,
         scope: Option<ScopeId>,
+        evidence: &Evidence<'_, '_, 'a, '_>,
     ) -> Vec<Suggestion> {
         let Some(last) = last else {
             return Vec::new();
@@ -251,7 +273,7 @@ impl<'a> Scan<'_, '_, 'a> {
         else {
             return Vec::new();
         };
-        if guard.alternate.is_some() {
+        if guard.alternate.is_some() || evidence.stale(&[&guard.test]) {
             return Vec::new();
         }
         let early_return = match &guard.consequent {
@@ -506,6 +528,13 @@ struct Evidence<'s, 'c, 'a, 'f> {
     /// read (`None`: the parameter's own pattern, `({ on }) => …`): a prop's value read once.
     /// Sorted, on first use.
     destructured: OnceCell<Vec<(SymbolId, &'f str, Option<SymbolId>)>>,
+    /// The `const`s the component's own run initializes that the captures hold no snapshot
+    /// of (a plain binding with an initializer, in its body, not in a function inside it:
+    /// `const ok = u !== undefined` over `const u = props.user`), each with whether its
+    /// initializer, read once there, is proven able to change ([`Evidence::changes`], the
+    /// `const`s declared before followed the same way; #149). On first use, in source order,
+    /// each initializer walked once.
+    aliases: OnceCell<FxHashMap<SymbolId, bool>>,
 }
 
 impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
@@ -516,6 +545,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             captures: OnceCell::new(),
             premise: OnceCell::new(),
             destructured: OnceCell::new(),
+            aliases: OnceCell::new(),
         }
     }
 
@@ -552,6 +582,16 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// not constant at every render site. The props premise does not hold of a function only
     /// ever called directly with primitives. One walk of the expression.
     fn changes(&self, expression: &Expression<'_>) -> bool {
+        self.changes_in(expression, None)
+    }
+
+    /// [`Evidence::changes`]; `building`: [`Evidence::aliases`] while it is built (the
+    /// `const`s declared before, in source order).
+    fn changes_in(
+        &self,
+        expression: &Expression<'_>,
+        building: Option<&FxHashMap<SymbolId, bool>>,
+    ) -> bool {
         let cx = self.cx;
         if cx.reruns(expression).is_yes() {
             return true;
@@ -682,7 +722,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                         .reference_id
                         .get()
                         .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
-                        && (self.snapshot(symbol) || self.destructured(symbol))
+                        && (self.snapshot(symbol)
+                            || self.destructured(symbol)
+                            || self.alias(symbol, building))
                     {
                         return true;
                     }
@@ -691,6 +733,174 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             }
         }
         false
+    }
+
+    /// Whether a fix that moves `tests` into JSX would still read a value the component's run
+    /// fixed: a binding read as a whole (not the object of a member read, nor `k in o`'s
+    /// object, not a callee, not a global, which may be an accessor) that is a snapshot of a
+    /// changing read or a prop's local ([`Evidence::snapshot`], [`Evidence::destructured`]:
+    /// `const ok = !props.user`, `({ on }) => …`), or a member read of such a snapshot holding
+    /// a primitive (`kind.length`). In JSX it reads the same value, so the fix would change
+    /// nothing at run time and only silence the report (#149 B3): no fix. The report stands:
+    /// the source it was read from is what to move into JSX.
+    fn stale(&self, tests: &[&Expression<'_>]) -> bool {
+        let cx = self.cx;
+        let snapshot = |identifier: &IdentifierReference<'_>| {
+            identifier
+                .reference_id
+                .get()
+                .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                .is_some_and(|symbol| {
+                    self.snapshot(symbol) || self.destructured(symbol) || self.alias(symbol, None)
+                })
+        };
+        let mut work: Vec<&Expression<'_>> = tests.to_vec();
+        while let Some(expression) = work.pop() {
+            solid_kernel::work::tick();
+            match super::unwrap_ts(expression) {
+                Expression::Identifier(identifier) => {
+                    if snapshot(identifier) {
+                        return true;
+                    }
+                }
+                Expression::UnaryExpression(unary) => work.push(&unary.argument),
+                Expression::LogicalExpression(logical) => {
+                    work.push(&logical.left);
+                    work.push(&logical.right);
+                }
+                // `k in o` reads `o`'s keys again, as a member read does.
+                Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::In => {
+                    work.push(&binary.left);
+                }
+                Expression::BinaryExpression(binary) => {
+                    work.push(&binary.left);
+                    work.push(&binary.right);
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    work.push(&conditional.test);
+                    work.push(&conditional.consequent);
+                    work.push(&conditional.alternate);
+                }
+                Expression::SequenceExpression(sequence) => {
+                    work.extend(sequence.expressions.iter());
+                }
+                Expression::TemplateLiteral(template) => {
+                    work.extend(template.expressions.iter());
+                }
+                Expression::AssignmentExpression(assignment) => work.push(&assignment.right),
+                // The call runs again; its arguments are read again.
+                Expression::CallExpression(call) => work.extend(
+                    call.arguments
+                        .iter()
+                        .filter_map(|argument| argument.as_expression()),
+                ),
+                // A member read reads its object's member again (a store's, a props getter),
+                // unless the object is a snapshot the constants know as a primitive.
+                expression @ match_member_expression!(Expression) => {
+                    let mut object = expression;
+                    while let Some(member) = object.as_member_expression() {
+                        solid_kernel::work::tick();
+                        if let MemberExpression::ComputedMemberExpression(computed) = member {
+                            work.push(&computed.expression);
+                        }
+                        object = super::unwrap_ts(member.object());
+                    }
+                    if let Expression::Identifier(identifier) = object
+                        && identifier
+                            .reference_id
+                            .get()
+                            .and_then(|reference| {
+                                cx.facts.scoping.get_reference(reference).symbol_id()
+                            })
+                            .is_some_and(|symbol| {
+                                matches!(
+                                    cx.values().binding(symbol),
+                                    Some(solid_semantic::Value::OneOf(_))
+                                )
+                            })
+                        && snapshot(identifier)
+                    {
+                        return true;
+                    }
+                }
+                // Literals, functions, JSX: nothing read.
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// `symbol` is a `const` the component initializes whose initializer is proven able to
+    /// change ([`Evidence::aliases`]).
+    fn alias(&self, symbol: SymbolId, building: Option<&FxHashMap<SymbolId, bool>>) -> bool {
+        let aliases = match building {
+            Some(building) => building,
+            None => self.aliases(),
+        };
+        aliases.get(&symbol).copied().unwrap_or(false)
+    }
+
+    fn aliases(&self) -> &FxHashMap<SymbolId, bool> {
+        self.aliases.get_or_init(|| {
+            // The body's statements and the blocks in them, never a function's: one visit of
+            // each statement, in source order.
+            let mut found: Vec<(SymbolId, &'f Expression<'a>)> = Vec::new();
+            let mut work: Vec<&'f Statement<'a>> =
+                self.component.statements().iter().rev().collect();
+            while let Some(statement) = work.pop() {
+                solid_kernel::work::tick();
+                match statement {
+                    Statement::VariableDeclaration(declaration)
+                        if declaration.kind == VariableDeclarationKind::Const =>
+                    {
+                        for declarator in &declaration.declarations {
+                            if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                                && let Some(symbol) = id.symbol_id.get()
+                                && let Some(init) = &declarator.init
+                            {
+                                found.push((symbol, init));
+                            }
+                        }
+                    }
+                    Statement::BlockStatement(block) => work.extend(block.body.iter().rev()),
+                    Statement::IfStatement(statement) => {
+                        work.extend(&statement.alternate);
+                        work.push(&statement.consequent);
+                    }
+                    Statement::LabeledStatement(statement) => work.push(&statement.body),
+                    Statement::TryStatement(statement) => {
+                        if let Some(finalizer) = &statement.finalizer {
+                            work.extend(finalizer.body.iter().rev());
+                        }
+                        if let Some(handler) = &statement.handler {
+                            work.extend(handler.body.body.iter().rev());
+                        }
+                        work.extend(statement.block.body.iter().rev());
+                    }
+                    Statement::SwitchStatement(statement) => {
+                        for case in statement.cases.iter().rev() {
+                            work.extend(case.consequent.iter().rev());
+                        }
+                    }
+                    Statement::ForStatement(statement) => work.push(&statement.body),
+                    Statement::ForInStatement(statement) => work.push(&statement.body),
+                    Statement::ForOfStatement(statement) => work.push(&statement.body),
+                    Statement::WhileStatement(statement) => work.push(&statement.body),
+                    Statement::DoWhileStatement(statement) => work.push(&statement.body),
+                    _ => {}
+                }
+            }
+            let captures = self.captures();
+            let mut decided = FxHashMap::default();
+            for (symbol, init) in found {
+                if captures.snapshot(symbol).is_some() {
+                    continue;
+                }
+                let changes = self.changes_in(init, Some(&decided));
+                decided.insert(symbol, changes);
+            }
+            decided
+        })
     }
 
     /// `call` is Solid's `untrack`, proven (`Calls::primitive`).

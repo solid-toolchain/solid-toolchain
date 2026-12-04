@@ -521,7 +521,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   whenever it is evaluated, a source that changes (the evaluation fact's `Reruns::Yes`, an
   `untrack`ed read too), or, under the props premise, a member of the props at a key not
   constant at every render site (`CheckCx::props_member_constant`), a snapshot of such a read
-  (`Captures::snapshot`), or a local the props parameter's pattern binds. Unknown conditions
+  (`Captures::snapshot`, or a `const` of the component's initialized from such a condition,
+  #149), or a local the props parameter's pattern binds. Unknown conditions
   (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
   they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
   `x || FORCE`, `[s()]`, `typeof x`), a branch the constants never take, a return a
@@ -542,7 +543,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
-  fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
+  fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. No fix where the
+  condition reads a binding holding a snapshot (`const ok = !props.user`, `({ on }) => …`):
+  moved into JSX it reads the same snapshot, so the fix would change nothing (#149). Components:
   functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
   literal property's key: `{ control: () => <b /> }`, unless the key names a component or the
   object is passed directly to a call, `createFileRoute(…)({ errorComponent })`), render props, callbacks of a

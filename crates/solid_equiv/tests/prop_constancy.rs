@@ -577,6 +577,7 @@ export const App = () => <div><Box v={t()} />{t()}</div>;
 export const App = () => <div><Box v={t()} />{t()}</div>;
 "#,
         reported: true,
+        crossed: &[],
     },
     Probe {
         name: "fixed-choice-passed-on",
@@ -592,6 +593,7 @@ function Mid(p) { const on = p.v === "NEW"; return <Box on={on && CFG.on} />; }
 export const App = () => <div><Mid v={t()} />{t()}</div>;
 "#,
         reported: false,
+        crossed: &[],
     },
     // #149 B1/B2 (review of #157): a `const` that never changes during the component's life is
     // not reported, as its inline form is not: one declared outside the component (whatever it
@@ -609,6 +611,7 @@ function Box() { return <>{PICK ? <s>gone</s> : <u>shown</u>}</>; }
 export const App = () => <div><Box />{t()}</div>;
 "#,
         reported: false,
+        crossed: &[],
     },
     Probe {
         name: "closed-data-alias",
@@ -622,6 +625,7 @@ function Box() { return <>{CFG.n > 1 ? <s>gone</s> : <u>shown</u>}</>; }
 export const App = () => <div><Box />{t()}</div>;
 "#,
         reported: false,
+        crossed: &[],
     },
     Probe {
         name: "const-prop-alias",
@@ -633,6 +637,7 @@ export const App = () => <div><Box user="ann" />{t()}</div>;
 export const App = () => <div><Box user="ann" />{t()}</div>;
 "#,
         reported: false,
+        crossed: &[],
     },
 ];
 
@@ -690,6 +695,7 @@ fn prop_constancy_agrees_with_the_runtime() {
     struct Run {
         name: String,
         reported: bool,
+        crossed: &'static [(&'static str, &'static str, &'static str)],
         once: String,
         live: String,
     }
@@ -716,6 +722,7 @@ fn prop_constancy_agrees_with_the_runtime() {
                 runs.push(Run {
                     name: format!("{}#{index}", probe.name),
                     reported: probe.reported,
+                    crossed: probe.crossed,
                     live: suggestion.apply(&once),
                     once: once.clone(),
                 });
@@ -732,6 +739,7 @@ fn prop_constancy_agrees_with_the_runtime() {
             runs.push(Run {
                 name: probe.name.to_owned(),
                 reported: probe.reported,
+                crossed: probe.crossed,
                 live: module(probe.live),
                 once,
             });
