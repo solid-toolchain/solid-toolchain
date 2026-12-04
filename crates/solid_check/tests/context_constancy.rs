@@ -330,6 +330,34 @@ fn a_written_or_escaping_value_is_kept() {
     ] {
         assert_eq!(reported(&module(CONTEXT, body, TEST, PROVIDER)), 1, "{why}");
     }
+    // A value handed to other modules by an exported declaration (opus-pr127 S1): the export
+    // creates no reference here, so it is no holder and the value escapes.
+    for (why, extra) in [
+        (
+            "an exported holder",
+            "export const ctx0 = useContext(Router);\n",
+        ),
+        (
+            "an exported alias of a holder",
+            "const h = useContext(Router);\nexport const ctx0 = h;\n",
+        ),
+        (
+            "an exported holder in a namespace",
+            "export namespace N {\n  export const ctx0 = useContext(Router);\n}\n",
+        ),
+        (
+            "an exported destructured key",
+            "export const { isServer: ctx0 } = useContext(Router);\n",
+        ),
+    ] {
+        let source = format!("{}{extra}", module(CONTEXT, HOLDER, TEST, PROVIDER));
+        assert_eq!(reported(&source), 1, "{why}");
+        // The same declaration, not exported, keeps the proof.
+        let local = source.replacen("export const", "const", 1);
+        if !why.contains("namespace") {
+            assert_eq!(reported(&local), 0, "{why}, not exported");
+        }
+    }
     // A write anywhere in the module, through any value `useContext` returns.
     let source = format!(
         "{}function flip() {{ useContext(Router).isServer = true; }}\nflip;\n",

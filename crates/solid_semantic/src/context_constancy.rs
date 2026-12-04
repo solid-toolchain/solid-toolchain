@@ -66,7 +66,9 @@
 //!   does a getter or setter anywhere in it (reading any key may run code that writes another).
 //! - **The value object is never written** (mutation of the provided object). The literals are
 //!   written in place, so the only way to reach one is a value `useContext(C)` returned. Each
-//!   such value is used only as:
+//!   such value is used only as (in this module: a `const` declared under `export`, at the top
+//!   level or in a TypeScript namespace, hands its binding to other modules without a
+//!   reference here, so it is never a holder, and the value it holds escapes):
 //!   - the object of a static member read (`useContext(C).k`, `ctx.k`, `ctx?.k`), not a write
 //!     target (`ctx.k = …`, `ctx.k++`, `delete ctx.k`, `[ctx.k] = …`, `for (ctx.k of …)`), and
 //!     not the callee of a call or a tagged template (`ctx.f()` runs `f` with `this` the
@@ -81,7 +83,8 @@
 //!   Any other use (passed to a call, `Object.assign(ctx, …)`, spread, stored, returned,
 //!   `in`, a computed member, a `let` holding it, `ctx || …`) is [`Unproven::Escapes`]: other code
 //!   could write it. A write target or a member call is [`Unproven::Written`]. Every holder's
-//!   references are counted against the scoping's, so no use is missed.
+//!   references are counted against the scoping's, so no use in this module is missed; a use
+//!   in another module needs an export, and an exported declaration is never a holder.
 //!
 //! Premises: the realm's built-ins are intact (as for [`Calls`] and the constants), and nothing
 //! reaches Solid's owner records directly (a context's slot is keyed by `C.id`, which needs
@@ -292,6 +295,7 @@ impl ContextConstancy {
             aliases: Vec::new(),
             destructures: Vec::new(),
             roots: Vec::new(),
+            exported: false,
         };
         walk.visit_program(program);
         let Uses {
@@ -616,6 +620,9 @@ struct Uses<'w, 's> {
     destructures: Vec<(SymbolId, Vec<(CompactStr, SymbolId)>)>,
     /// `const holder = useContext(C)`.
     roots: Vec<(SymbolId, SymbolId)>,
+    /// The next variable declaration is the declaration of an `export` (top level, or in a
+    /// TypeScript namespace): its declarators are never holders.
+    exported: bool,
 }
 
 impl Uses<'_, '_> {
@@ -798,8 +805,21 @@ impl<'a> Visit<'a> for Uses<'_, '_> {
         walk::walk_jsx_element(self, element);
     }
 
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        // `export const ctx = useContext(C)`, `export const alias = ctx` (also inside an
+        // `export namespace`): the binding is handed to other modules with no reference in
+        // this one, so its uses cannot be counted. Not a holder: the reference of `C` (or of
+        // the holder it aliases) stays unaccounted, and the context is `Unknown` (`Escapes`).
+        self.exported = matches!(export.declaration, Declaration::VariableDeclaration(_));
+        walk::walk_export_declaration(self, export);
+        self.exported = false;
+    }
+
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
-        if declaration.kind == VariableDeclarationKind::Const {
+        // Only this declaration is the export's: the flag is cleared before its initializers
+        // (which may hold declarations of their own) are walked.
+        let exported = std::mem::take(&mut self.exported);
+        if declaration.kind == VariableDeclarationKind::Const && !exported {
             for declarator in &declaration.declarations {
                 self.declarator(declarator);
             }
