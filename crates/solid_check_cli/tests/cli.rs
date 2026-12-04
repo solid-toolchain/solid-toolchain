@@ -671,6 +671,200 @@ fn types_refine_the_results_and_no_types_turns_them_off() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A project whose `tsconfig.json` extends `config/base.json`, with a server function capturing
+/// an enclosing function's untyped `this`: `solid/no-invalid-server-capture` reports it only
+/// where TypeScript accepts it, so whether `noImplicitThis` holds after the `extends` merge
+/// decides it (issue #56). The base lies beside no source: a config of any name is a program
+/// that may judge the files it holds (`tsc -p config/base.json` checks `config/` alone).
+#[cfg(feature = "types")]
+fn extended_project(name: &str, base: &str, child: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let options =
+        r#""jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "noEmit": true"#;
+    std::fs::write(
+        dir.join("config/base.json"),
+        format!(r#"{{ "compilerOptions": {{ {base}{options} }} }}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tsconfig.json"),
+        format!(
+            r#"{{ "extends": "./config/base.json", "compilerOptions": {{ {child} }}, "include": ["src"] }}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/a.ts"),
+        "export function g() { return async () => { \"use server\"; return this; }; }\n",
+    )
+    .unwrap();
+    dir
+}
+
+/// Whether `solid-check` reports the `this` capture in [`extended_project`] (the cache in
+/// `cache`, or none).
+#[cfg(feature = "types")]
+fn reports_this(dir: &std::path::Path, cache: Option<&std::path::Path>) -> bool {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_solid-check"));
+    command
+        .arg(dir)
+        .args(["--rule", "solid/no-invalid-server-capture=warn"]);
+    match cache {
+        Some(cache) => command.env("SOLID_CHECK_CACHE_DIR", cache),
+        None => command.arg("--no-cache"),
+    };
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let out = String::from_utf8(output.stdout).unwrap();
+    out.contains("solid/no-invalid-server-capture")
+}
+
+/// The `extends` merge is TypeScript's (issue #56): a child's explicit option overrides its
+/// base's, and an explicit flag of the `strict` family overrides `strict` from either file.
+/// Each case is TypeScript 7.0.2's verdict (`tsc -p .`: TS2683 at the `this` or not;
+/// `tsc --showConfig` gives the merged options in the comment): the rule reports where TypeScript
+/// accepts the `this`.
+#[cfg(feature = "types")]
+#[test]
+fn extended_strict_options_merge_as_typescript_merges_them() {
+    for (name, base, child, reported) in [
+        // { strict: false }: accepted.
+        ("ext-a", r#""strict": true, "#, r#""strict": false"#, true),
+        // { strict: true }: TS2683.
+        ("ext-b", r#""strict": false, "#, r#""strict": true"#, false),
+        // { strict: false, strictNullChecks: true }: accepted.
+        (
+            "ext-c",
+            r#""strictNullChecks": true, "#,
+            r#""strict": false"#,
+            true,
+        ),
+        // { strict: true, noImplicitThis: false }: accepted.
+        (
+            "ext-d",
+            r#""strict": true, "noImplicitThis": false, "#,
+            "",
+            true,
+        ),
+        // { strict: false, noImplicitThis: true }: TS2683.
+        (
+            "ext-e",
+            r#""noImplicitThis": true, "#,
+            r#""strict": false"#,
+            false,
+        ),
+        // { strict: false, noImplicitThis: true }: TS2683.
+        (
+            "ext-f",
+            r#""strict": true, "#,
+            r#""strict": false, "noImplicitThis": true"#,
+            false,
+        ),
+    ] {
+        let dir = extended_project(name, base, child);
+        assert_eq!(reports_this(&dir, None), reported, "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An edit to an extended config named as no config is changes the type layer's environment
+/// (issue #56): the persistent cache's answers from before the edit are not reused. The base's
+/// `jsxImportSource` picks the JSX types a hyphenated attribute is checked against
+/// (`Ask::AcceptsFunction`, which no program membership keys): a function type takes the
+/// accessor (`solid/no-accessor-as-prop` reports), a `string` makes it TypeScript's TS2322.
+#[cfg(feature = "types")]
+#[test]
+fn an_edit_to_an_extended_base_invalidates_the_cached_answers() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-ext-edit", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = |attribute: &str| {
+        format!(
+            "export namespace JSX {{ type Element = any; interface IntrinsicElements {{ svg: {{ 'x-callback'?: {attribute} }} }} }}\n"
+        )
+    };
+    let base = |source: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "strict": true, "jsx": "preserve", "jsxImportSource": "{source}", "module": "esnext", "moduleResolution": "bundler", "noEmit": true }} }}"#
+        )
+    };
+    for (path, text) in [
+        (
+            "tsconfig.json",
+            r#"{ "extends": "./config/base.json", "include": ["src"] }"#.to_owned(),
+        ),
+        ("config/base.json", base("jsx-fn")),
+        (
+            "node_modules/solid-js/package.json",
+            r#"{ "name": "solid-js", "version": "2.0.0", "types": "./index.d.ts" }"#.to_owned(),
+        ),
+        (
+            "node_modules/solid-js/index.d.ts",
+            "export type Accessor<T> = () => T;\nexport declare function createSignal<T>(value: T): [Accessor<T>, (value: T) => T];\n".to_owned(),
+        ),
+        (
+            "node_modules/jsx-fn/jsx-runtime.d.ts",
+            runtime("(el: unknown) => void"),
+        ),
+        ("node_modules/jsx-str/jsx-runtime.d.ts", runtime("string")),
+        (
+            "src/v.tsx",
+            "import { createSignal } from 'solid-js';\nconst [count, setCount] = createSignal(0);\nsetCount(1);\nexport const V = () => <svg x-callback={count} />;\n".to_owned(),
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let cache = dir.with_extension("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let reports = |cache: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_solid-check"));
+        command
+            .arg(&dir)
+            .args(["--rule", "solid/no-accessor-as-prop=warn"]);
+        match cache {
+            Some(cache) => command.env("SOLID_CHECK_CACHE_DIR", cache),
+            None => command.arg("--no-cache"),
+        };
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("solid/no-accessor-as-prop")
+    };
+    assert!(reports(Some(&cache)));
+    // The base now picks the `string` attribute: TypeScript's to report, not the rule's.
+    std::fs::write(dir.join("config/base.json"), base("jsx-str")).unwrap();
+    assert!(!reports(None));
+    assert!(!reports(Some(&cache)));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// `--watch` follows an edit to an extended base (issue #56): the type layer's environment
+/// holds it, and the program reads it again.
+#[cfg(feature = "types")]
+#[test]
+fn watch_follows_an_edit_to_an_extended_base() {
+    let dir = extended_project("ext-watch", r#""strict": true, "#, "");
+    let watch = Watch::typed(&dir, &["--rule", "solid/no-invalid-server-capture=warn"]);
+    // Strict: TypeScript's TS2683, not reported.
+    watch.started("0 errors, 0 warnings");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let base = std::fs::read_to_string(dir.join("config/base.json")).unwrap();
+    std::fs::write(
+        dir.join("config/base.json"),
+        base.replace(r#""strict": true"#, r#""strict": false"#),
+    )
+    .unwrap();
+    watch.until("solid/no-invalid-server-capture");
+    drop(watch);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A type layer that does not answer in time: the facts' results, one notice, exit 0.
 #[cfg(feature = "types")]
 #[test]

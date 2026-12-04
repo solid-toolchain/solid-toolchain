@@ -2374,9 +2374,15 @@ answered by tsrs linked into the binary.
   nothing is asked (a body edit); changed, the dependents ask again. Only answers the oracle
   gave in this process can be compared this way (its snapshot held the old text); answers from
   the disk cache are asked again. The environment is a hash of the oracle's identity (tsrs's
-  version), every `tsconfig*.json`/`jsconfig.json`/`package.json`, the lockfile and the
-  project's `.d.ts` files, and the set of source paths (a new file can change what an import
-  resolves to); a script's edit (no import, no export: global declarations) stales everything.
+  version), every `tsconfig*.json`/`jsconfig.json`/`package.json` and the files their `extends`
+  chains reach under any name (`solid_resolve::extended_configs`: a `./base.json`, a workspace
+  package's config; tsrs merges their options, so `strict: false` over a strict base is an
+  answer's input, issue #56), the lockfile and the project's `.d.ts` files, and the set of
+  source paths (a new file can change what an import resolves to); a script's edit (no import,
+  no export: global declarations) stales everything. An edit to one of these files is told to
+  the oracle (`Project::types_changed`: the program reads the config again) and runs a pass
+  even when nothing else asks: the new hash resets every file to the facts, each published
+  again with its new answers (`--watch`, the language server).
 - **Across processes.** Answers are kept in the disk cache (D10) under (environment, path,
   the text's digest) with the closure as path hashes and one digest of their texts' digests;
   a hit verifies it against the digests the project holds (a file loaded unread included, D10
