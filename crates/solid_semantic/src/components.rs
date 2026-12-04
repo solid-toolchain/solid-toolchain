@@ -151,6 +151,14 @@ fn pascal(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_uppercase())
 }
 
+/// Whether `name` contains `component` in any case (`errorComponent`, `COMPONENT`), with no
+/// allocation.
+fn names_component(name: &str) -> bool {
+    name.as_bytes()
+        .windows(b"component".len())
+        .any(|window| window.eq_ignore_ascii_case(b"component"))
+}
+
 /// `expression` without parentheses and type assertions.
 fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
     loop {
@@ -217,18 +225,16 @@ impl Finder {
                     self.context(init, Parent::LowercaseName);
                 }
             }
-            AstKind::ObjectProperty(property) => {
+            // Only a function value can be a component: every other property (most of them) costs
+            // one match, no hashing and no allocation.
+            AstKind::ObjectProperty(property) if function_node(&property.value).is_some() => {
                 let name = match &property.key {
                     PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
                     PropertyKey::StaticStringLiteral(key) => key.value.as_str(),
                     _ => None,
                 };
                 let passed = self.passed.remove(&property.node_id());
-                if !passed
-                    && name.is_some_and(|name| {
-                        lowercase(name) && !name.to_ascii_lowercase().contains("component")
-                    })
-                {
+                if !passed && name.is_some_and(|name| lowercase(name) && !names_component(name)) {
                     self.context(&property.value, Parent::LowercaseName);
                 }
             }
@@ -241,7 +247,9 @@ impl Finder {
                             self.passed
                                 .extend(object.properties.iter().filter_map(|property| {
                                     match property {
-                                        ObjectPropertyKind::ObjectProperty(property) => {
+                                        ObjectPropertyKind::ObjectProperty(property)
+                                            if function_node(&property.value).is_some() =>
+                                        {
                                             Some(property.node_id())
                                         }
                                         _ => None,
