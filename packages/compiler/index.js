@@ -138,6 +138,10 @@ class DevProject {
     return JSON.parse(this.native.drain());
   }
 
+  text(path) {
+    return typeof this.native.text === "function" ? this.native.text(path) : null;
+  }
+
   diagnostics(path) {
     const json = this.native.diagnostics(path);
     return json == null ? null : JSON.parse(json);

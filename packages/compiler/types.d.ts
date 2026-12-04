@@ -248,13 +248,17 @@ export interface DevProject {
   /**
    * What the store needs (`resolve`: imports to resolve; `load`: modules to load) and the
    * files whose reported diagnostics changed since the last drain (listed once nothing is left
-   * to resolve or load).
+   * to resolve or load). `restsOn[i]`: the store paths whose Solid identity `diagnostics[i]`
+   * rests on (the file's own first; for an imported signal, the module declaring it), which a
+   * host whose bundler may redirect Solid's specifiers proves before reporting it.
    */
   drain(): {
     resolve: [importer: string, specifier: string][];
     load: string[];
-    changed: { path: string; text?: string; diagnostics: Diagnostic[] }[];
+    changed: { path: string; text?: string; diagnostics: Diagnostic[]; restsOn?: string[][] }[];
   };
+  /** The text the store holds for `path`; `null` when it does not hold the file. */
+  text(path: string): string | null;
   /**
    * The cross-module diagnostics of `path` now; `null` when the store does not hold it. Here
    * and in `drain`, a diagnostic carries only the fixes the CLI and the language server offer

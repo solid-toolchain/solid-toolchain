@@ -15,6 +15,12 @@
 //   from disk. Deletes and creations re-resolve what the questions read.
 // - What changes is reported: a cross-module warning appears in an importer when a dependency's
 //   summary makes it true, and the API reflects its disappearance after a fix.
+// - Solid's identity is the module checks' (#122): the rules read it from specifiers alone
+//   (`createSignal` imported from `solid-js` makes a signal), so where another plugin's
+//   `resolveId` hook may redirect Solid's specifiers, a diagnostic is reported only once the
+//   host proved Solid's identity for every module it rests on (`StoreHost.identity`: the
+//   reporting module, and the module declaring an imported signal). Asked only for a
+//   diagnostic the store would report; one resting on an unproven identity is never reported.
 import { readFile } from 'node:fs/promises';
 import type { Diagnostic, DevProject } from '@yumemi-thomas/solid-toolchain-compiler';
 
@@ -39,6 +45,21 @@ export interface StoreHost {
   report(id: string, text: string, diagnostic: Diagnostic): void;
   /** Extensions of other front ends the store loads like modules (`.rx`). */
   moduleExtensions?: string[];
+  /**
+   * Whether Solid's identity is proven for the module `id` (`text`: its code as the store
+   * holds it): its Solid specifiers, and Solid's own imports from there, land in Solid's
+   * installed packages. Left out: Solid's by premise (no plugin's hook may redirect them).
+   */
+  identity?(id: string, text: string): Promise<boolean>;
+}
+
+/** One file's diagnostics as the compiler's store gives them, before the identity is proven. */
+interface Drained {
+  path: string;
+  text?: string;
+  diagnostics: Diagnostic[];
+  /** Per diagnostic, the store paths whose Solid identity it rests on. */
+  restsOn?: string[][];
 }
 
 /** A module id as the store keys it: an id without a module extension (a virtual module) reads as TSX. */
@@ -71,6 +92,10 @@ export class ProjectStore {
   #reported = new Map<string, Set<string>>();
   /** Per store path, the diagnostics now. */
   #current = new Map<string, Diagnostic[]>();
+  /** Per store path, the store's diagnostics before the identity filter (only with a host's). */
+  #drained = new Map<string, Drained>();
+  /** Every file's diagnostics to be filtered again (the host's identity answers changed). */
+  #reverify = false;
   #closed = false;
   /** Why the store parsed files itself, by reason (the rest it took from their compiles). */
   readonly loads: Record<LoadReason, number> = { compiled: 0, script: 0, demand: 0, edit: 0 };
@@ -224,7 +249,13 @@ export class ProjectStore {
     for (let round = 0; round < 64 && !this.#closed; round++) {
       while (this.#pending.size > 0) await Promise.all(this.#pending);
       const { resolve, load, changed } = this.project.drain();
-      this.#publish(changed);
+      if (this.#reverify) {
+        this.#reverify = false;
+        const named = new Set(changed.map((entry) => entry.path));
+        changed.push(...[...this.#drained.values()].filter((entry) => !named.has(entry.path)));
+      }
+      await this.#publish(changed);
+      if (this.#closed) return;
       if (resolve.length === 0 && load.length === 0) return;
       const answers = await Promise.all(
         resolve.map(async ([importer, specifier]) => {
@@ -279,8 +310,41 @@ export class ProjectStore {
     return ['file', this.path(id)];
   }
 
-  #publish(changed: ReturnType<DevProject['drain']>['changed']) {
-    for (const { path, text, diagnostics } of changed) {
+  async #publish(changed: Drained[]) {
+    // The identity a diagnostic rests on, asked once per module and publish (the host keeps
+    // its answers).
+    const asked = new Map<string, Promise<boolean>>();
+    const proven = (path: string, text: string | undefined): Promise<boolean> => {
+      let known = asked.get(path);
+      if (!known) {
+        const code = text ?? this.project.text(path);
+        known =
+          code == null
+            ? Promise.resolve(false)
+            : this.#host.identity!(this.#id(path), code).catch(() => false);
+        asked.set(path, known);
+      }
+      return known;
+    };
+    const filtered = await Promise.all(
+      changed.map(async (entry): Promise<[Drained, Diagnostic[]]> => {
+        if (!this.#host.identity) return [entry, entry.diagnostics];
+        if (entry.diagnostics.length > 0) this.#drained.set(entry.path, entry);
+        else this.#drained.delete(entry.path);
+        const kept = await Promise.all(
+          entry.diagnostics.map(async (_, index) => {
+            const on = entry.restsOn?.[index] ?? [entry.path];
+            const answers = await Promise.all(
+              on.map((path) => proven(path, path === entry.path ? entry.text : undefined)),
+            );
+            return answers.every(Boolean);
+          }),
+        );
+        return [entry, entry.diagnostics.filter((_, index) => kept[index])];
+      }),
+    );
+    if (this.#closed) return;
+    for (const [{ path, text }, diagnostics] of filtered) {
       const before = this.#reported.get(path) ?? new Set<string>();
       const now = new Set<string>();
       for (const diagnostic of diagnostics) {
@@ -296,6 +360,16 @@ export class ProjectStore {
         this.#current.delete(path);
       }
     }
+  }
+
+  /**
+   * The host's identity answers changed (it forgot them: a manifest, a tsconfig or a lockfile
+   * changed): every diagnostic is filtered again on the next run.
+   */
+  identityChanged() {
+    if (this.#closed || !this.#host.identity || this.#drained.size === 0) return;
+    this.#reverify = true;
+    this.schedule();
   }
 
   /**

@@ -44,7 +44,7 @@ import {
   type StartOptions,
 } from './ssr/index.js';
 import { envPlugin } from './env.js';
-import { askRender, renderOption } from './lint-render.js';
+import { askRender, renderOption, resolveHooks } from './lint-render.js';
 import { SolidIdentity } from './solid-identity.js';
 import {
   detectLocationSupport,
@@ -1752,8 +1752,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   let projectStoreServer: ViteDevServer | null = null;
   // A build's cross-module diagnostics, reported at `buildEnd` through its context.
   const buildReports: { id: string; text: string; diagnostic: Diagnostic }[] = [];
-  let buildContext: { resolve: (source: string, importer: string) => Promise<any> } | null =
-    null;
+  let buildContext: {
+    resolve: (source: string, importer: string, options?: any) => Promise<any>;
+    environment?: any;
+  } | null = null;
   let isTestMode = false;
   let serverTestPosture = false;
   // True when a jsdom or happy-dom test run inlines the Solid runtime. The
@@ -1821,6 +1823,9 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // (`lintRender` is what the checks read without it.)
   let lintRenderAsk: ReturnType<typeof renderOption> | undefined;
   let solidIdentity: SolidIdentity | undefined;
+  // Whether a plugin but Vite's own and this one's has a `resolveId` hook (`resolveHooks`):
+  // the project store's rules then report only where Solid's identity is proven (#122).
+  let foreignResolveHook = false;
   let lintConfigRoots: ConfigWorkspace | undefined;
   // Set in configResolved when a worker-targeted server build would carry
   // the plugin's `@solidjs/web/storage` import; emitted once from buildStart.
@@ -1947,10 +1952,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       ctx.environment,
       id,
       source,
-      // Whether the module may hold JSX (the output then imports `@solidjs/web`): never a
-      // TypeScript module (no JSX parses there), so asking cannot make Vite discover a
-      // dependency the module's own imports would not.
-      !/\.[mc]?ts$/.test(file) && source.includes('<'),
+      mayHoldJsx(file, source),
     );
     if (!kept) return compile(lintRender);
     const error = result.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
@@ -1961,6 +1963,44 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       });
     }
     return result;
+  }
+
+  /**
+   * Whether the module may hold JSX (the output then imports `@solidjs/web`): never a
+   * TypeScript module (no JSX parses there), so asking cannot make Vite discover a dependency
+   * the module's own imports would not.
+   */
+  const mayHoldJsx = (file: string, source: string) =>
+    !/\.[mc]?ts$/.test(file) && source.includes('<');
+
+  /**
+   * The project store's Solid identity (#122), the module checks' own: Solid's by premise
+   * without another plugin's `resolveId` hook (left out); with one, proven for a module only
+   * as `withSolidIdentity` proves it (`solid-identity.ts`: Vite's resolver asked, with the
+   * hook in place, from that module, in `environment`, through `resolve`; the answers are
+   * shared with the module compiles), never under Vitest; unproven without an environment.
+   * The store asks only for the modules a diagnostic it would report rests on.
+   */
+  function storeIdentity(
+    context: () =>
+      | {
+          resolve: (specifier: string, importer: string) => Promise<any>;
+          environment: any;
+        }
+      | undefined,
+  ): ((id: string, text: string) => Promise<boolean>) | undefined {
+    if (!foreignResolveHook) return undefined;
+    return async (id, text) => {
+      const asked = context();
+      if (!lintRenderAsk || !solidIdentity || !asked) return false;
+      return solidIdentity.kept(
+        asked.resolve,
+        asked.environment,
+        id,
+        text,
+        mayHoldJsx(cleanModuleId(id), text),
+      );
+    };
   }
 
   /**
@@ -2183,6 +2223,18 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         else logger?.warn(message, { timestamp: true });
       },
       moduleExtensions: scanExtensions,
+      // As the store resolves: in its environment, through the plugin container (as Vite's
+      // import analysis, with no options).
+      identity: storeIdentity(() => {
+        const environment = storeEnvironment();
+        return (
+          environment && {
+            resolve: (specifier: string, importer: string) =>
+              environment.pluginContainer.resolveId(specifier, importer),
+            environment,
+          }
+        );
+      }),
     };
   }
 
@@ -2207,6 +2259,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         buildReports.push({ id, text, diagnostic });
       },
       moduleExtensions: scanExtensions,
+      // Through `buildEnd`'s context, as an import resolves in a build (`withSolidIdentity`).
+      identity: storeIdentity(
+        () =>
+          buildContext && {
+            resolve: (specifier: string, importer: string) =>
+              buildContext!.resolve(specifier, importer, { kind: 'import-statement' }),
+            environment: buildContext.environment,
+          },
+      ),
     };
   }
 
@@ -2815,6 +2876,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         isTestMode || config.plugins.some((plugin) => plugin.name?.startsWith('vitest'));
       solidIdentity = new SolidIdentity(underTestRunner);
       lintRenderAsk = underTestRunner ? undefined : askRender(lintRender, config);
+      foreignResolveHook = resolveHooks(config);
       // A dev server hears the file events under its root (`watchChange`). A watching build
       // (`build --watch`) is live too, but Rollup reports only its modules' files, never a
       // config's edit: it observes nothing, so what needs observing stays unknown rather than
@@ -2920,6 +2982,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       // tsconfig (`vite-tsconfig-paths`) or a lockfile (a reinstall).
       if (/(^|[\\/])(package\.json|[tj]sconfig[^\\/]*\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?)$/.test(file)) {
         solidIdentity?.forget();
+        projectStore?.identityChanged();
       }
       await configPathsChanged([file]);
     },

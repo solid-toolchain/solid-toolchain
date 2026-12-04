@@ -31,8 +31,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::Diagnostic;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_project::{
-    Checks, FileId, JsPrograms, Lookup, Project, ProjectRule, ProjectRuleSetting, Resolution,
-    Resolved, Resolver, Update,
+    Checks, ExportKind, FileId, Imported, JsPrograms, Lookup, Project, ProjectRule,
+    ProjectRuleSetting, Resolution, Resolved, Resolver, Update,
 };
 
 use crate::diagnostics::{string, to_json};
@@ -200,6 +200,48 @@ impl State {
             diagnostic.suggestions = fixes;
         }
         reported
+    }
+
+    /// The store paths whose Solid identity each of `diagnostics` (`file`'s, as
+    /// [`State::reported`] gives them) rests on: the file's own, first (its Solid imports, and
+    /// the `@solidjs/web` its JSX output imports: the attribute is written once there), and,
+    /// for a use of an imported signal, the module declaring it (D8's summary made the export
+    /// a signal from that module's own Solid primitives: `solid_summary` reads no other
+    /// module). The rules read Solid's identity from specifiers alone; a host whose bundler
+    /// may redirect them proves it for these modules before a report holds.
+    fn rests_on(&self, file: FileId, diagnostics: &[Diagnostic]) -> Vec<Vec<String>> {
+        let graph = self.project.graph();
+        let Some(path) = graph.path(file) else {
+            return vec![Vec::new(); diagnostics.len()];
+        };
+        let uses = self.project.uses(file);
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let mut on = vec![path.to_owned()];
+                let origin = uses
+                    .iter()
+                    .find(|found| {
+                        found.span == diagnostic.span && found.rule.id() == diagnostic.code
+                    })
+                    .and_then(|found| {
+                        match self.project.resolve_import(
+                            file,
+                            &found.specifier,
+                            &Imported::Name(found.imported.clone()),
+                        ) {
+                            Resolved::Export {
+                                file: origin,
+                                kind: ExportKind::Signal,
+                                ..
+                            } if origin != file => graph.path(origin),
+                            _ => None,
+                        }
+                    });
+                on.extend(origin.map(str::to_owned));
+                on
+            })
+            .collect()
     }
 }
 
@@ -401,8 +443,9 @@ impl DevProject {
     /// What the store needs and what changed since the last drain, as JSON: `resolve`, the
     /// imports to resolve (`[importer, specifier]`); `load`, the modules a question needs that
     /// the store does not hold; `changed`, each file whose reported diagnostics changed
-    /// (`{ path, text, diagnostics }`, `text` only with diagnostics), listed only once nothing
-    /// is left to resolve or load.
+    /// (`{ path, text, diagnostics, restsOn }`, `text` and `restsOn` only with diagnostics:
+    /// `restsOn[i]`, the store paths whose Solid identity `diagnostics[i]` rests on,
+    /// [`State::rests_on`]), listed only once nothing is left to resolve or load.
     #[napi]
     pub fn drain(&self) -> String {
         let mut state = lock(&self.state);
@@ -483,6 +526,25 @@ impl DevProject {
                     string(&mut json, text);
                     json.push_str(",\"diagnostics\":");
                     json.push_str(&to_json(text, diagnostics).unwrap_or_else(|| "[]".into()));
+                    json.push_str(",\"restsOn\":[");
+                    let rests_on = file.map_or_else(
+                        || vec![Vec::new(); diagnostics.len()],
+                        |file| state.rests_on(file, diagnostics),
+                    );
+                    for (index, paths) in rests_on.iter().enumerate() {
+                        if index > 0 {
+                            json.push(',');
+                        }
+                        json.push('[');
+                        for (index, path) in paths.iter().enumerate() {
+                            if index > 0 {
+                                json.push(',');
+                            }
+                            string(&mut json, path);
+                        }
+                        json.push(']');
+                    }
+                    json.push(']');
                 }
                 _ => json.push_str(",\"diagnostics\":[]"),
             }
@@ -510,6 +572,17 @@ impl DevProject {
             .file(&solid_project::normalize_path(&path))?;
         let text = state.project.text(file)?;
         Some(to_json(text, &state.reported(file)).unwrap_or_else(|| "[]".into()))
+    }
+
+    /// The text the store holds for `path`; `None` when it does not hold the file.
+    #[napi]
+    pub fn text(&self, path: String) -> Option<String> {
+        let state = lock(&self.state);
+        let file = state
+            .project
+            .graph()
+            .file(&solid_project::normalize_path(&path))?;
+        state.project.text(file).map(str::to_owned)
     }
 
     /// What the store knows of `path`'s exports, for hot-reload decisions, as JSON: `exports`,
