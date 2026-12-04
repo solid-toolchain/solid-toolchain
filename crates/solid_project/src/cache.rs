@@ -456,7 +456,8 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                     .fold(0u8, |bits, (index, &live)| bits | (u8::from(live) << index)));
             }
             // What the module summaries proved of the imports, when asked: 0, or 1 and each
-            // (specifier, name, answer), the answer in D8's text (`-` for none).
+            // (specifier, name, answer, asked for a component), the answer as `Fact::encode`
+            // writes it (a 0 byte for none).
             match &checks.constants {
                 None => out.u8(0),
                 Some(asked) => {
@@ -472,6 +473,7 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                                 out.str(&answer.encode());
                             }
                         }
+                        out.u8(u8::from(constant.component));
                     }
                 }
             }
@@ -626,7 +628,12 @@ pub(crate) fn decode(
                             name: input.str()?.to_owned(),
                             answer: match input.u8()? {
                                 0 => None,
-                                1 => Some(solid_summary::Constant::decode(input.str()?)?),
+                                1 => Some(solid_summary::Fact::decode(input.str()?)?),
+                                _ => return None,
+                            },
+                            component: match input.u8()? {
+                                0 => false,
+                                1 => true,
                                 _ => return None,
                             },
                         });

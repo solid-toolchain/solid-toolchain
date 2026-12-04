@@ -587,6 +587,12 @@ pub struct Host<'h> {
     /// ([`crate::values::Exported`]), or `None` (not proven: opaque, as without it). `None`
     /// for a host with no module summaries (a compile).
     pub ask_import: Option<AskImport<'h>>,
+    /// [`Host::ask_import`]'s answer for the import a component tag names
+    /// ([`crate::in_place`], #134; [`Host::imported_component`]): the same answer, but a project
+    /// host may then load, summaries only, a module a relative step names that it does not hold
+    /// (a file its walk skips: a hidden or ignored directory's), and answer again once it does.
+    /// `None`: asked as [`Host::ask_import`].
+    pub ask_component: Option<AskImport<'h>>,
     /// The module is a test runner's, not the project's build's ([`test_module`]): a project
     /// host says so from the file's path; a compile knows its own build.
     pub test_module: bool,
@@ -619,6 +625,17 @@ impl Host<'_> {
     /// import) from `specifier` as written ([`Host::ask_import`]); `None` without them.
     pub fn imported(&self, specifier: &str, name: &str) -> Option<crate::values::Exported> {
         self.ask_import.and_then(|ask| (ask.0)(specifier, name))
+    }
+
+    /// [`Host::imported`], for the import a component tag names ([`Host::ask_component`]).
+    pub fn imported_component(
+        &self,
+        specifier: &str,
+        name: &str,
+    ) -> Option<crate::values::Exported> {
+        self.ask_component
+            .or(self.ask_import)
+            .and_then(|ask| (ask.0)(specifier, name))
     }
 
     /// The Solid specifiers that, written in this module, the host's own resolver does not
@@ -722,6 +739,7 @@ impl Default for Host<'_> {
             render: &UNKNOWN_RENDER,
             ask_redirects: None,
             ask_import: None,
+            ask_component: None,
             test_module: false,
             compiles: false,
             answers_loaded: false,

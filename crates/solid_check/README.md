@@ -71,12 +71,15 @@ what guarantees a check is read-only.
 - `CheckCx::in_props_not_in_place(span)` (`cx/component_props.rs`): whether a span lies in JSX a
   user component is handed (its children or an attribute's value, at any depth; the runtime's
   in-place control flow, `<Show>`, `<Switch>`, `<Match>`, `<For>`, `<Repeat>`, does not count),
-  unless the component is one of this module's proven to insert that prop in place (#118: one
-  plain parameter used only as `props.key` reads, the key read at most once, as a native
-  element's JSX child in the JSX the function returns, through native elements, fragments,
-  built-ins' children and other proven props, at most 8 components deep; no spread on the tag).
-  Local only (summaries do not carry it). One walk and the call graph on first use, a memoized
-  proof per prop, outermost ranges, binary search. For `solid/prefer-for`'s fix (#61, #118).
+  unless the component is proven to insert that prop in place (#118: one plain parameter used
+  only as `props.key` reads, the key read at most once, as a native element's JSX child in the
+  JSX the function returns, through native elements, fragments, built-ins' children and other
+  proven props, at most 8 components deep; no spread on the tag; `solid_semantic::in_place`).
+  A component of this module, or (#134) an imported one the host's module summaries prove
+  (`Host::imported_component`, D8's `inplace` lines: resolved as an exported constant is; a
+  namespace import or a member tag such as `<Dialog.Root>` never). One walk and the call graph
+  on first use, a memoized proof per prop, outermost ranges, binary search. For
+  `solid/prefer-for`'s fix (#61, #118, #134).
 - `CheckCx::show_lowering()` (`cx/show.rs`): the module's `<Show>` lowering as if `lowerShow`
   were on (its production default; `ShowFacts::as_if_lowered`, one walk per module on first
   use, or the analysis's own facts when the host lowers), so a rule asks

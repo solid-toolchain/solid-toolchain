@@ -20,6 +20,7 @@ pub mod evaluation;
 pub mod events;
 pub mod host;
 pub mod imports;
+pub mod in_place;
 pub mod jsx;
 pub mod lazy;
 pub mod modes;

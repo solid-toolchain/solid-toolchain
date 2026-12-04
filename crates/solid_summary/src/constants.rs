@@ -183,6 +183,13 @@ enum Candidate<'p, 'a> {
     Expression(&'p Expression<'a>),
 }
 
+/// Whether [`exported_constants`] reads this module's scopes: it exports a candidate.
+pub(crate) fn wants_scopes(program: &Program<'_>, path: &str) -> bool {
+    !is_declaration_file(path)
+        && !program.source_type.is_typescript_definition()
+        && !candidates(program).is_empty()
+}
+
 /// The exported constants of `program`, by exported name (sorted, bounded: see the module
 /// documentation). `scoping` is the program's own when the caller built it; otherwise it is
 /// built here when the module has a candidate (which sets the tree's scope cells).

@@ -42,6 +42,18 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   (`ShowFacts`; `ShowFacts::as_if_lowered`: the same analysis with a given runtime module,
   whatever the options, for a check asking `lowered_without` of an edit; `RUNTIME_NAMES`, the
   imports whose module changes a verdict), `static_value`: one module each under `src/`.
+- `in_place` (`InPlace::find`, `Tags`; #118, #134): which props a component inserts in place,
+  the shape the compiler inserts as `insert(el, () => props.key)`: one plain parameter used
+  only as static `props.key` reads (no `arguments`), each key read at most once, as the whole
+  JSX child of a native element (or of a proven component's slot, through in-place built-ins)
+  in JSX the function returns, at most `MAX_HOPS` (8) components deep. `unproven` lists the
+  component prop regions no proof covers (the check's `CheckCx::in_props_not_in_place`);
+  `exported` lists, for given functions, the keys proven read in place (the summaries'
+  `inplace` lines). The caller binds tags (`Tags::local`: the call graph's functions in a
+  check, the top-level ones in a summary; `Tags::imported`: a host's module summaries) and
+  gates the depth (the walk recurses: `depth::within`). A summary walks only some functions
+  (`InPlace::empty`, then `walk`, which stops past a depth limit in the same walk, and the
+  `callees` their proofs name).
 - `defaults`: Solid 2.0.4's defaults that a value can restate, per primitive (its options
   argument: `SolidPrimitive::defaults`) and component prop (`SolidComponent::default_of`), each
   verified to be read in every build of 2.0.4 so that the value and its absence are one

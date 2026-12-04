@@ -28,6 +28,7 @@ use solid_compile::{AnalyzeOptions, DomOptions, Generate, Passes, RefreshPass, T
 use solid_kernel::Diagnostic;
 
 use crate::constants::exported_constants;
+use crate::in_place::exported_in_place;
 use crate::{Binding, Export, ExportKind, Imported, Summary};
 use oxc_semantic::Scoping;
 
@@ -169,8 +170,9 @@ pub fn summarize_checked(
     )
 }
 
-/// `summary` with its exported constants: none in a `"use server"` module, whose every export
-/// is a server reference on the client (a function) and a server function on the server.
+/// `summary` with its exported constants and the props its components insert in place
+/// ([`crate::in_place`]): none in a `"use server"` module, whose every export is a server
+/// reference on the client (a function) and a server function on the server.
 fn with_constants(
     summary: Summary,
     program: &Program<'_>,
@@ -180,7 +182,25 @@ fn with_constants(
     if summary.server() {
         return summary;
     }
-    summary.with_constants(exported_constants(program, path, scoping))
+    // One scope build for both, when the caller has none and either reads them (it sets the
+    // tree's scope cells, as either would alone).
+    let built;
+    let scoping = match scoping {
+        Some(scoping) => Some(scoping),
+        None if crate::constants::wants_scopes(program, path)
+            || crate::in_place::wants_scopes(program, path) =>
+        {
+            built = oxc_semantic::SemanticBuilder::new()
+                .with_build_nodes(false)
+                .build(program)
+                .semantic
+                .into_scoping();
+            Some(&built)
+        }
+        None => None,
+    };
+    let summary = summary.with_constants(exported_constants(program, path, scoping));
+    summary.with_in_place(exported_in_place(program, path, scoping))
 }
 
 /// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.
@@ -371,6 +391,18 @@ impl<'p, 'a> Classifier<'p, 'a> {
                         continue;
                     };
                     for specifier in &export.specifiers {
+                        // `export type { A } from` / `export { type A } from`: TypeScript erases
+                        // it, so it provides no value (#141 B2). It still holds the name, as the
+                        // local form does: in TypeScript's view it shadows an `export *` that
+                        // provides `A`, whose value then reaches importers at run time, so no
+                        // answer may come through either.
+                        if export.export_kind.is_type() || specifier.export_kind.is_type() {
+                            exports.push(
+                                specifier.exported.name().as_str().to_owned(),
+                                Binding::Local(ExportKind::Type),
+                            );
+                            continue;
+                        }
                         exports.push(
                             specifier.exported.name().as_str().to_owned(),
                             Binding::ReExport {

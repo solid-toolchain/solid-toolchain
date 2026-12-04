@@ -2520,3 +2520,59 @@ fn removed_api_end_to_end() {
     }
 }
 // removed-api:end
+
+/// #134: a component imported from a module the walk skips (a hidden directory, as a
+/// Storybook's `.storybook/ui`) is loaded on demand, summaries only, so `solid/prefer-for`
+/// offers its `<For>` fix inside its children when that module proves it inserts them in
+/// place; nothing is reported in the skipped module itself, and a component that only prints
+/// its children gets no fix. Every other result is the same as without the load.
+#[test]
+fn a_component_from_a_skipped_directory_is_proven_on_demand() {
+    let app = "import { Container, Peek } from \"../.storybook/ui/index.js\";\nexport const App = (props: { list: string[] }) => (\n  <main>\n    <Container>{Array.from(props.list).map((item) => <b>{item}</b>)}</Container>\n    <Peek>{Array.from(props.list).map((item) => <i>{item}</i>)}</Peek>\n  </main>\n);\n";
+    let dir = layout(
+        "in-place-hidden",
+        &[
+            (
+                ".storybook/ui/index.ts",
+                "export * from \"./primitives.js\";\n",
+            ),
+            (
+                ".storybook/ui/primitives.tsx",
+                "import type { JSX } from \"solid-js\";\nexport const Container = (props: { children: JSX.Element }) => <div class=\"c\">{props.children}</div>;\nexport const Peek = (props: { children: unknown }) => <div title={String(props.children)} />;\nexport const Unused = (props: { items: number[] }) => <ul>{props.items.map((x) => <li>{x}</li>)}</ul>;\n",
+            ),
+            ("src/app.tsx", app),
+        ],
+    );
+    for cache in [&["--no-cache"][..], &[]] {
+        let mut args = vec![
+            "--format",
+            "json",
+            "--no-types",
+            "--rule",
+            "solid/prefer-for=warn",
+        ];
+        args.extend_from_slice(cache);
+        let (_, out, err) = run(&dir, &args);
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+        let files = json["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{out}");
+        assert_eq!(files[0]["path"], "src/app.tsx", "{out}");
+        let fixes: Vec<(u64, bool)> = files[0]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|diagnostic| diagnostic["rule"] == "solid/prefer-for")
+            .map(|diagnostic| {
+                (
+                    diagnostic["line"].as_u64().unwrap(),
+                    diagnostic["suggestions"]
+                        .as_array()
+                        .is_some_and(|fixes| !fixes.is_empty()),
+                )
+            })
+            .collect();
+        assert_eq!(fixes, [(4, true), (5, false)], "{cache:?} {out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -371,6 +371,14 @@ fn values_types_unknown() {
         ("export type T = string;", "T", ExportKind::Type),
         ("export interface I {}", "I", ExportKind::Type),
         ("type T = 1;\nexport type { T };", "T", ExportKind::Type),
+        // #141 B2: a type-only re-export provides no value (TypeScript erases it).
+        ("export type { T } from \"./a\";", "T", ExportKind::Type),
+        ("export { type T } from \"./a\";", "T", ExportKind::Type),
+        (
+            "export { type T as U } from \"./a\";",
+            "U",
+            ExportKind::Type,
+        ),
         ("type T = 1;\nexport { type T };", "T", ExportKind::Type),
         ("export const a = foo();", "a", ExportKind::Unknown),
         ("export const a = foo.bar;", "a", ExportKind::Unknown),
@@ -837,4 +845,183 @@ fn exported_constants_are_linear() {
     scaling::assert_linear("summary, n exported constants", 64, module, |text| {
         summary(text).constants().len()
     });
+}
+
+fn in_place(source: &str) -> Vec<(String, Vec<String>)> {
+    summary(source).in_place_exports().to_vec()
+}
+
+fn entry(name: &str, keys: &[&str]) -> (String, Vec<String>) {
+    (
+        name.to_owned(),
+        keys.iter().map(|key| (*key).to_owned()).collect(),
+    )
+}
+
+/// #134: the props each exported component inserts in place (#118's rule, the module's own
+/// functions only), and what is never listed.
+#[test]
+fn components_inserting_in_place() {
+    assert_eq!(
+        in_place(
+            "import { Show } from \"solid-js\";\nexport function Container(props) { return <div class=\"c\">{props.children}</div>; }\nexport const Row = (props) => <div>{props.children}<span>{props.title}</span></div>;\nfunction Inner(props) { return <section>{props.children}</section>; }\nexport const Outer = (props) => <Inner><Show when={props.on}>{props.children}</Show></Inner>;\nexport default (props) => <p>{props.children}</p>;\nconst Card = (props) => <article><header>{props.header}</header>{props.children}</article>;\nexport { Card as Panel };\n",
+        ),
+        [
+            entry("Container", &["children"]),
+            entry("Outer", &["children"]),
+            entry("Panel", &["children", "header"]),
+            entry("Row", &["children", "title"]),
+            entry("default", &["children"]),
+        ]
+    );
+    for source in [
+        // Read twice, or elsewhere too; printed; through `arguments`; destructured; spread.
+        "export function Box(props) { return <div>{props.children}{props.children}</div>; }",
+        "export function Box(props) { return <div title={String(props.children)} />; }",
+        "export function Box(props) { const c = props.children; return <div>{props.children}</div>; }",
+        "export function Box(props) { return <div>{props.children}{String(arguments[0].children)}</div>; }",
+        "export const Box = function (props) { const [p] = arguments; return <div>{props.children}</div>; };",
+        "export function Box({ children }) { return <div>{children}</div>; }",
+        "export function Box(props) { return <div {...props}>{props.children}</div>; }",
+        "export function Box(props) { return <div>{(() => props.children)()}</div>; }",
+        // Not in place: a fragment's or a built-in's direct child, JSX not returned.
+        "export function Box(props) { return <>{props.children}</>; }",
+        "import { Show } from \"solid-js\";\nexport function Box(props) { return <div><Show when>{props.children}</Show></div>; }",
+        "export function Box(props) { const x = <div>{props.children}</div>; return <p />; }",
+        // Deferred; rebound; an overload; another JSX transform; `eval`; a server module.
+        "export async function Box(props) { return <div>{props.children}</div>; }",
+        "export function Box(props) { return <div>{props.children}</div>; }\nBox = null;",
+        "/** @jsxImportSource preact */\nexport function Box(props) { return <div>{props.children}</div>; }",
+        "export function Box(props) { eval(\"\"); return <div>{props.children}</div>; }",
+        "\"use server\";\nexport function Box(props) { return <div>{props.children}</div>; }",
+        // Local transitivity only: an import proves nothing here.
+        "import { Inner } from \"./inner\";\nexport const Box = (props) => <Inner>{props.children}</Inner>;",
+        // A component no export names; a member tag.
+        "const Box = (props) => <div>{props.children}</div>;\nexport const Other = 1;",
+        "import * as ui from \"./ui\";\nexport const Box = (props) => <ui.Inner>{props.children}</ui.Inner>;",
+    ] {
+        let found = in_place(source);
+        assert!(
+            found.iter().all(|(name, _)| name != "Box"),
+            "{source}: {found:?}"
+        );
+    }
+    // #141 B1: a named default function exports its binding, which the module rebinds; an
+    // anonymous one, or a named one never written, keeps its proof.
+    assert_eq!(
+        in_place(
+            "export default function Box(props) { return <div>{props.children}</div>; }\nBox = (props) => <div title={String(props.children)} />;",
+        ),
+        []
+    );
+    assert_eq!(
+        in_place("export default function Box(props) { return <div>{props.children}</div>; }"),
+        [entry("default", &["children"])]
+    );
+    // Deeper than `MAX_DEPTH`: the walk stops there and lists nothing for that function (a
+    // shallow one beside it is still proven).
+    let deep = format!(
+        "export const Box = (props) => <div>{{props.children}}{{{}1{}}}</div>;\nexport const Row = (props) => <p>{{props.children}}</p>;",
+        "[".repeat(300),
+        "]".repeat(300)
+    );
+    assert_eq!(in_place(&deep), [entry("Row", &["children"])]);
+    // A declaration file and a module with no JSX record nothing.
+    assert!(
+        summarize("export declare function Box(props: any): any;", "/a.d.ts")
+            .unwrap()
+            .in_place_exports()
+            .is_empty()
+    );
+}
+
+#[test]
+fn in_place_lines_round_trip() {
+    let module = summary(
+        "export const Row = (props) => <div>{props.children}<span>{props.title}</span></div>;\nexport const LABEL = \"x\";",
+    );
+    let text = module.encode();
+    assert!(
+        text.ends_with("const LABEL string x\ninplace Row children\ninplace Row title\n"),
+        "{text}"
+    );
+    let decoded = Summary::decode(&text).unwrap();
+    assert_eq!(decoded, module);
+    assert_eq!(decoded.hash(), module.hash());
+    assert_eq!(
+        decoded.fact("Row"),
+        Some(solid_summary::Fact::InPlace(vec![
+            "children".into(),
+            "title".into()
+        ]))
+    );
+    for fact in [
+        solid_summary::Fact::InPlace(vec!["children".into(), "a".into()]),
+        solid_summary::Fact::InPlace(Vec::new()),
+        solid_summary::Fact::Constant(solid_summary::Constant::String("inplace".into())),
+    ] {
+        assert_eq!(solid_summary::Fact::decode(&fact.encode()), Some(fact));
+    }
+    // An older minor (no `inplace` lines) reads with none; a body edit that keeps the proof
+    // keeps the hash, one that breaks it changes it.
+    let keep = summary(
+        "export const Row = (props) => <div class=\"other\">{props.children}<span>{props.title}</span></div>;\nexport const LABEL = \"x\";",
+    );
+    assert_eq!(keep.hash(), module.hash());
+    let broken = summary(
+        "export const Row = (props) => <div title={props.children}><span>{props.title}</span></div>;\nexport const LABEL = \"x\";",
+    );
+    assert_ne!(broken.hash(), module.hash());
+}
+
+/// Bounded: at most `MAX_IN_PLACE` entries, whatever the module exports.
+#[test]
+fn in_place_entries_are_bounded_and_linear() {
+    let module = |n: usize| {
+        let mut text = String::new();
+        for index in 0..n {
+            text.push_str(&format!(
+                "export const C{index} = (props) => <div>{{props.children}}<i>{{props.a}}</i></div>;\n"
+            ));
+        }
+        text
+    };
+    let many = summary(&module(200));
+    let entries: usize = many
+        .in_place_exports()
+        .iter()
+        .map(|(_, keys)| keys.len())
+        .sum();
+    assert_eq!(entries, solid_summary::in_place::MAX_IN_PLACE);
+    scaling::assert_linear("summary, n exported components", 32, module, |text| {
+        summary(text).in_place_exports().len()
+    });
+}
+
+/// The summary walks an export and, round by round, the local components its proofs pass
+/// through: a chain of n is n walks, each read once (counted work), whatever its length.
+#[test]
+fn in_place_callee_rounds_are_linear() {
+    let module = |n: usize| {
+        let mut text = String::from("export const C0 = (props) => <C1>{props.children}</C1>;\n");
+        for index in 1..n {
+            text.push_str(&format!(
+                "const C{index} = (props) => <C{}>{{props.children}}</C{}>;\n",
+                index + 1,
+                index + 1
+            ));
+        }
+        text.push_str(&format!(
+            "const C{n} = (props) => <div>{{props.children}}</div>;\n"
+        ));
+        text
+    };
+    // Within `MAX_HOPS`, proven through the chain.
+    assert_eq!(in_place(&module(4)), [entry("C0", &["children"])]);
+    scaling::assert_linear(
+        "summary, a chain of n local components",
+        32,
+        module,
+        |text| summary(text).in_place_exports().len(),
+    );
 }

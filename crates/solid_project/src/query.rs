@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
-use solid_summary::{Binding, Constant, ExportKind, Imported, Summary};
+use solid_summary::{Binding, Constant, ExportKind, Fact, Imported, Summary};
 
 use crate::graph::{FileId, ModuleGraph, Target};
 use crate::resolve::Resolver;
@@ -786,7 +786,8 @@ pub fn relative_specifier(specifier: &str) -> bool {
 ///   does not follow adds no answer of its own: if it provided the name too, the import would
 ///   be ambiguous and fail to link (no read produces a value);
 /// - the declaring module is no declaration file (its declarations are ambient), and its
-///   summary has a `const` line for the name.
+///   summary has a `const` line for the name ([`ConstantQuery::answer`]), or (#134) `inplace`
+///   lines: the props the component inserts in place ([`ConstantQuery::fact`], a [`Fact`]).
 pub struct ConstantQuery<'q, R, S> {
     exports: Exports<'q, R, S>,
     /// The names a constant can be read under ([`constant_names`]): a non-relative import of
@@ -797,13 +798,20 @@ pub struct ConstantQuery<'q, R, S> {
     shared: Option<&'q std::sync::OnceLock<std::sync::Arc<rustc_hash::FxHashSet<String>>>>,
 }
 
-/// What one summary adds to [`constant_names`]: its constants' names, and its by-name
+/// What one summary adds to [`constant_names`]: its constants' names and its components' with
+/// props in place ([`Summary::in_place`]), and its by-name
 /// re-export renames as `imported\0name`, sorted. The names move only where these do.
 pub fn name_keys(summary: &Summary) -> Vec<String> {
     let mut keys: Vec<String> = summary
         .constants()
         .iter()
         .map(|(name, _)| name.clone())
+        .chain(
+            summary
+                .in_place_exports()
+                .iter()
+                .map(|(name, _)| name.clone()),
+        )
         .chain(
             summary
                 .exports()
@@ -821,8 +829,9 @@ pub fn name_keys(summary: &Summary) -> Vec<String> {
     keys
 }
 
-/// The names a constant can be read under, over every summary of the graph: each declared
-/// constant's (`Summary::constants`), and to a fixpoint each by-name re-export's whose
+/// The names a constant (or a component's props in place, [`Fact`]) can be read under, over
+/// every summary of the graph: each declared constant's (`Summary::constants`) and component's
+/// (`Summary::in_place`), and to a fixpoint each by-name re-export's whose
 /// imported name is one (`export { a as b } from`, `b` once `a` is). A star forwards a name
 /// as it is. An answer is a declared constant reached through by-name hops and stars, each
 /// hop's name in the set, so a name outside it has none.
@@ -838,6 +847,9 @@ pub fn constant_names<R: Resolver>(
         };
         for (constant, _) in summary.constants() {
             names.insert(constant.clone());
+        }
+        for (component, _) in summary.in_place_exports() {
+            names.insert(component.clone());
         }
         for export in summary.exports() {
             if let Binding::ReExport {
@@ -899,8 +911,18 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     }
 
     /// What `import { name } from "specifier"` (`"default"` for a default import), written in
-    /// `importer`, reads, when proven.
+    /// `importer`, reads, when proven: [`ConstantQuery::fact`]'s constant.
     pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
+        match self.fact(importer, specifier, name)? {
+            Fact::Constant(constant) => Some(constant),
+            Fact::InPlace(_) => None,
+        }
+    }
+
+    /// What the summaries prove of `import { name } from "specifier"` (`"default"` for a
+    /// default import), written in `importer`: the constant it reads, or the props the
+    /// component it names inserts in place (#134), under the same resolution.
+    pub fn fact(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Fact> {
         solid_kernel::work::tick();
         if !relative_specifier(specifier) {
             let (graph, summaries) = (self.exports.graph, self.exports.summaries);
@@ -931,12 +953,7 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     /// target is one of the files the hosts may load (each target naming one file), and each
     /// of those files' declarations holds the same constant. Where the hosts' conditions pick
     /// different files (`browser`, `node`), a read is one of them whichever host built it.
-    fn aliased_answer(
-        &mut self,
-        importer: FileId,
-        specifier: &str,
-        name: &str,
-    ) -> Option<Constant> {
+    fn aliased_answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Fact> {
         // Not an alias proven for every host: no step (and no resolution wanted, below).
         let Target::File(imported) = self.exports.target(importer, specifier) else {
             return None;
@@ -961,9 +978,9 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
         Some(constant)
     }
 
-    /// The constant `file` exports as `name`, through its re-exports, when proven (no type, no
-    /// server reference, no declaration file).
-    fn constant(&mut self, file: FileId, name: &str) -> Option<Constant> {
+    /// What `file` exports as `name` ([`Summary::fact`]), through its re-exports, when proven
+    /// (no type, no server reference, no declaration file).
+    fn constant(&mut self, file: FileId, name: &str) -> Option<Fact> {
         let Resolved::Export { file, name, kind } = self.exports.resolve(file, name) else {
             return None;
         };
@@ -976,10 +993,6 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
         if solid_summary::constants::is_declaration_file(path) {
             return None;
         }
-        self.exports
-            .summaries
-            .summary(file)?
-            .constant(&name)
-            .cloned()
+        self.exports.summaries.summary(file)?.fact(&name)
     }
 }

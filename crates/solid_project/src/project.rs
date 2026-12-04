@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::facts::Analysis;
 use solid_kernel::{Diagnostic, Suggestion};
-use solid_summary::{Constant, Imported, Summary};
+use solid_summary::{Fact, Imported, Summary};
 
 use crate::cache::{self, Cache, Digest, Store};
 use crate::dirty::DirtySet;
@@ -956,6 +956,23 @@ impl<R: Resolver> Project<R> {
         }
     }
 
+    /// What the module summaries prove of `import { name } from "specifier"` written in `file`,
+    /// as the file's checks read it (D8: an exported constant, or the props a component inserts
+    /// in place, #134), under the summaries the project holds now: the answer the store hands
+    /// its checks through `Host::ask_import` and `Host::ask_component`. A host that runs a
+    /// file's checks itself (a compile beside the project) passes it there to get the same
+    /// results.
+    pub fn imported(
+        &self,
+        file: FileId,
+        specifier: &str,
+        name: &str,
+    ) -> Option<solid_semantic::values::Exported> {
+        self.constant_asker()
+            .constant(Some(file), specifier, name)
+            .and_then(|fact| crate::store::exported(&fact))
+    }
+
     /// The file's summary: the last one that succeeded.
     pub fn summary(&self, file: FileId) -> Option<&Summary> {
         self.state(file)?.summary.as_ref()
@@ -1598,7 +1615,7 @@ impl<R: Resolver> Project<R> {
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
         // shared with a batch's threads).
-        type Answers = FxHashMap<String, FxHashMap<String, Option<Constant>>>;
+        type Answers = FxHashMap<String, FxHashMap<String, Option<Fact>>>;
         // (alias name or stem, the key, the reader).
         let mut registered: Vec<(bool, String, FileId)> = Vec::new();
         let (stale, wanted) = {
@@ -1609,14 +1626,34 @@ impl<R: Resolver> Project<R> {
             // can be read under are built on its first non-relative ask, if any.
             let mut query =
                 query::ConstantQuery::with_names(&self.graph, &stored, &self.constant_names);
+            // A component tag's imports (#134), answered alike, but each step that names a
+            // module the project does not hold is wanted loaded, relative ones included: a file
+            // the host's walk skips (a hidden or ignored directory's) that a component is
+            // imported from, loaded summaries only (`solid_resolve::Packages::load_demanded`).
+            // Built on the first such ask.
+            let components = query::Demand::new(Stored(&self.files));
+            let mut component_query = None;
             let mut path = String::new();
             let stale: Vec<(FileId, String, Answers)> = files
                 .iter()
                 .filter_map(|&file| {
                     let asked = self.state(file)?.checks.as_ref()?.constants.as_ref()?;
-                    let now: Vec<Option<Constant>> = asked
+                    let now: Vec<Option<Fact>> = asked
                         .iter()
-                        .map(|constant| query.answer(file, &constant.specifier, &constant.name))
+                        .map(|constant| {
+                            let query = if constant.component {
+                                component_query.get_or_insert_with(|| {
+                                    query::ConstantQuery::with_names(
+                                        &self.graph,
+                                        &components,
+                                        &self.constant_names,
+                                    )
+                                })
+                            } else {
+                                &mut query
+                            };
+                            query.fact(file, &constant.specifier, &constant.name)
+                        })
                         .collect();
                     // What can move these answers with no edge to the importer (the indexes'
                     // entries): an alias read's name; the stems of what a constant is read
@@ -1639,8 +1676,13 @@ impl<R: Resolver> Project<R> {
                             }
                         } else {
                             registered.push((true, constant.name.clone(), file));
-                            for target in query
-                                .asked_targets(file, &constant.specifier)
+                            let asked_by = if constant.component {
+                                component_query.as_ref()
+                            } else {
+                                Some(&query)
+                            };
+                            for target in asked_by
+                                .and_then(|query| query.asked_targets(file, &constant.specifier))
                                 .unwrap_or_default()
                             {
                                 registered.push((
@@ -1669,6 +1711,7 @@ impl<R: Resolver> Project<R> {
                 })
                 .collect();
             drop(query);
+            drop(component_query);
             // Only a deferred alias: a constant never loads a file the graph does not hold, and
             // a relative specifier is never deferred. Each importer's deferred imports are
             // listed once (a file with n unresolved imports costs n, not n²).
@@ -1698,6 +1741,18 @@ impl<R: Resolver> Project<R> {
                     })
                     .contains(specifier.as_str())
             });
+            // A component's steps: also a relative one that names a module the graph does not
+            // hold (`query::needs_loading`).
+            let mut loads: Vec<(FileId, String)> = components
+                .into_wanted()
+                .into_iter()
+                .filter(|(importer, specifier)| {
+                    query::needs_loading(&self.graph, *importer, specifier)
+                })
+                .collect();
+            loads.sort_unstable();
+            loads.dedup();
+            wanted.extend(loads);
             (stale, wanted)
         };
         self.demand.extend(wanted);
@@ -2962,13 +3017,13 @@ impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
     /// What `import { name } from "specifier"`, written in `file`, reads: `None` for a file
     /// the graph does not hold yet (a load's new file: [`Project::reconstant`] asks again once
     /// the load applied every summary).
-    fn constant(&self, file: Option<FileId>, specifier: &str, name: &str) -> Option<Constant> {
+    fn constant(&self, file: Option<FileId>, specifier: &str, name: &str) -> Option<Fact> {
         let file = file?;
         if !query::relative_specifier(specifier) {
             return query::ConstantQuery::with_names(self.graph, &self.summaries, self.names)
-                .answer(file, specifier, name);
+                .fact(file, specifier, name);
         }
-        query::ConstantQuery::new(self.graph, &self.summaries).answer(file, specifier, name)
+        query::ConstantQuery::new(self.graph, &self.summaries).fact(file, specifier, name)
     }
 }
 
@@ -3113,7 +3168,7 @@ fn reaches_changed<R: Resolver>(
 
 /// The module summaries' answer on a batch's threads: none yet ([`Project::reconstant`]
 /// answers what was asked once the batch applied every summary).
-fn unanswered(_: &str, _: &str) -> Option<Constant> {
+fn unanswered(_: &str, _: &str) -> Option<Fact> {
     None
 }
 

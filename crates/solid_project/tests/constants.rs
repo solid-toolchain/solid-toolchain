@@ -200,6 +200,35 @@ fn re_exports_and_renames_reach_the_declaration() {
     assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
 }
 
+/// #141 B2 (a bug since #115): a type-only re-export provides no value. It holds the name in
+/// TypeScript's view, shadowing the star that provides it, but TypeScript erases it, so at run
+/// time the star's `FEATURE` (unknown here) is the one read: no answer, never `a`'s `false`.
+#[test]
+fn a_type_only_re_export_is_no_constant() {
+    for reexport in [
+        "export type { FEATURE } from './a.js';\n",
+        "export { type FEATURE } from './a.js';\n",
+    ] {
+        let p = project(&[
+            ("/src/a.js", "export const FEATURE = false;\n"),
+            ("/src/b.js", "export const FEATURE = globalThis.flag;\n"),
+            (
+                "/src/index.ts",
+                &format!("{reexport}export * from './b.js';\n"),
+            ),
+            ("/src/app.jsx", &APP.replace("'./flags.js'", "'./index.ts'")),
+        ]);
+        assert_eq!(reported(&p, "/src/app.jsx"), [RETURN], "{reexport}");
+        // Alone, too: the import fails to link (no value named so), never `false`.
+        let p = project(&[
+            ("/src/a.js", "export const FEATURE = false;\n"),
+            ("/src/index.ts", reexport),
+            ("/src/app.jsx", &APP.replace("'./flags.js'", "'./index.ts'")),
+        ]);
+        assert_eq!(reported(&p, "/src/app.jsx"), [RETURN], "{reexport} alone");
+    }
+}
+
 /// #107's treatment of a read of the build's environment, through an import.
 #[test]
 fn an_imported_environment_read_is_constant_per_build() {

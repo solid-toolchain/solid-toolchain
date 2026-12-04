@@ -386,7 +386,10 @@ fn the_server_directive_is_the_project_s() {
 /// Every JSX input of the repository (and the fetched corpus when present): what the store
 /// keeps from its one parse equals the compiler's `analyze` and `check` and `summarize`, each
 /// run on its own on the full analysis (render plans and D4's tables), while the store runs the
-/// check-only one (`analyze_for_checks`) and computes `analysis` on request.
+/// check-only one (`analyze_for_checks`) and computes `analysis` on request. The separate
+/// `check` is handed the project's answers for the file's imports (`Project::imported`), as the
+/// store's checks are: the same host knowledge, so a cross-module fact (#125's constants,
+/// #134's components inserting in place) gives both the same results, fixes included.
 #[test]
 fn one_parse_equals_the_separate_entry_points() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -425,7 +428,10 @@ fn one_parse_equals_the_separate_entry_points() {
     let mut compared = 0;
     for (path, text) in &files {
         let file = id(&p, &solid_project::normalize_path(path));
-        // The store's coverage: no checking program (`NoChecking`).
+        // The store's coverage: no checking program (`NoChecking`). And its module summaries:
+        // what the project proves of each import (#115's constants, #134's components that
+        // insert props in place), as the store hands its own checks.
+        let imported = |specifier: &str, name: &str| p.imported(file, specifier, name);
         let base = checks.transform(path);
         let transform = solid_compile::TransformOptions {
             host: solid_semantic::host::Host {
@@ -434,6 +440,8 @@ fn one_parse_equals_the_separate_entry_points() {
                 } else {
                     solid_semantic::host::TypeScope::Unknown
                 },
+                ask_import: Some(solid_semantic::host::AskImport(&imported)),
+                ask_component: Some(solid_semantic::host::AskImport(&imported)),
                 ..base.host
             },
             ..base
