@@ -720,6 +720,12 @@ pub struct Values {
 }
 
 impl Values {
+    /// Whether an [`Outside`] answered for any import or global of the module: without one,
+    /// these are the constants of the module alone, the same as found with no `outside`.
+    pub fn answered_outside(&self) -> bool {
+        !self.imported.is_empty() || !self.globals.is_empty()
+    }
+
     /// The constants of `program` (with its `scoping` and `imports`). `outside`, when given,
     /// answers for imported bindings and globals.
     pub fn find(

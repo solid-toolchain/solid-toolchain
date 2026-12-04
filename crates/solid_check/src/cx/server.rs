@@ -21,6 +21,7 @@ use crate::{CheckCx, ServerOnly, Shared, TooDeep};
 pub(crate) struct Cells {
     only: OnceCell<ServerOnly>,
     captures: OnceCell<Vec<CaptureError>>,
+    pass_modes: OnceCell<Modes>,
     module: OnceCell<Option<ServerFacts>>,
     misplaced: OnceCell<Result<Vec<Span>, TooDeep>>,
     extracted: OnceCell<Vec<NodeId>>,
@@ -57,11 +58,37 @@ impl<'c> CheckCx<'c, '_> {
     /// first error), in source walk order; computed on first use. Empty without the
     /// directive's text in the source (the pass's own gate), for a module-level directive
     /// file, and where the analysis options run no pass. The pass's own dead-code proof is the
-    /// mode facts' ([`CheckCx::modes`]), read from their slot when a capture first needs them;
-    /// above the depth gate the validator finds them itself, as the pass does.
+    /// mode facts as the pass finds them ([`CheckCx::pass_modes`]), read from their slot when a
+    /// capture first needs them; above the depth gate the validator finds them itself, as the
+    /// pass does.
     pub fn server_captures(&self) -> &'c [CaptureError] {
         let shared: &'c Shared = self.shared;
         shared.server.captures.get_or_init(|| captures(self))
+    }
+
+    /// The module's mode facts as the server-function pass finds them: from the module alone
+    /// (`Modes::find` with no host answering for its imports), since a compile has no project.
+    /// A project's exported constants (#115, #125) rule out more code in [`CheckCx::modes`],
+    /// and a capture there is still the pass's error, so its capture check must not read them.
+    /// Where the host answers for none of the module's imports (no module summaries, or no
+    /// import they prove a constant: [`solid_semantic::Values::answered_outside`]) the two views
+    /// are one, and this is [`CheckCx::modes`]'s slot. Computed on first use; opaque above the
+    /// depth gate.
+    pub fn pass_modes(&self) -> &Modes {
+        if self.outside().is_none() || !self.values().answered_outside() {
+            return self.modes();
+        }
+        self.shared.server.pass_modes.get_or_init(|| {
+            if self.depth().is_err() {
+                return Modes::opaque();
+            }
+            Modes::find(
+                &self.module.program,
+                &self.facts.scoping,
+                self.imports(),
+                None,
+            )
+        })
     }
 
     /// The pass's facts on a module-level directive file (`solid_semantic::server::facts`:
@@ -121,12 +148,13 @@ impl<'c> CheckCx<'c, '_> {
     }
 }
 
-/// The pass's capture check on the module, with the module's mode facts slot.
+/// The pass's capture check on the module, with the pass's own mode facts
+/// ([`CheckCx::pass_modes`]).
 fn captures<'s>(cx: &'s CheckCx<'_, '_>) -> Vec<CaptureError> {
     // The pass's gate: without the directive's text it validates nothing, and asks nothing.
     let validates = cx.source().contains(cx.options.server.directive);
     let modes: Option<Box<dyn Fn() -> &'s Modes + 's>> =
-        (validates && cx.depth().is_ok()).then(|| Box::new(|| cx.modes()) as _);
+        (validates && cx.depth().is_ok()).then(|| Box::new(|| cx.pass_modes()) as _);
     solid_semantic::server::invalid_captures(
         cx.module,
         &cx.facts.scoping,

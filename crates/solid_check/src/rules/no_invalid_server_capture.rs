@@ -16,7 +16,11 @@
 //! expression's own name and a bubbled declaration's own recursive calls allowed, unreachable
 //! references skipped, `this` and `arguments` by what binds them, `new.target`, `super` and an
 //! enclosing class's private names), its gate (the directive's text in the source, a
-//! module-level file never checked).
+//! module-level file never checked), and its dead-code proof: the mode facts found from the
+//! module alone (`CheckCx::pass_modes`), never a project's exported constants (#115, #125),
+//! which a compile does not have. `if (ON) return 1; return x;` with an imported `ON = true`
+//! still fails the build, so it is reported; a capture the pass proves dead (`if (false)`) is
+//! not, even where an imported `false` rules out the whole server function.
 //!
 //! **The host's directive.** The rule reads the directive the host's server-function pass
 //! extracts on the module (`serverDirective`, `ServerOptions::extracted`): Vite's

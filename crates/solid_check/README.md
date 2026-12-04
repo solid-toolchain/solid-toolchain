@@ -66,8 +66,11 @@ what guarantees a check is read-only.
   `Unknown` with its reason (`Data`, `Environment`, `Entangled`, `Builtins`, `TooDeep`). Ranges,
   binary search; above the depth gate `TooDeep`. Built for the first consumer that needs an
   answer, never before: `no-write-in-pure-computation` asks last, of a write it would report
-  (a write the client build never runs), and `no-invalid-server-capture` hands the slot to the
-  pass's check, which asks at its first capture (the pass's dead-code proof).
+  (a write the client build never runs). `no-invalid-server-capture` hands the pass's check
+  `CheckCx::pass_modes` (`cx/server.rs`) instead, which it asks at its first capture (the
+  pass's dead-code proof): the mode facts from the module alone, as a compile finds them, since
+  a project's exported constants (#115, #125) never reach the pass. Without module summaries it
+  is this slot.
 - `CheckCx::in_props_not_in_place(span)` (`cx/component_props.rs`): whether a span lies in JSX a
   user component is handed (its children or an attribute's value, at any depth; the runtime's
   in-place control flow, `<Show>`, `<Switch>`, `<Match>`, `<For>`, `<Repeat>`, does not count),
@@ -336,7 +339,7 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | `no-destructure` | the props objects (`merge`, `omit`, `splitProps` of the parameter) | a source-text search for the helpers' names, then imports by symbol | the import table alone (`Imports::imports_solid`) |
 | `no-destructure`, `reactivity` | a tracked JSX position | containers, `/*@static*/` from the JSX facts; `on*`/`ref` by name | the JSX facts for the marker; `on*`/`ref` kept (eslint's handler convention: on a component the compiler passes `onX` as a prop) |
 | `no-destructure`, `reactivity` | a fix reads the same binding at each use | scoping (`find_binding`, references, writes) | unchanged: scoping is the fact |
-| `no-invalid-server-capture` | which functions are extracted, what they capture | — | the server-function pass's own capture check and gate (`server::invalid_captures`), scoping |
+| `no-invalid-server-capture` | which functions are extracted, what they capture | — | the server-function pass's own capture check and gate (`server::invalid_captures`), scoping, its dead-code proof (`CheckCx::pass_modes`: the mode facts without the project's constants) |
 | `no-react-specific-props` | a native element the DOM output lays out | a lowercase identifier tag (JSX's own rule), the host's output mode (`RenderConfig::dom_tag`; unknown: silent) | kept |
 | `no-react-specific-props` | TypeScript does not report the attribute | every file | the coverage gate (`report_where_accepted`, TS2322 at the attribute): a file TypeScript does not check at once; a checked one only on the type layer's no (Solid 2.0.4's JSX types declare none of the three) |
 | `no-unused-signal` | the tuples, every use of each half, contained writes, whether every value written is a primitive | — (new) | facts: `solid_semantic::calls` (the proven `createSignal` call and its standard tuple, every value use of each half by kind, opacity, `solid_semantic::signal_tuples` on it (`Origins::holds` for an initial value or a written value named by a binding); kept in `signal_tuples`: where a call's result is dropped, contained setter arguments, the dev tools (every getter use is a read: no code is provably untracked) |

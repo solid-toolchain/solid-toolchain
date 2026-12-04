@@ -442,6 +442,38 @@ fn the_server_directive_is_the_project_s() {
     assert!(local(&p, "/src/api.ts", rule).is_empty());
 }
 
+/// `solid/no-invalid-server-capture` is the server-function pass's capture check, which a
+/// compile runs on the module alone: a project's exported constants (#115, #125) that rule
+/// code out for the other rules decide nothing for it. A capture after `if (ON) return`, with
+/// `ON` an imported `true`, is still the pass's error (the build fails); a capture the pass
+/// skips as dead (`if (false)`) stays silent even where an imported `false` rules out the whole
+/// server function.
+#[test]
+fn server_captures_are_the_pass_s_without_the_project_s_constants() {
+    let rule = "solid/no-invalid-server-capture";
+    let p = checked(&[
+        (
+            "/src/c.js",
+            "export const ON = true;\nexport const OFF = false;\n",
+        ),
+        (
+            "/src/after_return.jsx",
+            "import { ON } from \"./c.js\";\nexport function outer(x) {\n  return async () => { \"use server\"; if (ON) return 1; return x; };\n}\n",
+        ),
+        (
+            "/src/dead_creation.jsx",
+            "import { OFF } from \"./c.js\";\nexport function outer(x) {\n  if (OFF) {\n    return async () => { \"use server\"; if (false) return x; return 1; };\n  }\n}\n",
+        ),
+        (
+            "/src/both.jsx",
+            "import { OFF } from \"./c.js\";\nexport function outer(x, y) {\n  if (OFF) {\n    return async () => { \"use server\"; if (false) return x; return y; };\n  }\n}\n",
+        ),
+    ]);
+    assert_eq!(local(&p, "/src/after_return.jsx", rule), ["x"]);
+    assert!(local(&p, "/src/dead_creation.jsx", rule).is_empty());
+    assert_eq!(local(&p, "/src/both.jsx", rule), ["y"]);
+}
+
 /// Every JSX input of the repository (and the fetched corpus when present): what the store
 /// keeps from its one parse equals the compiler's `analyze` and `check` and `summarize`, each
 /// run on its own on the full analysis (render plans and D4's tables), while the store runs the

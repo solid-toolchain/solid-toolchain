@@ -20,6 +20,15 @@ location and stops at the first capture) in every check host, each capture at it
   false negatives (a template line continuation's `|| x`, a direct `eval`) were fixed in the
   shared validator on `main`; `arguments` in a class field or static block and a misplaced
   `super` (TS2662, TS2660) are parse errors there, not captures.
+- **The pass's dead-code proof, not the project's** (audit 3, item 12). The validator skips a
+  reference the mode facts prove never runs in the server build. The pass finds those facts from
+  the module alone; the check hosts' facts also fold a project's exported constants (#115, #125),
+  so the rule used to skip `if (ON) return 1; return x;` (an imported `ON = true`), which the
+  pass rejects, and to report `if (false) return x;` inside a server function an imported `false`
+  rules out, which the pass accepts. The rule now hands the validator the pass's own view
+  (`CheckCx::pass_modes`). On the probe project (imported constants through `./c.js`, a package
+  `imports` map and tsconfig `paths`), it reports exactly the captures `transformDirectives`
+  rejects; on the corpus, nothing changes (398 reports before and after).
 - **The pass's verdict** (`crates/solid_diff/tests/checks.rs`, every input holding the directive):
   14 rejected and 116 accepted modules agree, the rule's first report where the pass's error
   points (a module the pass rejects for another reason counts only when that is the method
