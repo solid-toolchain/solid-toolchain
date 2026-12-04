@@ -1344,8 +1344,16 @@ pub(crate) fn discover(
 /// compiler runs ([`crate::scripts::Run`], from the `package.json`'s directory), and every
 /// config their `references` reach (`tsc -b` builds them; for `tsc -p`, more judges are only
 /// more cautious). `None` when that cannot be told: no script runs a compiler, a command line
-/// is unsure of what it runs ([`Scan::runs_unsure`]), or a config run that is not among `programs` (one the search did not
-/// read, under `node_modules` or beyond its roots), whose program the type layer cannot open.
+/// is unsure of what it runs ([`Scan::runs_unsure`]), a compiler's config does not exist where
+/// it was read, or a config run that is not among `programs` (one the search did not read,
+/// under `node_modules` or beyond its roots), whose program the type layer cannot open.
+///
+/// Only these configs, with the default project, may veto a file, so a run read wrong takes a
+/// judge away and turns a rejected file into a wrong "accepted". Every compiler run that is
+/// not resolved to an existing config in a known directory makes the answer `None`, never a
+/// narrower set: a `-p` path missing from the `package.json`'s directory means the compiler
+/// ran elsewhere (`yarn workspace web tsc -p …`, `lerna exec`, `nx exec`, a runner nobody
+/// listed) or the path was spelled for another shell (`cmd.exe`'s `x.json^`).
 fn run_configs(
     files: &[PathBuf],
     known: &FxHashMap<PathBuf, usize>,
@@ -1364,16 +1372,17 @@ fn run_configs(
         let directory = path.parent().unwrap_or(Path::new("/"));
         for run in &read.scan.runs {
             solid_kernel::work::tick();
-            match run {
-                crate::scripts::Run::Config(spec) => queue.push(referenced_path(directory, spec)),
+            let config = match run {
+                crate::scripts::Run::Config(spec) => Some(referenced_path(directory, spec)),
                 // As `tsc` finds it: the first `tsconfig.json` from the directory upward.
-                crate::scripts::Run::Nearest => queue.extend(
-                    directory
-                        .ancestors()
-                        .map(|directory| directory.join("tsconfig.json"))
-                        .find(|config| config.is_file()),
-                ),
-            }
+                crate::scripts::Run::Nearest => directory
+                    .ancestors()
+                    .map(|directory| directory.join("tsconfig.json"))
+                    .find(|config| config.is_file()),
+            };
+            // A run whose config is not there: the compiler ran elsewhere, or read another
+            // path. What it checks cannot be told.
+            queue.push(config.filter(|config| config.is_file())?);
         }
     }
     let programs: FxHashSet<&PathBuf> = programs.iter().collect();
@@ -1382,7 +1391,8 @@ fn run_configs(
     while let Some(config) = queue.pop() {
         solid_kernel::work::tick();
         if !seen.insert(config.clone()) || !config.is_file() {
-            // A config that is no file builds nothing (`tsc` reports it).
+            // A reference that is no file builds nothing (`tsc` reports it); the runs
+            // themselves were checked above.
             continue;
         }
         if !programs.contains(&config) {

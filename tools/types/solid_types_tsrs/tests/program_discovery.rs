@@ -263,3 +263,151 @@ fn a_compiler_run_elsewhere_leaves_every_program_judging() {
     );
     assert_eq!(shown, [0, 0]);
 }
+
+/// A probe a strict program rejects (TS2322: `string | null` is no `string | undefined`) and a
+/// loose one accepts.
+const NULLABLE: &str =
+    "export const v = (props: { html: string | null }) => <div innerHTML={props.html} />;\n";
+
+const OPTIONS: &str = r#""noEmit": true, "jsx": "preserve", "jsxImportSource": "@solidjs/web", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true"#;
+
+/// The review's layout (#108): in `directory`, a loose `tsconfig.json` (the default project:
+/// accepts [`NULLABLE`]) and a `tsconfig.strict.json` (rejects it), and `package.json`s.
+fn loose_and_strict(directory: &str, manifests: &[(&str, String)]) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = manifests
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), text.clone()))
+        .collect();
+    for (name, strict) in [("tsconfig.json", false), ("tsconfig.strict.json", true)] {
+        files.push((
+            format!("{directory}{name}"),
+            format!(r#"{{ "compilerOptions": {{ "strict": {strict}, {OPTIONS} }}, "include": ["src"] }}"#),
+        ));
+    }
+    files.push((format!("{directory}src/p.tsx"), NULLABLE.to_owned()));
+    files
+}
+
+fn loose_and_strict_reports(
+    name: &str,
+    directory: &str,
+    manifests: &[(&str, String)],
+) -> (Vec<usize>, usize) {
+    let files = loose_and_strict(directory, manifests);
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    reports(name, &files, &[&format!("{directory}src/p.tsx")])
+}
+
+fn scripts(scripts: &[(&str, &str)]) -> String {
+    let scripts: Vec<String> = scripts
+        .iter()
+        .map(|(name, script)| format!("{name:?}: {script:?}"))
+        .collect();
+    format!(
+        r#"{{ "name": "web", "scripts": {{ {} }} }}"#,
+        scripts.join(", ")
+    )
+}
+
+#[test]
+fn a_strict_config_no_script_runs_does_not_veto() {
+    // The control: only the loose default runs, and accepts.
+    let manifest = scripts(&[("tc", "tsc --noEmit")]);
+    let (shown, unknown) =
+        loose_and_strict_reports("strict-unrun", "", &[("package.json", manifest)]);
+    assert_eq!(shown, [1]);
+    assert_eq!(unknown, 0);
+}
+
+#[test]
+fn every_way_a_script_runs_the_strict_config_vetoes() {
+    // Each runs `tsconfig.strict.json` (or may): it rejects the probe, the rule is silent.
+    for (index, run) in [
+        // A build takes every word that is no option, wherever it sits.
+        &[("tc", "tsc -b --verbose tsconfig.strict.json")][..],
+        &[("tc", "tsc -b --force tsconfig.strict.json")],
+        &[("tc", "tsc -p tsconfig.strict.json --noEmit --pretty")],
+        &[("tc", "tsc --noEmit --project=tsconfig.strict.json")],
+        // A compiler inside a quoted argument.
+        &[
+            ("a", "tsc --noEmit"),
+            ("b", "concurrently \"tsc -p tsconfig.strict.json\" \"vite\""),
+        ],
+        &[
+            ("a", "tsc --noEmit"),
+            ("b", "sh -c \"tsc -p tsconfig.strict.json\""),
+        ],
+        &[
+            ("a", "tsc --noEmit"),
+            ("b", "sh -c 'tsc -p tsconfig.strict.json'"),
+        ],
+        &[
+            ("a", "tsc --noEmit"),
+            ("b", "tsc-watch --onSuccess \"tsc -p tsconfig.strict.json\""),
+        ],
+        // `cmd.exe` strips the `^`.
+        &[("a", "tsc --noEmit"), ("b", "tsc -p tsconfig.strict.json^")],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let manifest = scripts(run);
+        let (shown, _) = loose_and_strict_reports(
+            &format!("strict-run-{index}"),
+            "",
+            &[("package.json", manifest)],
+        );
+        assert_eq!(shown, [0], "{run:?}");
+    }
+}
+
+#[test]
+fn a_runner_that_moves_the_compiler_leaves_every_program_judging() {
+    // The root's script runs the compiler in `packages/web`, where `tsconfig.strict.json` is:
+    // missing from the root, never ignored.
+    for (index, script) in [
+        "yarn workspace web tsc -p tsconfig.strict.json",
+        "lerna exec -- tsc -p tsconfig.strict.json",
+        "yarn workspaces foreach -A exec tsc -p tsconfig.strict.json",
+        "nx exec -- tsc -p tsconfig.strict.json",
+        "some-runner tsc -p tsconfig.strict.json",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = format!(
+            r#"{{ "name": "root", "private": true, "workspaces": ["packages/*"], "scripts": {{ "tc": {script:?} }} }}"#
+        );
+        let (shown, _) = loose_and_strict_reports(
+            &format!("strict-moved-{index}"),
+            "packages/web/",
+            &[
+                ("package.json", root),
+                (
+                    "packages/web/package.json",
+                    r#"{ "name": "web" }"#.to_owned(),
+                ),
+            ],
+        );
+        assert_eq!(shown, [0], "{script}");
+    }
+    // The control: the package's own `tsc --noEmit` runs the loose default alone.
+    let (shown, _) = loose_and_strict_reports(
+        "strict-moved-control",
+        "packages/web/",
+        &[
+            (
+                "package.json",
+                r#"{ "name": "root", "private": true, "workspaces": ["packages/*"] }"#.to_owned(),
+            ),
+            (
+                "packages/web/package.json",
+                scripts(&[("tc", "tsc --noEmit")]),
+            ),
+        ],
+    );
+    assert_eq!(shown, [1]);
+}

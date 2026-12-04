@@ -13,18 +13,32 @@
 //! **What a script runs.** A command whose program is a TypeScript compiler ([`COMPILERS`],
 //! also through `npx`, `pnpm exec`, `node_modules/.bin/…`) type-checks:
 //! - with `-p`/`--project X`: the config `X` names (a directory: its `tsconfig.json`);
-//! - with `-b`/`--build X Y…`: each of them (none: `.`), and their references (read by the
+//! - with `-b`/`--build`: every plain word of the command that is no option, wherever it sits
+//!   (`tsc -b --verbose a.json` builds `a.json`; none: `.`), and their references (read by the
 //!   caller);
 //! - with neither: the nearest `tsconfig.json` from the script's directory upward, as `tsc`
 //!   finds it.
 //!
-//! It is unsure ([`Script::runs_unsure`]) when the directory the compiler runs in is not the
-//! `package.json`'s (a `cd` before it in the script, a package manager's `--dir`, `-C`,
-//! `--prefix`, `--filter`, `--recursive` or `--workspace` before it), a word of the command is
-//! not plain (`tsc $FLAGS`), it passes a response file (`@args`) or source files (`tsc a.ts`:
-//! a program no config describes). Other scripts are read wherever they call the compiler, so
-//! `pnpm run "/^dev:.*/"` or `npm run check` read nothing themselves: the scripts they run are
-//! read on their own.
+//! A double-quoted command line run as it is (`sh -c "tsc -p a.json"`, `concurrently "tsc -p
+//! a.json" vite`) is read as a script of its own.
+//!
+//! **Unsure, never narrower.** The programs read here are, with the default project, the only
+//! judges of `Ask::Rejected`: a compiler run read wrong takes a judge away and makes a rejected
+//! file look accepted. So any compiler invocation not resolved to a config in a known directory
+//! makes the runs unsure ([`Script::runs_unsure`]), and every program judges:
+//! - the directory it runs in may not be the `package.json`'s: a `cd` before it, an option
+//!   that moves it (`--dir`, `-C`, `--prefix`, `--cwd`, `--filter`, `--recursive`,
+//!   `--workspace`), or any word before it that is not a runner known to run it as it is
+//!   ([`RUNNERS`]: `yarn workspace web tsc`, `lerna exec -- tsc`, `nx exec -- tsc`);
+//! - a word of the command is not plain (`tsc $FLAGS`, `x.json^`), it passes a response file
+//!   (`@args`) or source files (`tsc a.ts`: a program no config describes);
+//! - a compiler is named inside a quoted word that is not read as a command line (`echo "tsc"`,
+//!   `tsc-watch --onSuccess "tsc -p b.json"`);
+//! - and, checked by the caller, a config it names does not exist from the `package.json`'s
+//!   directory (it ran elsewhere).
+//!
+//! Other scripts are read wherever they call the compiler, so `pnpm run "/^dev:.*/"` or `npm
+//! run check` read nothing themselves: the scripts they run are read on their own.
 
 use std::path::Path;
 
@@ -61,8 +75,8 @@ pub(crate) enum Run {
 /// What [`read`] found in one script.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Script {
-    /// The paths passed to `-p`/`--project` (one) or `-b`/`--build` (those that follow, to the
-    /// command's end), with any number of dashes, whatever the command, and the response files
+    /// The paths passed to `-p`/`--project` (one) or `-b`/`--build` (the plain words that are
+    /// no option after it, to the command's end), with any number of dashes, whatever the command, and the response files
     /// (`@args`): the files the search reads.
     pub projects: Vec<String>,
     /// No such path was not plain (a variable, a substitution: it may name any file), and no
@@ -145,7 +159,7 @@ fn tokens(script: &str) -> Vec<Token> {
                 started = true;
                 if matches!(
                     c,
-                    '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '%' | '!' | '\\'
+                    '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '%' | '!' | '\\' | '^'
                 ) {
                     plain = false;
                 }
@@ -238,7 +252,99 @@ fn is_source_file(word: &str) -> bool {
         .any(|extension| lower.ends_with(extension))
 }
 
+/// What may come before a compiler in a command it runs in the `package.json`'s directory:
+/// package managers' and environment tools' programs that run the next one as it is (`npx tsc`,
+/// `pnpm exec tsc`, `cross-env CI=1 tsc`, `dotenv -e .env -- tsc`). Any other word before the
+/// compiler (`yarn workspace web tsc`, `lerna exec -- tsc`, `nx exec -- tsc`, `yarn workspaces
+/// foreach -A exec tsc`) may run it elsewhere: unsure.
+const RUNNERS: [&str; 17] = [
+    "npx",
+    "pnpx",
+    "pnpm",
+    "yarn",
+    "npm",
+    "bun",
+    "bunx",
+    "exec",
+    "dlx",
+    "x",
+    "run",
+    "cross-env",
+    "cross-env-shell",
+    "dotenv",
+    "env",
+    "time",
+    "node",
+];
+
+/// Shells whose `-c` runs the next word as a command line (`sh -c "tsc -p x.json"`).
+const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
+
+/// Whether `word` is an option that may run the next command elsewhere ([`ELSEWHERE`], a
+/// `--filter…`).
+fn moves(word: &str) -> bool {
+    option(word).is_some_and(|(flag, _)| {
+        let dashed = format!("{}{flag}", if word.starts_with("--") { "--" } else { "-" });
+        ELSEWHERE.contains(&dashed.as_str()) || flag.starts_with("filter")
+    })
+}
+
+/// Whether `before`, the words before a compiler, leave it in the `package.json`'s directory:
+/// each is plain and an environment assignment, `--`, an option that does not move it
+/// ([`moves`]), the value of `npx -p`/`--package` or `dotenv -e`, or one of [`RUNNERS`].
+fn runs_here(before: &[(String, bool)]) -> bool {
+    let mut value = false;
+    before.iter().all(|(word, plain)| {
+        let after_option = std::mem::take(&mut value);
+        if !plain || moves(word) {
+            return false;
+        }
+        if is_assignment(word) || word == "--" {
+            return true;
+        }
+        if let Some((flag, inline)) = option(word) {
+            value = inline.is_none() && matches!(flag.as_str(), "p" | "package" | "e");
+            return true;
+        }
+        after_option || RUNNERS.contains(&program(word).as_str())
+    })
+}
+
+/// Whether the command line `words[index]` holds runs as a script of its own in the same
+/// directory: `sh -c "…"` (the word right after `-c`), or any plain argument of `concurrently`
+/// (run as it is, through [`RUNNERS`]) when no option of it moves it (`--cwd`).
+fn runs_nested(words: &[(String, bool)], index: usize) -> bool {
+    let start = words
+        .iter()
+        .position(|(word, _)| !is_assignment(word))
+        .unwrap_or(words.len());
+    if index == start + 2
+        && SHELLS.contains(&program(&words[start].0).as_str())
+        && words[start + 1].0 == "-c"
+    {
+        return true;
+    }
+    let before = &words[..index];
+    let Some(at) = before
+        .iter()
+        .position(|(word, _)| program(word) == "concurrently")
+    else {
+        return false;
+    };
+    runs_here(&before[..at])
+        && before[at + 1..]
+            .iter()
+            .all(|(word, plain)| *plain && !moves(word))
+}
+
 /// Reads `script` (a `package.json` script in `directory`): see [`Script`].
+///
+/// **Never a narrower veto set by mistake.** The programs read here are the only ones, with
+/// the default project, that may veto a file for `Ask::Rejected`, so a compiler run whose
+/// program is misread silently takes a judge away. Any compiler invocation this cannot resolve
+/// to a config in a known directory (a runner that may move it, a word that may expand, a
+/// compiler inside a quoted argument it does not parse, a config that does not exist where it
+/// is read: [`crate::programs`]) makes the runs unsure, so every program judges.
 pub(crate) fn read(script: &str, directory: &Path) -> Script {
     let mut found = Script {
         certain: true,
@@ -247,7 +353,8 @@ pub(crate) fn read(script: &str, directory: &Path) -> Script {
     let mut response = false;
     let mut moved = false;
     for words in commands(script) {
-        // The paths passed to `-p`/`-b` and the response files, whatever the command.
+        // The paths passed to `-p`/`-b` and the response files, whatever the command: `-p`
+        // takes the next word, `-b` every plain word after it (`tsc -b --verbose a.json`).
         let push = |found: &mut Script, (value, plain): &(String, bool)| {
             if *plain {
                 found.projects.push(value.clone());
@@ -255,6 +362,7 @@ pub(crate) fn read(script: &str, directory: &Path) -> Script {
                 found.certain = false;
             }
         };
+        let mut build = false;
         let mut at = 0;
         while at < words.len() {
             let word = &words[at];
@@ -266,6 +374,9 @@ pub(crate) fn read(script: &str, directory: &Path) -> Script {
                 continue;
             }
             let Some((flag, value)) = option(&word.0) else {
+                if build {
+                    push(&mut found, word);
+                }
                 continue;
             };
             match (flag.as_str(), value) {
@@ -276,13 +387,7 @@ pub(crate) fn read(script: &str, directory: &Path) -> Script {
                         at += 1;
                     }
                 }
-                ("b" | "build", None) => {
-                    while let Some(value) = words.get(at).filter(|value| !value.0.starts_with('-'))
-                    {
-                        push(&mut found, value);
-                        at += 1;
-                    }
-                }
+                ("b" | "build", None) => build = true,
                 _ => {}
             }
         }
@@ -294,63 +399,74 @@ pub(crate) fn read(script: &str, directory: &Path) -> Script {
         if matches!(first.as_deref(), Some("cd" | "pushd" | "popd")) {
             moved = true;
         }
-        let Some(compiler) = words.iter().position(|(word, _)| is_compiler(word)) else {
+        // A word that holds a whole command line (`concurrently "tsc -p a.json" vite`, `sh -c
+        // "tsc -p a.json"`) or may expand to one (`sh -c 'tsc'`, `$(npm bin)/tsc`): one run here
+        // as it is ([`runs_nested`]), plain, is read as a script; any other (`echo "tsc"`,
+        // `tsc-watch --onSuccess "tsc -p b.json"`) may run a compiler unread.
+        for (index, (word, plain)) in words.iter().enumerate() {
+            if (*plain && !word.contains(char::is_whitespace))
+                || !names_compiler(&word.to_ascii_lowercase())
+            {
+                continue;
+            }
+            if *plain && !moved && runs_nested(&words, index) {
+                let nested = read(word, directory);
+                found.runs_unsure |= nested.runs_unsure;
+                found.runs.extend(nested.runs);
+                found.projects.extend(nested.projects);
+                found.certain &= nested.certain;
+            } else {
+                found.runs_unsure = true;
+            }
+        }
+        let Some(compiler) = words
+            .iter()
+            .position(|(word, _)| !word.contains(char::is_whitespace) && is_compiler(word))
+        else {
             continue;
         };
-        let before = &words[..compiler];
-        if moved
-            || before.iter().any(|(word, plain)| {
-                let lower = word.to_ascii_lowercase();
-                let name = lower.split('=').next().unwrap_or(&lower);
-                !plain || ELSEWHERE.contains(&name) || name.starts_with("--filter")
-            })
-        {
+        if moved || !runs_here(&words[..compiler]) {
             found.runs_unsure = true;
             continue;
         }
+        let after = &words[compiler + 1..];
+        // `tsc -b` builds every plain word that is no option, wherever it sits.
+        let build = after
+            .iter()
+            .any(|(word, _)| matches!(option(word), Some((flag, None)) if flag == "b" || flag == "build"));
         let mut runs = Vec::new();
-        let mut at = compiler + 1;
-        while at < words.len() {
-            let (word, plain) = &words[at];
+        let mut at = 0;
+        while at < after.len() {
+            let (word, plain) = &after[at];
             at += 1;
             if !plain || word.starts_with('@') {
                 found.runs_unsure = true;
                 break;
             }
             match option(word) {
+                Some(_) if build => {}
                 Some((flag, Some(value))) if flag == "project" || flag == "p" => {
                     runs.push(Run::Config(value.to_owned()));
                 }
-                Some((flag, None)) if flag == "p" || flag == "project" => match words.get(at) {
+                Some((flag, None)) if flag == "p" || flag == "project" => match after.get(at) {
                     Some((value, true)) => {
                         runs.push(Run::Config(value.clone()));
                         at += 1;
                     }
                     _ => found.runs_unsure = true,
                 },
-                Some((flag, None)) if flag == "b" || flag == "build" => {
-                    let mut any = false;
-                    while let Some((value, plain)) =
-                        words.get(at).filter(|(value, _)| !value.starts_with('-'))
-                    {
-                        if !plain {
-                            found.runs_unsure = true;
-                        }
-                        runs.push(Run::Config(value.clone()));
-                        any = true;
-                        at += 1;
-                    }
-                    if !any {
-                        runs.push(Run::Config(".".to_owned()));
-                    }
-                }
                 Some(_) => {}
+                None if build => runs.push(Run::Config(word.clone())),
                 None if is_source_file(word) => found.runs_unsure = true,
                 None => {}
             }
         }
         if runs.is_empty() {
-            runs.push(Run::Nearest);
+            runs.push(if build {
+                Run::Config(".".to_owned())
+            } else {
+                Run::Nearest
+            });
         }
         found.runs.extend(runs);
     }
@@ -479,9 +595,10 @@ mod tests {
                 ..Script::default()
             }
         );
-        // A quoted operator is a word.
+        // A quoted operator is a word; a compiler in a word not read as a command is unsure.
         let found = read_here(r#"echo "a && tsc -p x.json""#);
         assert!(found.runs.is_empty());
+        assert!(found.runs_unsure);
         // What may expand, or reads differently on Windows: not plain.
         for script in [
             "tsc -p $TSCONFIG",
@@ -512,6 +629,16 @@ mod tests {
             "tsc $FLAGS",
             "tsc @args.txt",
             "tsc --noEmit src/index.ts",
+            // Runners that move the compiler without an option saying so.
+            "yarn workspace web tsc -p tsconfig.strict.json",
+            "lerna exec -- tsc -p tsconfig.strict.json",
+            "yarn workspaces foreach -A exec tsc -p tsconfig.strict.json",
+            "nx exec -- tsc -p tsconfig.strict.json",
+            "npx --yes lerna exec -- tsc",
+            "yarn -s workspace web tsc",
+            "env -C app tsc",
+            // `cmd.exe` strips the `^`.
+            "tsc -p tsconfig.strict.json^",
         ] {
             assert!(read_here(script).runs_unsure, "{script}");
         }
@@ -534,5 +661,79 @@ mod tests {
         assert!(!names_compiler(
             r#"{ "scripts": { "build": "vite build" } }"#
         ));
+    }
+
+    #[test]
+    fn builds_take_every_word() {
+        for script in [
+            "tsc -b --verbose tsconfig.strict.json",
+            "tsc -b --force tsconfig.strict.json",
+            "tsc --build --verbose tsconfig.strict.json --dry",
+        ] {
+            let found = read_here(script);
+            assert_eq!(found.runs, [config("tsconfig.strict.json")], "{script}");
+            assert_eq!(found.projects, ["tsconfig.strict.json"], "{script}");
+            assert!(!found.runs_unsure, "{script}");
+        }
+        let found = read_here("tsc -b a.json --verbose b.json");
+        assert_eq!(found.runs, [config("a.json"), config("b.json")]);
+        // A word after a value option is read as a project: missing, the caller is unsure.
+        let found = read_here("tsgo -b --builders 4");
+        assert_eq!(found.runs, [config("4")]);
+        // `-p` followed by other flags, and `--project=`.
+        let found = read_here("tsc -p tsconfig.strict.json --noEmit --pretty");
+        assert_eq!(found.runs, [config("tsconfig.strict.json")]);
+        let found = read_here("tsc --noEmit --project=tsconfig.strict.json --pretty");
+        assert_eq!(found.runs, [config("tsconfig.strict.json")]);
+    }
+
+    #[test]
+    fn quoted_command_lines() {
+        // Read as scripts of their own.
+        for script in [
+            r#"concurrently "tsc -p tsconfig.strict.json" "vite""#,
+            r#"concurrently "vite" "tsc -p tsconfig.strict.json""#,
+            r#"npx concurrently -k "tsc -p tsconfig.strict.json" vite"#,
+            r#"sh -c "tsc -p tsconfig.strict.json""#,
+            r#"CI=1 bash -c "tsc -p tsconfig.strict.json && echo ok""#,
+        ] {
+            let found = read_here(script);
+            assert_eq!(found.runs, [config("tsconfig.strict.json")], "{script}");
+            assert!(!found.runs_unsure, "{script}");
+        }
+        // Not read: unsure.
+        for script in [
+            r#"concurrently --cwd app "tsc -p tsconfig.strict.json""#,
+            r#"cd app && sh -c "tsc -p tsconfig.strict.json""#,
+            r#"sh -c "tsc -p $CONFIG""#,
+            r#"sh -c 'tsc -p tsconfig.strict.json'"#,
+            r#"sh -x -c "tsc -p tsconfig.strict.json""#,
+            r#"tsc-watch --onSuccess "tsc -p tsconfig.strict.json""#,
+            r#"npm-run-all --names "tsc check" a"#,
+        ] {
+            assert!(read_here(script).runs_unsure, "{script}");
+        }
+        // A quoted word that is a whole path ending in a compiler's name is no compiler.
+        let found = read_here(r#"echo "tsc -p x/tsc""#);
+        assert!(found.runs.is_empty());
+    }
+
+    #[test]
+    fn runners_that_stay_here() {
+        for script in [
+            "NODE_OPTIONS=--max-old-space-size=4096 npx tsc -p a.json",
+            "npx -p typescript tsc -p a.json",
+            "npx --package=typescript@5 -- tsc -p a.json",
+            "dotenv -e .env -- tsc -p a.json",
+            "cross-env CI=1 tsc -p a.json",
+            "pnpm exec tsc -p a.json",
+            "yarn tsc -p a.json",
+            "bunx tsc -p a.json",
+            "node node_modules/typescript/bin/tsc -p a.json",
+        ] {
+            let found = read_here(script);
+            assert_eq!(found.runs, [config("a.json")], "{script}");
+            assert!(!found.runs_unsure, "{script}");
+        }
     }
 }
