@@ -523,7 +523,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
   `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every
-  branch they make a child is never a function (a function child is a render callback; #61), and always
+  branch they make a child is never a function (a function child is a render callback; #61) and
+  no branch reads what the condition narrows (`x`, `x.y`, a member's object: TypeScript types
+  a child outside the condition, so `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:

@@ -9,7 +9,10 @@
 //! when those names can render the runtime's built-ins there (`CheckCx::built_ins_for_fix`: the
 //! fix imports one the file does not, so TypeScript resolves it too) and every branch they make a child is
 //! never a function ([`never_function`]: a function child is a render callback, called with the
-//! condition's accessor, where the returned function is called with no argument). An early return is fixed the same way
+//! condition's accessor, where the returned function is called with no argument) and no branch
+//! reads what the condition narrows ([`narrowed_in`]: TypeScript types a child outside the
+//! condition, so `<Show when={x}>{x.y}</Show>` would lose the narrowing the conditional has;
+//! the fragment keeps it). An early return is fixed the same way
 //! when it is a guard: the only one, `if (cond) return a;` (no `else`, nothing else in it)
 //! written directly before a final `return b;` that is not conditional itself, so nothing runs
 //! between them: the pair becomes `return <Show when={cond} fallback={b}>a</Show>;` or
@@ -35,6 +38,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
+use oxc_syntax::symbol::SymbolId;
 use solid_kernel::{Edit, Span, Suggestion};
 
 use crate::built_ins::BuiltIns;
@@ -73,6 +77,7 @@ impl Check for ComponentsReturnOnce {
         Scan {
             cx: &*cx,
             found: &mut found,
+            props: Vec::new(),
         }
         .component(component, component.statements(), component.scope());
         for (span, message, suggestions) in found {
@@ -84,6 +89,9 @@ impl Check for ComponentsReturnOnce {
 struct Scan<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
     found: &'s mut Vec<(Span, &'static str, Vec<Suggestion>)>,
+    /// The component's props objects (the parameter, an alias, `merge`/`omit` of it), sorted:
+    /// [`narrowed_in`]'s exception. Read once there is a return to fix ([`Scan::props`]).
+    props: Vec<SymbolId>,
 }
 
 impl<'a> Scan<'_, '_, 'a> {
@@ -124,6 +132,7 @@ impl<'a> Scan<'_, '_, 'a> {
             }
             if last.is_none_or(|last| last.span != span) {
                 let suggestions = if early == 1 {
+                    self.props(component);
                     self.guard(statements, last, span, scope)
                 } else {
                     Vec::new()
@@ -145,17 +154,37 @@ impl<'a> Scan<'_, '_, 'a> {
                 if tests.into_iter().all(&never_changes) {
                     return;
                 }
+                self.props(component);
                 self.conditional(conditional, scope)
             }
             Expression::LogicalExpression(logical) => {
                 if never_changes(&logical.left) {
                     return;
                 }
+                self.props(component);
                 self.logical(logical, scope)
             }
             _ => return,
         };
         self.found.push((argument.span(), CONDITIONAL, suggestions));
+    }
+
+    /// Reads the component's props objects into [`Scan::props`], once a fix is to be built.
+    fn props(&mut self, component: ComponentFn<'_, 'a>) {
+        if self.props.is_empty() {
+            // The props premise's objects, not the captures' (`CheckCx::captures`): those are
+            // empty where the module may be opaque, which changes nothing about types.
+            let mut props: Vec<SymbolId> = solid_semantic::snapshots::props_objects(
+                component.params(),
+                component.statements(),
+                self.cx,
+            )
+            .iter()
+            .map(|object| object.symbol)
+            .collect();
+            props.sort_unstable();
+            self.props = props;
+        }
     }
 
     /// The fixes of a guard, the one early return: `if (test) return a;` (no `else`, the
@@ -226,7 +255,10 @@ impl<'a> Scan<'_, '_, 'a> {
         let span = Span::new(guard.span.start, last.span.end);
         let nothing = |node: Option<&Expression<'a>>| node.is_none_or(is_nothing);
         let mut suggestions = Vec::new();
-        if let Some(built_ins) = self.built_ins(scope, &["Show"]) {
+        let branches: Vec<&Expression<'a>> = then.into_iter().chain(otherwise).collect();
+        if !narrowed_in(self.cx, &self.props, &[&guard.test], &branches)
+            && let Some(built_ins) = self.built_ins(scope, &["Show"])
+        {
             let tag = &built_ins.tags[0];
             let show = match (nothing(then), nothing(otherwise)) {
                 (true, true) => None,
@@ -312,9 +344,16 @@ impl<'a> Scan<'_, '_, 'a> {
             &conditional.consequent
         };
         if conditions.len() >= 2 {
+            let tests: Vec<&Expression<'a>> = conditions.iter().map(|(test, _)| *test).collect();
+            let branches: Vec<&Expression<'a>> = conditions
+                .iter()
+                .map(|(_, consequent)| *consequent)
+                .chain([fallback])
+                .collect();
             if conditions
                 .iter()
                 .all(|(_, consequent)| never_function(consequent))
+                && !narrowed_in(self.cx, &self.props, &tests, &branches)
                 && let Some(built_ins) = self.built_ins(scope, &["Switch", "Match"])
             {
                 let [switch, case] = [&built_ins.tags[0], &built_ins.tags[1]];
@@ -342,6 +381,12 @@ impl<'a> Scan<'_, '_, 'a> {
             }
         } else if conditions.len() == 1
             && never_function(child)
+            && !narrowed_in(
+                self.cx,
+                &self.props,
+                &[&conditional.test],
+                &[&conditional.consequent, &conditional.alternate],
+            )
             && let Some(built_ins) = self.built_ins(scope, &["Show"])
         {
             let tag = &built_ins.tags[0];
@@ -372,6 +417,7 @@ impl<'a> Scan<'_, '_, 'a> {
         let mut suggestions = Vec::new();
         if logical.operator == LogicalOperator::And
             && never_function(&logical.right)
+            && !narrowed_in(self.cx, &self.props, &[&logical.left], &[&logical.right])
             && let Some(built_ins) = self.built_ins(scope, &["Show"])
         {
             let tag = &built_ins.tags[0];
@@ -613,4 +659,221 @@ impl<'a> Visit<'a> for Returns<'_> {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 
     fn visit_class(&mut self, _: &Class<'a>) {}
+}
+
+/// What a reference names: a binding, a global by name, or `this`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root<'a> {
+    Symbol(SymbolId),
+    Global(&'a str),
+    This,
+}
+
+/// A reference TypeScript can narrow: an identifier or `this`, then static members
+/// (`props.icon`, `a?.["b"]`).
+#[derive(Clone, PartialEq, Eq)]
+struct Path<'a> {
+    root: Root<'a>,
+    members: Vec<&'a str>,
+}
+
+impl Path<'_> {
+    /// Whether one of the two is the other or a member of it (`x` and `x.y.z`).
+    fn overlaps(&self, other: &Self) -> bool {
+        let shorter = self.members.len().min(other.members.len());
+        self.root == other.root && self.members[..shorter] == other.members[..shorter]
+    }
+}
+
+fn root<'a>(cx: &CheckCx<'_, 'a>, identifier: &IdentifierReference<'a>) -> Root<'a> {
+    match identifier
+        .reference_id
+        .get()
+        .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+    {
+        Some(symbol) => Root::Symbol(symbol),
+        None => Root::Global(identifier.name.as_str()),
+    }
+}
+
+/// `node` as a [`Path`], when it is one.
+fn path<'a>(cx: &CheckCx<'_, 'a>, node: &Expression<'a>) -> Option<Path<'a>> {
+    let member = match super::unwrap_ts(node) {
+        Expression::Identifier(identifier) => {
+            return Some(Path {
+                root: root(cx, identifier),
+                members: Vec::new(),
+            });
+        }
+        Expression::ThisExpression(_) => {
+            return Some(Path {
+                root: Root::This,
+                members: Vec::new(),
+            });
+        }
+        Expression::ChainExpression(chain) => chain.expression.member_expression()?,
+        node => node.as_member_expression()?,
+    };
+    let name = member.static_property_name()?;
+    let mut path = path(cx, member.object())?;
+    path.members.push(name.as_str()?);
+    Some(path)
+}
+
+/// The [`Path`]s an expression reads, each at its longest (`a.b.c`, not `a` and `a.b` too),
+/// functions inside it included.
+struct Reads<'s, 'c, 'a> {
+    cx: &'s CheckCx<'c, 'a>,
+    found: Vec<Path<'a>>,
+    /// Reading a test: a call's result is never narrowed (it is no reference), only its
+    /// arguments (a type guard's, `isX(x)`) and a method's object (`this is X`).
+    test: bool,
+    /// In a test, the members compared with a literal (`x.kind === "a"`): a discriminant.
+    compared: Vec<Path<'a>>,
+}
+
+impl<'a> Reads<'_, '_, 'a> {
+    fn jsx_member(&mut self, member: &JSXMemberExpression<'a>) -> Option<Path<'a>> {
+        let mut path = match &member.object {
+            JSXMemberExpressionObject::IdentifierReference(identifier) => Path {
+                root: root(self.cx, identifier),
+                members: Vec::new(),
+            },
+            JSXMemberExpressionObject::MemberExpression(inner) => self.jsx_member(inner)?,
+            JSXMemberExpressionObject::ThisExpression(_) => Path {
+                root: Root::This,
+                members: Vec::new(),
+            },
+        };
+        path.members.push(member.property.name.as_str());
+        Some(path)
+    }
+}
+
+impl<'a> Visit<'a> for Reads<'_, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_expression(&mut self, node: &Expression<'a>) {
+        match path(self.cx, node) {
+            Some(path) => self.found.push(path),
+            None => walk::walk_expression(self, node),
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if !self.test {
+            return walk::walk_call_expression(self, call);
+        }
+        if path(self.cx, &call.callee).is_none() {
+            self.visit_expression(&call.callee);
+        }
+        for argument in &call.arguments {
+            self.visit_argument(argument);
+        }
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if self.test && binary.operator.is_equality() {
+            for (side, other) in [(&binary.left, &binary.right), (&binary.right, &binary.left)] {
+                if literal(other)
+                    && let Some(path) = path(self.cx, side)
+                    && !path.members.is_empty()
+                {
+                    self.compared.push(path);
+                }
+            }
+        }
+        walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        self.found.push(Path {
+            root: root(self.cx, identifier),
+            members: Vec::new(),
+        });
+    }
+
+    fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
+        match self.jsx_member(member) {
+            Some(path) => self.found.push(path),
+            None => walk::walk_jsx_member_expression(self, member),
+        }
+    }
+}
+
+/// Whether TypeScript's narrowing by `tests` may reach a read in `branches`. In
+/// `<Show when={x}>{x.y}</Show>` the child is no longer behind the condition for TypeScript (it
+/// is a JSX child of a component, typed alone), so `x` is no longer narrowed there, where the
+/// conditional kept in a fragment, `<>{x ? x.y : null}</>`, still narrows it (#124).
+///
+/// A test narrows each reference it reads ([`Path`]: `x`, `props.icon`, `r.kind`; a call's result
+/// is none, its arguments are: a type guard's), and the object holding a member it reads when
+/// that member may be a discriminant: compared with a literal (`r.kind === "a"`), or tested at
+/// all, except on the component's props objects (`props.open && …props.children`: a props type
+/// is rarely a union). A branch that reads one of these, a member of it or what holds it
+/// (`<C {...props} />`) is narrowed there.
+fn narrowed_in<'a>(
+    cx: &CheckCx<'_, 'a>,
+    props: &[SymbolId],
+    tests: &[&Expression<'a>],
+    branches: &[&Expression<'a>],
+) -> bool {
+    let mut reads = Reads {
+        cx,
+        found: Vec::new(),
+        test: true,
+        compared: Vec::new(),
+    };
+    for test in tests {
+        reads.visit_expression(test);
+    }
+    let mut narrowed = std::mem::take(&mut reads.found);
+    let compared = std::mem::take(&mut reads.compared);
+    let object = |path: &Path<'a>| Path {
+        root: path.root,
+        members: path.members[..path.members.len() - 1].to_vec(),
+    };
+    let objects: Vec<Path<'a>> = narrowed
+        .iter()
+        .filter(|path| {
+            !path.members.is_empty()
+                && !matches!(path.root, Root::Symbol(symbol)
+                    if path.members.len() == 1 && props.binary_search(&symbol).is_ok())
+        })
+        .chain(&compared)
+        .map(object)
+        .collect();
+    narrowed.extend(objects);
+    // `x !== undefined` narrows `x`, not `undefined`.
+    narrowed.retain(|path| {
+        !(path.members.is_empty()
+            && matches!(path.root, Root::Global("undefined" | "NaN" | "Infinity")))
+    });
+    reads.test = false;
+    for branch in branches {
+        reads.visit_expression(branch);
+    }
+    reads
+        .found
+        .iter()
+        .any(|read| narrowed.iter().any(|path| path.overlaps(read)))
+}
+
+/// A literal a discriminant is compared with: a string, number, boolean, `null` or `undefined`.
+fn literal(node: &Expression<'_>) -> bool {
+    match super::unwrap_ts(node) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::Identifier(identifier) => identifier.name == "undefined",
+        Expression::UnaryExpression(unary) => {
+            unary.operator == UnaryOperator::UnaryNegation
+                && matches!(unary.argument, Expression::NumericLiteral(_))
+        }
+        _ => false,
+    }
 }

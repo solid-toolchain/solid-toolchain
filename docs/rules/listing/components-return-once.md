@@ -2,12 +2,13 @@
 
 ## check-readme
 
-| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`; the build's environment, `import.meta.env.NAME` or a `const` holding it; a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, text children or nothing at the key, no spread)) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they can be the built-ins there (imported in the same fix when the file does not import them, so TypeScript resolves them; under the file's own alias when it has one); always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
+| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`; the build's environment, `import.meta.env.NAME` or a `const` holding it; a prop constant at every render site, by per-prop constancy (`CheckCx::prop_constancy`: a component rendered only by this module's tags, each passing a constant, text children or nothing at the key, no spread)) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they can be the built-ins there (imported in the same fix when the file does not import them, so TypeScript resolves them; under the file's own alias when it has one) and no branch reads what the condition narrows (TypeScript types a child outside the condition, #124); always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
 
 ## check-readme-decisions
 
 | `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition), and how the fix writes and imports it | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with; `CheckCx::built_ins_for_fix` on the import facts (an alias of Solid's export, a type of that name at the top level, the declaration to join) |
 | `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
+| `components-return-once` | a branch reads what the condition narrows (no `<Show>`/`<Match>`) | references: an identifier or `this` and its static members, by symbol | kept: TypeScript's narrowing is syntactic too (a test's references, a call's arguments, the object of a member tested, except on the props objects unless compared with a literal: `solid_semantic::snapshots::props_objects`); no type is asked |
 | `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, `typeof` of a host's own global (`window`, `document`, `process`, …), `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes; also the build's environment (`import.meta.env.NAME`, or a `const` holding it: `Origins::environment`) and `!`, `&&`, `||`, `??` and comparisons over these |
 
 ## check-readme-facts
@@ -29,7 +30,9 @@
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
   `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every
-  branch they make a child is never a function (a function child is a render callback; #61), and always
+  branch they make a child is never a function (a function child is a render callback; #61) and
+  no branch reads what the condition narrows (`x`, `x.y`, a member's object: TypeScript types
+  a child outside the condition, so `<Show when={x}>{x.y}</Show>` loses the narrowing; #124), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
