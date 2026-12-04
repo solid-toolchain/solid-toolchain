@@ -128,7 +128,9 @@ pub(crate) fn reads_scopes(module: &Module<'_>, options: &ServerOptions<'_>) -> 
 /// `scoping` is the module's.
 /// `modes`: where the caller keeps the module's mode facts ([`crate::modes`]), asked when a
 /// capture first needs them (a module whose server functions capture nothing never asks);
-/// without it they are found then, as the pass finds them.
+/// without it they are found then, as the pass finds them. They must be the pass's view: found
+/// from the module alone (no [`crate::values::Outside`]), since more constants rule out more
+/// code and the check would then skip captures the pass rejects.
 pub fn invalid_captures<'s>(
     module: &'s Module<'s>,
     scoping: &'s Scoping,

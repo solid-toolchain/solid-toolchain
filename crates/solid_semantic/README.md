@@ -334,7 +334,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   the render plans and the mode facts.
   <!-- no-invalid-server-capture:begin -->
   `server::invalid_captures` (module, scoping, server options, where the caller keeps the mode
-  facts, asked when a capture first needs them): the server-function pass's capture check walking on past its first error (the
+  facts, asked when a capture first needs them; they must be the pass's own, `Modes::find` with
+  no `Outside`, or the check and the pass disagree on what is dead): the server-function pass's capture check walking on past its first error (the
   pass's own `ServerFacts::error` is the first), with the pass's gate (the directive's text;
   never a module-level file): `solid/no-invalid-server-capture` reads it
   (`tests/server_captures.rs`).
