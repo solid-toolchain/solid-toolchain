@@ -1249,6 +1249,41 @@ globalThis.load = async () => "/api/" + globalThis.registered();"#,
         rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
         runs: Runs::StaleFresh,
     },
+    // A store's nested proxy handed out (opus-pr12-escaped F1): the code the module does not
+    // see reads it before the `await`, so the memo runs again on the push and reads it fresh.
+    Moved {
+        declare: r#"import { createStore as createListStore } from "solid-js";
+const [ls, setLs] = createListStore({ list: ["a"] });
+setTimeout(() => setLs((d) => { d.list.push("b"); }));
+globalThis.register = (list) => { globalThis.registered = list; };
+globalThis.load = async () => "n" + globalThis.registered.length;"#,
+        name: "after await: a foreign call reads a store's nested proxy handed out (silent)",
+        original: r#"globalThis.register(ls.list);
+  const m = createMemo(async () => { const u = await globalThis.load(); return u + ":" + ls.list.length; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"globalThis.register(ls.list);
+  const m = createMemo(async () => { const v = ls.list.length; const u = await globalThis.load(); return u + ":" + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#"import { createStore as createListStore } from "solid-js";
+const [ls, setLs] = createListStore({ list: ["a"] });
+setTimeout(() => setLs((d) => { d.list.push("b"); }));
+globalThis.load = async () => "n";"#,
+        name: "after await: a foreign call before it, the store's proxy never handed out",
+        original: r#"const m = createMemo(async () => { const u = await globalThis.load(); return u + ":" + (ls.list.length > 1 ? "NEW" : "OLD"); });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        moved: r#"const m = createMemo(async () => { const v = ls.list.length > 1 ? "NEW" : "OLD"; const u = await globalThis.load(); return u + ":" + v; });
+  createEffect(() => m(), (v) => { log("read " + v); });
+  return <i />;"#,
+        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        runs: Runs::StaleFresh,
+    },
 ];
 
 fn rule(source: &str) -> Vec<Diagnostic> {

@@ -3347,7 +3347,39 @@ fn escaped_sources_leave_the_module() {
         // Nothing handed out: calls of accessors, member reads, values passed on, a native
         // handler, an inserted child, a computation's own function.
         (
-            "log(s(), st.v); const m = createMemo(() => s() + t()); const el = <p onClick={() => s()}>{() => t()}</p>;",
+            "log(s(), 'x' + st.v, -st.v); const m = createMemo(() => s() + t() + `${st.v}`); const el = <p onClick={() => s()}>{() => t()}</p>;",
+            &[],
+        ),
+        // A store's member passed on, not consumed by a conversion: it may be a nested proxy.
+        ("register(st.list);", &["st"]),
+        ("log(st.v);", &["st"]),
+        ("const l = st.list;", &["st"]),
+        ("tag`${st.list}`;", &["st"]),
+        // Into a local component's props: the store escapes when the component passes a member
+        // of its props on (not when it only consumes one), or its props escape.
+        (
+            "function Pass(p) { register(p.list); return <i />; } const el = <Pass list={st.list} />;",
+            &["st"],
+        ),
+        (
+            "function Pass(p) { register(p.list); return <i />; } const el = <Pass list={st} />;",
+            &["st"],
+        ),
+        (
+            "function Use(p) { return <i>{'n' + p.list.length}</i>; } const el = <Use list={st.list} />;",
+            &[],
+        ),
+        (
+            "function Pass(p) { return <Imp x={p.list} />; } const el = <Pass list={st.list} />;",
+            &["p", "st"],
+        ),
+        (
+            "function A(p) { return <B list={p.list} />; } function B(q) { register(q.list); return <i />; } const el = <A list={st.list} />;",
+            &["st"],
+        ),
+        // A prop's member passed on stays the props' value, not the props.
+        (
+            "export function C(props) { fetch(props.url); return <i />; } const el = <C />;",
             &[],
         ),
         // Passed, stored, returned, exported.
@@ -3383,4 +3415,11 @@ fn escaped_sources_leave_the_module() {
             "{body}"
         );
     }
+}
+
+/// `Use` is kept for every value use of every binding: its size is pinned so that growth is a
+/// deliberate choice (opus-pr12-escaped F4).
+#[test]
+fn use_size_is_pinned() {
+    assert_eq!(std::mem::size_of::<solid_semantic::calls::Use>(), 40);
 }

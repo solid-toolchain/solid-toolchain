@@ -759,7 +759,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   helper, a memo, a local object's method) or reads a member of a non-source binding it declares
   (a getter, a `merge`/`omit` props object's); not an import's or a global's, unless the source
   escaped the module (it, or a function that reads it, is passed, stored, returned, exported or
-  handed to a component's props: `Calls::escaped_sources`), when code the module does not see
+  handed to a component's props; for a store, also a member of it passed on, not only converted:
+  a nested proxy; `Calls::escaped_sources`), when code the module does not see
   may read it. Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
   A third kind: a member of a rendered component's props object (the parameter, `merge`/`omit`
   of it, an alias) assigned or updated, the object itself the target's object (not a member of a

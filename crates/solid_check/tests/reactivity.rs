@@ -1365,6 +1365,10 @@ fn reads_after_await_not_reported() {
         "const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
         "const m = createMemo(async () => { await fetch(location.href); return s(); }); register(m, s);",
         "const Child = (p) => { register(() => p.v); return <i />; }; const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
+        // A store's member handed out may be a nested proxy (opus-pr12-escaped F1): directly, or
+        // through a local component's props that pass it on.
+        "register(st.list); const m = createMemo(async () => { await load(); return 'n' + st.v; });",
+        "const Pass = (p) => { register(p.list); return <i />; }; const el = <Pass list={st.list} />; const m = createMemo(async () => { await load(); return 'n' + st.v; });",
     ];
     for body in silent {
         let source = format!(
@@ -1380,7 +1384,7 @@ fn reads_after_await_not_reported() {
             "s()",
         ),
         (
-            "const m = createMemo(async () => { await fetch(String(k())); return st.v; });",
+            "const m = createMemo(async () => { await fetch(String(k())); return `${st.v}`; });",
             "st.v",
         ),
         (
@@ -1405,6 +1409,12 @@ fn reads_after_await_not_reported() {
         (
             "fetch(props.url); const m = createMemo(async () => { await load(); return props.p; });",
             "props.p",
+        ),
+        // A store's member read as an operand, and a local component that only consumes its
+        // props' member: nothing handed out.
+        (
+            "const Use = (p) => <i>{'n' + p.list.length}</i>; const el = <Use list={st.list} />; const m = createMemo(async () => { await load(); return 'n' + st.v; });",
+            "st.v",
         ),
         // Passed to a local component that keeps its props: the getter stays in the module.
         (
