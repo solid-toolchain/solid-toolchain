@@ -1707,6 +1707,8 @@ impl Server {
 
     /// One edit applying `suggestions` together, skipping any whose edits overlap an earlier
     /// one's (each suggestion is applied whole or not at all), against the document's version.
+    /// An edit identical to one already taken (two fixes adding the same import) is shared:
+    /// written once, and no overlap.
     fn workspace_edit<'s>(
         &self,
         path: &str,
@@ -1714,18 +1716,23 @@ impl Server {
         index: &LineIndex,
         suggestions: impl IntoIterator<Item = &'s Suggestion>,
     ) -> WorkspaceEdit {
-        let mut taken: Vec<(u32, u32)> = Vec::new();
+        let mut taken: Vec<&solid_kernel::Edit> = Vec::new();
         let mut edits = Vec::new();
         for suggestion in suggestions {
             let clashes = suggestion.edits.iter().any(|edit| {
                 let (start, end) = (edit.span.start, edit.span.end);
-                taken.iter().any(|&taken| clash((start, end), taken))
+                taken.iter().any(|&taken| {
+                    taken != edit && clash((start, end), (taken.span.start, taken.span.end))
+                })
             });
             if clashes {
                 continue;
             }
             for edit in &suggestion.edits {
-                taken.push((edit.span.start, edit.span.end));
+                if taken.contains(&edit) {
+                    continue;
+                }
+                taken.push(edit);
                 edits.push(TextEdit {
                     range: index.range(text, edit.span.start, edit.span.end),
                     new_text: edit.replacement.clone(),

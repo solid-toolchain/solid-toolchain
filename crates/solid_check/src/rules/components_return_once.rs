@@ -6,7 +6,8 @@
 //! `return` is reported; a final `return cond ? a : b`, `return cond && a` or `return a || b` is
 //! reported with fixes that move the condition into JSX: always a fragment around it
 //! (`<>{cond ? a : b}</>`, same rendering, now reactive), and `<Show>` or `<Switch>`/`<Match>`
-//! when those names render the runtime's built-ins there and every branch they make a child is
+//! when those names can render the runtime's built-ins there (`CheckCx::built_ins_for_fix`: the
+//! fix imports one the file does not, so TypeScript resolves it too) and every branch they make a child is
 //! never a function ([`never_function`]: a function child is a render callback, called with the
 //! condition's accessor, where the returned function is called with no argument). An early return is fixed the same way
 //! when it is a guard: the only one, `if (cond) return a;` (no `else`, nothing else in it)
@@ -36,7 +37,7 @@ use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Edit, Span, Suggestion};
 
-use crate::model::built_in_in_scope;
+use crate::built_ins::BuiltIns;
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
 pub struct ComponentsReturnOnce;
@@ -225,22 +226,23 @@ impl<'a> Scan<'_, '_, 'a> {
         let span = Span::new(guard.span.start, last.span.end);
         let nothing = |node: Option<&Expression<'a>>| node.is_none_or(is_nothing);
         let mut suggestions = Vec::new();
-        if self.built_in(scope, "Show") {
+        if let Some(built_ins) = self.built_ins(scope, &["Show"]) {
+            let tag = &built_ins.tags[0];
             let show = match (nothing(then), nothing(otherwise)) {
                 (true, true) => None,
                 (true, false) if !otherwise.is_some_and(never_function) => None,
                 (false, _) if !then.is_some_and(never_function) => None,
                 (true, false) => Some(format!(
-                    "<Show when={{!({})}}>{}</Show>",
+                    "<{tag} when={{!({})}}>{}</{tag}>",
                     text(&guard.test),
                     self.child(otherwise.expect("not nothing"))
                 )),
                 (false, true) => Some(format!(
-                    "<Show when={{{test}}}>{}</Show>",
+                    "<{tag} when={{{test}}}>{}</{tag}>",
                     self.child(then.expect("not nothing"))
                 )),
                 (false, false) => Some(format!(
-                    "<Show when={{{test}}} fallback={{{}}}>{}</Show>",
+                    "<{tag} when={{{test}}} fallback={{{}}}>{}</{tag}>",
                     operand(otherwise),
                     self.child(then.expect("not nothing"))
                 )),
@@ -248,7 +250,7 @@ impl<'a> Scan<'_, '_, 'a> {
             if let Some(show) = show {
                 suggestions.push(Suggestion::new(
                     "Render the branches with <Show>",
-                    vec![Edit::new(span, format!("return {show};"))],
+                    built_ins.edits(Edit::new(span, format!("return {show};"))),
                 ));
             }
         }
@@ -266,15 +268,10 @@ impl<'a> Scan<'_, '_, 'a> {
         suggestions
     }
 
-    fn built_in(&self, scope: Option<ScopeId>, name: &str) -> bool {
-        let cx = self.cx;
-        built_in_in_scope(
-            &cx.facts.scoping,
-            cx.imports(),
-            cx.options.built_ins,
-            scope.unwrap_or(ScopeId::new(0)),
-            name,
-        )
+    /// How the fix writes Solid's `names` (`CheckCx::built_ins_for_fix`), when it can.
+    fn built_ins(&self, scope: Option<ScopeId>, names: &[&str]) -> Option<BuiltIns> {
+        self.cx
+            .built_ins_for_fix(scope.unwrap_or(ScopeId::new(0)), names)
     }
 
     /// `node` as a JSX child: as written when it is an element or fragment.
@@ -315,17 +312,17 @@ impl<'a> Scan<'_, '_, 'a> {
             &conditional.consequent
         };
         if conditions.len() >= 2 {
-            if self.built_in(scope, "Switch")
-                && self.built_in(scope, "Match")
-                && conditions
-                    .iter()
-                    .all(|(_, consequent)| never_function(consequent))
+            if conditions
+                .iter()
+                .all(|(_, consequent)| never_function(consequent))
+                && let Some(built_ins) = self.built_ins(scope, &["Switch", "Match"])
             {
+                let [switch, case] = [&built_ins.tags[0], &built_ins.tags[1]];
                 let matches: Vec<String> = conditions
                     .iter()
                     .map(|(test, consequent)| {
                         format!(
-                            "<Match when={{{}}}>{}</Match>",
+                            "<{case} when={{{}}}>{}</{case}>",
                             text(test),
                             self.child(consequent)
                         )
@@ -333,26 +330,30 @@ impl<'a> Scan<'_, '_, 'a> {
                     .collect();
                 suggestions.push(Suggestion::new(
                     "Render the branches with <Switch> and <Match>",
-                    vec![Edit::new(
+                    built_ins.edits(Edit::new(
                         span,
                         format!(
-                            "<Switch{}>\n{}\n</Switch>",
+                            "<{switch}{}>\n{}\n</{switch}>",
                             fallback_attribute(fallback),
                             matches.join("\n")
                         ),
-                    )],
+                    )),
                 ));
             }
-        } else if self.built_in(scope, "Show") && never_function(child) {
+        } else if conditions.len() == 1
+            && never_function(child)
+            && let Some(built_ins) = self.built_ins(scope, &["Show"])
+        {
+            let tag = &built_ins.tags[0];
             let replacement = if is_nothing(&conditional.consequent) {
                 format!(
-                    "<Show when={{!({})}}>{}</Show>",
+                    "<{tag} when={{!({})}}>{}</{tag}>",
                     text(&conditional.test),
                     self.child(&conditional.alternate)
                 )
             } else {
                 format!(
-                    "<Show when={{{}}}{}>{}</Show>",
+                    "<{tag} when={{{}}}{}>{}</{tag}>",
                     text(&conditional.test),
                     fallback_attribute(&conditional.alternate),
                     self.child(&conditional.consequent)
@@ -360,7 +361,7 @@ impl<'a> Scan<'_, '_, 'a> {
             };
             suggestions.push(Suggestion::new(
                 "Render the branches with <Show>",
-                vec![Edit::new(span, replacement)],
+                built_ins.edits(Edit::new(span, replacement)),
             ));
         }
         suggestions.push(self.fragment_of(span));
@@ -370,19 +371,20 @@ impl<'a> Scan<'_, '_, 'a> {
     fn logical(&self, logical: &LogicalExpression<'a>, scope: Option<ScopeId>) -> Vec<Suggestion> {
         let mut suggestions = Vec::new();
         if logical.operator == LogicalOperator::And
-            && self.built_in(scope, "Show")
             && never_function(&logical.right)
+            && let Some(built_ins) = self.built_ins(scope, &["Show"])
         {
+            let tag = &built_ins.tags[0];
             suggestions.push(Suggestion::new(
                 "Render it with <Show>",
-                vec![Edit::new(
+                built_ins.edits(Edit::new(
                     logical.span,
                     format!(
-                        "<Show when={{{}}}>{}</Show>",
+                        "<{tag} when={{{}}}>{}</{tag}>",
                         self.cx.text(&logical.left),
                         self.child(&logical.right)
                     ),
-                )],
+                )),
             ));
         }
         suggestions.push(self.fragment_of(logical.span));

@@ -90,7 +90,9 @@ async function run() {
     "vscode.executeCodeActionProvider",
     list,
     new vscode.Range(0, 0, 0, 0),
-    "source.fixAll.solid"
+    "source.fixAll.solid",
+    // Resolved: the server computes a "fix all" edit when it is chosen (`codeAction/resolve`).
+    1
   );
   check("source.fixAll.solid offered", fixAll?.length === 1, (fixAll ?? []).map(action => action.title));
   if (fixAll?.length) await vscode.workspace.applyEdit(fixAll[0].edit);
@@ -107,7 +109,9 @@ async function run() {
 
   // 5. Rename: a `.tsx` file's is TypeScript's (the client never asks solid-lsp), a `.tsrx`
   // binding a shorthand attribute reads is solid-lsp's, written out as TSRX.
-  const tsx = await vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", list, new vscode.Position(0, 22), "properties");
+  // The `props` of `List(props)`: past the `import { For }` the fixes added.
+  const signature = listDocument.getText().indexOf("List(props") + "List(".length;
+  const tsx = await vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", list, listDocument.positionAt(signature), "properties");
   const tsxEdits = (tsx?.entries() ?? []).flatMap(([uri, edits]) => edits.map(edit => `${uri.path.split("/").pop()}:${edit.range.start.line}:${edit.newText}`));
   check("rename in .tsx: TypeScript's", tsxEdits.length > 1 && tsxEdits.every(edit => edit.startsWith("List.tsx:") && edit.endsWith(":properties")), tsxEdits);
   const view = file("src/View.tsrx");

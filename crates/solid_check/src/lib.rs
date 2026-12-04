@@ -31,6 +31,7 @@ use solid_semantic::{AnalysisOptions, Facts};
 use solid_syntax::Module;
 use types::{ImportedToken, Pending, Question};
 
+mod built_ins;
 mod cx;
 pub mod depth;
 pub mod fix;
