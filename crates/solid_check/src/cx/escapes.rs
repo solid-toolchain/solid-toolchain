@@ -3,7 +3,8 @@
 //!
 //! Question: may code this module does not see (an import's, a global's) read this source
 //! synchronously, when it runs? Answer: whether the source, or a function whose code reads it,
-//! leaves the module (passed, stored, returned, exported, handed to a component's props). One
+//! leaves the module (passed, stored, returned, exported, handed to a component's props; for a
+//! store, a member passed on, which may be a nested proxy). One
 //! linear pass on first use, kept for the module: the same whichever rule asks first. An opaque
 //! module tracks no source, so nothing is asked of it.
 

@@ -1287,6 +1287,10 @@ pub struct Use {
     /// name the module resolves (`<Probe …>`); `None` otherwise (a member tag, a global, a
     /// fragment's value).
     pub receiver: Option<SymbolId>,
+    /// A [`UseKind::MemberEscape`] whose chain's value a conversion consumes (an operand of
+    /// arithmetic, a comparison, `in`, a template literal's part, unary `+`/`-`/`~`, a compound
+    /// assignment's right side): its code may run, but nothing keeps the value.
+    pub operand: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1484,6 +1488,8 @@ impl Calls {
             declared: Vec::new(),
             declarators: FxHashMap::default(),
             pure: FxHashSet::default(),
+            operands: FxHashSet::default(),
+            operand: false,
             in_chain: false,
             data: FxHashMap::default(),
             plain_writes: FxHashSet::default(),
@@ -1738,10 +1744,15 @@ impl Calls {
     ///   parameter is a tracked one ([`Tracked::Props`]): then the source escapes when that
     ///   parameter does (a fixpoint, linear: each parameter once); passed as an argument,
     ///   exported, stored, returned, spread or otherwise used ([`UseKind::Other`]), given to
-    ///   JSX, aliased by a binding that is not plain, or written. A member's value passed on
-    ///   ([`UseKind::MemberEscape`], which also counts an operand) and an accessor's call pass
-    ///   a value, not the source: a prop's value is no reader of the props. A store's nested
-    ///   proxy passed on (`register(st.list)`) is not followed: a known miss.
+    ///   JSX, aliased by a binding that is not plain, or written. An accessor's call passes a
+    ///   value, not the source.
+    /// - **Members passed on** ([`UseKind::MemberEscape`] but an operand, [`Use::operand`]: an
+    ///   argument, an initializer, a return value, an element, a spread): a store's member may
+    ///   be a nested proxy (`register(st.list)`), so the store escapes. A prop's member value
+    ///   is no reader of the props (`fetch(props.url)` keeps them), but it may be a store's
+    ///   proxy the module put there: a store (or props object) whose value or member is placed
+    ///   in a local component's props escapes when that component's props pass a member on, or
+    ///   escape (the same fixpoint).
     pub fn escaped_sources(&self, scoping: &Scoping) -> FxHashSet<SymbolId> {
         let mut escaped = FxHashSet::default();
         if self.opaque || self.tracked.is_empty() {
@@ -1788,6 +1799,11 @@ impl Calls {
         }
         // The sources a props parameter's escape takes with it.
         let mut follows: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+        // The stores and props objects whose values or members a props parameter's members
+        // passed on take with them.
+        let mut member_follows: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+        // The stores and props objects a member of which is passed on.
+        let mut members_out: Vec<SymbolId> = Vec::new();
         for &(symbol, used) in &self.uses {
             solid_kernel::work::tick();
             let root = self.canonical(symbol);
@@ -1805,12 +1821,24 @@ impl Calls {
                     .and_then(|tag| self.bound(tag))
                     .and_then(|function| parameters.get(&function).copied())
             };
+            let object = matches!(
+                self.tracked.get(&root),
+                Some(Tracked::Store | Tracked::Props)
+            );
+            // The value (or a member's value) is kept by whoever receives it.
+            let kept = !matches!(
+                used.kind,
+                UseKind::Typeof | UseKind::Call { .. } | UseKind::Member { .. }
+            ) && !used.operand;
             let out = match used.kind {
                 UseKind::Typeof => false,
                 // Read by the getter the compiler hands the receiver, not by `from`'s run.
                 _ if used.props => match received() {
                     Some(parameter) if parameter != root => {
                         follows.entry(parameter).or_default().push(root);
+                        if object && kept {
+                            member_follows.entry(parameter).or_default().push(root);
+                        }
                         false
                     }
                     Some(_) => false,
@@ -1824,22 +1852,53 @@ impl Calls {
                 | UseKind::Tag { .. }
                 | UseKind::Write => true,
                 UseKind::Alias(alias) => self.canonical(alias) != root,
-                UseKind::Call { .. }
-                | UseKind::Member { .. }
-                | UseKind::MemberEscape
-                | UseKind::MethodCall => false,
+                UseKind::MemberEscape => {
+                    if object && kept {
+                        members_out.push(root);
+                    }
+                    false
+                }
+                UseKind::Call { .. } | UseKind::Member { .. } | UseKind::MethodCall => false,
             };
             if out {
                 escaped.insert(root);
             }
         }
-        let mut queue: Vec<SymbolId> = escaped.iter().copied().collect();
-        while let Some(parameter) = queue.pop() {
+        // The fixpoint: an escaped source's members leave too; a store whose members leave
+        // escapes; each follows its edges. Each symbol is entered once per set.
+        enum Out {
+            Escaped(SymbolId),
+            Members(SymbolId),
+        }
+        let mut queue: Vec<Out> = escaped.iter().map(|&symbol| Out::Escaped(symbol)).collect();
+        queue.extend(members_out.into_iter().map(Out::Members));
+        escaped.clear();
+        let mut members: FxHashSet<SymbolId> = FxHashSet::default();
+        let edges = |map: &FxHashMap<SymbolId, Vec<SymbolId>>, symbol: SymbolId| {
+            map.get(&symbol).map_or(&[][..], Vec::as_slice).to_vec()
+        };
+        while let Some(out) = queue.pop() {
             solid_kernel::work::tick();
-            for &source in follows.get(&parameter).map_or(&[][..], Vec::as_slice) {
-                solid_kernel::work::tick();
-                if escaped.insert(source) {
-                    queue.push(source);
+            match out {
+                Out::Escaped(symbol) => {
+                    if escaped.insert(symbol) {
+                        queue.push(Out::Members(symbol));
+                        for source in edges(&follows, symbol) {
+                            solid_kernel::work::tick();
+                            queue.push(Out::Escaped(source));
+                        }
+                    }
+                }
+                Out::Members(symbol) => {
+                    if members.insert(symbol) {
+                        if self.tracked.get(&symbol) == Some(&Tracked::Store) {
+                            queue.push(Out::Escaped(symbol));
+                        }
+                        for source in edges(&member_follows, symbol) {
+                            solid_kernel::work::tick();
+                            queue.push(Out::Members(source));
+                        }
+                    }
                 }
             }
         }
@@ -2143,6 +2202,10 @@ struct Walk<'s> {
     declarators: FxHashMap<SymbolId, Declarator>,
     /// Member expressions whose value is only read where it ends.
     pure: FxHashSet<NodeId>,
+    /// Member expressions whose value a conversion consumes ([`Walk::mark_operand`]).
+    operands: FxHashSet<NodeId>,
+    /// The member chain being classified is an operand ([`Use::operand`]).
+    operand: bool,
     /// Walking the object of a member expression that is itself a member chain: its root is
     /// classified by the outermost member already.
     in_chain: bool,
@@ -2554,6 +2617,7 @@ impl Walk<'_> {
                 certain: self.flow.certain(),
                 props: self.flow.props > 0,
                 receiver: self.receiver.filter(|_| self.flow.props > 0),
+                operand: self.operand,
             },
             link: call,
         });
@@ -2568,36 +2632,60 @@ impl Walk<'_> {
 
     /// Marks `expression`'s member chains as only read where they end.
     fn mark_pure(&mut self, expression: &Expression<'_>) {
+        self.mark(expression, false);
+    }
+
+    /// Marks `expression`'s member chains as an operand a conversion consumes (arithmetic, a
+    /// comparison, a template literal's part): their value is passed on to no one
+    /// ([`Use::operand`]).
+    fn mark_operand(&mut self, expression: &Expression<'_>) {
+        self.mark(expression, true);
+    }
+
+    /// [`Walk::mark_pure`] (`operand` false) or [`Walk::mark_operand`].
+    fn mark(&mut self, expression: &Expression<'_>, operand: bool) {
         match strip(expression) {
             Expression::StaticMemberExpression(member) => {
-                self.pure.insert(member.node_id());
+                self.marked(member.node_id(), operand);
             }
             Expression::ComputedMemberExpression(member) => {
-                self.pure.insert(member.node_id());
+                self.marked(member.node_id(), operand);
             }
             Expression::ChainExpression(chain) => match &chain.expression {
                 ChainElement::StaticMemberExpression(member) => {
-                    self.pure.insert(member.node_id());
+                    self.marked(member.node_id(), operand);
                 }
                 ChainElement::ComputedMemberExpression(member) => {
-                    self.pure.insert(member.node_id());
+                    self.marked(member.node_id(), operand);
                 }
                 _ => {}
             },
             Expression::LogicalExpression(logical) => {
-                self.mark_pure(&logical.left);
-                self.mark_pure(&logical.right);
+                self.mark(&logical.left, operand);
+                self.mark(&logical.right, operand);
             }
             Expression::ConditionalExpression(conditional) => {
-                self.mark_pure(&conditional.consequent);
-                self.mark_pure(&conditional.alternate);
+                self.mark(&conditional.consequent, operand);
+                self.mark(&conditional.alternate, operand);
             }
             Expression::SequenceExpression(sequence) => {
-                for expression in &sequence.expressions {
-                    self.mark_pure(expression);
+                // An operand's value is the last expression's; the others are discarded.
+                let count = sequence.expressions.len();
+                for (index, expression) in sequence.expressions.iter().enumerate() {
+                    if !operand || index + 1 == count {
+                        self.mark(expression, operand);
+                    }
                 }
             }
             _ => {}
+        }
+    }
+
+    fn marked(&mut self, node: NodeId, operand: bool) {
+        if operand {
+            self.operands.insert(node);
+        } else {
+            self.pure.insert(node);
         }
     }
 
@@ -2622,7 +2710,11 @@ impl Walk<'_> {
         if kind == UseKind::MemberEscape && self.unclassified(root) {
             self.depths.insert(root.span.start, 1 + chain_links(object));
         }
+        self.operand = kind == UseKind::MemberEscape
+            && !self.operands.is_empty()
+            && self.operands.contains(&node);
         self.classify_reference(root, kind, None);
+        self.operand = false;
     }
 
     /// Classifies the chain `node` heads unless it is inside a chain already, then walks its
@@ -2943,6 +3035,7 @@ impl Walk<'_> {
                     certain: true,
                     props: false,
                     receiver: None,
+                    operand: false,
                 },
                 link: None,
             });
@@ -3000,6 +3093,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 certain: self.flow.certain(),
                 props: self.flow.props > 0,
                 receiver: self.receiver.filter(|_| self.flow.props > 0),
+                operand: self.operand,
             },
             link: None,
         });
@@ -3045,7 +3139,13 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
-        // A part is converted to a string: its own `toString` runs (not a read).
+        // A part is converted to a string: its own `toString` runs (not a read). A tagged
+        // template's parts are the tag's arguments instead: passed on.
+        if self.tagged_quasi != Some(template.node_id()) {
+            for expression in &template.expressions {
+                self.mark_operand(expression);
+            }
+        }
         walk::walk_template_literal(self, template);
     }
 
@@ -3159,6 +3259,11 @@ impl<'a> Visit<'a> for Walk<'_> {
             UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
         ) {
             self.mark_pure(&unary.argument);
+        } else if matches!(
+            unary.operator,
+            UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
+        ) {
+            self.mark_operand(&unary.argument);
         }
         walk::walk_unary_expression(self, unary);
     }
@@ -3179,6 +3284,11 @@ impl<'a> Visit<'a> for Walk<'_> {
             {
                 self.mark_pure(&binary.left);
                 self.mark_pure(&binary.right);
+            }
+            // Converted: the value is consumed, not kept (`in` asks the right operand for a key).
+            operator if operator != BinaryOperator::Instanceof => {
+                self.mark_operand(&binary.left);
+                self.mark_operand(&binary.right);
             }
             BinaryOperator::Instanceof => {
                 if self
@@ -3251,6 +3361,10 @@ impl<'a> Visit<'a> for Walk<'_> {
                 || primitive_valued(&assignment.right))
         {
             self.plain_write(target);
+        }
+        // A compound arithmetic, bitwise or shift assignment converts its right side.
+        if !assignment.operator.is_logical() && assignment.operator != AssignmentOperator::Assign {
+            self.mark_operand(&assignment.right);
         }
         if assignment.operator.is_logical() {
             self.uncertain(|walk| walk::walk_assignment_expression(walk, assignment));
