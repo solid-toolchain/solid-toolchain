@@ -379,10 +379,8 @@ fn never_changes(cx: &CheckCx<'_, '_>, test: &Expression<'_>) -> bool {
     if cx.reruns(test).constant() {
         return true;
     }
-    // No read of the environment, nothing more to decide (and nothing to walk).
-    if !cx.source().contains("import.meta.env") {
-        return false;
-    }
+    // One walk of this test alone: each `if`'s test is walked once, so the rule stays linear (a
+    // scan of the whole source here, per test, made nested `if`s quadratic by instructions).
     let mut work = vec![test];
     while let Some(expression) = work.pop() {
         solid_kernel::work::tick();
