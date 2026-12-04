@@ -363,3 +363,111 @@ fn reports_are_leaks_across_two_requests() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// ---- the build fact: a Vite SSR app's server build, as `solid-check` loads it -----------
+
+/// The rule's reports in `src/probe.jsx` (the probe's module, `source`, whose `App` the server
+/// entry renders) of a Solid 2 app Vite renders on the server, checked by the project host with
+/// no configuration (no `render.serverRender`: the build is the graph's,
+/// `solid_project::builds`), through the resolver `solid-check` uses; `server` is the server
+/// entry's text.
+fn ssr_reports(tag: &str, source: &str, server: &str) -> usize {
+    use solid_project::{Checks, Project};
+    use solid_resolve::{NodeResolver, ResolveOptions};
+    let files: [(&str, String); 5] = [
+        (
+            "package.json",
+            r#"{ "type": "module", "scripts": { "build": "vite build" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#
+                .to_owned(),
+        ),
+        (
+            "vite.config.ts",
+            "import { defineConfig } from 'vite';\nimport solid from 'vite-plugin-solid';\nexport default defineConfig({ plugins: [solid({ ssr: true })], build: { ssr: 'src/entry-server.jsx' } });\n".to_owned(),
+        ),
+        ("index.html", "<!doctype html><html><body></body></html>\n".to_owned()),
+        ("src/entry-server.jsx", server.to_owned()),
+        ("src/probe.jsx", format!("// @ts-nocheck\n{source}")),
+    ];
+    let dir = std::env::temp_dir().join(format!("solid-equiv-scope-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    for (path, text) in &files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, text).unwrap();
+    }
+    let options = ResolveOptions {
+        lazy: true,
+        ..ResolveOptions::default()
+    };
+    let defaults = Checks::default();
+    let checks = Checks {
+        rules: vec![solid_check::RuleSetting::new(
+            solid_check::rule(RULE).unwrap(),
+            Severity::Warning,
+        )],
+        project_rules: Vec::new(),
+        ..defaults
+    }
+    .resolved_with(options.platform, options.conditions.as_deref());
+    let resolver = NodeResolver::new(options).with_workspace(vec![dir.clone()]);
+    let mut project = Project::with_checks(resolver, checks);
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .filter(|(path, _)| !path.ends_with(".json") && !path.ends_with(".html"))
+        .map(|(path, text)| (dir.join(path).display().to_string(), text.clone()))
+        .collect();
+    project.update_many(
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let probe = dir.join("src/probe.jsx").display().to_string();
+    let file = project.graph().file(&probe).unwrap();
+    let count = project
+        .diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == RULE)
+        .count();
+    let _ = std::fs::remove_dir_all(&dir);
+    count
+}
+
+/// The server entry, rendering the probe's `App` per request with `@solidjs/web`'s
+/// `renderToString` (`renderer`: another package's).
+fn server_entry(package: &str) -> String {
+    format!(
+        "// @ts-nocheck\nimport {{ renderToString }} from '{package}';\nimport {{ App }} from './probe.jsx';\nexport function render(v) {{ return renderToString(() => <App v={{v}} />); }}\n"
+    )
+}
+
+/// The build fact under the rule: in a Vite SSR app checked with no configuration, a module the
+/// server entry (`build.ssr`, rendering with `@solidjs/web`) keeps is loaded by a server build
+/// that renders, so the project host reports exactly what the SSR compile's host reports (each
+/// report a leak across two requests: `reports_are_leaks_across_two_requests`, on the same
+/// sources). A server entry that renders with no Solid 2 renderer (`solid-js/web`, Solid 1's)
+/// leaves every probe silent. No Node needed.
+#[test]
+fn a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile() {
+    let mut failures = Vec::new();
+    for (index, probe) in PROBES.iter().enumerate() {
+        let (name, .., reports) = probe;
+        let source = source(probe);
+        let found = ssr_reports(&index.to_string(), &source, &server_entry("@solidjs/web"));
+        if (found == 1) != *reports {
+            failures.push(format!("{name}: reported {found}, declared {reports}"));
+        }
+        let other = ssr_reports(
+            &format!("{index}-other"),
+            &source,
+            &server_entry("solid-js/web"),
+        );
+        if other != 0 {
+            failures.push(format!(
+                "{name}: reported under a server entry that renders no Solid 2"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

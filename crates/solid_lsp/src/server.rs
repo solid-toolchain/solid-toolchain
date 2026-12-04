@@ -305,6 +305,8 @@ impl Server {
                     // Module files the project does not hold, beside one a constant is read
                     // through (`Project::disk_changed`).
                     "**/*.{mjs,cjs,mts,cts}".to_owned(),
+                    // An app's page, which the build fact reads its client entries from.
+                    "**/*.html".to_owned(),
                     format!("**/{CONFIG_FILE}"),
                     // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
                     // (a TypeScript config of any name), with the workspace markers.
@@ -570,15 +572,20 @@ impl Server {
             let Some(path) = uri::to_path(&change.uri) else {
                 continue;
             };
+            // And, for the build fact, an `index.html` edited and any file created or removed
+            // (one of an app's public directory may now shadow a page's script):
+            // `Project::disk_changed` reads each for what it may move.
             if !in_node_modules(&path)
-                && path.rsplit('/').next().is_some_and(|name| {
-                    name == "package.json"
-                        || [
-                            ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".tsrx",
-                        ]
-                        .iter()
-                        .any(|extension| name.ends_with(extension))
-                })
+                && (change.typ != FileChangeType::CHANGED
+                    || path.rsplit('/').next().is_some_and(|name| {
+                        name == "package.json"
+                            || [
+                                ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
+                                ".tsrx", ".html",
+                            ]
+                            .iter()
+                            .any(|extension| name.ends_with(extension))
+                    }))
             {
                 beside.push(path.clone());
             }

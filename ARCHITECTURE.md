@@ -619,11 +619,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   fix.
 - `solid/no-module-scope-reactive-primitive`: a proven `createSignal(value)` (`Calls::primitive`,
   `value_first`, its setter bound) created in the module's own body where the server build runs
-  it (`CheckCx::reach`), in an SSR compile (`module_build` the server's, `server_render` true;
-  a project host and a test runner's file are silent), whose setter's only use (`Calls::uses`)
+  it (`CheckCx::reach`), in an SSR compile (`module_build` the server's, `server_render` true),
+  or in a project host where the build fact proves a rendering server build loads the module
+  (`CheckCx::loads`, the `Ask::Loaded` gate; a test runner's file is silent), whose setter's only use (`Calls::uses`)
   is a call with a parameter or member read (`CheckCx::value`'s source) in a component this
   module renders by a tag (`Calls::runs`: `Scheduled(Render)`) held directly by an export, at a
-  point and from a tag M proves runs in the server build. No fact added; no fix. One walk of the module, only when a write survives (`Check::run`).
+  point and from a tag M proves runs in the server build. No fix. One walk of the module, only when a write survives (`Check::run`).
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
@@ -646,8 +647,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   package (`PrimitiveCall::package`) throws in the build that runs the module (`solid-js` in the
   client build only, its server entry running the call; `@solidjs/signals` in either), the build
   being the host's (`RenderConfig::build`: a compile's own `generate`, a project's with no
-  server render from its resolver's platform and conditions; unknown is silent, a test runner's
-  file among them), the identity the host's too (`CheckCx::solid_host`: no bundler alias and no
+  server render from its resolver's platform and conditions; else, in a project host, the build
+  fact's proof that the client build loads the module, `CheckCx::loads` and the `Ask::Loaded`
+  gate; unknown is silent, a test runner's file among them), the identity the host's too (`CheckCx::solid_host`: no bundler alias and no
   redirect of the project's own resolver, `Resolver::solid_redirects`), the call proven to run there
   by the mode facts (`CheckCx::reach`, asked for a candidate only). Only where the coverage fact
   proves the file unchecked (`report_unless_checked`: TypeScript rejects the call, TS2554). No

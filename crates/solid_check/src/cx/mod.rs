@@ -29,6 +29,7 @@ mod values;
 mod written;
 
 pub use depth::TooDeep;
+pub use host::Loads;
 pub use prototypes::Extended;
 pub use render::{Render, Unbuilt, Unrendered};
 pub use retained::Unused;

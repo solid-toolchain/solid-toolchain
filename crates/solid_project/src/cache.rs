@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 13;
+pub const FORMAT: u32 = 14;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -446,6 +446,15 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                     out.u8(redirects.bits());
                 }
             }
+            // Which imports every bundler keeps (`FileChecks::live_imports`): their count, then
+            // one byte per eight, low bit first.
+            out.uint(checks.live_imports.len() as u64);
+            for chunk in checks.live_imports.chunks(8) {
+                out.u8(chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0u8, |bits, (index, &live)| bits | (u8::from(live) << index)));
+            }
             // What the module summaries proved of the imports, when asked: 0, or 1 and each
             // (specifier, name, answer), the answer in D8's text (`-` for none).
             match &checks.constants {
@@ -592,6 +601,20 @@ pub(crate) fn decode(
                 1 => Some(solid_semantic::calls::Redirected::from_bits(input.u8()?)?),
                 _ => return None,
             };
+            // A count of bits, eight to a byte: bounded by the bytes left times eight.
+            let count = usize::try_from(input.uint()?).ok()?;
+            if count.div_ceil(8) > input.bytes.len().saturating_sub(input.at) {
+                return None;
+            }
+            let mut live_imports = Vec::with_capacity(count);
+            for _ in 0..count.div_ceil(8) {
+                let bits = input.u8()?;
+                for index in 0..8 {
+                    if live_imports.len() < count {
+                        live_imports.push(bits & (1 << index) != 0);
+                    }
+                }
+            }
             let constants = match input.u8()? {
                 0 => None,
                 1 => {
@@ -631,6 +654,7 @@ pub(crate) fn decode(
                 programs,
                 redirects,
                 constants,
+                live_imports,
             })
         }
         _ => return None,

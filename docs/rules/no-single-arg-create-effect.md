@@ -100,24 +100,45 @@ through `RenderConfig::module_build` / `CheckCx::module_build`, unknown with its
   not know which modules each build loads: a helper only the server entry imports is the
   server's alone), `Unbuilt::ServerOutput` (`generate: "ssr"`), `Unbuilt::Universal`
   (`"universal"`, `"dynamic"`) or `Unbuilt::Unstated` (nothing said).
+- **A project's module graph** (`solid-check`, the language server, where the build is
+  otherwise unknown: `Unbuilt::Unstated`, `Unbuilt::ServerRender`): the build fact
+  (`solid_project::builds`, `Ask::Loaded`) proves which builds load the module, from the
+  builds' entries over the imports every bundler keeps, read from a Vite app's own
+  configuration: the one default-named `vite.config.*` of a directory whose `package.json`
+  scripts run `vite` there (read as a shell splits them: no `cd`, `--dir`, `--filter`, `-C` before it, no other root or config; a command-line `--ssr` replaces the config's SSR entry), its default export an object literal (alone or in `defineConfig`
+  from `vite`), read as written, never run, with no `root`, no `resolve` touching a Solid
+  specifier, and no plugin but Solid's (not in `start` mode, its options plain data), `vite-tsconfig-paths` and Tailwind's (with no argument). The client build
+  loads each `<script type="module" src>` of the `index.html` beside the config as Vite parses
+  it (raw-text and RCDATA content is no markup; a public file of that path wins), unless the
+  config moves the app type or the client inputs, and what it imports; the server build, the
+  SSR entries the config names (`build.ssr: "<entry>"`, `build.ssr: true` with a literal
+  `rollupOptions.input`, or `environments.ssr.build`'s input) that call `@solidjs/web`'s
+  `renderToString` or `renderToStream` at their top level or in a function they export. Only
+  imports that load the target under every host are followed (a relative specifier that names
+  one file, or an alias every host maps to one; a binding a live value position uses, so no
+  TypeScript elision or tree-shaking drops it; a literal `import()` only where the module's
+  evaluation runs it, never in a callback, a handler or a branch): a module an unresolved or
+  conditional edge alone reaches (an `import()` of a template or in an event handler, a
+  workspace package) stays unknown, and silent. `solid-js` is reported where the client build
+  is proven to load the module; `@solidjs/signals` where a build M proves runs the call is.
 - **A test runner's file** (a project's, by its path: `*.test.*`, `*.spec.*`, `__tests__/`,
   `test/`, Node's, Bun's and Deno's default names; `Host::test_module`): unknown
   (`Unbuilt::TestRunner`). The runner's environment picks the entry (Vitest's
   `environment: "node"` resolves Solid's server entries, `jsdom` the browser's), and the
   project host reads no runner's configuration. The Vite plugin's compiles know their build.
 
-So the command line and the editor report nothing for `solid-js` unless the project says it has
-no server render:
+So the command line and the editor report `solid-js` in a module the build fact proves the
+client build loads, and everywhere when the project says it has no server render:
 
 ```jsonc
 // solid-check.json
 { "render": { "serverRender": false } }
 ```
 
-That is the cost of soundness: no fact says which modules a server render loads, and markers in
-the module's text (a `renderToString` import, a `.server.` path) were the old rule's guess,
-which the server-only helper of gate-pr23 A defeats. Cross-module "loaded only by the server"
-is a follow-up (issue #77).
+Markers in the module's text (a `renderToString` import, a `.server.` path) were the old rule's
+guess, which the server-only helper of gate-pr23 A defeats: the build fact proves the client
+build loads a module from its entries instead, and never claims a module is the server's
+alone, so that helper stays silent (`a_vite_ssr_app_s_module_is_the_client_build_s`).
 
 ## What it reports
 
@@ -176,8 +197,10 @@ browser: none throws, none is reported; the controls throw and are reported).
 ## False negatives (by design)
 
 - Every file TypeScript checks (TS2554/TS2556), and JavaScript whose coverage is unknown.
-- Every module whose build the host does not say (above): in a project, everything until
-  `render.serverRender: false` is set, and every test runner's file.
+- Every module whose build the host does not say (above): in a project, every module the build
+  fact does not prove a build loads (no Vite `index.html` or SSR entry it can read from the
+  config as written, an unresolved or dropped import on the way), until
+  `render.serverRender: false` is set; and every test runner's file.
 - Every file whose Solid specifiers the project's resolver sends elsewhere, or may (a `paths`
   wildcard such as `"*"` matches them all).
 - Every call M does not prove `Runs`: behind runtime data, a namespace `isServer`

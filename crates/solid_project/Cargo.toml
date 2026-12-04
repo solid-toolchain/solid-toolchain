@@ -23,6 +23,7 @@ oxc_syntax.workspace = true
 rustc-hash.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 solid_check.workspace = true
+solid_html.workspace = true
 solid_compile.workspace = true
 solid_frontend.workspace = true
 solid_kernel.workspace = true

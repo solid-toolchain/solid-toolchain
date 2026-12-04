@@ -26,8 +26,13 @@ The plugin reports every reactive primitive called outside a function. This rule
 what the facts prove, and is silent elsewhere:
 
 - **Where**: an SSR compile (the host's `module_build` is the server's and `server_render` is
-  true; the Vite plugin's server environment). A project host (`solid-check`, the language
-  server) does not know which modules its server build loads: silent there.
+  true; the Vite plugin's server environment), or, in a project host (`solid-check`, the
+  language server), a module the build fact (`solid_project::builds`, `Ask::Loaded`) proves a
+  server build that renders loads: from the SSR entries a Vite app's config names as written
+  (`build.ssr`, or `environments.ssr.build`'s input) that call `@solidjs/web`'s `renderToString`
+  or `renderToStream`, over the imports every bundler keeps. Unknown is silent: an SSR entry
+  given only on the command line (`vite build --ssr`) or loaded by a custom server
+  (`ssrLoadModule`) is not read.
 - **What**: a proven `createSignal(value)` (not a derived signal, which is a memo on the
   server), in the standard tuple shape, in the module's own body, where M proves the server
   build runs it. Not `createStore`: Solid 2.0.4's server setter takes only a draft function (a
@@ -50,6 +55,11 @@ No fix: moving state into a component or a context provider is a design change.
 - `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`: 24 probes compiled in SSR
   mode and run as two requests on one module evaluation (production and development): every
   report leaks; guarded writes do not; the listed misses leak and are silent.
+- `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`'s
+  `a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile`: the same probes as the module a
+  Vite SSR app's server entry renders (`build.ssr`, `renderToString` from `@solidjs/web`),
+  checked by the project host with no configuration: reported exactly where the SSR compile
+  reports (each a leak above), and nothing when the entry renders with no Solid 2 renderer.
 - `crates/solid_compile/tests/check_analysis.rs`: reported by an SSR compile's checks, not a DOM
   compile's.
 - Corpus (5,385 files) through an SSR compile's checks: 0 reports. The real top-level signals
@@ -61,4 +71,5 @@ An updater (`set(c => c + 1)`), a constant value, any value but a parameter or a
 (a call, an object), a setter written more than once or exported, a writer two tags below the
 export (sol-pr11: the component between is not proven to run), a store, a write in a nested function, an
 effect or a flow's children, a writer exported or rendered from another module, state created
-through a helper or an IIFE, code after a `switch` on data (M), and every project-host check.
+through a helper or an IIFE, code after a `switch` on data (M), and every project-host module
+the build fact does not prove a rendering server build loads.

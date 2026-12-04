@@ -112,6 +112,21 @@ const SILENT: Reports = Reports {
 
 /// (name, source, the runtime, the rule).
 const PROBES: &[(&str, &str, Throws, Reports)] = &[
+    // An async compute function, alone, in a component.
+    (
+        "async effect in a component",
+        r#"import { createEffect, createSignal } from "solid-js";
+export function App() {
+  const [output, setOutput] = createSignal({});
+  createEffect(async () => {
+    const result = await Promise.resolve(true);
+    setOutput(prev => ({ ...prev, result }));
+  }/*fill*/);
+  return <main><span>{JSON.stringify(output())}</span></main>;
+}"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
     // Reported in the client build: `solid-js` throws there, not on the server.
     (
         "effect in a component",
@@ -1051,5 +1066,152 @@ fn a_redirected_solid_is_not_reported() {
         "no-single-arg-create-effect: {} redirect runs held",
         ran.len()
     );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// ---- the build fact: a Vite SSR app's builds, as `solid-check` loads it ----------------
+
+/// A Solid 2 app Vite renders on the server, around `app` (the module both entries render, its
+/// `App` export): its `package.json`, a Vite config naming the server entry (`build.ssr`), the
+/// `index.html` loading the client entry, the client entry (hydrating `App`), the server entry
+/// (rendering it with `@solidjs/web`'s `renderToString`, and importing `server.jsx`, a helper
+/// only it loads, holding `helper`).
+fn vite_ssr_app(app: &str, helper: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "package.json",
+            r#"{ "type": "module", "scripts": { "build": "vite build" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#
+                .to_owned(),
+        ),
+        (
+            "vite.config.ts",
+            "import { defineConfig } from 'vite';\nimport solid from 'vite-plugin-solid';\nexport default defineConfig({ plugins: [solid({ ssr: true })], build: { ssr: 'src/entry-server.jsx' } });\n".to_owned(),
+        ),
+        (
+            "index.html",
+            "<!doctype html><html><body><div id=\"app\"></div><script type=\"module\" src=\"/src/entry-client.jsx\"></script></body></html>\n".to_owned(),
+        ),
+        (
+            "src/entry-client.jsx",
+            "// @ts-nocheck\nimport { hydrate } from '@solidjs/web';\nimport { App } from './app.jsx';\nhydrate(() => <App />, document.getElementById('app'));\n".to_owned(),
+        ),
+        (
+            "src/entry-server.jsx",
+            "// @ts-nocheck\nimport { renderToString } from '@solidjs/web';\nimport { App } from './app.jsx';\nimport { helper } from './lib/server.jsx';\nexport function render() { helper(); return renderToString(() => <App />); }\n".to_owned(),
+        ),
+        ("src/lib/server.jsx", helper.to_owned()),
+        ("src/app.jsx", app.to_owned()),
+    ]
+}
+
+/// The rule's reports in each module file of a Vite SSR app (`vite_ssr_app`), checked by the
+/// project host with no configuration (no `render.serverRender`: the build is the graph's),
+/// through the resolver `solid-check` uses.
+fn ssr_reports(tag: &str, app: &str, helper: &str) -> std::collections::BTreeMap<String, usize> {
+    let files = vite_ssr_app(app, helper);
+    let dir = std::env::temp_dir().join(format!("solid-equiv-ssr-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    for (path, text) in &files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, text).unwrap();
+    }
+    let options = ResolveOptions {
+        lazy: true,
+        ..ResolveOptions::default()
+    };
+    let defaults = Checks::default();
+    let checks = Checks {
+        rules: vec![solid_check::RuleSetting::new(
+            solid_check::rule(RULE).unwrap(),
+            Severity::Warning,
+        )],
+        project_rules: Vec::new(),
+        ..defaults
+    }
+    .resolved_with(options.platform, options.conditions.as_deref());
+    let resolver = NodeResolver::new(options).with_workspace(vec![dir.clone()]);
+    let mut project = Project::with_checks(resolver, checks);
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .filter(|(path, _)| !path.ends_with(".json") && !path.ends_with(".html"))
+        .map(|(path, text)| (dir.join(path).display().to_string(), text.clone()))
+        .collect();
+    project.update_many(
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let reports = texts
+        .iter()
+        .map(|(path, _)| {
+            let file = project.graph().file(path).unwrap();
+            let count = project
+                .diagnostics(file)
+                .iter()
+                .filter(|diagnostic| diagnostic.code == RULE)
+                .count();
+            (
+                path.strip_prefix(&format!("{}/", dir.display()))
+                    .unwrap()
+                    .to_owned(),
+                count,
+            )
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    reports
+}
+
+/// The build fact (`solid_project::builds`) under the rule: in a Vite SSR app checked with no
+/// configuration, both builds load the app both entries render (the server's renders), so every
+/// probe the rule reports in either build (each one throws there:
+/// `the_rule_agrees_with_the_runtime`) is reported in it, and nothing else is; a helper only the
+/// server entry loads is never reported by `solid-js`'s client premise (gate-pr23 A). No Node
+/// needed: the runtime half is `the_rule_agrees_with_the_runtime`'s, on the same sources.
+#[test]
+fn a_vite_ssr_app_s_module_is_the_client_build_s() {
+    let mut failures = Vec::new();
+    for (index, (name, source, throws, reports)) in PROBES.iter().enumerate() {
+        let app = format!("// @ts-nocheck\n{}\n", source.replace(HOLE, ""));
+        let helper = format!(
+            "// @ts-nocheck\n{}\nexport function helper() {{ return App(); }}\n",
+            source.replace(HOLE, "")
+        );
+        let found = ssr_reports(&index.to_string(), &app, &helper);
+        let reported = found["src/app.jsx"] == 1;
+        let expected = reports.client || reports.server;
+        if reported != expected {
+            failures.push(format!(
+                "{name}: in the app, reported {reported}, expected {expected} ({reports:?})"
+            ));
+        }
+        if reported && !(throws.client || throws.server) {
+            failures.push(format!(
+                "{name}: reported in the app, no throw in either build"
+            ));
+        }
+        // The server's helper: reported only where the server build throws (`@solidjs/signals`
+        // in a branch the server runs), never for `solid-js` (gate-pr23 A).
+        let helper = found["src/lib/server.jsx"] == 1;
+        let expected = reports.server || (reports.unknown && throws.server);
+        if helper != expected {
+            failures.push(format!(
+                "{name}: in the server's helper, reported {helper}, expected {expected}"
+            ));
+        }
+        if helper && !throws.server {
+            failures.push(format!(
+                "{name}: reported in the server's helper, no throw there"
+            ));
+        }
+        for file in ["src/entry-client.jsx", "src/entry-server.jsx"] {
+            if found[file] != 0 {
+                failures.push(format!("{name}: reported in {file}"));
+            }
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

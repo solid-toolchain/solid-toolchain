@@ -252,6 +252,16 @@ pub struct Project<R> {
     /// The reverse of `signal_origins`: per declaring module, the files whose reports rest on
     /// it ([`Project::identity_moved`]). A superset: an entry no longer true costs a check.
     resting: FxHashMap<FileId, FxHashSet<FileId>>,
+    /// Which builds load each module ([`crate::builds`]): computed when a file's checks ask
+    /// (`solid_check`'s `Ask::Loaded`, settled by [`Project::recheck_cross`]), dropped by every
+    /// propagation (any edit may move an entry, an edge or a kept import), and computed again
+    /// then only if some file still asks.
+    builds: OnceLock<crate::builds::Builds>,
+    /// The files whose checks ask which builds load them (`Ask::Loaded`, in the cases left to
+    /// the summaries and the graph), kept by [`Project::recheck_cross`], which every file
+    /// whose checks change passes through: a propagation settles them again without a look at
+    /// any other file. A superset: a removed file costs a lookup.
+    build_readers: FxHashSet<FileId>,
 }
 
 /// What [`Project::reach_programs`] found.
@@ -291,6 +301,8 @@ impl<R: Resolver> Project<R> {
             aliased: false,
             signal_origins: FxHashMap::default(),
             resting: FxHashMap::default(),
+            builds: OnceLock::new(),
+            build_readers: FxHashSet::default(),
         }
     }
 
@@ -642,6 +654,8 @@ impl<R: Resolver> Project<R> {
             }
         }
         let all: Vec<FileId> = self.graph.files().collect();
+        // The kept imports are the checks' (computed when a rule may ask the build fact).
+        self.builds = OnceLock::new();
         self.reconstant(&all);
         self.recheck_cross(&all);
         for (file, text) in changed {
@@ -877,8 +891,27 @@ impl<R: Resolver> Project<R> {
             })
             .collect();
         let readers = self.readers(&FxHashSet::default(), &stems);
-        let files = self.reconstant(&readers);
+        let mut files = self.reconstant(&readers);
         self.recheck_cross(&files);
+        // A `package.json`, an `index.html`, a config the build fact reads its entries from, or a
+        // file of an app's public directory (one may now shadow a page's script): the fact is
+        // computed again and the files asking it are settled again.
+        let normalized: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
+        if self
+            .builds
+            .get()
+            .is_some_and(|builds| normalized.iter().any(|path| builds.reads(path)))
+        {
+            self.builds = OnceLock::new();
+            let readers: Vec<FileId> = self
+                .build_readers()
+                .into_iter()
+                .filter(|file| !files.contains(file))
+                .collect();
+            // Those whose results moved are in the update, for the hosts to publish.
+            let moved = self.recheck_cross(&readers);
+            files.extend(moved);
+        }
         let mut update = Update {
             change: Change::default(),
             dirty: Default::default(),
@@ -1813,10 +1846,54 @@ impl<R: Resolver> Project<R> {
         }
     }
 
-    /// Recomputes the cross-module diagnostics of `files` from their stored uses.
-    fn recheck_cross(&mut self, files: &[FileId]) {
+    /// Which builds load each module ([`crate::builds`]), computed on first use since the last
+    /// propagation.
+    pub fn builds(&self) -> &crate::builds::Builds {
+        self.builds.get_or_init(|| self.compute_builds())
+    }
+
+    /// [`Project::builds`], computed now (not kept).
+    pub fn compute_builds(&self) -> crate::builds::Builds {
+        crate::builds::compute(&self.graph, |file| {
+            let state = self.state(file);
+            crate::builds::FileFacts {
+                summary: state.and_then(|state| state.summary.as_ref()),
+                live_imports: state
+                    .and_then(|state| state.checks.as_ref())
+                    .map_or(&[][..], |checks| checks.live_imports.as_slice()),
+                // Only what is in memory: a warm load reads no file for this (the few configs
+                // and entries the fact reads come from disk then, through the resolver).
+                text: state.and_then(|state| match &state.text {
+                    Text::Read(text) => Some(text.as_str()),
+                    Text::Unread { read, .. } => read.get().and_then(Option::as_deref),
+                    Text::None => None,
+                }),
+            }
+        })
+    }
+
+    /// The files whose checks ask which builds load them ([`Project::build_readers`]), sorted.
+    fn build_readers(&self) -> Vec<FileId> {
+        let mut readers: Vec<FileId> = self
+            .build_readers
+            .iter()
+            .copied()
+            .filter(|&file| {
+                solid_kernel::work::tick();
+                self.state(file)
+                    .and_then(|state| state.checks.as_ref())
+                    .is_some_and(asks_loaded)
+            })
+            .collect();
+        readers.sort_unstable();
+        readers
+    }
+
+    /// Recomputes the cross-module diagnostics of `files` from their stored uses; the files whose
+    /// cross-module results moved.
+    fn recheck_cross(&mut self, files: &[FileId]) -> Vec<FileId> {
         let Some(checks) = &self.checks else {
-            return;
+            return Vec::new();
         };
         let rules = &checks.project_rules;
         let demand = query::Demand::new(&*self);
@@ -1835,12 +1912,15 @@ impl<R: Resolver> Project<R> {
                     &mut origins,
                 );
                 if !checks.import_pending.is_empty() {
+                    // Asked only by a case that asks it: the graph's walk is computed then.
+                    let loaded = |build| self.builds().answer(file, build);
                     let (settled, left) = settle_imported(
                         &self.graph,
                         &demand,
                         file,
                         &checks.import_pending,
                         &checks.imported,
+                        &loaded,
                     );
                     cross.extend(settled);
                     cross.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
@@ -1851,6 +1931,18 @@ impl<R: Resolver> Project<R> {
             .collect();
         let needed = demand.into_needed(&self.graph);
         self.demand.extend(needed);
+        for &file in files {
+            let asks = self
+                .state(file)
+                .and_then(|state| state.checks.as_ref())
+                .is_some_and(asks_loaded);
+            if asks {
+                self.build_readers.insert(file);
+            } else {
+                self.build_readers.remove(&file);
+            }
+        }
+        let mut moved = Vec::new();
         for (file, (cross, pending), origins) in results {
             self.set_signal_origins(file, origins);
             if !pending.is_empty() {
@@ -1870,8 +1962,10 @@ impl<R: Resolver> Project<R> {
                 checks.cross_definite = cross;
                 checks.cross_pending = pending;
                 checks.resolve(Some(&types.answers));
+                moved.push(file);
             }
         }
+        moved
     }
 
     /// Records the modules declaring the imported signals `file`'s cross-module diagnostics
@@ -1998,6 +2092,9 @@ impl<R: Resolver> Project<R> {
             let walked: FxHashSet<FileId> = dirty.files.iter().copied().collect();
             extra.retain(|file| !walked.contains(file));
         }
+        // Any edit may move which builds load a module, for files the dirty walk does not reach
+        // (an entry added, an import kept or dropped far away): computed again on first use.
+        self.builds = OnceLock::new();
         self.reconstant(&dirty.files);
         for file in self.reconstant(&extra) {
             if !dirty.files.contains(&file) {
@@ -2005,6 +2102,24 @@ impl<R: Resolver> Project<R> {
             }
         }
         self.recheck_cross(&dirty.files);
+        // The files asking which builds load them, outside the dirty walk: settled again under
+        // the new graph (a file whose cases settle as before changes nothing).
+        let readers: Vec<FileId> = {
+            let walked: FxHashSet<FileId> = dirty.files.iter().copied().collect();
+            self.build_readers()
+                .into_iter()
+                .filter(|file| !walked.contains(file))
+                .collect()
+        };
+        // A reader whose results moved is in the update, as a dirty file is: a host republishes
+        // those (the language server, `--watch`).
+        if !readers.is_empty() {
+            for file in self.recheck_cross(&readers) {
+                if !dirty.files.contains(&file) {
+                    dirty.files.push(file);
+                }
+            }
+        }
         self.stale_types(&change);
         let update = Update { change, dirty };
         // A JavaScript file's coverage may follow the imports of a checking program's files:
@@ -3000,4 +3115,13 @@ fn reaches_changed<R: Resolver>(
 /// answers what was asked once the batch applied every summary).
 fn unanswered(_: &str, _: &str) -> Option<Constant> {
     None
+}
+
+/// Whether a file's checks hold a case asking which builds load it (`Ask::Loaded`).
+fn asks_loaded(checks: &FileChecks) -> bool {
+    checks.import_pending.iter().any(|case| {
+        case.questions
+            .iter()
+            .any(|question| matches!(question.ask, solid_check::types::Ask::Loaded(_)))
+    })
 }

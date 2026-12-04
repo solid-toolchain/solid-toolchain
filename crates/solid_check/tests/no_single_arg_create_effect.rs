@@ -818,3 +818,119 @@ fn the_coverage_answer_settles() {
         "unknown: silent"
     );
 }
+
+/// The rule under a project host that answers which builds load the module
+/// (`Host::answers_loaded`): its reports, and the questions of each case left to the host.
+fn asked(
+    render: &RenderConfig,
+    programs: TypeScope,
+    test_module: bool,
+    source: &str,
+) -> (Vec<String>, Vec<Vec<Ask>>) {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
+    let options = AnalysisOptions {
+        host: Host {
+            programs,
+            render,
+            test_module,
+            answers_loaded: true,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("a rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    let text = |span: solid_kernel::Span| source[span.start as usize..span.end as usize].to_owned();
+    (
+        checked.diagnostics.iter().map(|d| text(d.span)).collect(),
+        checked
+            .pending
+            .iter()
+            .map(|case| {
+                // The gate holds the diagnostic in the outcome that reports it.
+                assert_eq!(case.yes.len() + case.no.len(), 1, "{case:#?}");
+                case.questions.iter().map(|question| question.ask).collect()
+            })
+            .collect(),
+    )
+}
+
+/// The build fact (`solid_project::builds`): where the host's build is unknown only for want of
+/// its module graph, the report is gated on `Ask::Loaded`, for the build the call throws in;
+/// nowhere else.
+#[test]
+fn gated_on_the_project_s_graph() {
+    let call =
+        format!("{EFFECT}export const App = () => {{ createEffect(() => 1); return <p />; }};");
+    let unstated = RenderConfig::UNKNOWN;
+    let server_render = RenderConfig {
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    for render in [&unstated, &server_render] {
+        // `solid-js`: the client build; unchecked, the gate alone.
+        assert_eq!(
+            asked(render, TypeScope::Unchecked, false, &call),
+            (vec![], vec![vec![Ask::Loaded(Build::Client)]])
+        );
+        // Coverage unknown: the gate and the coverage question.
+        assert_eq!(
+            asked(render, TypeScope::Unknown, false, &call),
+            (vec![], vec![vec![Ask::Loaded(Build::Client), Ask::Checked]])
+        );
+        // TypeScript checks it: nothing.
+        assert_eq!(
+            asked(render, TypeScope::Checked, false, &call),
+            (vec![], vec![])
+        );
+    }
+    // `@solidjs/signals` behind `isServer`: the server build's.
+    let signals = format!(
+        "{SIGNALS}{IS_SERVER}export const App = () => {{ if (isServer) createEffect(() => 1); return <p />; }};"
+    );
+    assert_eq!(
+        asked(&server_render, TypeScope::Unchecked, false, &signals),
+        (vec![], vec![vec![Ask::Loaded(Build::Server)]])
+    );
+    // Never asked: a test runner's file, a universal output, a server output mode, conditions
+    // that pick different entries, a known build (reported, or not, at once).
+    let universal = RenderConfig {
+        generate: Known::Known(OutputMode::Universal),
+        ..RenderConfig::UNKNOWN
+    };
+    let ssr = RenderConfig {
+        generate: Known::Known(OutputMode::Ssr),
+        ..RenderConfig::UNKNOWN
+    };
+    let conditions = RenderConfig {
+        build: Err(Unbuilt::Conditions),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(
+        asked(&unstated, TypeScope::Unchecked, true, &call),
+        (vec![], vec![])
+    );
+    for render in [&universal, &ssr, &conditions] {
+        assert_eq!(
+            asked(render, TypeScope::Unchecked, false, &call),
+            (vec![], vec![])
+        );
+    }
+    assert_eq!(
+        asked(&client(), TypeScope::Unchecked, false, &call),
+        (vec!["createEffect(() => 1)".to_owned()], vec![])
+    );
+    assert_eq!(
+        asked(&build(Build::Server), TypeScope::Unchecked, false, &call),
+        (vec![], vec![])
+    );
+}

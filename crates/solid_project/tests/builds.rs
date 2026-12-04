@@ -1,0 +1,1081 @@
+//! The build fact (`solid_project::builds`): which builds load each module, from a Vite app's
+//! `index.html` and the SSR entries its config names (Solid 2's server renderers called there),
+//! over the imports every bundler keeps; and the two rules that ask it
+//! (`solid/no-single-arg-create-effect`, `solid/no-module-scope-reactive-primitive`) reporting
+//! only where it proves the build.
+
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
+use std::collections::BTreeMap;
+
+use solid_project::{Checks, FileId, Project, RelativeResolver};
+use solid_semantic::host::Build;
+
+/// Relative imports, JavaScript no program checks, and the files the project does not hold
+/// (`package.json`, `index.html`), by path.
+struct Disk(BTreeMap<String, String>);
+
+impl solid_project::Resolver for Disk {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+
+    fn exists_beyond_project(&self, path: &str) -> bool {
+        self.0.contains_key(path)
+    }
+
+    fn read_beyond_project(&self, path: &str) -> Option<String> {
+        self.0.get(path).cloned()
+    }
+
+    /// A minimal reading of the scripts (the real one is `solid_resolve`'s, tested there and
+    /// through the command line): Vite runs here when some script's words hold `vite` and none
+    /// moves it (`cd`, `--root`, `--config`).
+    fn vite_runs(&self, directory: &str) -> solid_project::ViteRuns {
+        let Some(manifest) = self.0.get(&format!("{directory}/package.json")) else {
+            return solid_project::ViteRuns::Unknown;
+        };
+        let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        let scripts: Vec<&str> = manifest["scripts"]
+            .as_object()
+            .map(|scripts| {
+                scripts
+                    .values()
+                    .filter_map(|script| script.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if scripts.iter().any(|script| {
+            script.contains("cd ") || script.contains("--root") || script.contains("--config")
+        }) || !scripts
+            .iter()
+            .any(|script| script.split_whitespace().any(|word| word == "vite"))
+        {
+            return solid_project::ViteRuns::Unknown;
+        }
+        solid_project::ViteRuns::Here {
+            ssr: scripts.iter().any(|script| script.contains("--ssr")),
+        }
+    }
+}
+
+fn load(files: &[(&str, &str)], disk: &[(&str, &str)]) -> Project<Disk> {
+    let disk = Disk(
+        disk.iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect(),
+    );
+    let mut project = Project::with_checks(disk, Checks::default());
+    project.update_many(files.iter().copied());
+    project
+}
+
+fn id(project: &Project<Disk>, path: &str) -> FileId {
+    project
+        .graph()
+        .file(path)
+        .unwrap_or_else(|| panic!("no {path}"))
+}
+
+/// The diagnostics of `rule` in `path`, as the source they cover.
+fn reported(project: &Project<Disk>, path: &str, rule: &str) -> Vec<String> {
+    let file = id(project, path);
+    let text = project.text(file).unwrap();
+    project
+        .diagnostics(file)
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code == rule)
+        .map(|diagnostic| {
+            text[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+        })
+        .collect()
+}
+
+const EFFECT: &str = "solid/no-single-arg-create-effect";
+const MODULE_SCOPE: &str = "solid/no-module-scope-reactive-primitive";
+
+/// `(client, server)` proven for `path`.
+fn loaded(project: &Project<Disk>, path: &str) -> (bool, bool) {
+    let file = id(project, path);
+    let builds = project.builds();
+    (
+        builds.answer(file, Build::Client) == solid_check::types::Answer::Yes,
+        builds.answer(file, Build::Server) == solid_check::types::Answer::Yes,
+    )
+}
+
+const SSR_PACKAGE: &str = r#"{ "type": "module", "scripts": { "dev": "node server.js", "build": "vite build" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#;
+const SSR_CONFIG: &str = "import { defineConfig } from 'vite';
+import solid from 'vite-plugin-solid';
+export default defineConfig({ plugins: [solid({ ssr: true })], build: { ssr: 'src/entry-server.jsx' } });";
+const SSR_HTML: &str = r#"<!doctype html><html><body><div id="app"><!--app-html--></div>
+<script type="module" src="/src/entry-client.jsx"></script></body></html>"#;
+
+/// A Solid 2 app Vite renders on the server: `index.html` loads the client entry, the config
+/// names the server entry, which renders the app with `@solidjs/web`'s `renderToString`.
+fn ssr_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("/ssr/vite.config.ts", SSR_CONFIG),
+        (
+            "/ssr/src/entry-client.jsx",
+            "// @ts-nocheck
+import { hydrate } from '@solidjs/web';
+import { App } from './App.jsx';
+import { track } from './lib/client-only.js';
+track();
+hydrate(() => <App />, document.getElementById('app'));",
+        ),
+        (
+            "/ssr/src/entry-server.jsx",
+            "// @ts-nocheck
+import { renderToString } from '@solidjs/web';
+import { App } from './App.jsx';
+import { logRequest } from './lib/server-only.js';
+export function render(url) { logRequest(); return renderToString(() => <App who={url} />); }",
+        ),
+        (
+            "/ssr/src/App.jsx",
+            "// @ts-nocheck
+import { createEffect, createSignal } from 'solid-js';
+import { Counter } from './components/Counter.jsx';
+import { save } from './lib/actions.js';
+const [name, setName] = createSignal('');
+function Greeting(props) { setName(props.who); return <p>{name()}</p>; }
+export function App(props) {
+  createEffect(() => console.log('app'));
+  return <main><Greeting who={props.who} /><Counter /><button onClick={() => save(1)}>s</button></main>;
+}",
+        ),
+        (
+            "/ssr/src/lib/client-only.js",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+export function track() { createEffect(() => document.title); }",
+        ),
+        (
+            "/ssr/src/lib/server-only.js",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+export function logRequest() { createEffect(() => 1); }",
+        ),
+        (
+            "/ssr/src/lib/actions.js",
+            "'use server';
+// @ts-nocheck
+import { audit } from './audit.js';
+export async function save(value) { audit(value); }",
+        ),
+        (
+            "/ssr/src/lib/audit.js",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+export function audit(value) { createEffect(() => value); }",
+        ),
+        (
+            "/ssr/src/components/Counter.jsx",
+            "// @ts-nocheck
+import { createEffect, createSignal } from 'solid-js';
+import { unused } from './unused.js';
+import { onlyInDeadCode } from './dead.js';
+function never() { return onlyInDeadCode; }
+export function Counter() { const [c] = createSignal(0); createEffect(() => c()); return <b>{c()}</b>; }",
+        ),
+        (
+            "/ssr/src/components/unused.js",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+createEffect(() => 3);
+export const unused = 1;",
+        ),
+        (
+            "/ssr/src/components/dead.js",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+createEffect(() => 3);
+export const onlyInDeadCode = 1;",
+        ),
+    ]
+}
+
+fn ssr_disk() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("/ssr/package.json", SSR_PACKAGE),
+        ("/ssr/index.html", SSR_HTML),
+    ]
+}
+
+#[test]
+fn a_vite_ssr_app_s_builds() {
+    let project = load(&ssr_files(), &ssr_disk());
+    // The client's: the page's script and what it keeps.
+    assert_eq!(loaded(&project, "/ssr/src/entry-client.jsx"), (true, false));
+    assert_eq!(
+        loaded(&project, "/ssr/src/lib/client-only.js"),
+        (true, false)
+    );
+    // Both: the app the two entries render.
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, true));
+    assert_eq!(
+        loaded(&project, "/ssr/src/components/Counter.jsx"),
+        (true, true)
+    );
+    // The server's: the config's SSR entry, which renders, and what it keeps.
+    assert_eq!(loaded(&project, "/ssr/src/entry-server.jsx"), (false, true));
+    assert_eq!(
+        loaded(&project, "/ssr/src/lib/server-only.js"),
+        (false, true)
+    );
+    // A `"use server"` module: the client holds references; the server its body and imports.
+    assert_eq!(loaded(&project, "/ssr/src/lib/actions.js"), (false, true));
+    assert_eq!(loaded(&project, "/ssr/src/lib/audit.js"), (false, true));
+    // An import whose binding no live code uses: dropped by TypeScript and tree-shaking.
+    assert_eq!(
+        loaded(&project, "/ssr/src/components/unused.js"),
+        (false, false)
+    );
+    assert_eq!(
+        loaded(&project, "/ssr/src/components/dead.js"),
+        (false, false)
+    );
+}
+
+#[test]
+fn single_arg_effects_where_the_client_build_loads_them() {
+    let project = load(&ssr_files(), &ssr_disk());
+    let effect = |path| reported(&project, path, EFFECT);
+    assert_eq!(
+        effect("/ssr/src/lib/client-only.js"),
+        vec!["createEffect(() => document.title)"]
+    );
+    assert_eq!(
+        effect("/ssr/src/App.jsx"),
+        vec!["createEffect(() => console.log('app'))"]
+    );
+    assert_eq!(
+        effect("/ssr/src/components/Counter.jsx"),
+        vec!["createEffect(() => c())"]
+    );
+    // Only the server build (no throw there), or not proven loaded.
+    for path in [
+        "/ssr/src/entry-server.jsx",
+        "/ssr/src/lib/server-only.js",
+        "/ssr/src/lib/audit.js",
+        "/ssr/src/components/unused.js",
+        "/ssr/src/components/dead.js",
+    ] {
+        assert_eq!(effect(path), Vec::<String>::new(), "{path}");
+    }
+}
+
+#[test]
+fn module_scope_state_where_a_rendering_server_build_loads_it() {
+    let project = load(&ssr_files(), &ssr_disk());
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        vec!["createSignal('')"]
+    );
+    // A server entry that does not render with `@solidjs/web` (Solid 1's `solid-js/web`, or
+    // nothing): no server render proven, the client build still is.
+    for server in [
+        "// @ts-nocheck
+import { renderToString } from 'solid-js/web';
+import { App } from './App.jsx';
+export function render() { return renderToString(() => <App />); }",
+        "// @ts-nocheck
+import { App } from './App.jsx';
+export const app = App;",
+    ] {
+        let mut files = ssr_files();
+        files[2] = ("/ssr/src/entry-server.jsx", server);
+        let project = load(&files, &ssr_disk());
+        assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, false));
+        assert_eq!(
+            reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            reported(&project, "/ssr/src/App.jsx", EFFECT),
+            vec!["createEffect(() => console.log('app'))"]
+        );
+    }
+    // The SSR entry in `environments.ssr` (Vite 6+): the same.
+    let mut files = ssr_files();
+    files[0] = (
+        "/ssr/vite.config.ts",
+        "export default { environments: { ssr: { build: { rollupOptions: { input: { index: './src/entry-server.jsx' } } } } } };",
+    );
+    let project = load(&files, &ssr_disk());
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, true));
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        vec!["createSignal('')"]
+    );
+}
+
+#[test]
+fn no_app_proven_no_report() {
+    let files = ssr_files();
+    // A `sideEffects` field, no `package.json`, no script running Vite here (its root is the
+    // directory it runs in), and a config built in a function: nothing proven.
+    let function_config = "export default defineConfig(({ command }) => ({ build: { ssr: 'src/entry-server.jsx' } }));";
+    for (config, disk) in [
+        (
+            SSR_CONFIG,
+            vec![
+                (
+                    "/ssr/package.json",
+                    r#"{ "sideEffects": false, "scripts": { "dev": "vite" } }"#,
+                ),
+                ("/ssr/index.html", SSR_HTML),
+            ],
+        ),
+        (SSR_CONFIG, vec![("/ssr/index.html", SSR_HTML)]),
+        (
+            SSR_CONFIG,
+            vec![
+                (
+                    "/ssr/package.json",
+                    r#"{ "scripts": { "dev": "node server.js" } }"#,
+                ),
+                ("/ssr/index.html", SSR_HTML),
+            ],
+        ),
+        (
+            SSR_CONFIG,
+            vec![
+                (
+                    "/ssr/package.json",
+                    r#"{ "scripts": { "dev": "vite --root web" } }"#,
+                ),
+                ("/ssr/index.html", SSR_HTML),
+            ],
+        ),
+        (function_config, ssr_disk()),
+    ] {
+        let mut files = files.clone();
+        files[0] = ("/ssr/vite.config.ts", config);
+        let project = load(&files, &disk);
+        for (path, _) in &files {
+            assert_eq!(loaded(&project, path), (false, false), "{path}");
+            assert_eq!(reported(&project, path, EFFECT), Vec::<String>::new());
+            assert_eq!(reported(&project, path, MODULE_SCOPE), Vec::<String>::new());
+        }
+    }
+    // A config that moves the root: neither the page nor the entry is proven.
+    let mut moved = files.clone();
+    moved[0] = (
+        "/ssr/vite.config.ts",
+        "export default { root: 'web', build: { ssr: 'src/entry-server.jsx' } };",
+    );
+    let project = load(&moved, &ssr_disk());
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (false, false));
+    // Solid's resolution on the server moved: the server build is not proven.
+    let mut conditions = files;
+    conditions[0] = (
+        "/ssr/vite.config.ts",
+        "export default { build: { ssr: 'src/entry-server.jsx' }, ssr: { resolve: { conditions: ['browser'] } } };",
+    );
+    let project = load(&conditions, &ssr_disk());
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, false));
+}
+
+const SPA_CONFIG: &str = "import { defineConfig } from 'vite';
+import solid from 'vite-plugin-solid';
+export default defineConfig({ plugins: [solid()] });";
+const SPA_PACKAGE: &str = r#"{ "scripts": { "dev": "vite", "build": "vite build" }, "dependencies": { "solid-js": "2.0.4" } }"#;
+
+#[test]
+fn a_vite_spa_s_index_html() {
+    let files = [
+        ("/spa/vite.config.js", SPA_CONFIG),
+        (
+            "/spa/src/index.jsx",
+            "// @ts-nocheck
+import { render } from '@solidjs/web';
+import { App } from './App.jsx';
+render(() => <App />, document.getElementById('app'));",
+        ),
+        (
+            "/spa/src/App.jsx",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+export function App() { createEffect(() => console.log('app')); return <p>hi</p>; }",
+        ),
+        (
+            "/spa/src/old.jsx",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+createEffect(() => 4);",
+        ),
+    ];
+    let html = r#"<!doctype html><html><body><div id="app"></div>
+<!-- <script type="module" src="/src/old.jsx"></script> -->
+<script type="module" src="/src/index.jsx"></script></body></html>"#;
+    let disk = [
+        ("/spa/package.json", SPA_PACKAGE),
+        ("/spa/index.html", html),
+    ];
+    let spa = load(&files, &disk);
+    assert_eq!(loaded(&spa, "/spa/src/index.jsx"), (true, false));
+    assert_eq!(loaded(&spa, "/spa/src/App.jsx"), (true, false));
+    assert_eq!(loaded(&spa, "/spa/src/old.jsx"), (false, false));
+    assert_eq!(
+        reported(&spa, "/spa/src/App.jsx", EFFECT),
+        vec!["createEffect(() => console.log('app'))"]
+    );
+    assert_eq!(
+        reported(&spa, "/spa/src/old.jsx", EFFECT),
+        Vec::<String>::new()
+    );
+    // No server render is known: the module-scope rule never asks the server build there.
+    assert_eq!(
+        reported(&spa, "/spa/src/App.jsx", MODULE_SCOPE),
+        Vec::<String>::new()
+    );
+    // A config that may move the page: nothing.
+    let mut moved = files;
+    moved[0] = (
+        "/spa/vite.config.js",
+        "export default defineConfig({ root: 'web', plugins: [solid()] });",
+    );
+    let moved = load(&moved, &disk);
+    assert_eq!(loaded(&moved, "/spa/src/App.jsx"), (false, false));
+    assert_eq!(
+        reported(&moved, "/spa/src/App.jsx", EFFECT),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_unresolved_dynamic_import_adds_nothing() {
+    let files = [
+        ("/dyn/vite.config.js", SPA_CONFIG),
+        (
+            "/dyn/src/main.jsx",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+const name = location.hash.slice(1);
+import(`./pages/${name}.jsx`).then((m) => m.default());
+import('./pages/known.jsx');
+createEffect(() => name);",
+        ),
+        (
+            "/dyn/src/pages/about.jsx",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+export default function About() { createEffect(() => 5); }",
+        ),
+        (
+            "/dyn/src/pages/known.jsx",
+            "// @ts-nocheck
+import { createEffect } from 'solid-js';
+createEffect(() => 6);",
+        ),
+    ];
+    let disk = [
+        ("/dyn/package.json", SPA_PACKAGE),
+        (
+            "/dyn/index.html",
+            r#"<script type="module" src="/src/main.jsx"></script>"#,
+        ),
+    ];
+    let project = load(&files, &disk);
+    assert_eq!(loaded(&project, "/dyn/src/main.jsx"), (true, false));
+    // A literal `import()`: the same build.
+    assert_eq!(loaded(&project, "/dyn/src/pages/known.jsx"), (true, false));
+    // Only a template's `import()` may load it: unknown, silent.
+    assert_eq!(loaded(&project, "/dyn/src/pages/about.jsx"), (false, false));
+    assert_eq!(
+        reported(&project, "/dyn/src/pages/about.jsx", EFFECT),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        reported(&project, "/dyn/src/pages/known.jsx", EFFECT),
+        vec!["createEffect(() => 6)"]
+    );
+}
+
+#[test]
+fn an_edit_far_away_moves_the_answer() {
+    let files = ssr_files();
+    let mut project = load(&files, &ssr_disk());
+    assert_eq!(
+        reported(&project, "/ssr/src/lib/server-only.js", EFFECT),
+        Vec::<String>::new()
+    );
+    // The client entry now imports the helper too: reported, though the helper's text and its
+    // own importers did not change.
+    project.update(
+        "/ssr/src/entry-client.jsx",
+        "// @ts-nocheck
+import { hydrate } from '@solidjs/web';
+import { App } from './App.jsx';
+import { track } from './lib/client-only.js';
+import { logRequest } from './lib/server-only.js';
+track(); logRequest();
+hydrate(() => <App />, document.getElementById('app'));",
+    );
+    assert_eq!(
+        reported(&project, "/ssr/src/lib/server-only.js", EFFECT),
+        vec!["createEffect(() => 1)"]
+    );
+    // And back.
+    project.update("/ssr/src/entry-client.jsx", files[1].1);
+    assert_eq!(
+        reported(&project, "/ssr/src/lib/server-only.js", EFFECT),
+        Vec::<String>::new()
+    );
+}
+
+/// n modules in a chain from the client entry and n more the app imports: the fact's walk is
+/// linear in the edges (each module expanded once per build).
+#[test]
+fn the_walk_is_linear() {
+    fn sources(n: usize) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = ssr_files()
+            .into_iter()
+            .map(|(path, text)| (path.to_owned(), text.to_owned()))
+            .collect();
+        let mut app = String::from("// @ts-nocheck\n");
+        for index in 0..n {
+            files.push((
+                format!("/ssr/src/lib/chain{index}.js"),
+                format!(
+                    "// @ts-nocheck\nimport {{ next }} from './chain{}.js';\nexport function link{index}() {{ return next; }}\nexport const next = link{index};",
+                    index + 1
+                ),
+            ));
+            files.push((
+                format!("/ssr/src/pages/page{index}.jsx"),
+                format!(
+                    "// @ts-nocheck\nimport {{ link{index} }} from '../lib/chain{index}.js';\nexport function Page{index}() {{ link{index}(); return <p />; }}"
+                ),
+            ));
+            app.push_str(&format!(
+                "import {{ Page{index} }} from './pages/page{index}.jsx';\nPage{index}();\n"
+            ));
+        }
+        files.push(("/ssr/src/pages.jsx".to_owned(), app));
+        // The client entry loads the pages.
+        files[1].1.push_str("\nimport './pages.jsx';\n");
+        files
+    }
+    scaling::assert_linear(
+        "the build fact's walk",
+        50,
+        |n| {
+            let files = sources(n);
+            let borrowed: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str()))
+                .collect();
+            load(&borrowed, &ssr_disk())
+        },
+        |project| {
+            let entry = id(project, "/ssr/src/entry-client.jsx");
+            project.compute_builds().answer(entry, Build::Client)
+        },
+    );
+}
+
+#[test]
+fn a_custom_page_proves_nothing() {
+    // A page Vite does not serve as is (a custom app type): the client build is not proven;
+    // the server's still is.
+    let mut files = ssr_files();
+    files[0] = (
+        "/ssr/vite.config.ts",
+        "export default { appType: 'custom', build: { ssr: 'src/entry-server.jsx' } };",
+    );
+    let project = load(&files, &ssr_disk());
+    assert_eq!(
+        loaded(&project, "/ssr/src/lib/client-only.js"),
+        (false, false)
+    );
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (false, true));
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", EFFECT),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn imports_typescript_drops_load_nothing() {
+    let files = [
+        ("/spa/vite.config.ts", SPA_CONFIG),
+        (
+            "/spa/src/index.tsx",
+            "import { render } from '@solidjs/web';
+import { App, type Props } from './App.tsx';
+import { Shape } from './shape.ts';
+import type { Other } from './other.ts';
+import { Measured } from './measured.ts';
+import { Hoisted } from './hoisted.ts';
+const props: Props & Shape & Other = {};
+type Size = typeof Measured;
+let size: Size;
+start();
+function start() { return Hoisted; }
+render(() => <App {...props} />, document.body);",
+        ),
+        (
+            "/spa/src/App.tsx",
+            "export type Props = {};
+export function App(props: Props) { return <p />; }",
+        ),
+        (
+            "/spa/src/shape.ts",
+            "export interface Shape {}\nexport const unused = 1;",
+        ),
+        ("/spa/src/other.ts", "export type Other = {};"),
+        ("/spa/src/measured.ts", "export const Measured = 1;"),
+        ("/spa/src/hoisted.ts", "export const Hoisted = 1;"),
+    ];
+    let disk = [
+        ("/spa/package.json", SPA_PACKAGE),
+        (
+            "/spa/index.html",
+            r#"<script type="module" src="/src/index.tsx"></script>"#,
+        ),
+    ];
+    let project = load(&files, &disk);
+    assert_eq!(loaded(&project, "/spa/src/App.tsx"), (true, false));
+    // A function declaration a live statement calls before it: live (hoisting).
+    assert_eq!(loaded(&project, "/spa/src/hoisted.ts"), (true, false));
+    // Used as a type only (a type position, `typeof` in a type), or `import type`: elided.
+    for path in [
+        "/spa/src/shape.ts",
+        "/spa/src/other.ts",
+        "/spa/src/measured.ts",
+    ] {
+        assert_eq!(loaded(&project, path), (false, false), "{path}");
+    }
+}
+
+// ---- the review's reproducers (opus-pr139) ------------------------------------------------
+
+/// B1 (`r1`): a dynamic `import()` the build never runs (in a callback, a handler, a branch
+/// either build folds away, a function nothing calls) proves nothing; one the module's own
+/// evaluation runs does.
+#[test]
+fn a_dynamic_import_counts_only_where_the_module_s_evaluation_runs_it() {
+    let widget = "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [name, setName] = createSignal('');
+function Greeting(props) { setName(props.who); return <p>{name()}</p>; }
+export function Widget(props) { return <Greeting who={props.who} />; }";
+    let probe = "// @ts-nocheck
+import { createEffect } from 'solid-js';
+createEffect(() => 0);";
+    let mut files = ssr_files();
+    files[1] = (
+        "/ssr/src/entry-client.jsx",
+        "// @ts-nocheck
+import { hydrate, isServer } from '@solidjs/web';
+import { App } from './App.jsx';
+if (import.meta.env.SSR) { import('./ssr-only-a.js'); }
+if (isServer) { import('./ssr-only-b.js'); }
+export const loadAdmin = () => import('./admin.js');
+const LazyPage = lazy(() => import('./lazy-page.js'));
+import('./statement.js');
+const awaited = await import('./awaited.js');
+awaited.ready();
+hydrate(() => <App />, document.getElementById('app'));",
+    );
+    files[3] = (
+        "/ssr/src/App.jsx",
+        "// @ts-nocheck
+import { onSettled } from 'solid-js';
+export function App(props) {
+  onSettled(() => { import('./Widget.jsx'); });
+  return <main onClick={() => import('./Widget2.jsx')}>{props.who}</main>;
+}",
+    );
+    files.extend([
+        ("/ssr/src/Widget.jsx", widget),
+        ("/ssr/src/Widget2.jsx", widget),
+        ("/ssr/src/ssr-only-a.js", probe),
+        ("/ssr/src/ssr-only-b.js", probe),
+        ("/ssr/src/admin.js", probe),
+        ("/ssr/src/lazy-page.js", probe),
+        ("/ssr/src/statement.js", probe),
+        ("/ssr/src/awaited.js", probe),
+    ]);
+    let project = load(&files, &ssr_disk());
+    for path in [
+        "/ssr/src/Widget.jsx",
+        "/ssr/src/Widget2.jsx",
+        "/ssr/src/ssr-only-a.js",
+        "/ssr/src/ssr-only-b.js",
+        "/ssr/src/admin.js",
+        "/ssr/src/lazy-page.js",
+    ] {
+        assert_eq!(loaded(&project, path), (false, false), "{path}");
+        assert_eq!(
+            reported(&project, path, EFFECT),
+            Vec::<String>::new(),
+            "{path}"
+        );
+        assert_eq!(
+            reported(&project, path, MODULE_SCOPE),
+            Vec::<String>::new(),
+            "{path}"
+        );
+    }
+    for path in ["/ssr/src/statement.js", "/ssr/src/awaited.js"] {
+        assert_eq!(loaded(&project, path), (true, false), "{path}");
+        assert_eq!(
+            reported(&project, path, EFFECT),
+            vec!["createEffect(() => 0)"]
+        );
+    }
+}
+
+/// B2 (`pd`): a file whose answer an edit elsewhere moves is in the edit's update, so a host
+/// that republishes the update's files (`--watch`, the language server) shows the new answer.
+#[test]
+fn an_edit_s_update_holds_the_files_whose_answer_moved() {
+    let files = [
+        ("/pd/vite.config.js", "export default {};"),
+        (
+            "/pd/src/main.js",
+            "// @ts-nocheck\nimport { h } from './h.js';\nh();\n",
+        ),
+        (
+            "/pd/src/h.js",
+            "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nexport function h() {}\ncreateEffect(() => 0);\n",
+        ),
+    ];
+    let disk = [
+        (
+            "/pd/package.json",
+            r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+        ),
+        (
+            "/pd/index.html",
+            r#"<script type="module" src="/src/main.js"></script>"#,
+        ),
+    ];
+    let mut project = load(&files, &disk);
+    let h = id(&project, "/pd/src/h.js");
+    assert_eq!(
+        reported(&project, "/pd/src/h.js", EFFECT),
+        vec!["createEffect(() => 0)"]
+    );
+    // The only use goes: the import is no longer kept, `h.js` unknown.
+    let update = project.update(
+        "/pd/src/main.js",
+        "// @ts-nocheck\nimport { h } from './h.js';\nvoid 0;\n",
+    );
+    assert!(update.dirty.files.contains(&h), "{:?}", update.dirty.files);
+    assert_eq!(
+        reported(&project, "/pd/src/h.js", EFFECT),
+        Vec::<String>::new()
+    );
+    // And back.
+    let update = project.update("/pd/src/main.js", files[1].1);
+    assert!(update.dirty.files.contains(&h), "{:?}", update.dirty.files);
+    assert_eq!(
+        reported(&project, "/pd/src/h.js", EFFECT),
+        vec!["createEffect(() => 0)"]
+    );
+    // An edit that moves no answer adds no reader.
+    let update = project.update(
+        "/pd/src/main.js",
+        "// @ts-nocheck\nimport { h } from './h.js';\nh(); // still used\n",
+    );
+    assert!(!update.dirty.files.contains(&h), "{:?}", update.dirty.files);
+}
+
+/// B3 (`p1`): the page as Vite reads it: a project file a public file shadows is not loaded
+/// (Vite serves the public one, unbundled), nor a "script" in a `<textarea>` (RCDATA) or with
+/// `vite-ignore`; a `<template>`'s and a `<noscript>`'s scripts are (Vite hoists them).
+#[test]
+fn the_page_as_vite_reads_it() {
+    let probe =
+        "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n";
+    let names = ["tpl", "nos", "ign", "txt", "rel", "title"];
+    let mut files: Vec<(String, String)> = vec![
+        (
+            "/p1/vite.config.js".to_owned(),
+            "export default { plugins: [] };".to_owned(),
+        ),
+        ("/p1/main.js".to_owned(), probe.to_owned()),
+        (
+            "/p1/public/main.js".to_owned(),
+            "console.log('public');".to_owned(),
+        ),
+    ];
+    files.extend(
+        names
+            .iter()
+            .map(|name| (format!("/p1/src/{name}.js"), probe.to_owned())),
+    );
+    let html = r#"<!doctype html><html><head><title><script type="module" src="/src/title.js"></script></title></head><body>
+<template><script type="module" src="/src/tpl.js"></script></template>
+<noscript><script type="module" src="/src/nos.js"></script></noscript>
+<script type="module" vite-ignore src="/src/ign.js"></script>
+<textarea><script type="module" src="/src/txt.js"></script></textarea>
+<script type="module" src="/main.js"></script>
+<script type="module" src="src/rel.js?x=1"></script>
+</body></html>"#;
+    let disk = [
+        ("/p1/package.json", r#"{ "scripts": { "dev": "vite" } }"#),
+        ("/p1/index.html", html),
+    ];
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let project = load(&borrowed, &disk);
+    for (path, client) in [
+        ("/p1/src/tpl.js", true),
+        ("/p1/src/nos.js", true),
+        ("/p1/src/rel.js", true),
+        ("/p1/src/ign.js", false),
+        ("/p1/src/txt.js", false),
+        ("/p1/src/title.js", false),
+        ("/p1/main.js", false),
+    ] {
+        assert_eq!(loaded(&project, path), (client, false), "{path}");
+    }
+}
+
+/// B4 (`pb`): Vite reads the first of its default names; a directory with two is not read, and
+/// another name (`vite.config.e2e.ts`) is one only `--config` loads.
+#[test]
+fn the_config_vite_reads() {
+    let disk = [
+        ("/pb/package.json", r#"{ "scripts": { "dev": "vite" } }"#),
+        (
+            "/pb/index.html",
+            r#"<script type="module" src="/src/main.js"></script>"#,
+        ),
+    ];
+    let main = (
+        "/pb/src/main.js",
+        "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n",
+    );
+    let two = [
+        (
+            "/pb/vite.config.js",
+            "export default () => ({ root: 'web' });",
+        ),
+        ("/pb/vite.config.ts", "export default {};"),
+        main,
+    ];
+    let project = load(&two, &disk);
+    assert_eq!(loaded(&project, "/pb/src/main.js"), (false, false));
+    let other = [("/pb/vite.config.e2e.ts", "export default {};"), main];
+    let project = load(&other, &disk);
+    assert_eq!(loaded(&project, "/pb/src/main.js"), (false, false));
+    let one = [("/pb/vite.config.ts", "export default {};"), main];
+    let project = load(&one, &disk);
+    assert_eq!(loaded(&project, "/pb/src/main.js"), (true, false));
+    // `pc`: a top-level alias of `solid-js` (a shim): neither build is Solid's.
+    let alias = [
+        (
+            "/pb/vite.config.ts",
+            "export default { resolve: { alias: { 'solid-js': '/src/shim.js' } } };",
+        ),
+        main,
+    ];
+    let project = load(&alias, &disk);
+    assert_eq!(loaded(&project, "/pb/src/main.js"), (false, false));
+    assert_eq!(
+        reported(&project, "/pb/src/main.js", EFFECT),
+        Vec::<String>::new()
+    );
+}
+
+/// Follow-up `ps`: a server entry that calls the renderer only in a function nothing calls
+/// proves no server render.
+#[test]
+fn a_renderer_called_nowhere_renders_nothing() {
+    let mut files = ssr_files();
+    files[2] = (
+        "/ssr/src/entry-server.jsx",
+        "// @ts-nocheck
+import { renderToString } from '@solidjs/web';
+import { App } from './App.jsx';
+function unused() { return renderToString(() => <App />); }
+export const page = App;",
+    );
+    let project = load(&files, &ssr_disk());
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, false));
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        Vec::<String>::new()
+    );
+}
+
+// ---- the fix round's review (opus-pr139-fix) ----------------------------------------------
+
+/// C1 (`r-start`): Solid's plugin in start mode replaces `index.html` with its own client entry;
+/// any option not known to leave the page (or written as other than plain data) proves nothing.
+#[test]
+fn solid_s_plugin_only_with_options_that_leave_the_page() {
+    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nglobalThis.__legacy = 1;\ncreateEffect(() => 0);\n";
+    let disk = [
+        (
+            "/st/package.json",
+            r#"{ "type": "module", "scripts": { "dev": "vite", "build": "vite build" } }"#,
+        ),
+        (
+            "/st/index.html",
+            r#"<div id="app"></div><script type="module" src="/src/legacy.js"></script>"#,
+        ),
+    ];
+    let config = |plugin: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from 'vite-plugin-solid';\nimport tailwind from '@tailwindcss/vite';\nconst options = {{}};\nexport default defineConfig({{ plugins: [{plugin}] }});\n"
+        )
+    };
+    for (plugin, proven) in [
+        ("solid()", true),
+        (
+            "solid({ ssr: true, dev: false, include: ['src/**'], solid: { hydratable: true } })",
+            true,
+        ),
+        ("solid({ start: true })", false),
+        ("solid({ start: false })", false),
+        ("solid({ start: { ssr: false } })", false),
+        ("solid({ serverFunctions: true })", false),
+        ("solid(options)", false),
+        ("solid({ ...options })", false),
+        ("solid({ ssr: options.ssr })", false),
+        ("solid({}, {})", false),
+        ("tailwind()", true),
+        ("tailwind({ optimize: true })", false),
+    ] {
+        let text = config(plugin);
+        let files = [
+            ("/st/vite.config.js", text.as_str()),
+            (
+                "/st/src/App.jsx",
+                "export default function App() { return <main>hi</main>; }\n",
+            ),
+            ("/st/src/legacy.js", legacy),
+        ];
+        let project = load(&files, &disk);
+        assert_eq!(
+            loaded(&project, "/st/src/legacy.js"),
+            (proven, false),
+            "{plugin}"
+        );
+        let reports = reported(&project, "/st/src/legacy.js", EFFECT);
+        assert_eq!(reports.len(), usize::from(proven), "{plugin}: {reports:?}");
+    }
+}
+
+/// C2 (`r-ssr`): a command-line `--ssr` replaces the config's `build.ssr`: its entry proves
+/// nothing.
+#[test]
+fn a_command_line_ssr_entry_replaces_the_config_s() {
+    let mut disk = ssr_disk();
+    disk[0] = (
+        "/ssr/package.json",
+        r#"{ "type": "module", "scripts": { "build": "vite build --ssr src/other.js" } }"#,
+    );
+    let project = load(&ssr_files(), &disk);
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, false));
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        Vec::<String>::new()
+    );
+}
+
+/// C3 (`r-watch`): an `index.html` edited on disk, or a public file created that shadows a page's
+/// script, moves the answers: `Project::disk_changed` computes the fact again, settles its
+/// readers again and puts those whose results moved in the update. A change elsewhere does not.
+#[test]
+fn a_page_or_public_file_change_moves_the_answers() {
+    use std::sync::{Arc, Mutex};
+    /// The `Disk` resolver over a map the test edits.
+    struct Live(Arc<Mutex<BTreeMap<String, String>>>);
+    impl solid_project::Resolver for Live {
+        fn resolve(
+            &self,
+            importer: &str,
+            specifier: &str,
+            files: &solid_project::Lookup<'_>,
+        ) -> solid_project::Resolution {
+            RelativeResolver::default().resolve(importer, specifier, files)
+        }
+        fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+            solid_project::JsPrograms::Unchecked
+        }
+        fn exists_beyond_project(&self, path: &str) -> bool {
+            self.0.lock().unwrap().contains_key(path)
+        }
+        fn read_beyond_project(&self, path: &str) -> Option<String> {
+            self.0.lock().unwrap().get(path).cloned()
+        }
+        fn vite_runs(&self, _: &str) -> solid_project::ViteRuns {
+            solid_project::ViteRuns::Here { ssr: false }
+        }
+    }
+    let probe =
+        "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n";
+    let disk = Arc::new(Mutex::new(BTreeMap::from([
+        (
+            "/w/package.json".to_owned(),
+            r#"{ "scripts": { "dev": "vite" } }"#.to_owned(),
+        ),
+        (
+            "/w/index.html".to_owned(),
+            r#"<script type="module" src="/src/main.js"></script>"#.to_owned(),
+        ),
+    ])));
+    let mut project = Project::with_checks(Live(Arc::clone(&disk)), Checks::default());
+    project.update_many([
+        ("/w/vite.config.js", "export default {};\n"),
+        ("/w/src/main.js", probe),
+        ("/w/src/other.js", probe),
+    ]);
+    let (main, other) = (
+        project.graph().file("/w/src/main.js").unwrap(),
+        project.graph().file("/w/src/other.js").unwrap(),
+    );
+    let effects = |project: &Project<Live>, file| {
+        project
+            .diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == EFFECT)
+            .count()
+    };
+    assert_eq!((effects(&project, main), effects(&project, other)), (1, 0));
+    // An unrelated file: nothing moves, nothing is in the update.
+    let update = project.disk_changed(&["/w/README.md"]);
+    assert!(update.dirty.files.is_empty(), "{:?}", update.dirty.files);
+    // The page now loads `other.js`.
+    disk.lock().unwrap().insert(
+        "/w/index.html".to_owned(),
+        r#"<script type="module" src="/src/other.js"></script>"#.to_owned(),
+    );
+    let update = project.disk_changed(&["/w/index.html"]);
+    assert_eq!((effects(&project, main), effects(&project, other)), (0, 1));
+    assert!(update.dirty.files.contains(&main) && update.dirty.files.contains(&other));
+    // A public file now shadows `/src/other.js`: Vite serves it, unbundled.
+    disk.lock().unwrap().insert(
+        "/w/public/src/other.js".to_owned(),
+        "console.log(1);".to_owned(),
+    );
+    let update = project.disk_changed(&["/w/public/src/other.js"]);
+    assert_eq!(effects(&project, other), 0);
+    assert!(
+        update.dirty.files.contains(&other),
+        "{:?}",
+        update.dirty.files
+    );
+}

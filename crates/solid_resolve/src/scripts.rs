@@ -474,6 +474,146 @@ pub(crate) fn read(script: &str, directory: &Path) -> Script {
     found
 }
 
+/// What one script says of the runs of Vite ([`vite`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ViteScript {
+    /// Some command runs `vite`.
+    pub runs: bool,
+    /// Some command may run `vite` somewhere else than the `package.json`'s directory, or with
+    /// another root or config: a `cd` before it, a runner option that moves it (`--dir`, `-C`,
+    /// `--prefix`, `--cwd`, `--filter`, `--workspace`, `-r`), a word before it no runner known
+    /// to run it as it is, a word of its command that is not plain, a positional argument (its
+    /// root), `--root`, `--config`/`-c`, or `vite` inside a quoted word not read as a command
+    /// line of its own (`concurrently` and `sh -c` are read).
+    pub unsure: bool,
+    /// Some `vite` command passes `--ssr` (with an entry or not): it replaces the config's
+    /// `build.ssr`.
+    pub ssr: bool,
+}
+
+/// Vite's command-line flags that take no value (`cac` declares them boolean, so the word after
+/// one is an argument of its own; every other flag takes the next word that is no option).
+const VITE_BOOLEAN_FLAGS: [&str; 9] = [
+    "clearscreen",
+    "cors",
+    "strictport",
+    "force",
+    "emptyoutdir",
+    "watch",
+    "w",
+    "app",
+    "profile",
+];
+
+/// Whether `lower` (a word, lower-cased) may hold a command running `vite`: some word of it is
+/// the program.
+fn names_vite(lower: &str) -> bool {
+    lower.contains("vite")
+        && lower
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')')
+            })
+            .any(|word| program(word) == "vite")
+}
+
+/// Reads `script` (a `package.json` script) for its runs of Vite: see [`ViteScript`]. Unsure is
+/// never narrower: a run this cannot place in the `package.json`'s directory with Vite's own
+/// root and config is unsure.
+pub(crate) fn vite(script: &str) -> ViteScript {
+    let mut found = ViteScript::default();
+    let mut moved = false;
+    for words in commands(script) {
+        let first = words
+            .iter()
+            .find(|(word, _)| !is_assignment(word))
+            .map(|(word, _)| program(word));
+        if matches!(first.as_deref(), Some("cd" | "pushd" | "popd")) {
+            moved = true;
+        }
+        // A quoted command line naming Vite: read as a script of its own where it runs as it
+        // is, here; anywhere else unsure.
+        let mut nested_at = Vec::new();
+        for (index, (word, plain)) in words.iter().enumerate() {
+            if !names_vite(&word.to_ascii_lowercase()) {
+                continue;
+            }
+            let nested = index > 0 && *plain && !moved && runs_nested(&words, index);
+            if *plain && !word.contains(char::is_whitespace) && !nested {
+                // The program itself, read below.
+                continue;
+            }
+            nested_at.push(index);
+            if nested {
+                let nested = vite(word);
+                found.runs |= nested.runs;
+                found.unsure |= nested.unsure;
+                found.ssr |= nested.ssr;
+            } else {
+                found.unsure = true;
+            }
+        }
+        let Some(at) = words.iter().enumerate().position(|(index, (word, _))| {
+            !nested_at.contains(&index)
+                && !word.contains(char::is_whitespace)
+                && program(word) == "vite"
+        }) else {
+            continue;
+        };
+        found.runs = true;
+        if moved || !runs_here(&words[..at]) {
+            found.unsure = true;
+            continue;
+        }
+        let mut arguments = words[at + 1..].iter().peekable();
+        let mut first = true;
+        while let Some((word, plain)) = arguments.next() {
+            if !plain {
+                found.unsure = true;
+                break;
+            }
+            let subcommand = first
+                && matches!(
+                    word.as_str(),
+                    "dev" | "serve" | "build" | "preview" | "optimize"
+                );
+            first = false;
+            if subcommand {
+                continue;
+            }
+            match option(word) {
+                Some((flag, value)) => {
+                    match flag.as_str() {
+                        "root" | "config" | "c" => {
+                            found.unsure = true;
+                            break;
+                        }
+                        "ssr" => found.ssr = true,
+                        _ => {}
+                    }
+                    // A flag's value: the next word that is no option, unless the flag takes
+                    // none (or is negated, `--no-x`).
+                    let boolean =
+                        VITE_BOOLEAN_FLAGS.contains(&flag.as_str()) || flag.starts_with("no-");
+                    if value.is_none()
+                        && !boolean
+                        && arguments
+                            .peek()
+                            .is_some_and(|(next, _)| option(next).is_none())
+                    {
+                        arguments.next();
+                    }
+                }
+                // `--`, or a positional argument (Vite's root).
+                None => {
+                    found.unsure = true;
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Whether `word` is an environment assignment before a command (`NODE_ENV=production`).
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
@@ -735,5 +875,74 @@ mod tests {
             assert_eq!(found.runs, [config("a.json")], "{script}");
             assert!(!found.runs_unsure, "{script}");
         }
+    }
+
+    #[test]
+    fn vite_runs() {
+        let here = |script: &str| vite(script);
+        for script in [
+            "vite",
+            "vite build",
+            "vite build && tsc --noEmit",
+            "vite --port=3000",
+            "vite --port 3000 --open",
+            "vite build --sourcemap inline --minify terser",
+            "vite build --emptyOutDir",
+            "vite preview --strictPort",
+            "npx vite build",
+            "pnpm exec vite",
+            "node_modules/.bin/vite --mode staging",
+            "cross-env NODE_ENV=production vite build",
+            "concurrently \"vite\" \"tsc -w\"",
+            "sh -c \"vite build\"",
+        ] {
+            let found = here(script);
+            assert!(
+                found.runs && !found.unsure && !found.ssr,
+                "{script}: {found:?}"
+            );
+        }
+        // Elsewhere, or another root or config (opus-pr139-fix C2).
+        for script in [
+            "cd web && vite",
+            "cd web; vite build",
+            "pnpm --dir web exec vite",
+            "npm --prefix web exec vite",
+            "yarn --cwd web vite",
+            "pnpm --filter web exec vite",
+            "pnpm -C web vite",
+            "yarn workspace web vite",
+            "vite web",
+            "vite build web",
+            "vite --root web",
+            "vite --root=web",
+            "vite -c vite.config.e2e.ts",
+            "vite --config other.ts",
+            "vite --emptyOutDir dist",
+            "vite $ROOT",
+            "concurrently \"vite --root admin\"",
+            "concurrently --cwd web \"vite\"",
+            "echo \"vite\"",
+            "bash -c 'vite build'",
+        ] {
+            let found = here(script);
+            assert!(found.unsure, "{script}: {found:?}");
+        }
+        // `--ssr` replaces the config's `build.ssr`, with an entry or not.
+        for script in [
+            "vite build --ssr src/other.js",
+            "vite build --ssr",
+            "vite build --ssr=src/other.js",
+            "vite build && vite build --ssr src/entry-server.tsx --outDir dist/server",
+        ] {
+            let found = here(script);
+            assert!(
+                found.runs && !found.unsure && found.ssr,
+                "{script}: {found:?}"
+            );
+        }
+        // No Vite.
+        assert_eq!(here("node server.js"), ViteScript::default());
+        assert_eq!(here("pnpm --filter web dev"), ViteScript::default());
     }
 }

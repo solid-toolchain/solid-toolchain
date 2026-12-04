@@ -1734,3 +1734,120 @@ fn an_editors_inferred_check_js_decides_a_loose_javascript_file() {
         client.shutdown();
     }
 }
+
+/// The build fact in the editor (opus-pr139 B2, `pd`): an edit that moves which build loads
+/// another open file (`main.js` stops using `h.js`'s import, so no build is proven to load
+/// `h.js`) republishes that file, though its text and its own edges did not change.
+#[test]
+fn an_edit_republishes_a_file_whose_build_moved() {
+    const EFFECT: &str = "solid/no-single-arg-create-effect";
+    let used = "// @ts-nocheck\nimport { h } from './h.js';\nh();\n";
+    let helper = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nexport function h() {}\ncreateEffect(() => 0);\n";
+    let project = Project::new(
+        "build-fact",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            ("vite.config.js", "export default {};\n"),
+            (
+                "index.html",
+                r#"<script type="module" src="/src/main.js"></script>"#,
+            ),
+            ("src/main.js", used),
+            ("src/h.js", helper),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let (main, h) = (project.path("src/main.js"), project.path("src/h.js"));
+    client.open(&main, used);
+    client.open(&h, helper);
+    client.wait_loaded();
+    // Settled once the whole project is loaded: `h.js` is the client build's.
+    let published = client.take_published();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&h))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&EFFECT.to_owned()))
+    };
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    // The only use goes: `h.js` is published again, without the report.
+    client.change(
+        &main,
+        None,
+        "// @ts-nocheck\nimport { h } from './h.js';\nvoid 0;\n",
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    // And back.
+    client.change(&main, None, used);
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    client.shutdown();
+}
+
+/// The build fact in the editor (opus-pr139-fix C3, `r-watch`): an `index.html` edited on disk,
+/// and a public file created that shadows the page's script, republish the files whose answer
+/// moved. The server watches `*.html` for it.
+#[test]
+fn a_page_or_public_file_change_republishes() {
+    const EFFECT: &str = "solid/no-single-arg-create-effect";
+    let probe =
+        "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n";
+    let project = Project::new(
+        "build-page",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            ("vite.config.js", "export default {};\n"),
+            (
+                "index.html",
+                r#"<script type="module" src="/src/main.js"></script>"#,
+            ),
+            ("src/main.js", probe),
+            ("src/other.js", probe),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let (main, other) = (project.path("src/main.js"), project.path("src/other.js"));
+    client.open(&main, probe);
+    client.open(&other, probe);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)], file: &std::path::Path| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&EFFECT.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published, &main), Some(true), "{published:#?}");
+    // The page now loads `other.js`.
+    project.write(
+        "index.html",
+        r#"<script type="module" src="/src/other.js"></script>"#,
+    );
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("index.html")), "type": 2 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published, &main), Some(false), "{published:#?}");
+    assert_eq!(reported(&published, &other), Some(true), "{published:#?}");
+    // A public file now shadows `/src/other.js`.
+    project.write("public/src/other.js", "console.log(1);\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("public/src/other.js")), "type": 1 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published, &other), Some(false), "{published:#?}");
+    client.shutdown();
+}
