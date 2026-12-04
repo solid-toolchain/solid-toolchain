@@ -412,6 +412,59 @@ fn rules_come_from_solid_check_json_and_settings() {
     client.shutdown();
 }
 
+/// #130: the cross-module rule reads Solid's identity as the single-file checks do: where a
+/// `tsconfig.json` `paths` mapping sends `solid-js` to a wrapper (the resolver's redirect, which
+/// silences those checks), or `solid-check.json`'s `render.aliases` does, a report resting on a
+/// module it reaches is not published; the same project without it reports.
+#[test]
+fn accessor_as_prop_follows_a_redirected_solid() {
+    let paths = r#"{ "compilerOptions": { "jsx": "preserve", "paths": { "solid-js": ["./wrapper.js"] } } }"#;
+    let plain = r#"{ "compilerOptions": { "jsx": "preserve" } }"#;
+    for (name, tsconfig, config, expected) in [
+        (
+            "identity-plain",
+            plain,
+            "{}",
+            &["solid/no-accessor-as-prop"][..],
+        ),
+        ("identity-paths", paths, "{}", &[][..]),
+        (
+            "identity-render-alias",
+            plain,
+            r#"{ "render": { "aliases": { "solid-js": "./wrapper.js" } } }"#,
+            &[][..],
+        ),
+    ] {
+        let project = Project::new(
+            name,
+            &[
+                (
+                    "node_modules/solid-js/package.json",
+                    r#"{ "name": "solid-js", "version": "2.0.4", "type": "module", "exports": { ".": "./dist/solid.js" } }"#,
+                ),
+                (
+                    "node_modules/solid-js/dist/solid.js",
+                    "export function createSignal() {}\n",
+                ),
+                (
+                    "wrapper.js",
+                    "export * from './node_modules/solid-js/dist/solid.js';\n",
+                ),
+                ("tsconfig.json", tsconfig),
+                ("solid-check.json", config),
+                ("src/state.ts", STATE),
+                ("src/App.tsx", APP),
+            ],
+        );
+        let mut client = Client::start(&project.root, json!({}), &[]);
+        let app = project.path("src/App.tsx");
+        client.open(&app, APP);
+        let diagnostics = client.wait_diagnostics(&uri(&app));
+        assert_eq!(codes(&diagnostics), expected, "{name}");
+        client.shutdown();
+    }
+}
+
 #[test]
 fn workspace_diagnostics_cover_closed_files() {
     let project = app();

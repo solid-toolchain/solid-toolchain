@@ -234,6 +234,13 @@ pub struct Project<R> {
     /// one file or two ([`crate::resolve::one_file`]): they are asked again
     /// ([`Project::disk_changed`], [`Project::propagate`]'s roots, [`Project::remove`]).
     stem_readers: FxHashMap<String, FxHashSet<FileId>>,
+    /// The bundler's aliases the host applies beyond the checks' render
+    /// ([`Project::set_bundler_aliases`]), for Solid's identity alone.
+    bundler_aliases: Option<Vec<solid_semantic::host::Alias>>,
+    /// What the resolver said of each module's Solid specifiers when a cross-module report's
+    /// identity was last read there ([`Project::solid_identity`]): a configuration change that
+    /// moves one makes the files whose reports rest on it dirty ([`Project::rescope_js`]).
+    identity_read: std::sync::Mutex<FxHashMap<FileId, solid_semantic::calls::Redirected>>,
 }
 
 /// What [`Project::reach_programs`] found.
@@ -268,6 +275,8 @@ impl<R: Resolver> Project<R> {
             alias_readers: FxHashMap::default(),
             stem_readers: FxHashMap::default(),
             provisional: std::sync::atomic::AtomicBool::new(false),
+            bundler_aliases: None,
+            identity_read: std::sync::Mutex::default(),
         }
     }
 
@@ -1080,14 +1089,132 @@ impl<R: Resolver> Project<R> {
     /// offers their fixes reads them through [`Project::fixes`] (or [`Project::fixes_of`]):
     /// a file a front end generates code for may hold fixes not yet checked to load again
     /// (its cross-module diagnostics', and with [`Project::set_fix_checks_on_request`] its own).
+    /// A cross-module rule's diagnostic is left out where Solid's identity is unproven for a
+    /// module it rests on ([`Project::identity_holds`]), as the single-file checks are silent
+    /// there.
     pub fn diagnostics(&self, file: FileId) -> Vec<&Diagnostic> {
         let mut all: Vec<&Diagnostic> = self
             .local_diagnostics(file)
             .iter()
             .chain(self.cross_diagnostics(file))
+            .filter(|diagnostic| self.identity_holds(file, diagnostic))
             .collect();
         all.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         all
+    }
+
+    /// The bundler's aliases the host applies, in order, when the checks' render does not say
+    /// them (`Checks::render`'s `aliases`, which the single-file checks read): a host whose
+    /// single-file checks run elsewhere (the Vite plugin's compiles) gives them here, so the
+    /// cross-module rules read Solid's identity as those checks do
+    /// ([`Project::identity_holds`]). Read for that alone; `None` (the default): only the
+    /// render's.
+    pub fn set_bundler_aliases(&mut self, aliases: Option<Vec<solid_semantic::host::Alias>>) {
+        self.bundler_aliases = aliases;
+    }
+
+    /// Whether Solid's identity is proven for the module `file` as its single-file checks read
+    /// it (`solid_check`'s `CheckCx::solid_host`): the bundler's aliases (the render's, then
+    /// [`Project::set_bundler_aliases`]') touch no Solid specifier
+    /// ([`solid_semantic::calls::Host::of_bundler`]), and the resolver sends the module's
+    /// Solid specifiers to the installed packages ([`Resolver::solid_redirects`]: a
+    /// `tsconfig.json` `paths` mapping of `solid-js`, ...).
+    pub fn solid_identity(&self, file: FileId) -> bool {
+        use solid_semantic::calls::Host;
+        let Some(path) = self.graph.path(file) else {
+            return false;
+        };
+        let render = self
+            .checks
+            .as_ref()
+            .and_then(|checks| checks.render.aliases.known());
+        let aliased = |aliases: Option<&Vec<solid_semantic::host::Alias>>| {
+            aliases.is_some_and(|aliases| !Host::of_bundler(Some(aliases)).redirected.is_empty())
+        };
+        if aliased(render) || aliased(self.bundler_aliases.as_ref()) {
+            return false;
+        }
+        let redirects = self.graph.resolver().solid_redirects(path);
+        self.identity_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(file, redirects);
+        redirects.is_empty()
+    }
+
+    /// The files whose cross-module reports rest on a module whose Solid specifiers the
+    /// resolver now sends elsewhere than when [`Project::solid_identity`] last read them (a
+    /// `tsconfig.json` edit): their reported diagnostics may have changed.
+    fn identity_moved(&self) -> Vec<FileId> {
+        let resolver = self.graph.resolver();
+        let moved: FxHashSet<FileId> = {
+            let mut read = self
+                .identity_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            read.retain(|file, _| self.graph.path(*file).is_some());
+            read.iter()
+                .filter(|(file, asked)| {
+                    self.graph
+                        .path(**file)
+                        .is_some_and(|path| resolver.solid_redirects(path) != **asked)
+                })
+                .map(|(file, _)| *file)
+                .collect()
+        };
+        if moved.is_empty() {
+            return Vec::new();
+        }
+        self.graph
+            .files()
+            .filter(|&file| {
+                self.local_diagnostics(file)
+                    .iter()
+                    .chain(self.cross_diagnostics(file))
+                    .filter_map(|diagnostic| self.rests_on(file, diagnostic))
+                    .any(|on| on.iter().any(|module| moved.contains(module)))
+            })
+            .collect()
+    }
+
+    /// The modules whose Solid identity `diagnostic`, one of `file`'s, rests on, when a
+    /// cross-module rule reported it (`None` for another rule's): the file itself, first (its
+    /// own Solid imports, and the `@solidjs/web` its JSX output imports: the attribute is
+    /// written once there), and, for a use of an imported signal, the module declaring it
+    /// (D8's summary made the export a signal from that module's own Solid primitives:
+    /// `solid_summary` reads no other module), followed through re-exports.
+    pub fn rests_on(&self, file: FileId, diagnostic: &Diagnostic) -> Option<Vec<FileId>> {
+        crate::rules::ProjectRule::from_id(diagnostic.code)?;
+        let mut on = vec![file];
+        let origin = self
+            .uses(file)
+            .iter()
+            .find(|found| found.span == diagnostic.span && found.rule.id() == diagnostic.code)
+            .and_then(|found| {
+                match self.resolve_import(
+                    file,
+                    &found.specifier,
+                    &Imported::Name(found.imported.clone()),
+                ) {
+                    Resolved::Export {
+                        file: origin,
+                        kind: solid_summary::ExportKind::Signal,
+                        ..
+                    } if origin != file => Some(origin),
+                    _ => None,
+                }
+            });
+        on.extend(origin);
+        Some(on)
+    }
+
+    /// Whether `diagnostic`, one of `file`'s, holds under Solid's identity: always for a
+    /// single-file rule's (its checks read the identity themselves); for a cross-module rule's
+    /// (whose facts read Solid's specifiers alone), when it is proven for every module the
+    /// diagnostic rests on ([`Project::rests_on`], [`Project::solid_identity`]).
+    pub fn identity_holds(&self, file: FileId, diagnostic: &Diagnostic) -> bool {
+        self.rests_on(file, diagnostic)
+            .is_none_or(|on| on.into_iter().all(|module| self.solid_identity(module)))
     }
 
     /// The suggestions of `diagnostic`, one of the file's ([`Project::diagnostics`]), that a
@@ -1359,6 +1486,11 @@ impl<R: Resolver> Project<R> {
                 (rescoped || redirected).then(|| (file, path.to_owned(), self.programs(path)))
             })
             .collect();
+        for file in self.identity_moved() {
+            if !update.dirty.files.contains(&file) {
+                update.dirty.files.push(file);
+            }
+        }
         if changed.is_empty() {
             return update;
         }

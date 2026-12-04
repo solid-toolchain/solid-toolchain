@@ -86,9 +86,14 @@ class DevProject {
     if (serverDirective !== undefined && (typeof serverDirective !== "string" || !serverDirective)) {
       throw new TypeError("@solidjs/compiler createDevProject `serverDirective` must be a non-empty string");
     }
+    // `aliases`: the bundler's (`render.aliases`' form, without a plugin hook's entry), for
+    // Solid's identity alone: a cross-module report resting on a module they leave unproven
+    // is not reported, as the compiles' checks are silent there.
+    const aliases = options?.aliases;
     this.native = new native.DevProject(
       rules ?? { "solid/no-accessor-as-prop": "warn" },
-      serverDirective
+      serverDirective,
+      aliases === undefined ? undefined : validateRender({ aliases })
     );
   }
 

@@ -281,7 +281,16 @@ export interface DevProject {
  */
 export function createDevProject(
   rules?: Record<string, "off" | "warn" | "error">,
-  options?: { serverDirective?: string }
+  options?: {
+    serverDirective?: string;
+    /**
+     * The bundler's import aliases (`render.aliases`' form), without a plugin hook's entry:
+     * read for Solid's identity alone. A cross-module report resting on a module they leave
+     * unproven (an alias touching a Solid specifier, a `customResolver`) is not reported, as
+     * the compiles' checks are silent there.
+     */
+    aliases?: NonNullable<TransformOptions["render"]>["aliases"];
+  }
 ): DevProject | null;
 
 /** A lint rule's id: `solid/<rule>` (see `checkRules()`). */
