@@ -39,13 +39,20 @@ pub struct Head {
 
 /// Whether the comment spelled `text` (delimiters included), of `kinds`, means something only
 /// before the file's first token: a `// @ts-check` / `// @ts-nocheck` pragma, a `///`
-/// directive, or any `@jsx` pragma (a superset of what TypeScript and the JSX transforms read).
-/// Not `@ts-ignore` / `@ts-expect-error`: they apply to the next line wherever they are.
+/// directive, any `@jsx` pragma (a superset of what TypeScript and the JSX transforms read), or
+/// a linter's or formatter's whole-file directive (`deno-lint-ignore-file`,
+/// `deno-fmt-ignore-file`, `dprint-ignore-file`, `biome-ignore-all`:
+/// [`comments::is_file_directive`]; Deno reads its directives only before the first statement,
+/// Biome reports a `biome-ignore-all` below the top as unused). Not `@ts-ignore` /
+/// `@ts-expect-error`: they apply to the next line wherever they are.
 pub fn is_positional(text: &str, line: bool, kinds: Kinds) -> bool {
     if kinds.intersects(Kinds::JSX_PRAGMA) {
         return true;
     }
     let body = comments::body(text, line);
+    if kinds.intersects(Kinds::LINT_DIRECTIVE) && comments::is_file_directive(body) {
+        return true;
+    }
     line && kinds.intersects(Kinds::TS_DIRECTIVE)
         && (comments::ts_check_pragma(body).is_some() || comments::is_triple_slash_directive(body))
 }

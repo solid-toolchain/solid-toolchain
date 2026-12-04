@@ -32,7 +32,9 @@ analysis.
   `BUNDLER_MAGIC`, `LEGAL`, `LINT_DIRECTIVE`, `ANNOTATION`; empty is plain), built from the
   readers' own functions (`jsx_import_source`, `refresh_file_mode`, `is_refresh_component`,
   `ts_check_pragma`, `is_coverage_ignore`), which the compiler's and the facts' readers call;
-  `CommentTable` (owned by the module, built once per document on the first
+  `applies_to_next` (a comment about the node after it: what the removals refuse to move,
+  #60) and `is_file_directive` (a linter's or formatter's whole-file directive, read only at
+  the file's head: `head::is_positional`); `CommentTable` (owned by the module, built once per document on the first
   `Module::comment_table`, which returns the `Comments` view over its source; one pass reads
   the import sources and refresh pragmas the compile asks for, each comment's kinds are
   classified on the first meaning query): `entries`, `kinds`, `all`, `in_span`, `meaning`

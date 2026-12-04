@@ -80,7 +80,18 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    file a module of its own), it accepts the fixed source too (`Failure::Types`: its first
    diagnostic). A fix to a file TypeScript already rejects is not compared (most of the fuzzer's
    modules and the rule tests' untyped `props`); the reproductions in `fixes/` are written to
-   type-check.
+   type-check;
+5. **the directives** (`moved_directive`, under every contract: no compiler output shows what
+   a linter or formatter reads): every next-node directive keeps the node it preceded. A
+   comment spelled as one (`NEXT_NODE_DIRECTIVES`: `@ts-ignore`, `@ts-expect-error`,
+   `eslint-`/`oxlint-disable-next-line`, `biome-ignore`, `rome-ignore`, `deno-lint-ignore`,
+   `stylelint-disable-next-line`, `noinspection`, Flow's `$FlowFixMe` family,
+   `prettier-ignore`, `deno-fmt-ignore`, `dprint-ignore`, `istanbul`/`c8`/`v8 ignore`,
+   `deno-coverage-ignore`, `@__PURE__`, `@__NO_SIDE_EFFECTS__`) must precede the same token
+   after the fix: not one the fix deleted, nor text it inserted (`Failure::Directive`). A token
+   an edit rewrites in place (a rename) is the same node. The list is the check's own, not the
+   comment classifier the removals refuse by (`solid_syntax::comments`), so a directive the
+   classifier misses fails here.
 
 The declared contracts: `self-closing-comp` the same code, a comment may move (the outputs'
 comment texts are still compared as a sequence: none added, removed or rewritten; the
@@ -181,6 +192,20 @@ a listed input fails the gate.
 ### Known failures (merged rules)
 
 None: the gate's `KNOWN` list is empty. A new failure fails the gate.
+
+### Fixed findings (#60)
+
+The comment classifier missed formatters' and other tools' next-node directives, so a removal
+right after one moved it onto the next sibling (`deno fmt` then formats a node it was told to
+leave as written, and `dprint-ignore` likewise). The removals refuse there now; each
+reproduction fails the gate's directive check (5. above) on the classifier before #60:
+
+- `no-restated-default-options-deno-fmt-ignore.tsx`: `// deno-fmt-ignore` before
+  `lazy: false`, `name` after it; its control (the directive on `name`, `lazy` after it)
+  keeps its fix.
+- `no-restated-default-options-dprint-ignore.tsx`: `// dprint-ignore` before `<For keyed>`.
+- `no-restated-default-options-next-node-directives.tsx`: `rome-ignore`,
+  `stylelint-disable-next-line`, `noinspection`, `$FlowFixMe` and `deno-coverage-ignore`.
 
 ### Fixed findings (#149)
 

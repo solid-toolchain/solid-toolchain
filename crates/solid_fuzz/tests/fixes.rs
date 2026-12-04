@@ -173,6 +173,80 @@ fn runtime(case: &Case, offer: &Offer) -> Option<Failure> {
     }
 }
 
+/// #60: a fix must leave every next-node directive before the node it preceded. The check
+/// reads the tools' own spellings, so a directive the classifier misses fails it.
+#[test]
+fn a_directive_stays_on_its_node() {
+    let source = "f({\n  // deno-fmt-ignore\n  a: 1,\n  b: 2,\n});\n";
+    let input = case(source).input;
+    let edit = |from: &str, to: &str| {
+        let start = source.find(from).expect("in the source");
+        fixes::Edit {
+            start,
+            end: start + from.len(),
+            replacement: to.to_owned(),
+        }
+    };
+    // The node after the directive removed: the directive now applies to `b`.
+    assert_eq!(
+        fixes::moved_directive(&input, &[edit("  a: 1,\n", "")]).as_deref(),
+        Some("// deno-fmt-ignore")
+    );
+    // An edit that rewrites the node from its first token is the node rewritten (a rename);
+    // text inserted before it is another node the directive now applies to.
+    assert!(fixes::moved_directive(&input, &[edit("a: 1", "c: 0, a: 1")]).is_none());
+    assert_eq!(
+        fixes::moved_directive(
+            &input,
+            &[fixes::Edit {
+                start: source.find("a: 1").unwrap(),
+                end: source.find("a: 1").unwrap(),
+                replacement: "c: 0, ".to_owned(),
+            }]
+        )
+        .as_deref(),
+        Some("// deno-fmt-ignore")
+    );
+    // The node after it kept: another sibling removed, the node renamed in place, whitespace.
+    assert!(fixes::moved_directive(&input, &[edit("  b: 2,\n", "")]).is_none());
+    assert!(fixes::moved_directive(&input, &[edit("a", "aa")]).is_none());
+    assert!(fixes::moved_directive(&input, &[edit("\n  a", "\n\n  a")]).is_none());
+    // Every spelling of the gate's own list, and a plain comment.
+    for directive in [
+        "// @ts-expect-error",
+        "// @ts-ignore",
+        "// biome-ignore lint: x",
+        "// eslint-disable-next-line",
+        "// prettier-ignore",
+        "// oxlint-disable-next-line",
+        "/* istanbul ignore next */",
+        "/* c8 ignore next */",
+        "// dprint-ignore",
+        "// v8 ignore next",
+        "// deno-fmt-ignore",
+    ] {
+        let source = format!("f({{\n  {directive}\n  a: 1,\n  b: 2,\n}});\n");
+        let start = source.find("  a: 1").unwrap();
+        let removal = fixes::Edit {
+            start,
+            end: start + "  a: 1,\n".len(),
+            replacement: String::new(),
+        };
+        assert_eq!(
+            fixes::moved_directive(&case(&source).input, &[removal]).as_deref(),
+            Some(directive)
+        );
+    }
+    let plain = "f({\n  // a note\n  a: 1,\n  b: 2,\n});\n";
+    let start = plain.find("  a: 1").unwrap();
+    let removal = fixes::Edit {
+        start,
+        end: start + "  a: 1,\n".len(),
+        replacement: String::new(),
+    };
+    assert!(fixes::moved_directive(&case(plain).input, &[removal]).is_none());
+}
+
 #[test]
 fn a_spelling_fix_keeps_the_code() {
     let source = "export const a = <div class=\"x\"></div>;\n";

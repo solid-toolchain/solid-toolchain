@@ -40,6 +40,7 @@ fn a_trimmed_offset_finds_the_comment_ending_there() {
 
 use oxc_ast::ast::CommentContent;
 use solid_syntax::comments::{self, CommentTable, FileRefresh, Kinds, Meaning};
+use solid_syntax::head;
 
 fn kinds_of(text: &str) -> Kinds {
     comments::classify(text, text.starts_with("//"), CommentContent::None)
@@ -112,12 +113,82 @@ fn every_kind_is_recognized() {
         ("// biome-ignore lint: reason", Kinds::LINT_DIRECTIVE),
         ("// oxlint-disable-line", Kinds::LINT_DIRECTIVE),
         ("// deno-lint-ignore no-explicit-any", Kinds::LINT_DIRECTIVE),
+        // #60: the formatters' and the other tools' next-node directives.
+        ("// deno-fmt-ignore", Kinds::LINT_DIRECTIVE),
+        ("/* deno-fmt-ignore */", Kinds::LINT_DIRECTIVE),
+        ("// deno-fmt-ignore-file", Kinds::LINT_DIRECTIVE),
+        ("// dprint-ignore", Kinds::LINT_DIRECTIVE),
+        ("// dprint-ignore-file", Kinds::LINT_DIRECTIVE),
+        ("// rome-ignore lint: reason", Kinds::LINT_DIRECTIVE),
+        ("// biome-ignore-all lint: reason", Kinds::LINT_DIRECTIVE),
+        ("/* stylelint-disable-next-line */", Kinds::LINT_DIRECTIVE),
+        ("//noinspection JSUnusedLocalSymbols", Kinds::LINT_DIRECTIVE),
+        ("// $FlowFixMe[incompatible-type]", Kinds::LINT_DIRECTIVE),
+        ("// $FlowExpectedError", Kinds::LINT_DIRECTIVE),
+        (
+            "// oxlint-disable-next-line no-console",
+            Kinds::LINT_DIRECTIVE,
+        ),
+        ("// eslint-disable-next-line", Kinds::LINT_DIRECTIVE),
+        ("// deno-coverage-ignore", Kinds::COVERAGE),
+        ("// deno-coverage-ignore-start", Kinds::COVERAGE),
+        ("/* c8 ignore next */", Kinds::COVERAGE),
+        ("// v8 ignore next", Kinds::COVERAGE),
         ("/* @custom-tool */", Kinds::ANNOTATION),
         ("/* #region */", Kinds::ANNOTATION),
     ];
     for &(text, kind) in cases {
         let kinds = kinds_of(text);
         assert!(kinds.contains(kind), "{text}: {kinds:?}");
+    }
+}
+
+/// #60: every next-node directive in common use applies to the node after it, and only the
+/// whole-file ones are read only at the file's head.
+#[test]
+fn next_node_directives_apply_to_the_next_node() {
+    for text in [
+        "// @ts-expect-error",
+        "// @ts-ignore",
+        "// biome-ignore lint: reason",
+        "// eslint-disable-next-line",
+        "// prettier-ignore",
+        "// oxlint-disable-next-line",
+        "/* istanbul ignore next */",
+        "/* c8 ignore next */",
+        "// dprint-ignore",
+        "// v8 ignore next",
+        "// deno-fmt-ignore",
+        "// deno-lint-ignore no-explicit-any",
+        "// deno-coverage-ignore",
+        "// rome-ignore lint: reason",
+        "// stylelint-disable-next-line",
+        "// noinspection JSUnusedLocalSymbols",
+        "// $FlowFixMe",
+    ] {
+        let line = text.starts_with("//");
+        let kinds = kinds_of(text);
+        assert!(
+            comments::applies_to_next(text, line, kinds),
+            "{text}: {kinds:?}"
+        );
+        assert!(!head::is_positional(text, line, kinds), "{text}");
+    }
+    for text in ["// @ts-check", "// @ts-nocheck", "// keep identity"] {
+        assert!(
+            !comments::applies_to_next(text, true, kinds_of(text)),
+            "{text}"
+        );
+    }
+    for text in [
+        "// deno-fmt-ignore-file",
+        "// deno-lint-ignore-file no-explicit-any",
+        "/* dprint-ignore-file */",
+        "// biome-ignore-all lint: reason",
+        "// rome-ignore-all lint: reason",
+    ] {
+        let line = text.starts_with("//");
+        assert!(head::is_positional(text, line, kinds_of(text)), "{text}");
     }
 }
 
