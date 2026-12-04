@@ -35,6 +35,13 @@ pub fn invalid_templates(
     source: &str,
     options: &TransformOptions<'_>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
+    solid_kernel::stack::for_source(source, move || invalid_templates_on_stack(source, options))
+}
+
+fn invalid_templates_on_stack(
+    source: &str,
+    options: &TransformOptions<'_>,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let allocator = Allocator::default();
     let path = options.filename.unwrap_or("");
     let mut session = Session::parse(

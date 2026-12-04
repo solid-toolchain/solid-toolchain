@@ -109,7 +109,7 @@ impl Loaded {
     }
 }
 
-fn parse_args() -> Result<Option<Args>, String> {
+fn parse_args(given: impl IntoIterator<Item = String>) -> Result<Option<Args>, String> {
     let mut args = Args {
         root: PathBuf::from("."),
         format: Format::Human,
@@ -127,7 +127,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         no_types: false,
     };
     let mut root = None;
-    let mut it = std::env::args().skip(1);
+    let mut it = given.into_iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} expects a value"));
         match arg.as_str() {
@@ -190,7 +190,13 @@ fn parse_args() -> Result<Option<Args>, String> {
 /// The binary's entry: `solid-check` here, and the types workspace's (`tools/types`), which
 /// links the type layer first.
 pub fn main() -> ExitCode {
-    match run() {
+    main_with(std::env::args().skip(1))
+}
+
+/// [`main`] with the arguments given (the program's name left out): what crash parity runs in a
+/// child process, on a thread of the main thread's stack (`solid_scaling/tests/crash_parity.rs`).
+pub fn main_with(args: impl IntoIterator<Item = String>) -> ExitCode {
+    match run(args) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("solid-check: {error}");
@@ -199,8 +205,8 @@ pub fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<ExitCode, String> {
-    let Some(args) = parse_args()? else {
+fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(args)? else {
         return Ok(ExitCode::SUCCESS);
     };
     let root = std::fs::canonicalize(&args.root)

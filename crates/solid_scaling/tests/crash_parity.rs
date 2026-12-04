@@ -29,6 +29,14 @@
 //! (the chosen shapes are printed). `SOLID_CRASH_PARITY=full` runs every nesting shape (the
 //! weekly instruction workflow does).
 //!
+//! The entry points a user runs never abort (#54): `solid-check` (`solid_check_cli::main_with`,
+//! `--no-types`, one file) and the binding's `transform` and `check` (`solidjs_compiler::compile`
+//! and `check`, what the napi exports run), each in a child process on a 2 MB and an 8 MB thread
+//! (Node's main thread and the CLI's are 8 MB), at 2k, 4k, 8k and 16k levels of the same nesting
+//! shapes: the child exits (a compile error is a clean answer; the CLI must report its one
+//! file), never by a signal. Every call that works on a module runs on a stack sized for its
+//! length (`solid_kernel::stack`), so how deep the calling thread's stack is does not matter.
+//!
 //! The plain release build, without `count-work` (the limits are the shipped build's; the
 //! coverage build's are lower, and the hand counter changes frames):
 //! `cargo test -p solid_scaling --release --no-default-features --test crash_parity`.
@@ -52,8 +60,15 @@ const STACKS: [usize; 2] = [2 << 20, 8 << 20];
 
 const HOSTS: [&str; 4] = ["project", "check", "transform", "agree"];
 
+/// The entry points of [`no_entry_point_aborts`], and the depths they run at.
+const ENTRIES: [&str; 2] = ["cli", "binding"];
+const ENTRY_DEPTHS: [usize; 4] = [2_000, 4_000, 8_000, 16_000];
+
 /// The search's cap: a host that survives this deep with no rule is run there with every rule.
-const CAP: usize = 1 << 17;
+/// Since every call working on a module runs on a stack sized for it (#54), every host reaches
+/// it; it is twice [`ENTRY_DEPTHS`]' deepest, and bounds the run's time (oxc's semantic analysis
+/// is quadratic in some nestings, #54's first half).
+const CAP: usize = 1 << 15;
 
 /// A child's exit statuses besides success and an abort: the fixture never reached the render
 /// probe; `check()` and `transform({ checks })` disagree.
@@ -311,13 +326,156 @@ fn crash_parity_child() {
     let on = rules == "on";
     let status = std::thread::Builder::new()
         .stack_size(stack.parse().unwrap())
-        .spawn(move || run(&host, &source, on))
+        .spawn(move || {
+            if ENTRIES.contains(&host.as_str()) {
+                entry(&host, &source);
+                return None;
+            }
+            run(&host, &source, on)
+        })
         .unwrap()
         .join()
         .unwrap();
     if let Some(status) = status {
         std::process::exit(status);
     }
+}
+
+/// Runs an entry point of [`ENTRIES`] on `source`, as a user does: `solid-check --no-types` on
+/// a directory holding it as its one file (its report on stdout, which the parent reads), or the
+/// binding's compile and check (every rule).
+fn entry(host: &str, source: &str) {
+    match host {
+        "cli" => {
+            let root = std::env::temp_dir().join(format!(
+                "solid-crash-parity-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::write(root.join("src/input.tsx"), source).unwrap();
+            // Its exit status is 0 or 1 (diagnostics): the report says it checked the file.
+            let _exit = solid_check_cli::main_with(
+                ["--no-types", "--no-cache", root.to_str().unwrap()].map(str::to_owned),
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        "binding" => {
+            let compile = solidjs_compiler::CompileOptions {
+                filename: Some("input.tsx".to_owned()),
+                ..Default::default()
+            };
+            let compiled = solidjs_compiler::compile(source, &compile);
+            let checked = solidjs_compiler::check(
+                source,
+                &solidjs_compiler::CheckOptions {
+                    compile,
+                    rules: None,
+                },
+            );
+            println!(
+                "binding: compile {}, check {}",
+                if compiled.is_ok() { "ok" } else { "error" },
+                if checked.is_ok() { "ok" } else { "error" }
+            );
+        }
+        _ => unreachable!("{host}"),
+    }
+}
+
+/// Runs the entry point `host` on the shape at `depth` on a thread of `stack` bytes, in a child
+/// process: `Err` when the child aborted (an overflow: a signal, no exit status) or did not
+/// answer.
+fn run_entry(host: &str, shape: usize, depth: usize, stack: usize) -> Result<(), String> {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "crash_parity_child",
+            "--test-threads=1",
+            "--nocapture",
+            "--quiet",
+        ])
+        .env(CHILD, format!("{host} {shape} {depth} {stack} on"))
+        .output()
+        .expect("the child runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    match output.status.code() {
+        None => Err(format!("aborted ({})", output.status)),
+        // The CLI exits 0 or 1 (diagnostics found) having reported its one file.
+        Some(0 | 1) if host == "cli" && stdout.contains(" of 1 files") => Ok(()),
+        Some(0) if host == "binding" && stdout.contains("binding: compile ") => Ok(()),
+        Some(code) => Err(format!(
+            "exited {code} without its answer:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )),
+    }
+}
+
+/// No entry point a user runs aborts on any nesting shape at 2k, 4k, 8k or 16k levels, on a
+/// 2 MB or an 8 MB thread (#54): each finishes, with its answer or a compile error.
+#[test]
+#[cfg_attr(
+    any(debug_assertions, feature = "count-work", solid_scaling),
+    ignore = "the plain release build: cargo test -p solid_scaling --release --no-default-features --test crash_parity"
+)]
+fn no_entry_point_aborts() {
+    if std::env::var(CHILD).is_ok() {
+        return;
+    }
+    let shapes = nesting();
+    let chosen = subset(&shapes);
+    let cases: Vec<(&str, usize, usize, usize)> = ENTRIES
+        .iter()
+        .flat_map(|&host| {
+            let chosen = &chosen;
+            STACKS.iter().flat_map(move |&stack| {
+                chosen.iter().flat_map(move |&shape| {
+                    ENTRY_DEPTHS
+                        .iter()
+                        .map(move |&depth| (host, shape, depth, stack))
+                })
+            })
+        })
+        .collect();
+    eprintln!(
+        "entry points: {} of {} nesting shapes, {} cases",
+        chosen.len(),
+        shapes.len(),
+        cases.len()
+    );
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(2, |threads| threads.get());
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut failures = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(host, shape, depth, stack)) = cases.get(index) else {
+                            break;
+                        };
+                        if let Err(why) = run_entry(host, shape, depth, stack) {
+                            failures.push(format!(
+                                "{host}, {} at {depth} on {stack} bytes: {why}",
+                                shapes[shape].name()
+                            ));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    assert!(
+        failures.is_empty(),
+        "entry points:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// How a child ended.

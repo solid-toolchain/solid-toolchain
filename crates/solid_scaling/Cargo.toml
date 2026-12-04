@@ -32,6 +32,10 @@ oxc_ast.workspace = true
 oxc_span.workspace = true
 solid_check.workspace = true
 solid_plan.workspace = true
+# Crash parity's entry points (#54): the CLI's (`main_with`) and the binding's Rust API (the napi
+# layer off: no Node host to link against).
+solid_check_cli.workspace = true
+solidjs-compiler = { workspace = true, default-features = false }
 
 [lints.rust]
 # `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).

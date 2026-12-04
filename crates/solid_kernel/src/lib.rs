@@ -4,6 +4,7 @@
 pub mod hash;
 pub mod location;
 pub mod names;
+pub mod stack;
 pub mod work;
 
 pub use names::{Import, Imports, Names};

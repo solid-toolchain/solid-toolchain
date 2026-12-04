@@ -43,6 +43,13 @@ impl<'t, 'o> CheckOptions<'t, 'o> {
 /// refuses, is the compile error `transform` reports; a module `requireImportSource` skips has
 /// no diagnostics; a TSRX module gets its analysis's diagnostics only (rules read TSX).
 pub fn check(source: &str, options: &CheckOptions<'_, '_>) -> Result<Vec<Diagnostic>, Diagnostic> {
+    solid_kernel::stack::for_source(source, move || check_on_stack(source, options))
+}
+
+fn check_on_stack(
+    source: &str,
+    options: &CheckOptions<'_, '_>,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let transform = options.transform;
     let render = transform.render_config();
     let allocator = Allocator::default();
