@@ -221,6 +221,32 @@ pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
 }
 // valid-use-server: end
 
+/// The functions the server-function pass extracts from `module` under the server
+/// `directive` ([`ServerFacts::sites`]: the pass's own eligibility, declarations, expressions
+/// and block-bodied arrows whose body's directive prologue holds the directive; never methods,
+/// accessors or functions nested in an extracted one), sorted by [`NodeId`]. Empty for a
+/// module-level directive (its exports are the server functions, not sites) and when the
+/// source does not hold the directive's text (the pass's own gate). One walk of the module.
+pub fn extracted(module: &Module<'_>, directive: &str) -> Vec<NodeId> {
+    let program = &module.program;
+    if directive.is_empty()
+        || is_module_level(program, directive)
+        || !module.source().contains(directive)
+    {
+        return Vec::new();
+    }
+    let mut finder = Sites {
+        directive,
+        path: Vec::new(),
+        sites: Vec::new(),
+        seen: FxHashMap::default(),
+    };
+    finder.visit_program(program);
+    let mut sites: Vec<NodeId> = finder.sites.into_iter().map(|site| site.function).collect();
+    sites.sort_unstable();
+    sites
+}
+
 pub(crate) fn analyze(
     module: &Module<'_>,
     scoping: &Scoping,

@@ -1,0 +1,230 @@
+mod support;
+
+use solid_kernel::SourceType;
+use solid_semantic::host::{Alias, Known, RenderConfig};
+use support::scaling::assert_linear;
+use support::*;
+
+const RULE: &str = "solid/require-async-server-function";
+
+fn heads(source: &str) -> Vec<&str> {
+    spans(source, &check(RULE, source))
+}
+
+#[test]
+fn reports_value_returns() {
+    for (source, head) in [
+        (
+            "export function getCount(n: number) { \"use server\"; return n + 1; }",
+            "function getCount(n: number) ",
+        ),
+        (
+            "export const getCount = (n: number) => { \"use server\"; return n > 1 ? `${n}` : null; };",
+            "(n: number) => ",
+        ),
+        (
+            "const get = function () { \"use server\"; if (Math.random()) return; return { a: 1, b() {} }; };\nexport async function caller() { return get(); }",
+            "function () ",
+        ),
+        (
+            "export function list() { \"use server\"; try { return [1]; } finally { console.log(1); } }",
+            "function list() ",
+        ),
+        (
+            "export function flag(x: unknown) { \"use server\"; return (!x || typeof x === \"string\") as boolean; }",
+            "function flag(x: unknown) ",
+        ),
+        (
+            "export function nothing() { \"use server\"; return undefined; }",
+            "function nothing() ",
+        ),
+        (
+            "export function nested() { \"use server\"; const f = () => Promise.resolve(1); class C { m() { return Promise.resolve(); } } return (f, 1); }",
+            "function nested() ",
+        ),
+        // A site written as a returned expression: not read (only declarations and declarators).
+        (
+            "export function make() { return function inner() { \"use server\"; return 1; }; }",
+            "",
+        ),
+    ] {
+        let expected: Vec<&str> = if head.is_empty() { vec![] } else { vec![head] };
+        assert_eq!(heads(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn message_states_the_default_runtime() {
+    let diagnostics = check(RULE, "export function f() { \"use server\"; return 1; }");
+    assert_eq!(diagnostics.len(), 1);
+    let message = &diagnostics[0].message;
+    assert!(message.contains("not `async`"), "{message}");
+    assert!(
+        message.contains("default server-function runtime"),
+        "{message}"
+    );
+    assert!(diagnostics[0].suggestions.is_empty());
+}
+
+#[test]
+fn silent_where_a_promise_may_be_returned() {
+    for source in [
+        // `async` functions and generators.
+        "export async function f() { \"use server\"; return 1; }",
+        "export const f = async () => { \"use server\"; return 1; };",
+        "export function* f() { \"use server\"; yield 1; return 1; }",
+        // A return that may be a Promise (sol-pr15 P1: `isServer` branches, calls, members).
+        "import { isServer } from \"@solidjs/web\";\nexport function f() { \"use server\"; if (!isServer) return 0; return Promise.resolve(1); }",
+        "export function f() { \"use server\"; return db.get(); }",
+        "export function f(x: any) { \"use server\"; return x; }",
+        "export function f(x: any) { \"use server\"; return x && 1; }",
+        "export function f(x: any) { \"use server\"; return 1 || x; }",
+        "export function f(x: any) { \"use server\"; return x ? 1 : x; }",
+        "const work: () => void = async () => {};\nexport function run() { \"use server\"; return work(); }",
+        // Values the runtime may treat as a Promise or a thenable.
+        "export function f() { \"use server\"; return { then(r: any) { r(1); } }; }",
+        "export function f() { \"use server\"; return { then: 1 }; }",
+        "export function f(o: object) { \"use server\"; return { ...o }; }",
+        "export function f(k: string) { \"use server\"; return { [k]: 1 }; }",
+        "export function f(p: object) { \"use server\"; return { __proto__: p }; }",
+        "export function f() { \"use server\"; return /ready/; }",
+        "export function f() { \"use server\"; return () => 1; }",
+        // A shadowed `undefined`.
+        "export function f(undefined: any) { \"use server\"; return undefined; }",
+        // No `return <value>` at all.
+        "export function f() { \"use server\"; console.log(1); }",
+        "export function f() { \"use server\"; return; }",
+        "export function f() { \"use server\"; throw new Error(\"x\"); }",
+        // Not a server function, or not extracted.
+        "export function f() { return 1; }",
+        "export function f() { \"use client\"; return 1; }",
+        "export function f() { 'use\\x20server'; return 1; }",
+        "const o = { m() { \"use server\"; return 1; } };",
+        // A module-level directive (not read here).
+        "\"use server\";\nexport function f() { return 1; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn silent_where_typescript_has_an_expected_return_type() {
+    for source in [
+        // A written return type: TypeScript checks the `return`s against it (TS2322).
+        "export function f(): number { \"use server\"; return 1; }",
+        "export const f = (): Promise<number> | number => { \"use server\"; return 1; };",
+        // A contextual type (sol-pr15 P1: `const get: () => number = …`).
+        "export const f: () => Promise<number> = () => { \"use server\"; return 1 as any; };",
+        "export const f = (() => { \"use server\"; return 1; }) as () => number;",
+        "export const f = (() => { \"use server\"; return 1; }) satisfies () => number;",
+        "declare function query<T>(f: () => T): T;\nexport const f = query(() => { \"use server\"; return 1; });",
+        "export const o = { f: () => { \"use server\"; return 1; } };",
+        "export default () => { \"use server\"; return 1; };",
+        // Overload signatures.
+        "export function f(): Promise<number>;\nexport function f() { \"use server\"; return 1; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A JSDoc type tag anywhere in a JavaScript module.
+    for source in [
+        "/** @returns {Promise<number>} */\nexport function f() { \"use server\"; return 1; }",
+        "/** @type {() => Promise<number>} */\nexport const f = () => { \"use server\"; return 1; };",
+        "/** @satisfies {() => Promise<number>} */\nexport const f = () => { \"use server\"; return 1; };",
+    ] {
+        assert!(
+            check_in(RULE, source, false, SourceType::jsx()).is_empty(),
+            "{source}"
+        );
+    }
+    let source = "export function f() { \"use server\"; return 1; }";
+    assert_eq!(check_in(RULE, source, false, SourceType::jsx()).len(), 1);
+}
+
+#[test]
+fn host() {
+    let source = "export function f() { \"use server\"; return 1; }";
+    // No server-function pass on the module, or the host does not say.
+    for server_directive in [Known::Known(None), Known::Unknown] {
+        let render = RenderConfig {
+            server_directive,
+            ..dom_render()
+        };
+        assert!(check_under(RULE, source, false, SourceType::tsx(), &render).is_empty());
+    }
+    // Another directive: the host's.
+    let render = RenderConfig {
+        server_directive: Known::Known(Some("use rpc".to_owned())),
+        ..dom_render()
+    };
+    assert!(check_under(RULE, source, false, SourceType::tsx(), &render).is_empty());
+    let rpc = "export function f() { \"use rpc\"; return 1; }";
+    assert_eq!(
+        check_under(RULE, rpc, false, SourceType::tsx(), &render).len(),
+        1
+    );
+    // A redirect of Solid's packages may replace the runtime.
+    for alias in [
+        Alias::Text {
+            find: "@solidjs/web".to_owned(),
+            replacement: "./shim.js".to_owned(),
+        },
+        Alias::Opaque,
+    ] {
+        let render = RenderConfig {
+            aliases: Known::Known(vec![alias]),
+            ..dom_render()
+        };
+        assert!(check_under(RULE, source, false, SourceType::tsx(), &render).is_empty());
+    }
+}
+
+/// eslint-plugin-solid 0.20.1's `require-async-server-function` suite (MIT): its valid cases
+/// stay silent; its invalid ones return `db.get(id)`, which may be a Promise, so are not
+/// reported, and are once the return is a value.
+#[test]
+fn eslint_plugin_solid_suite() {
+    for source in [
+        "export async function getUser(id) {\n  \"use server\";\n  return db.get(id);\n}",
+        "export const getUser = async (id) => {\n  \"use server\";\n  return db.get(id);\n};",
+        "export function getUser(id) {\n  return db.get(id);\n}",
+        "export function getUser(id) {\n  \"use client\";\n  return db.get(id);\n}",
+        "export function getUser(id) {\n  \"use server\";\n  return db.get(id);\n}",
+        "export const getUser = (id) => {\n  \"use server\";\n  return db.get(id);\n};",
+        "export const getUser = function (id) {\n  \"use server\";\n  return db.get(id);\n};",
+    ] {
+        assert_none(RULE, source);
+    }
+    let source = "export const getUser = function (id) {\n  \"use server\";\n  return { id };\n};";
+    assert_eq!(heads(source), ["function (id) "]);
+}
+
+/// Many sites, or many `return`s, cost one walk (the operands are read by a worklist, and
+/// nesting past the depth gate is silent).
+#[test]
+fn linear() {
+    assert_linear(
+        "require-async-server-function, many server functions",
+        128,
+        |n| {
+            (0..n)
+                .map(|i| {
+                    format!(
+                        "export function f{i}(x: number) {{ \"use server\"; if (x) return [x]; const g = () => Promise.resolve(x); return x > {i} ? 1 : `${{x}}`; }}\n"
+                    )
+                })
+                .collect::<String>()
+        },
+        |source| check(RULE, source).len(),
+    );
+    assert_linear(
+        "require-async-server-function, one server function with many returns",
+        128,
+        |n| {
+            let returns: String = (0..n)
+                .map(|i| format!("if (x === {i}) return x > {i} ? [x] : {{ a: {i} }};\n"))
+                .collect();
+            format!("export function f(x: number) {{ \"use server\";\n{returns}return 0; }}\n")
+        },
+        |source| check(RULE, source).len(),
+    );
+}

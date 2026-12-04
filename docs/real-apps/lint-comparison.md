@@ -492,6 +492,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`prefer-onSettled-for-side-effects`](../rules/prefer-onSettled-for-side-effects.md): not shipped
 - [`prefer-structured-class`](../rules/prefer-structured-class.md)
 - [`removed-api`](../rules/removed-api.md): 1.x imports that do not link and the compile's removed-attribute verdict, renamed
+- [`require-async-server-function`](../rules/require-async-server-function.md): narrowed to returns that are never a Promise; held to Solid 2.0.4's server-function runtime, report only
 - [`self-closing-comp`](../rules/self-closing-comp.md)
 - [`style-prop`](../rules/style-prop.md): rebuilt on the writers, keys and printed-text facts; fixes held to Solid 2.0.4
 - [`valid-use-server`](../rules/valid-use-server.md): the server-function pass's own facts, narrowed, report only

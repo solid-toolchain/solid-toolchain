@@ -35,6 +35,7 @@ What you get:
   - `solid/prefer-structured-class`
   - `solid/reactivity`
   - `solid/removed-api`
+  - `solid/require-async-server-function`
   - `solid/self-closing-comp`
   - `solid/style-prop`
   - `solid/valid-use-server`
