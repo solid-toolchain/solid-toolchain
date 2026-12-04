@@ -1,0 +1,4 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+nesting/server-function-document-deep@nocheck	-93 3468549 -4 80	-93 3468549 -4 80	-93 3596615 -4 85	-93 3474650 -4 79	-93 3474650 -4 79	-93 3468550 -4 80	-118 3142807 -5 267

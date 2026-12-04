@@ -20,6 +20,7 @@ What you get:
   - `solid/imports`
   - `solid/jsx-no-script-url`
   - `solid/no-boolean-enumerated-attribute`
+  - `solid/no-browser-globals-in-server-function`
   - `solid/no-destructure`
   - `solid/no-innerhtml`
   - `solid/no-invalid-server-capture`

@@ -48,6 +48,8 @@ async function call(registered, id, replace) {
 
 async function run(testCase) {
   const out = { key: testCase.key, env: testCase.env, results: [] };
+  // A probe may install `document` on the global (a shim): never seen by the next one.
+  delete globalThis.document;
   try {
     const built = await esbuild.build({
       stdin: {

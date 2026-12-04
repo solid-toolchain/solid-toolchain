@@ -131,6 +131,27 @@ impl CheckCx<'_, '_> {
         }
     }
 
+    // no-browser-globals-in-server-function: begin
+    /// [`CheckCx::report_where_accepted`], in server-only code too: for what is wrong with the
+    /// server code itself (`no-browser-globals-in-server-function`).
+    pub(crate) fn report_where_accepted_anywhere(
+        &mut self,
+        codes: &[u32],
+        span: Span,
+        diagnostic: Diagnostic,
+    ) {
+        if self.type_scope() == TypeScope::Unchecked {
+            self.out.diagnostics.push(diagnostic);
+            return;
+        }
+        if let Some(question) = Question::rejected(codes, span)
+            && self.types
+        {
+            self.ask_in_server_code(vec![question], None, Some(diagnostic), None);
+        }
+    }
+    // no-browser-globals-in-server-function: end
+
     /// Adds `diagnostic` as reported, unless it lies in server-only code.
     fn push_reported(&mut self, diagnostic: Diagnostic) {
         if !self.server_code().holds(diagnostic.span) {
