@@ -25,6 +25,8 @@ fn functions_only_server_code_calls() {
     assert_eq!(check("solid/prefer-for", &exported).len(), 1);
     // A module (a file without `import` or `export` may be a classic script, where the facts
     // decide nothing).
-    let client = format!("export {{}};\n{source}\nconst view = <Comment comment={{x}} />;");
+    // (The client's tag passes `label`: a prop no tag passes is `undefined` at every read, which
+    // the per-prop constancy fact proves.)
+    let client = format!("export {{}};\n{source}\nconst view = <Comment label={{x}} />;");
     assert_eq!(check("solid/reactivity", &client).len(), 1);
 }

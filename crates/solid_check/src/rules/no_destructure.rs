@@ -15,7 +15,12 @@
 //!   value once by design (`tracked::read_beyond_once`: a native element's event handler or
 //!   `ref` given the local itself, a component's tag, a `/*@static*/` value), or nothing is
 //!   read at all (`({})`, unused locals): there the local holds what `props.key` would, whatever
-//!   the parent passes later. Setup code counts: what it computes from the local is stale (a
+//!   the parent passes later. Nor when every key the pattern takes is a prop constant at every
+//!   render site (the per-prop constancy fact, `CheckCx::prop_constancy`: the component is
+//!   rendered only by this module's tags, each passing a constant or nothing at the key, with
+//!   no spread; a plain local, or a default the evaluation fact proves constant; a rest only
+//!   when every prop is): each local holds what `props.key` reads at every read, which never
+//!   changes. Setup code counts: what it computes from the local is stale (a
 //!   runtime oracle rendered both forms and updated the props). Fixed when it can be written faithfully: every property a
 //!   plain `key` or `key: local` (no default, no nested pattern, no rest, no computed key but a
 //!   string literal), every use of the locals a read (`local` becomes `props.key`, a shorthand
@@ -24,7 +29,8 @@
 //!   `props.props`). A default is not fixed: `merge({ a: 5 }, props)` keeps an explicit
 //!   `a={undefined}` (Solid's `merge` takes a key that is present), the default does not; a rest
 //!   would need `omit`, which a Solid 1 project does not have.
-//! - **Body, the props object** (`const { a } = props`): reported like the parameter; no
+//! - **Body, the props object** (`const { a } = props`): reported like the parameter (the
+//!   same constancy exception, through `merge`/`omit`); no
 //!   fix (what the rest of the body expects of the locals varies).
 //! - **Body, a prop's value** (`const { a, b } = props.inbox`, `const [first] = props.items`):
 //!   reported when one of its locals is used in a position of the component's JSX that the
@@ -129,6 +135,11 @@ impl<'a> Scan<'_, '_, 'a> {
                 {
                     return;
                 }
+                // The props premise, last: every prop the pattern takes is constant at every
+                // render site, so each local holds what `props.key` would, at every read.
+                if self.constant_pattern(pattern, None, component) {
+                    return;
+                }
                 let fix = self.fix(parameter, pattern, component);
                 self.found.push((pattern.span, PARAMETER.to_owned(), fix));
             }
@@ -177,6 +188,59 @@ impl<'a> Scan<'_, '_, 'a> {
                 .primitive_calls_only()
     }
 
+    /// Whether every local `pattern` binds holds a prop that never changes (the per-prop
+    /// constancy fact, `CheckCx::prop_constancy`): each property a plain local at a static key,
+    /// or one with a default the evaluation fact proves constant (it holds the default only
+    /// where the prop is absent, which a constant prop always or never is), never a nested
+    /// pattern; each key constant at every render site (of `object`, a props object the body
+    /// destructures, through `merge`/`omit`; of the parameter itself when `None`); a rest only
+    /// of the parameter, every prop of which is then constant. Asked only of a pattern the rule
+    /// would report.
+    fn constant_pattern(
+        &self,
+        pattern: &ObjectPattern<'a>,
+        object: Option<SymbolId>,
+        component: ComponentFn<'_, 'a>,
+    ) -> bool {
+        let cx = self.cx;
+        let Some(id) = cx.calls().function(component.node_id()) else {
+            return false;
+        };
+        let captures = object.map(|_| cx.captures(component));
+        let parameter = match (object, &captures) {
+            (None, _) => true,
+            (Some(object), Some(captures)) => captures.props().iter().any(|props| {
+                props.symbol == object
+                    && props.from == solid_semantic::snapshots::Derived::Parameter
+            }),
+            _ => false,
+        };
+        if pattern.rest.is_some() && !(parameter && cx.prop_constancy().every(id).is_constant()) {
+            return false;
+        }
+        pattern.properties.iter().all(|property| {
+            solid_kernel::work::tick();
+            let Some(key) = static_key(&property.key) else {
+                return false;
+            };
+            let plain = match &property.value {
+                BindingPattern::BindingIdentifier(_) => true,
+                BindingPattern::AssignmentPattern(assignment) => {
+                    matches!(assignment.left, BindingPattern::BindingIdentifier(_))
+                        && cx.reruns(&assignment.right).constant()
+                }
+                _ => false,
+            };
+            plain
+                && match (object, &captures) {
+                    (Some(object), Some(captures)) => {
+                        cx.props_member_constant(component, captures, object, key)
+                    }
+                    _ => cx.prop_constant(id, key).is_constant(),
+                }
+        })
+    }
+
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
         self.cx
             .facts
@@ -211,10 +275,10 @@ impl<'a> Scan<'_, '_, 'a> {
                 let init = unwrap_ts(init);
                 match (init, &declarator.id) {
                     (Expression::Identifier(object), BindingPattern::ObjectPattern(pattern))
-                        if self
-                            .symbol(object)
-                            .is_some_and(|symbol| props.contains(&symbol))
-                            && self.read_beyond_once(component, &declarator.id) =>
+                        if let Some(symbol) = self.symbol(object)
+                            && props.contains(&symbol)
+                            && self.read_beyond_once(component, &declarator.id)
+                            && !self.constant_pattern(pattern, Some(symbol), component) =>
                     {
                         self.found.push((
                             pattern.span,

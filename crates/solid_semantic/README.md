@@ -245,6 +245,22 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   are built only when an answer needs them; nothing in a module that may be opaque
   (`may_be_opaque`). `solid_check` exposes them as `CheckCx::captures`,
   `CheckCx::placements`, `CheckCx::stores`, `CheckCx::settled` and `CheckCx::timing`.
+  A props object says what it is derived from (`PropsObject::from`: `Derived::{Parameter,
+  Omit, Merge(Merged)}`, an alias as its object; a `merge`'s props arguments deduplicated and
+  its literals' keys indexed once), and a snapshot made of prop reads only lists them
+  (`Snapshot::props`), for `Captures::props_constant` to follow a key down to the parameter:
+  constant time per answer, each (object, key) answered once and kept.
+  And `prop_constancy` (facts-gaps F12, L7): `PropConstancy::find(program, scoping, calls,
+  constant)`, for each component this module alone renders (`PropConstancy::qualifies`:
+  `Calls::function_use` rendered and never called, `Rendered::Written`, its sites all render
+  sites; then every use of its binding one of its tags or their closing tags, which the call
+  graph counts as escaping), each key's answer over its tags, `Constancy::{Constant,
+  Unknown(Unproven::{Sites, Spread, Namespaced, Changing})}`: constant when every tag passes a
+  constant there (the caller's `constant`, the evaluation fact's `Settled::Constant`; a
+  string; no value; text children) or nothing, with no spread (but of a literal of plain data
+  at static keys) and no namespaced attribute. One walk of the module, skipped when no
+  function qualifies; answers are lookups. `solid_check` exposes it as
+  `CheckCx::prop_constancy`.
   And `written` (`written::written`, FACTS C and D together): whether every string an
   expression can produce is one the program writes, from `Values::each_leaf` (the result
   leaves with their expressions) and `Calls::data`: `Written::Constant` when every leaf is

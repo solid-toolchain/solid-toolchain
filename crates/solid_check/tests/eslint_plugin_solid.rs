@@ -122,6 +122,13 @@ fn no_destructure_invalid() {
             assert_eq!(found, [], "invalid[{index}]: {source}");
             continue;
         }
+        if index == 2 {
+            // Not reported: `Inner` is rendered only by this module's one tag, which passes
+            // the constant `label="hi"` (the per-prop constancy fact, facts-gaps L7), so the
+            // local holds what `props.label` reads at every read.
+            assert_eq!(found, [], "invalid[{index}]: {source}");
+            continue;
+        }
         assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
         // Not fixed, as eslint-plugin-solid does not either: a nested pattern (0, 1), `props`
         // already meaning something (2, 3, 4), a default reading another prop (5, 6). Not

@@ -14,6 +14,7 @@ mod host;
 mod imports;
 mod modes;
 mod origins;
+mod props;
 mod prototypes;
 mod render;
 mod retained;
@@ -58,6 +59,7 @@ pub struct Shared {
     show: show::Cells,
     host: host::Cells,
     prototypes: prototypes::Cells,
+    props: props::Cells,
     written: written::Cells,
     snapshots: snapshots::Cells,
     templates: templates::Cells,

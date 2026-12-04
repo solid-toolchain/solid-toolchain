@@ -228,6 +228,33 @@ const PROBES: &[Probe] = &[
         true,
         false,
     ),
+    // A constant prop still leaks (PR #121 review, B1): the first request reads the initial
+    // value, every later one what an earlier request wrote. Per-prop constancy proves one value
+    // per render, not that nothing is written: this rule never asks it.
+    (
+        "a constant prop at the one site",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "a prop no tag passes (undefined)",
+        SIGNAL,
+        "setA(props.w);",
+        APP,
+        true,
+        true,
+    ),
+    (
+        "two sites, two constants",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"a\" /><Child v=\"b\" /></div>; }",
+        true,
+        true,
+    ),
 ];
 
 fn source(probe: &Probe) -> String {

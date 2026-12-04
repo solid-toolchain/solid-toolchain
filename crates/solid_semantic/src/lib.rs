@@ -26,6 +26,7 @@ pub mod names;
 pub mod origins;
 pub mod pragmas;
 // no-unused-signal: begin
+pub mod prop_constancy;
 pub mod signal_tuples;
 pub mod snapshots;
 // no-unused-signal: end

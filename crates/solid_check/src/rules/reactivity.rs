@@ -10,7 +10,10 @@
 //!   shows can change: a signal's call whose setter is used, a store's member chain at a path
 //!   the module writes, a memo's call whose function re-runs on a read its result is computed
 //!   from, or a prop (the props premise: a component's props, what `merge`/`omit` derive from
-//!   them, and their aliases, `const p = props`, may change); with the type layer (ARCHITECTURE.md D12), a call the fact names a
+//!   them, and their aliases, `const p = props`, may change; not where every read the snapshot
+//!   makes is a prop constant at every render site, `CheckCx::snapshot_constant`: a component
+//!   only this module's tags render, each tag passing a constant or nothing at the key, no
+//!   spread, `merge`'s default a literal; asked last, of a use about to be reported); with the type layer (ARCHITECTURE.md D12), a call the fact names a
 //!   candidate is a source when every candidate's callee is proven one of Solid's accessor
 //!   types (`Ask::Accessor`; without a type layer it is silent). Operators, templates,
 //!   constants and globals may surround the reads; a read on a branch that may not run is not
@@ -390,6 +393,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
         found: Vec::new(),
     }];
     let mut index: FxHashMap<SymbolId, usize> = FxHashMap::default();
+    let mut constant: FxHashMap<SymbolId, bool> = FxHashMap::default();
     for (symbol, span, shorthand, scope, top) in uses {
         let snapshot = captures.snapshot(symbol).expect("wanted");
         if !holds(snapshot) {
@@ -399,6 +403,15 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
         let Some(kind) = kind else {
             continue;
         };
+        // The props premise, last: a snapshot of props that are constant at every render site
+        // (`CheckCx::snapshot_constant`) never goes stale. Asked once per snapshot.
+        if snapshot.source == Source::Props
+            && *constant
+                .entry(symbol)
+                .or_insert_with(|| cx.snapshot_constant(component, &captures, snapshot))
+        {
+            continue;
+        }
         let found = report(cx, symbol, snapshot, scope, span, shorthand, kind);
         let group = if snapshot.candidates.is_empty() {
             0

@@ -517,7 +517,8 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/components-return-once`: an early `return` in a component; a final `return` of a
   ternary or logical expression (not when only conditions that never change decide it,
   the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
-  `import.meta.env.NAME`), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+  `import.meta.env.NAME`; a member of the props at a key the per-prop constancy fact,
+  `CheckCx::prop_constancy`, proves constant at every render site), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule) and every
   branch they make a child is never a function (a function child is a render callback; #61), and always
@@ -576,7 +577,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   once by design (a native element's handler or `ref` given the local, a component's tag,
   `/*@static*/`), or the parameter binds each key directly and every use of the function is a
   direct call whose arguments are primitive literals or object literals of them
-  (`Calls::function_use`): there it holds what `props.key` would; and a prop's value destructured in the body (`const { a } =
+  (`Calls::function_use`), or every key it takes (a plain local, a default the evaluation
+  fact proves constant; a rest only when every prop is) is constant at every render site of a
+  component only this module's tags render (`CheckCx::prop_constancy`): there it holds what
+  `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
@@ -734,7 +738,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   of a component holding a value read once (`solid_semantic::snapshots::Captures`), at a path the module shows can change: a prop
   (`props.a`, on the props, Solid's `merge`/`omit` of them or an alias of either, `const p =
   props`: the props premise, a component's
-  props may change; not a key `omit` removes or a later argument of `merge` defines), a
+  props may change; not a key `omit` removes or a later argument of `merge` defines; not when
+  every read is a prop the per-prop constancy fact, `CheckCx::prop_constancy`, proves constant
+  at every render site: a component only this module's tags render, each passing a constant or
+  nothing, `merge`'s default a literal), a
   signal's call whose setter is used, a store's member chain at a path the module writes
   (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
   its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value
