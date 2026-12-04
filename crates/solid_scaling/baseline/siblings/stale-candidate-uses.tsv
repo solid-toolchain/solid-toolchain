@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/stale-candidate-uses@top	751 1828627 4 67	751 1828627 4 67	751 1896623 4 72	751 1829113 4 65	751 1829113 4 65	751 1828628 4 67	599 1701239 0 231
+siblings/stale-candidate-uses@function	720 1874157 4 69	720 1874157 4 69	720 1941758 4 74	720 1874617 4 67	720 1874617 4 67	720 1874158 4 69	567 1739736 0 248
+siblings/stale-candidate-uses@component-body	610 2307367 4 171	609 2308042 4 174	610 2376170 4 176	612 2307709 4 162	612 2309263 4 178	612 2306597 4 157	832 2675321 -28 4908
+siblings/stale-candidate-uses@effect	719 1878034 4 69	719 1878034 4 69	719 1945809 4 74	719 1878499 4 67	719 1878499 4 67	719 1878035 4 69	640 2222289 -13 402
