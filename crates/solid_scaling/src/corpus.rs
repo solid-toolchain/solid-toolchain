@@ -3,21 +3,22 @@
 //! that stopped hitting) leaves every shape linear. This gate compiles and checks a fixed sample
 //! of real files under every workload, counts the work by the exact counters (the counter
 //! meter's build) and, in the Valgrind job, by instructions, and fails when a meter's total rises
-//! past [`RISE_PERCENT`] of its committed baseline. The report breaks the totals down by
-//! workload and by file.
+//! past [`RISE_PERCENT`] of the base's: the same sample measured on the pull request's base
+//! commit, in the same job (`scripts/corpus-gate.sh`), so the threshold is each pull request's
+//! own and nothing committed drifts. The report breaks the totals down by workload and by file.
 //!
 //! The sample (`corpus/sample.tsv`) names files of the real-world corpus
 //! (`packages/compiler/corpus/sources.json`: permissive licenses, each source pinned to a commit)
 //! by source and path, with each file's size and content hash. The files themselves are never
 //! committed (the corpus's rule for third-party code): CI fetches the pinned sources
 //! (`node packages/compiler/scripts/corpus.mjs fetch`, cached by `sources.json`) and the hash
-//! proves each file is the one the baseline counted. `solid-scaling corpus-pick` writes the
+//! proves each file is the one both sides count. `solid-scaling corpus-pick` writes the
 //! sample from the fetched sources: in each source, the `.tsx` files of at least 200 bytes
 //! sorted by size, the middle one of each of eight equal bands, so the sample spans small leaf
 //! components to large pages in every codebase without one huge file dominating the totals.
 //!
-//! `corpus/baseline.tsv`: `meter TAB workload TAB file TAB count`, recorded on arm64 Linux as
-//! the catalog's pins (`solid-scaling corpus --record`, `corpus --instructions --record`).
+//! A measurement (`solid-scaling corpus --tsv <file>`, what `--against <file>` reads): `meter TAB
+//! workload TAB file TAB count`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 use crate::Meter;
 use crate::workloads::Workload;
 
-/// How much a meter's total may rise over its baseline before the gate fails, in percent. The
+/// How much a meter's total may rise over the base's before the gate fails, in percent. The
 /// counters are exact (a rise is real work); the instruction totals move by up to about 0.4%
 /// with code layout alone (measured on the compile benchmarks: unchanged passes moved that
 /// much), so 1% stays above their noise.
@@ -48,7 +49,7 @@ pub struct SampleFile {
 }
 
 impl SampleFile {
-    /// `source/path`: the file's name in the baseline and the report.
+    /// `source/path`: the file's name in a measurement and the report.
     pub fn label(&self) -> String {
         format!("{}/{}", self.source, self.path)
     }
@@ -62,10 +63,6 @@ pub struct Loaded {
 
 pub fn sample_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/sample.tsv")
-}
-
-pub fn baseline_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/baseline.tsv")
 }
 
 /// Where the fetched sources are: `SOLID_SCALING_CORPUS`, else the corpus's `.cache`.
@@ -149,7 +146,7 @@ pub fn load(cache: &Path) -> Result<Vec<Loaded>, String> {
         Ok(loaded)
     } else {
         Err(format!(
-            "the corpus sample is not available in {} (node packages/compiler/scripts/corpus.mjs fetch; a source moved to another commit: solid-scaling corpus-pick, then --record):\n  {}",
+            "the corpus sample is not available in {} (node packages/compiler/scripts/corpus.mjs fetch; a source moved to another commit: solid-scaling corpus-pick):\n  {}",
             cache.display(),
             problems.join("\n  ")
         ))
@@ -227,13 +224,14 @@ fn collect_tsx(root: &Path, directory: &Path, out: &mut Vec<(usize, String, Stri
 /// Counts by meter, workload and file label.
 pub type Counts = BTreeMap<(String, String, String), u64>;
 
-pub fn parse_baseline(text: &str) -> Counts {
+/// A measurement as `write_counts` writes it.
+pub fn parse_counts(text: &str) -> Counts {
     text.lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
         .map(|line| {
             let fields: Vec<&str> = line.split('\t').collect();
             let [meter, workload, file, count] = fields[..] else {
-                panic!("corpus/baseline.tsv: not `meter workload file count`: {line}");
+                panic!("a corpus measurement: not `meter workload file count`: {line}");
             };
             (
                 (meter.to_owned(), workload.to_owned(), file.to_owned()),
@@ -243,32 +241,19 @@ pub fn parse_baseline(text: &str) -> Counts {
         .collect()
 }
 
-pub fn committed_baseline() -> Counts {
-    parse_baseline(include_str!("../corpus/baseline.tsv"))
-}
-
-/// The baseline with `measured` (one meter's counts) in place of that meter's lines; the other
-/// meter's lines kept.
-pub fn record(baseline: &Counts, meter: Meter, measured: &Counts) -> String {
-    let mut all: Counts = baseline
-        .iter()
-        .filter(|((other, _, _), _)| other != meter.name())
-        .map(|(key, count)| (key.clone(), *count))
-        .collect();
-    all.extend(measured.iter().map(|(key, count)| (key.clone(), *count)));
+/// A measurement (`--tsv`): one line per meter, workload and file.
+pub fn write_counts(counts: &Counts) -> String {
     let mut text = String::from(
-        "# The corpus regression gate's baseline (crates/solid_scaling/src/corpus.rs): meter,\n\
-         # workload, file of corpus/sample.tsv, count. Recorded on arm64 Linux, as CI's runner:\n\
-         # `solid-scaling corpus --record` (counters, the counter meter's build) and\n\
-         # `solid-scaling corpus --instructions --record` (Valgrind 3.28.0).\n",
+        "# A corpus measurement (crates/solid_scaling/src/corpus.rs): meter, workload, file of\n\
+         # corpus/sample.tsv, count.\n",
     );
-    for ((meter, workload, file), count) in &all {
+    for ((meter, workload, file), count) in counts {
         let _ = writeln!(text, "{meter}\t{workload}\t{file}\t{count}");
     }
     text
 }
 
-/// One meter's verdict on today's counts against the baseline.
+/// One meter's verdict on the head's counts against the base's.
 pub struct Judgement {
     pub failed: bool,
     pub summary: String,
@@ -279,8 +264,12 @@ fn percent(today: u64, before: u64) -> f64 {
     (today as f64 - before as f64) * 100.0 / (before as f64).max(1.0)
 }
 
-pub fn judge(baseline: &Counts, meter: Meter, measured: &Counts) -> Judgement {
-    let ours: Counts = baseline
+/// `base`: the same sample measured on the base commit (its lines of the other meter ignored).
+/// The totals are compared over the pairs both sides measured; a pair only one side measured (the
+/// pull request changed the sample or the workloads) is listed, and does not fail the gate: its
+/// cost has nothing to compare with.
+pub fn judge(base: &Counts, meter: Meter, measured: &Counts) -> Judgement {
+    let ours: Counts = base
         .iter()
         .filter(|((other, _, _), _)| other == meter.name())
         .map(|(key, count)| (key.clone(), *count))
@@ -302,34 +291,30 @@ pub fn judge(baseline: &Counts, meter: Meter, measured: &Counts) -> Judgement {
     };
     let (before, today) = (common(&ours), common(measured));
     let rise = percent(today, before);
-    let rose = rise > RISE_PERCENT;
-    let failed = rose || !missing.is_empty() || !stale.is_empty();
+    let failed = rise > RISE_PERCENT;
     let summary = format!(
-        "corpus ({}): {} file-workload pairs, total {before} -> {today} ({rise:+.3}%, fails past +{RISE_PERCENT}%){}{}",
+        "corpus ({}): {} file-workload pairs, total {before} (base) -> {today} (head) ({rise:+.3}%, fails past +{RISE_PERCENT}%){}{}",
         meter.name(),
-        measured.len(),
+        measured.len() - missing.len(),
         if missing.is_empty() {
             String::new()
         } else {
             format!(
-                "; {} not in the baseline (record it: solid-scaling corpus --record)",
+                "; {} measured on the head only (not compared)",
                 missing.len()
             )
         },
         if stale.is_empty() {
             String::new()
         } else {
-            format!(
-                "; {} in the baseline not measured (the sample changed: record it)",
-                stale.len()
-            )
+            format!("; {} measured on the base only (not compared)", stale.len())
         }
     );
     let mut report = format!(
-        "## Corpus gate ({})\n\n{} The total {}.\n\n| Workload | Baseline | Today | Change |\n|---|---:|---:|---:|\n",
+        "## Corpus gate ({})\n\n{} The total {}.\n\n| Workload | Base | Head | Change |\n|---|---:|---:|---:|\n",
         meter.name(),
         summary,
-        if rose {
+        if failed {
             "**rose past the threshold: fails**"
         } else {
             "holds"
@@ -360,7 +345,7 @@ pub fn judge(baseline: &Counts, meter: Meter, measured: &Counts) -> Judgement {
         }
     }
     by_file.sort_by_key(|(moved, name, _, _)| (std::cmp::Reverse(moved.abs()), name.clone()));
-    report += "\n| Workload and file (the largest moves) | Baseline | Today | Change |\n|---|---:|---:|---:|\n";
+    report += "\n| Workload and file (the largest moves) | Base | Head | Change |\n|---|---:|---:|---:|\n";
     for (_, name, old, new) in by_file.iter().take(20) {
         let _ = writeln!(
             report,
@@ -368,8 +353,11 @@ pub fn judge(baseline: &Counts, meter: Meter, measured: &Counts) -> Judgement {
             percent(*new, *old)
         );
     }
-    for key in missing.iter().chain(&stale).take(20) {
-        let _ = writeln!(report, "| {} {} | missing | | |", key.1, key.2);
+    for key in missing.iter().take(20) {
+        let _ = writeln!(report, "| {} {} | | head only | |", key.1, key.2);
+    }
+    for key in stale.iter().take(20) {
+        let _ = writeln!(report, "| {} {} | base only | | |", key.1, key.2);
     }
     Judgement {
         failed,

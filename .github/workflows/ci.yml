@@ -294,15 +294,19 @@ jobs:
         run: crates/solid_scaling/coverage/cargo test -p solid_scaling --release -- --nocapture
         env:
           SOLID_SCALING_REQUIRE_CORPUS: "1"
+      # The corpus gate by counters: the sample measured on the base (the checkout's first
+      # parent: the pull request's base branch) and on this checkout, in this job; fails past +1%
+      # of the base's total (crates/solid_scaling/scripts/corpus-gate.sh).
+      - name: The corpus gate (counters, against the base)
+        if: ${{ !cancelled() }}
+        run: crates/solid_scaling/scripts/corpus-gate.sh counters "" corpus-counters.md
       - name: The pin lines today's counts describe (on failure)
         if: ${{ failure() }}
         run: |
           crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- work \
             --report scaling-report.md --tsv scaling-counters.tsv || true
           cat scaling-report.md >> "$GITHUB_STEP_SUMMARY" || true
-          crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- corpus \
-            --report corpus-report.md || true
-          cat corpus-report.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat corpus-counters.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
@@ -376,11 +380,12 @@ jobs:
           SOLID_CRASH_PARITY_SEED: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Callgrind on the cover
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
-      # The corpus gate by instructions: the sample under every workload, its total against
-      # crates/solid_scaling/corpus/baseline.tsv (fails past +1%; per-file breakdown).
-      - name: Callgrind on the corpus sample
+      # The corpus gate by instructions: the sample under every workload on the base (the
+      # checkout's first parent) and on this checkout, on this runner; fails past +1% of the
+      # base's total (per-file breakdown; crates/solid_scaling/scripts/corpus-gate.sh).
+      - name: Callgrind on the corpus sample (against the base)
         if: ${{ !cancelled() }}
-        run: cargo run -p solid_scaling --release -- corpus --instructions --report corpus-instructions.md
+        run: crates/solid_scaling/scripts/corpus-gate.sh instructions "" corpus-instructions.md
       - name: Report
         if: ${{ always() }}
         run: |

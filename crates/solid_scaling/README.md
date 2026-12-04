@@ -39,8 +39,9 @@ What the gate promises on every pull request that touches code, and what it does
 - the Valgrind cover (generated, never committed: about 185 shapes, 1295 cases) finds a new super-linear case, or a
   pinned case past its pin, by instruction counts;
 - the corpus gate's total (64 real files compiled and checked under the 7 workloads; "The
-  corpus gate", below) rises more than 1% over `corpus/baseline.tsv`, by counters (`scaling`
-  job) or by instructions (`scaling-cover` job), or the sample is not the baseline's.
+  corpus gate", below) rises more than 1% over the same sample's total on the pull request's
+  base, measured in the same job, by counters (`scaling` job) or by instructions
+  (`scaling-cover` job), or a file of the sample is missing or changed.
 
 **Not promised:**
 
@@ -51,8 +52,9 @@ What the gate promises on every pull request that touches code, and what it does
 - a crash in a nesting shape the pull request's rotation did not pick: each pull request runs
   one context per construct (35 of the 178 nesting shapes), every shape is picked across pull requests,
   and the weekly run (`scaling-instructions.yml`, `SOLID_CRASH_PARITY=full`) runs them all;
-- a constant-factor slowdown under 1% of the corpus sample's total, or one in code the sample
-  does not reach (a mode or an option the workloads do not set, a construct no sampled file
+- a constant-factor slowdown under 1% of the corpus sample's total in one pull request (slowdowns
+  that add up over many pull requests: each is judged against its own base), or one in code the
+  sample does not reach (a mode or an option the workloads do not set, a construct no sampled file
   writes);
 - loops inside the standard library (`slice::contains`, `str::find`, memcpy) outside the cover:
   the counters do not see them, and the cover holds 192 of 809 shapes. The weekly full
@@ -103,7 +105,7 @@ one run; the third is the backstop for what they cannot see.
 | `universal-input-scan` | the universal emitter scanning the earlier siblings at each `<input>` in an `<li>`: one case (`universal siblings/inputs@for`), Q +12,288, under its curvature bound and outside the cover | the baseline (counters) |
 | `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
 | `reference-raw-copy` | a growing text cloned per reference (memcpy) | **instructions only** (the cover) |
-| `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate (+1.46%) |
+| `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate (+1.22% on main at c2244a70) |
 
 The last two pass the exact gate by design; the test asserts it, so this table stays true.
 Closing them per PR on the whole catalog needs the standard library instrumented
@@ -237,28 +239,44 @@ compiles and checks a fixed sample of real files under the 7 workloads and sums 
   commit), eight per source, by source, path, size and xxh3 hash. The files are never committed
   (the corpus's rule for third-party code): CI fetches the pinned sources (`node
   packages/compiler/scripts/corpus.mjs fetch`, cached by `sources.json`), and the hash proves
-  each file is the one the baseline counted. `solid-scaling corpus-pick` writes the sample: in
+  each file is the one both sides count. `solid-scaling corpus-pick` writes the sample: in
   each source, the files of at least 200 bytes by size, the middle one of each of eight equal
   bands, so it spans leaf components to large pages without one huge file dominating. A
   generator over pinned files rather than committed copies: the license question never comes
-  up, the sample stays real code as the sources move (bump `sources.json`, re-pick, record), and
+  up, the sample stays real code as the sources move (bump `sources.json`, re-pick), and
   the fetch is the one three other CI jobs already cache.
 - **The meters:** the counters (`solid-scaling corpus`, the counter meter's build; each file
-  run once unmeasured, then counted: 0.3 s, deterministic) in the `scaling` job
-  (`tests/corpus.rs`, with `SOLID_SCALING_REQUIRE_CORPUS` so a missing sample fails), and
+  run once unmeasured, then counted: 0.3 s, deterministic) in the `scaling` job, and
   instructions (`solid-scaling corpus --instructions`: one callgrind process per workload, each
-  file the fewer of two runs) in the `scaling-cover` job.
-- **The verdict:** each meter's total against `corpus/baseline.tsv` (one line per meter,
-  workload and file); it fails when the total rises more than 1% (`RISE_PERCENT`: instruction
-  totals move by up to about 0.4% with code layout alone), or when the sample and the baseline
-  differ. A fall never fails. The report (`--report`, in the job's summary on failure) breaks
-  the change down by workload and lists the 20 largest moves by file.
-- **Recording:** `solid-scaling corpus --record` and `corpus --instructions --record` rewrite
-  their meter's lines, on arm64 Linux (the same guard as the pins); review the diff. Record the
-  instruction lines on the runner, not in a local container (its counts differ from the
-  runner's by up to about 3%, past the threshold): `gh workflow run scaling-report.yml --ref
-  <branch> -f engine=corpus -f record=true` records both meters there and uploads
-  `corpus/baseline.tsv` as the `scaling-record-corpus` artifact.
+  file the fewer of two runs: about 14 s) in the `scaling-cover` job.
+- **The comparison:** `scripts/corpus-gate.sh <meter> [<base>] [<report.md>]` measures the
+  sample on the base commit (by default the checkout's first parent: in a pull request's job,
+  whose checkout is the merge commit, the base branch's head, so the change measured is exactly
+  the pull request's), writing it with `corpus --tsv`, then on the checkout, judged with
+  `corpus --against`: the same job, the same runner, the same Valgrind, so even the instruction
+  counts (about 3% apart between the runner and an arm64 container) compare. Nothing is
+  committed, so nothing drifts as pull requests merge, and no two pull requests touch the same
+  file. It checks the base out in place and back (a second worktree into the same target
+  directory would not do: cargo takes crates of the same name at the same relative path for
+  fresh), so cargo rebuilds only the crates the change touches, on each side, with the cached
+  dependencies: about 40 s of build and the meter's run (0.3 s; 14 s) per job, off the critical
+  path. When the base cannot be measured (it does not build, has no `corpus --tsv`, or its
+  sample is not in the fetched corpus), the gate warns in the job's summary and passes. Locally,
+  on a clean tree: `crates/solid_scaling/scripts/corpus-gate.sh counters "$(git merge-base HEAD
+  origin/main)"`; or by hand, `corpus --tsv base.tsv` on one commit and `corpus --against
+  base.tsv` on another.
+- **The verdict:** each meter's total over the file-workload pairs both sides measured; it fails
+  when the head's rises more than 1% over the base's (`RISE_PERCENT`: instruction totals move by
+  up to about 0.4% with code layout alone). A fall never fails. A pair only one side measured (a
+  re-picked sample, a new workload) is listed and not compared. A file of the sample that is
+  missing or changed fails (exit 2: `SOLID_SCALING_REQUIRE_CORPUS` in the `scaling` job's tests,
+  and the head's run). The report (`--report`, in the job's summary) breaks the change down by
+  workload and lists the 20 largest moves by file.
+- **The self-test:** `tests/corpus.rs`, in the `scaling` job: today's code measured, then judged
+  against that measurement (the counters are exact: +0.000%), and with `corpus-slowdown`
+  planted (+1.22% on main at c2244a70: fails; its share falls as the checker grows, so raise its units per node when it nears 1%).
+- **By hand on the runner:** `gh workflow run scaling-report.yml --ref <branch> -f
+  engine=corpus` runs both meters against the branch's merge base with main.
 
 ## The report
 
@@ -388,8 +406,8 @@ The counter meter's build: `crates/solid_scaling/coverage/cargo test -p solid_sc
 mutants), `tests/pins.rs` (the pins' validation, the verdicts, the recorder's round trip),
 `tests/baseline.rs` (the committed baseline holds every case, one canonical file per construct;
 stale and misplaced files and lines are errors; its tolerance and record, which leaves
-unchanged files untouched, `--filter`'s new shape and new construct), `tests/corpus.rs` (the sample and its baseline agree, the judge's
-threshold, the corpus gate holds and catches `corpus-slowdown`), `tests/cover.rs` (the
+unchanged files untouched, `--filter`'s new shape and new construct), `tests/corpus.rs` (the sample is well formed, the judge's
+threshold over the base, the corpus gate holds against itself and catches `corpus-slowdown`), `tests/cover.rs` (the
 generated cover covers what it says; no cover file is committed), `tests/shapes.rs` (every shape
 compiles, and the check workload runs, at every measured size), `tests/crash_parity.rs` (every
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and
