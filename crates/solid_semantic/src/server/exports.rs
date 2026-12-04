@@ -28,9 +28,15 @@ pub struct ExportedBinding {
     pub name: Option<String>,
     /// How many bindings before this one share its name; non-zero values suffix the id.
     pub ordinal: u32,
+    /// The registered value, when its expression alone proves it is not a function (a
+    /// literal, a template, an array or object literal, a unary, binary or update
+    /// expression), TS wrappers looked through: the runtime's `registerServerReference`
+    /// throws on it. `None` for a function, and for anything else (a call, an identifier the
+    /// trace could not follow, a conditional, `new`): not known.
+    pub not_a_function: Option<Span>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Binding {
     /// A top-level declarator.
     Variable(NodeId),
@@ -85,6 +91,31 @@ impl Declared<'_, '_> {
             Declared::Variable(declarator) => Binding::Variable(declarator.node_id()),
             Declared::Function(function) => Binding::Function(function.node_id()),
             Declared::DefaultExport(_) => Binding::DefaultExport,
+        }
+    }
+
+    /// The registered value's span when it is provably not a function
+    /// ([`ExportedBinding::not_a_function`]).
+    fn not_a_function(self) -> Option<Span> {
+        let expression = match self {
+            Declared::Variable(declarator) => declarator.init.as_ref()?,
+            Declared::Function(_) => return None,
+            Declared::DefaultExport(value) => value.as_expression()?,
+        };
+        match unwrap_expression(expression) {
+            value @ (Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UpdateExpression(_)) => Some(value.span()),
+            _ => None,
         }
     }
 
@@ -192,39 +223,61 @@ struct Tracer<'s, 'a> {
     bindings: FxHashMap<&'s str, Declared<'s, 'a>>,
     default_value: Option<&'s ExportDefaultDeclarationKind<'a>>,
     unique: Vec<(Binding, Declared<'s, 'a>)>,
+    /// Each binding's index in `unique`, so pushing an export costs one lookup.
+    indices: FxHashMap<Binding, usize>,
     exported: Vec<(String, usize)>,
+    /// The names in `exported`, for [`Tracer::is_traced`].
+    traced: FxHashSet<String>,
+    /// Each name [`Tracer::trace`] has walked through, and its answer.
+    traces: FxHashMap<&'s str, Option<Declared<'s, 'a>>>,
 }
 
 impl<'s, 'a> Tracer<'s, 'a> {
-    /// Follows identifier initializers to the declarator holding the terminal value.
-    fn trace(&self, name: &'s str) -> Option<Declared<'s, 'a>> {
+    /// Follows identifier initializers to the declarator holding the terminal value. Every
+    /// name the walk passes gets the same answer and keeps it in `traces`, so a later walk
+    /// stops at the first name already answered: n exports along one chain cost O(n), not one
+    /// re-walk of the chain each.
+    fn trace(&mut self, name: &'s str) -> Option<Declared<'s, 'a>> {
+        let mut path = Vec::new();
         let mut seen = FxHashSet::default();
         let mut current = name;
-        loop {
+        let answer = loop {
+            solid_kernel::work::tick();
+            if let Some(&known) = self.traces.get(current) {
+                break known;
+            }
+            // A cycle: no terminal value, for every name on it and every name leading to it.
             if !seen.insert(current) {
-                return None;
+                break None;
             }
-            let declared = *self.bindings.get(current)?;
-            if let Declared::Variable(declarator) = declared
-                && let Expression::Identifier(identifier) =
-                    unwrap_expression(declarator.init.as_ref()?)
-            {
-                current = identifier.name.as_str();
-                continue;
+            path.push(current);
+            let Some(&declared) = self.bindings.get(current) else {
+                break None;
+            };
+            if let Declared::Variable(declarator) = declared {
+                let Some(init) = declarator.init.as_ref() else {
+                    break None;
+                };
+                if let Expression::Identifier(identifier) = unwrap_expression(init) {
+                    current = identifier.name.as_str();
+                    continue;
+                }
             }
-            return Some(declared);
+            break Some(declared);
+        };
+        for name in path {
+            self.traces.insert(name, answer);
         }
+        answer
     }
 
     fn push(&mut self, exported: String, declared: Declared<'s, 'a>) {
         let binding = declared.binding();
-        let index = match self.unique.iter().position(|(seen, _)| *seen == binding) {
-            Some(index) => index,
-            None => {
-                self.unique.push((binding, declared));
-                self.unique.len() - 1
-            }
-        };
+        let index = *self.indices.entry(binding).or_insert_with(|| {
+            self.unique.push((binding, declared));
+            self.unique.len() - 1
+        });
+        self.traced.insert(exported.clone());
         self.exported.push((exported, index));
     }
 
@@ -235,7 +288,7 @@ impl<'s, 'a> Tracer<'s, 'a> {
     }
 
     fn is_traced(&self, name: &str) -> bool {
-        self.exported.iter().any(|(exported, _)| exported == name)
+        self.traced.contains(name)
     }
 }
 
@@ -245,7 +298,10 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
         bindings: FxHashMap::default(),
         default_value: None,
         unique: Vec::new(),
+        indices: FxHashMap::default(),
         exported: Vec::new(),
+        traced: FxHashSet::default(),
+        traces: FxHashMap::default(),
     };
     for item in &top {
         match item {
@@ -341,6 +397,7 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
                 binding,
                 name,
                 ordinal,
+                not_a_function: declared.not_a_function(),
             }
         })
         .collect();

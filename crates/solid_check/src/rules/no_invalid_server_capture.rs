@@ -44,26 +44,11 @@
 //! compile's rules see it; where it does not run, the rule reports nothing.
 
 use solid_semantic::Needs;
-use solid_semantic::modes::Modes;
 use solid_semantic::server::{CaptureError, Implicit};
 
 use crate::{Check, CheckCx};
 
 pub struct NoInvalidServerCapture;
-
-/// The pass's capture check on the module, with the module's mode facts slot.
-fn captures<'s>(cx: &'s CheckCx<'_, '_>) -> Vec<CaptureError> {
-    // The pass's gate: without the directive's text it validates nothing, and asks nothing.
-    let validates = cx.source().contains(cx.options.server.directive);
-    let modes: Option<Box<dyn Fn() -> &'s Modes + 's>> =
-        (validates && cx.depth().is_ok()).then(|| Box::new(|| cx.modes()) as _);
-    solid_semantic::server::invalid_captures(
-        cx.module,
-        &cx.facts.scoping,
-        &cx.options.server,
-        modes,
-    )
-}
 
 /// The rule's registration (`build.rs` collects it): its presets' levels and options.
 pub(crate) const RULE: crate::RuleMeta =
@@ -89,12 +74,9 @@ impl Check for NoInvalidServerCapture {
         if !matches!(cx.render_config().server_directive.known(), Some(Some(_))) {
             return;
         }
-        // The pass's own dead-code proof is the mode facts' (`CheckCx::modes`), read from the
-        // module's slot when a capture first needs it (a module whose server functions capture
-        // nothing never builds them); above the depth gate the validator finds them itself, as
-        // the pass does.
-        let captures = captures(cx);
-        for capture in captures {
+        // The pass's capture check, from the module's slot (`CheckCx::server_captures`, which
+        // `solid/valid-use-server` reads too).
+        for capture in cx.server_captures() {
             // TypeScript's to report at the same token where it rejects it (D12): TS2683 for an
             // enclosing function's untyped `this` (under `noImplicitThis`), TS2304 for
             // `arguments` outside every function.
@@ -119,7 +101,7 @@ impl Check for NoInvalidServerCapture {
                     declared_in_function,
                     ..
                 } => {
-                    let kind = if declared_in_function {
+                    let kind = if *declared_in_function {
                         "function"
                     } else {
                         "block"
@@ -185,6 +167,7 @@ impl Check for NoInvalidServerCapture {
                 // `solid/valid-use-server`'s: the directive on a method does nothing.
                 CaptureError::Method { .. } => continue,
             };
+            let span = *span;
             if let Some(code) = rejected {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
                 cx.report_unless_rejected_anywhere(&[code], span, diagnostic);

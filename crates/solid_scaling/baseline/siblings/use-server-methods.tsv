@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/use-server-methods@const	-49 836284 -1 64	-49 836284 -1 64	-49 872787 -1 69	-49 831394 -1 62	-49 831394 -1 62	-49 836285 -1 64	-55 850438 -4 2048
+siblings/use-server-methods@attribute	-65 928631 -2 183	-71 929285 -2 186	-65 966318 -2 188	-67 928482 -2 174	-67 930432 -2 186	-67 925967 -2 154	-71 971905 -5 2072
+siblings/use-server-methods@class	-67 930468 -2 194	-69 931124 -2 197	-67 968155 -2 199	-67 929418 -2 176	-69 931356 -2 187	-67 925974 -2 154	-71 971922 -5 2072
+siblings/use-server-methods@child	-43 928362 -2 173	-43 928999 -2 176	-43 966051 -2 178	-43 928364 -2 173	-47 929848 -2 182	-43 927504 -2 159	-59 971847 -5 2071
+siblings/use-server-methods@show-callback	-67 931665 -2 147	-67 931665 -2 147	-67 969686 -2 153	-67 930774 -2 138	-67 930774 -2 138	-67 931686 -2 147	-100 1100656 -12 2196
+siblings/use-server-methods@memo	-43 838190 -1 65	-43 838190 -1 65	-43 874796 -1 70	-43 833294 -1 63	-43 833294 -1 63	-43 838191 -1 65	-55 853710 -4 2048
+siblings/use-server-methods@handler	-67 929144 -2 189	-69 930648 -2 196	-67 966887 -2 194	-67 839721 -2 162	-67 841759 -2 180	-67 926046 -2 155	-71 973347 -5 2071

@@ -1,0 +1,37 @@
+# `solid/valid-use-server`
+
+eslint-plugin-solid 0.20.1's rule (`v2-strict`: error), narrowed to what the server-function
+pass's own facts decide. Report only, never a fix.
+
+## What it reports
+
+| Report | Decided by | Why it is wrong under Solid 2.0.4 |
+| --- | --- | --- |
+| An export of a module-level directive file whose value is never a function (a literal, template, array or object literal, unary, binary or update expression, TS wrappers looked through) | the pass's export trace (`ExportedBinding::not_a_function`); nothing where the pass rejects the file | `registerServerReference` throws when the server build loads the module |
+| A directive on a method, getter or setter | the pass's capture check (`CaptureError::Method`), its message | the pass rejects the file (`solid/server-function`); reported by the rule only in a check-only host (`solid-check`, the LSP): a compile leaves it to the pass |
+| The directive's exact text as a statement past a module's or function body's prologue | `server::misplaced_directives` (the parser's prologue, the literal text, not parenthesized); not in server-only code | not a directive: the pass ignores it, the function or module stays where it is |
+
+Nothing where the host runs no server-function pass on the module (`serverDirective: false`, or
+unknown). The configured directive is read throughout.
+
+## What it leaves alone (#89)
+
+Near misses, templates, parenthesized strings, statements in nested blocks (intent is not a
+fact; a way to keep the text inert); client wrappers (`query`, `action`: Solid Core's `action`
+returns its function on the server, sol-pr13); export values that may be functions (calls,
+`new`, conditionals, imports).
+
+## Evidence
+
+- `crates/solid_check/tests/valid_use_server.rs`: the plugin's suite, sol-pr13's reproducers,
+  host ownership, the configured directive, linear by the work counter (injected quadratic
+  fails).
+- `crates/solid_equiv/tests/valid_use_server.rs`: every export case compiled by
+  `transformDirectives` and loaded by Solid 2.0.4's server build in production and development:
+  reported exactly when the load throws; every reported misplaced directive's function runs in
+  place.
+- Corpus (5,384 files, 56 with the directive's text): 0 reports. The plugin's one report there
+  (solid-start's `apps/tests/src/functions/solid-router-query.ts`, a `query(...)` export) is a
+  wrapper, out of scope.
+- Scaling: `siblings/use-server-misplaced@*`, `siblings/use-server-methods@*` (77 cases,
+  linear by counters and allocations).

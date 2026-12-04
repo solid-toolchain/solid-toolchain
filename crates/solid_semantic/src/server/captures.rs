@@ -71,6 +71,16 @@ pub enum CaptureError {
     DirectEval { span: Span },
 }
 
+/// The pass's wording of [`CaptureError::Method`] (after its `file:line:column`), the one
+/// text the pass and `solid/valid-use-server` report it with. `name` is the error's.
+pub fn method_message(name: &str, directive: &str) -> String {
+    format!(
+        "a \"{directive}\" directive has no effect on a method: \
+         {name} is not extracted, so its body would still run wherever it is called, \
+         including in the browser. Assign a function to a property instead."
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Implicit {
     This,

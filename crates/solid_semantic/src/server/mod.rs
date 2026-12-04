@@ -10,6 +10,7 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
+use oxc_span::Span;
 use oxc_syntax::{node::NodeId, scope::ScopeFlags};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_syntax::Module;
@@ -20,7 +21,7 @@ mod exports;
 mod only;
 
 pub use broadcast::BroadcastError;
-pub use captures::{CaptureError, Implicit};
+pub use captures::{CaptureError, Implicit, method_message};
 pub use exports::{
     Binding, ExportedBinding, ModuleExports, UnsupportedExport, UnsupportedReason,
     synthesizes_default,
@@ -144,6 +145,81 @@ pub fn invalid_captures<'s>(
     captures::validate_all(program, scoping, options.directive, modes)
 }
 // no-invalid-server-capture: end
+
+// valid-use-server: begin
+/// The pass's facts on `module` (with its `scoping`) under `options`, as a compile computes
+/// them under [`crate::Needs::SERVER`]: for a host that runs no server-function pass and asks
+/// them of one module (`solid/valid-use-server`'s module-level exports).
+pub fn facts(module: &Module<'_>, scoping: &Scoping, options: &ServerOptions<'_>) -> ServerFacts {
+    analyze(module, scoping, options)
+}
+
+/// Whether the program's own directive prologue holds the directive: a module-level
+/// directive file ([`ServerFacts::module`]).
+pub fn module_level(program: &Program<'_>, directive: &str) -> bool {
+    is_module_level(program, directive)
+}
+
+/// Every expression statement of a module or function body, past its directive prologue,
+/// that is the directive's exact text as a string literal (`"use server";` or
+/// `'use server';`, no escape, not parenthesized), in source order: a directive the parser
+/// does not read as one ([`has_directive`]), since a statement other than a directive comes
+/// before it. A template, a parenthesized string, an escaped spelling or another text is not
+/// listed, nor a statement in a nested block (none is the directive's text placed in a
+/// prologue). One walk of the program.
+pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
+    struct Misplaced<'d> {
+        directive: &'d str,
+        source: &'d str,
+        found: Vec<Span>,
+    }
+    impl Misplaced<'_> {
+        fn statements(&mut self, statements: &[Statement<'_>]) {
+            for statement in statements {
+                solid_kernel::work::tick();
+                let Statement::ExpressionStatement(statement) = statement else {
+                    continue;
+                };
+                let Expression::StringLiteral(literal) = &statement.expression else {
+                    continue;
+                };
+                // Parentheses are gone from the tree: a parenthesized string starts after
+                // its statement does.
+                if literal.span.start != statement.span.start {
+                    continue;
+                }
+                let raw = literal.span.source_text(self.source);
+                let quoted = raw.len() >= 2 && &raw[1..raw.len() - 1] == self.directive;
+                if quoted {
+                    self.found.push(statement.span);
+                }
+            }
+        }
+    }
+    impl<'a> Visit<'a> for Misplaced<'_> {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
+        fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+            // An expression-bodied arrow's body (`() => "use server"`) holds the returned
+            // expression as its one statement, with no brace.
+            if self.source.as_bytes().get(body.span.start as usize) == Some(&b'{') {
+                self.statements(&body.statements);
+            }
+            walk::walk_function_body(self, body);
+        }
+    }
+    let mut misplaced = Misplaced {
+        directive,
+        source: module.source(),
+        found: Vec::new(),
+    };
+    misplaced.statements(&module.program.body);
+    misplaced.visit_program(&module.program);
+    misplaced.found
+}
+// valid-use-server: end
 
 pub(crate) fn analyze(
     module: &Module<'_>,

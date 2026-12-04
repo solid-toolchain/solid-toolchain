@@ -117,7 +117,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `require-async-server-function` | error | — | future rule (server functions) |
 | `self-closing-comp` | warn | ✅ shipped ("no children" is the compiler's; fix ` />`, the same output; the plugin's `component`/`html` options, read from `solid-check.json` and the LSP settings) | — |
 | `style-prop` | warn | ✅ shipped, narrowed (render facts' writers, the constants' keys, the style sink's printed declarations; a camelCase key whose lowercase spelling no CSS property is, unless TypeScript rejects it (TS2353/TS2561, asked); a string written in place; fixes held to Solid 2.0.4 by the fix check) | numbers on lengths (quirks mode), names the data does not know, `style={S}`: see [`docs/rules/style-prop.md`](rules/style-prop.md) |
-| `valid-use-server` | error | — | future rule (server functions) |
+| `valid-use-server` | error | ✅ shipped, narrowed (`docs/rules/valid-use-server.md`: a directive file's export that is never a function, the pass's method error in check-only hosts, the exact directive text after another statement; no fix, no near misses, no wrappers) | — |
 | `validate-jsx-nesting` | error | compiler (template validation) | expose the compiler's error under this id |
 <!-- rule-list:rule-map end -->
 

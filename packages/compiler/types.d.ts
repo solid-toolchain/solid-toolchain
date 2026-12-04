@@ -299,6 +299,7 @@ export type CheckRuleId =
   | "solid/removed-api"
   | "solid/self-closing-comp"
   | "solid/style-prop"
+  | "solid/valid-use-server"
   // rule-list:check-rule-ids end
   | (string & {});
 
