@@ -125,10 +125,10 @@ Generated wherever it is used, never committed (`src/cover.rs`: `instructions --
 --cover` and `list --cover` compute it; `solid-scaling cover` prints it): a function of the
 catalog and `pins/instructions.tsv`, so two pull requests that add shapes never conflict on it,
 and no pull request has a cover file to regenerate. `tests/cover.rs` checks what it holds. A
-greedy set cover over the catalog in which every construct (201) and every pair of a pattern
+greedy set cover over the catalog in which every construct (204) and every pair of a pattern
 and a context (91) appears at least once. At each step the shape covering the most of what is
 still uncovered wins; among equals the one with the most instruction pins, then catalog order.
-220 of 898 shapes, under the 7 workloads: 1540 cases. It holds 16 of the 78 pinned cases and
+223 of 910 shapes, under the 7 workloads: 1561 cases. It holds 16 of the 78 pinned cases and
 all 16 pinned (workload, construct) families: a cost that needs one construct in one
 context outside it is seen per PR by the counters if it runs in code we build, and by the
 weekly whole-catalog run otherwise (the counts above as of this writing; `solid-scaling cover`'s
