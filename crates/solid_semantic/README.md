@@ -264,6 +264,17 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   at static keys) and no namespaced attribute. One walk of the module, skipped when no
   function qualifies; answers are lookups. `solid_check` exposes it as
   `CheckCx::prop_constancy`.
+  And `context_constancy` (facts-gaps F5, L3): `ContextConstancy::find(program, scoping,
+  calls, imports, host, constant)`, the module's own contexts (top-level `const C =
+  createContext(…)`, not exported, `solid-js`'s import proven by the host) and the `const`s
+  holding their values; `ContextConstancy::read(scoping, expression)` answers
+  `ContextRead::{Constant, Unknown(Unproven::{NotRead, Escapes, Written, Provider, Default,
+  Changing})}` for `useContext(C).k`, `holder.k` or a destructured key: constant when every
+  value reference of `C` is a provider tag or a `useContext` argument (counted against the
+  scoping's references), every provider's `value` and the default are object literals holding
+  the key as a constant (the caller's `constant`) or nothing, and no value `useContext(C)`
+  returns is written, called through or handed on (each holder's references counted). One
+  walk, skipped when the module declares no context; answers are lookups.
   And `written` (`written::written`, FACTS C and D together): whether every string an
   expression can produce is one the program writes, from `Values::each_leaf` (the result
   leaves with their expressions) and `Calls::data`: `Written::Constant` when every leaf is

@@ -518,7 +518,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   ternary or logical expression (not when only conditions that never change decide it,
   the evaluation fact's `Settled::Constant`: `typeof window`, `isServer`, a `const` literal;
   `import.meta.env.NAME`; a member of the props at a key the per-prop constancy fact,
-  `CheckCx::prop_constancy`, proves constant at every render site), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+  `CheckCx::prop_constancy`, proves constant at every render site; a context's value at a key
+  the context constancy fact, `CheckCx::context_read`, proves constant at every provider and in
+  the default), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,

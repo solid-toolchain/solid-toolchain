@@ -27,7 +27,11 @@
 //! object (the parameter, an alias, `merge`/`omit` of it) at a key constant at every render
 //! site (the per-prop constancy fact, `CheckCx::props_member_constant`: a component only this
 //! module's tags render, each passing a constant, text children or nothing there, no spread;
-//! asked last, of a leaf nothing else decides), and `!`, `&&`, `||`, `??` and comparisons
+//! asked last, of a leaf nothing else decides), or a context's value at a key constant at every
+//! provider and in the default (the context constancy fact, `CheckCx::context_read`: a context
+//! of this module's own, every provider a tag of it passing an object literal that holds the
+//! key as a constant, the value never written or handed on; asked last too), and `!`, `&&`,
+//! `||`, `??` and comparisons
 //! over these: [`never_changes`]), an early return inside `if`s only, each test such a condition, or a final
 //! conditional whose every test (a ternary chain's, a logical's left) is one. There is no other
 //! branch to decide: moved into JSX, the condition would be read once too (a runtime oracle saw
@@ -504,6 +508,10 @@ fn never_changes(
             // Last, the props premise: a member of one of the component's props objects, at a
             // key constant at every render site (`CheckCx::props_member_constant`).
             Expression::StaticMemberExpression(member) if constant_prop(cx, component, member) => {}
+            // And a context's value at a key constant at every provider and in the default
+            // (`CheckCx::context_read`: a context of this module's own, every provider a tag of
+            // it, the value never written).
+            _ if cx.context_read(expression).is_constant() => {}
             _ => return false,
         }
     }
