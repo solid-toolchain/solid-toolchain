@@ -21,7 +21,12 @@
 //!   - a call of a signal's accessor whose setter is used, or of a memo that changes
 //!     ([`Calls::changes`](solid_semantic::Calls::changes), `Timing::changes`);
 //!   - a member of a store at a path the module writes (`Stores::read_changes`);
-//!   - a member of a rendered component's props parameter (the props premise), not called.
+//!   - a member of a rendered component's props parameter (the props premise), not called,
+//!     unless its key is a prop constant at every render site
+//!     ([`CheckCx::parameter_member_constant`]: every render site a tag of this module, each
+//!     passing a constant or a value the compiler writes plain, or a direct call or a row
+//!     callback over constant data; the parameter the component's only props object, never
+//!     written nor handed on; asked last, of a read about to be reported).
 //! - **Not read before**: Solid tracks the source, not the name, so the code before the
 //!   `await` (the statements before it and the awaited statement, at most [`PREFIX`] nodes; a
 //!   larger one is not looked at: silent) must not possibly read it, under any name:
@@ -205,12 +210,20 @@ struct Read {
     /// The binding the read is rooted at: the accessor, the store, the props parameter.
     root: SymbolId,
     tracked: Tracked,
+    /// A props member's key, when static (`props.a`, `props["a"]`).
+    key: Option<oxc_str::CompactStr>,
 }
 
 /// Whether the module shows the read's source can change (see the module documentation).
 fn changes(cx: &CheckCx<'_, '_>, read: &Read) -> bool {
     match read.tracked {
-        Tracked::Props => true,
+        // Not a prop constant at every render site (`CheckCx::parameter_member_constant`:
+        // every render site a tag of this module passing a constant or a value the compiler
+        // writes plain, the props never written nor handed on), asked last.
+        Tracked::Props => !read
+            .key
+            .as_deref()
+            .is_some_and(|key| cx.parameter_member_constant(read.root, key)),
         Tracked::Store => cx.stores().read_changes(read.span.start),
         Tracked::Accessor => cx.calls().changes(read.root),
         Tracked::Memo => {
@@ -410,6 +423,7 @@ impl<'a> Visit<'a> for Reads<'_, '_, '_> {
                 span: call.span,
                 root,
                 tracked,
+                key: None,
             });
         }
         // A member called (`props.onPick()`) is a handler's call, not a value read: its
@@ -432,10 +446,23 @@ impl<'a> Visit<'a> for Reads<'_, '_, '_> {
             self.tracked(member.object())
             && !matches!(member, MemberExpression::PrivateFieldExpression(_))
         {
+            let key = match member {
+                MemberExpression::StaticMemberExpression(member) => {
+                    Some(member.property.name.as_str().into())
+                }
+                MemberExpression::ComputedMemberExpression(member) => {
+                    match member.expression.without_parentheses() {
+                        Expression::StringLiteral(key) => key.value.as_str().map(Into::into),
+                        _ => None,
+                    }
+                }
+                MemberExpression::PrivateFieldExpression(_) => None,
+            };
             self.found.push(Read {
                 span: member.span(),
                 root,
                 tracked,
+                key: (tracked == Tracked::Props).then_some(key).flatten(),
             });
         }
         walk::walk_member_expression(self, member);

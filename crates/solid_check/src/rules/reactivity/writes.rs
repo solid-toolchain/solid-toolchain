@@ -25,6 +25,12 @@
 //!   `of` target. The candidates come from the call graph's uses
 //!   ([`Calls::uses`](solid_semantic::Calls::uses), `UseKind::Member { write: true }`); only a
 //!   component that has one is walked, and only into the subtrees that hold one.
+//! - **The write may run**: not one the modes fact proves never runs in either build
+//!   ([`CheckCx::reach`] is [`Reach::NEVER`]: a condition the constants fold rules it out in
+//!   both builds, `if (false)`, `if (DEBUG)` of a `const DEBUG = false`; or it follows a
+//!   `return` or a `throw`; or it is in a function declaration nothing references). The
+//!   constants fold a condition only when every value it may hold agrees
+//!   (`Value::truthy`), never on a two-valued answer's settledness (#149).
 //! - **Not TypeScript's** (D12): reported where TypeScript accepts the write
 //!   ([`CheckCx::report_where_accepted`]): a `readonly` prop is TS2540 already; without a type
 //!   layer, only in files TypeScript does not check.
@@ -45,6 +51,7 @@ use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 use solid_kernel::Span;
 use solid_semantic::calls::{Tracked, UseKind};
+use solid_semantic::modes::Reach;
 
 use super::super::unwrap_ts;
 use crate::{CheckCx, ComponentFn};
@@ -100,7 +107,12 @@ pub(super) fn writes(cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
         for statement in component.statements() {
             walk.visit_statement(statement);
         }
-        walk.found
+        // A write that never runs, in either build (`if (false) …`, `if (DEBUG) …` with a
+        // `const DEBUG = false`, a statement after `return`: the modes fact, `CheckCx::reach`),
+        // throws nothing and lands nowhere. Asked of the writes found only.
+        let mut found = walk.found;
+        found.retain(|span| cx.reach(*span) != Reach::NEVER);
+        found
     };
     for span in found {
         let text = &cx.module.program.source_text[span.start as usize..span.end as usize];

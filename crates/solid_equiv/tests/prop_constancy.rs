@@ -42,6 +42,14 @@ struct Probe {
     once: &'static str,
     live: &'static str,
     reported: bool,
+    /// Whether the crossed hydrations (one side's server HTML, the other side's client) are
+    /// compared. Not for a function called directly (`Card({ … })`, `ROWS.map(Row)`): it has no
+    /// owner of its own, so its render effects are its caller's children, and Solid 2.0.4
+    /// numbers hydration keys by the owner tree: side B's live read (`{props.title}`, an
+    /// effect) shifts the caller's later keys, side A's value inserted once does not, and each
+    /// side's markup only hydrates under its own client. Every other scenario (client, server,
+    /// each side hydrating its own HTML) is still compared.
+    crossed: bool,
 }
 
 /// The module's signal, written once by the harness's timer, and shown by `App`.
@@ -63,6 +71,7 @@ export const App = () => <p><Label text="hello" /><Label text={LABEL} /><Label /
 export const App = () => <p><Label text="hello" /><Label text={LABEL} /><Label />{t()}</p>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "l7-one-expression",
@@ -74,6 +83,7 @@ export const App = () => <p><Label text="hello" /><Label text={t()} /></p>;
 export const App = () => <p><Label text="hello" /><Label text={t()} /></p>;
 "#,
         reported: true,
+        crossed: true,
     },
     Probe {
         name: "l7-spread",
@@ -87,6 +97,7 @@ const o = { get text() { return t(); } };
 export const App = () => <p><Label text="hello" /><Label {...o} /></p>;
 "#,
         reported: true,
+        crossed: true,
     },
     // #145: values the compiler passes plain.
     Probe {
@@ -101,6 +112,7 @@ function Label(props) { return <li>{props.text}</li>; }
 export const App = () => <ul><For each={[t(), "x"]}>{(item) => <Label text={item} />}</For></ul>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "plain-keyed-show",
@@ -114,6 +126,7 @@ function Editor(props) { return <b>{props.id}</b>; }
 export const App = () => <p><Show when={t()} keyed>{(id) => <Editor id={id} />}</Show></p>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "plain-forwarded-ctx",
@@ -129,6 +142,7 @@ const root = () => ({ n: t(), kids: [{ n: "a", kids: [] }, { n: "b", kids: [] }]
 export const App = () => <p><Show when={root()} keyed>{(r) => <Tree ctx={{ name: (n) => n.n + "/" + t() }} node={r} />}</Show></p>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "plain-let-reassigned",
@@ -144,6 +158,7 @@ function Label(props) { return <b>{props.text}</b>; }
 export const App = () => <p><Label text={v} />{t()}</p>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "plain-prop-written",
@@ -157,6 +172,7 @@ function Label(props) { props.text = "second"; return <b>{props.text}</b>; }
 export const App = () => <p><Label text={v} />{t()}</p>;
 "#,
         reported: true,
+        crossed: true,
     },
     // opus-pr151 B1: a write not through `props.k = …`.
     Probe {
@@ -171,6 +187,7 @@ function Label(props) { Object.assign(props, { text: "second" }); return <b>{pro
 export const App = () => <p><Label text={v} />{t()}</p>;
 "#,
         reported: true,
+        crossed: true,
     },
     Probe {
         name: "plain-prop-handed-to-helper",
@@ -186,6 +203,26 @@ function Label(props) { mut(props); return <b>{props.text}</b>; }
 export const App = () => <p><Label text={v} />{t()}</p>;
 "#,
         reported: true,
+        crossed: true,
+    },
+    // The lone spread of a component tag: the compiler passes the object itself, which the
+    // child writes (here the module's constant object, spread at the parent's only tag); a
+    // read after the write sees it (side B re-reads when the signal changes).
+    Probe {
+        name: "spread-const-forwarded-and-written",
+        rule: "solid/reactivity",
+        once: r#"const shared = { text: "first" };
+function Kid(k) { k.text = "second"; return <i />; }
+function Label(props) { const text = props.text; return <b><Kid {...props} />{t() && text}</b>; }
+export const App = () => <p><Label {...shared} />{t()}</p>;
+"#,
+        live: r#"const shared = { text: "first" };
+function Kid(k) { k.text = "second"; return <i />; }
+function Label(props) { return <b><Kid {...props} />{t() && props.text}</b>; }
+export const App = () => <p><Label {...shared} />{t()}</p>;
+"#,
+        reported: true,
+        crossed: true,
     },
     Probe {
         name: "plain-destructured-object-assign",
@@ -199,6 +236,7 @@ function Card(props) { Object.assign(props, { title: "second" }); return <h1>{pr
 export const App = () => <div><Card title={v} />{t()}</div>;
 "#,
         reported: true,
+        crossed: true,
     },
     Probe {
         name: "merge-defaults",
@@ -210,6 +248,7 @@ export const App = () => <p><Mod /><Mod size="three" />{t()}</p>;
 export const App = () => <p><Mod /><Mod size="three" />{t()}</p>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "merge-site-expression",
@@ -221,6 +260,7 @@ export const App = () => <p><Mod /><Mod size={t()} /></p>;
 export const App = () => <p><Mod /><Mod size={t()} /></p>;
 "#,
         reported: true,
+        crossed: true,
     },
     Probe {
         name: "destructured-literals",
@@ -232,6 +272,7 @@ export const App = () => <div><Card title="a" /><Card title="b" n={2} />{t()}</d
 export const App = () => <div><Card title="a" /><Card title="b" n={2} />{t()}</div>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "destructured-expression",
@@ -243,6 +284,7 @@ export const App = () => <div><Card title="a" /><Card title={t()} /></div>;
 export const App = () => <div><Card title="a" /><Card title={t()} /></div>;
 "#,
         reported: true,
+        crossed: true,
     },
     Probe {
         name: "early-return-text-children",
@@ -254,6 +296,7 @@ export const App = () => <div><Box>OLD</Box><Box>x</Box><Box off={false} />{t()}
 export const App = () => <div><Box>OLD</Box><Box>x</Box><Box off={false} />{t()}</div>;
 "#,
         reported: false,
+        crossed: true,
     },
     Probe {
         name: "early-return-expression-children",
@@ -265,6 +308,157 @@ export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
 export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
 "#,
         reported: true,
+        crossed: true,
+    },
+    // audit 3 FP-3: a direct call whose argument is an object literal of constants, and a row
+    // callback over a `const` array of such literals.
+    Probe {
+        name: "direct-call-constant",
+        rule: "solid/reactivity",
+        once: r#"function Card(props) { const title = props.title; return <h1>{title}</h1>; }
+export const App = () => { const node = Card({ title: "static", n: LABEL }); return <div>{node}{Card({ title: `x` })}{t()}</div>; };
+"#,
+        live: r#"function Card(props) { return <h1>{props.title}</h1>; }
+export const App = () => { const node = Card({ title: "static", n: LABEL }); return <div>{node}{Card({ title: `x` })}{t()}</div>; };
+"#,
+        reported: false,
+        crossed: false,
+    },
+    Probe {
+        name: "map-rows-constant",
+        rule: "solid/reactivity",
+        once: r#"const ROWS = [{ label: "a" }, { label: LABEL }, "c"];
+function Row(item) { const label = item.label; return <li onClick={() => console.log(label)}>{label}</li>; }
+export const App = () => { const rows = ROWS.map(Row); return <ul>{rows}{t()}</ul>; };
+"#,
+        live: r#"const ROWS = [{ label: "a" }, { label: LABEL }, "c"];
+function Row(item) { return <li onClick={() => console.log(item.label)}>{item.label}</li>; }
+export const App = () => { const rows = ROWS.map(Row); return <ul>{rows}{t()}</ul>; };
+"#,
+        reported: false,
+        crossed: false,
+    },
+    Probe {
+        name: "map-rows-getter",
+        rule: "solid/reactivity",
+        once: r#"const ROWS = [{ get label() { return t(); } }];
+function Row(item) { const label = item.label; return <li>{label}</li>; }
+export const App = () => { const rows = ROWS.map(Row); return <ul>{rows}{t()}</ul>; };
+"#,
+        live: r#"const ROWS = [{ get label() { return t(); } }];
+function Row(item) { return <li>{item.label}</li>; }
+export const App = () => { const rows = ROWS.map(Row); return <ul>{rows}{t()}</ul>; };
+"#,
+        reported: true,
+        crossed: false,
+    },
+    // audit 3 FP-4: a member tag of a `const` object, a spread of a `const` object of constants.
+    Probe {
+        name: "member-tag-constant",
+        rule: "solid/reactivity",
+        once: r#"const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };
+export const App = () => <div><icons.Close size={16} /><icons.Close size={LABEL} />{t()}</div>;
+"#,
+        live: r#"const icons = { Close: (p) => <svg width={p.size} /> };
+export const App = () => <div><icons.Close size={16} /><icons.Close size={LABEL} />{t()}</div>;
+"#,
+        reported: false,
+        crossed: true,
+    },
+    Probe {
+        name: "member-tag-expression",
+        rule: "solid/reactivity",
+        once: r#"const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };
+export const App = () => <div><icons.Close size={16} /><icons.Close size={t()} /></div>;
+"#,
+        live: r#"const icons = { Close: (p) => <svg width={p.size} /> };
+export const App = () => <div><icons.Close size={16} /><icons.Close size={t()} /></div>;
+"#,
+        reported: true,
+        crossed: true,
+    },
+    Probe {
+        name: "spread-const-object",
+        rule: "solid/reactivity",
+        once: r#"const shared = { t: "s", u: LABEL };
+function C(props) { const v = props.t; const u = props.u; return <u>{v}{u}</u>; }
+export const App = () => <p><C {...shared} /><C {...shared} u="x" />{t()}</p>;
+"#,
+        live: r#"const shared = { t: "s", u: LABEL };
+function C(props) { return <u>{props.t}{props.u}</u>; }
+export const App = () => <p><C {...shared} /><C {...shared} u="x" />{t()}</p>;
+"#,
+        reported: false,
+        crossed: true,
+    },
+    Probe {
+        name: "spread-const-object-and-expression",
+        rule: "solid/reactivity",
+        once: r#"const shared = { t: "s" };
+function C(props) { const v = props.t; return <u>{v}</u>; }
+export const App = () => <p><C {...shared} /><C {...shared} t={t()} /></p>;
+"#,
+        live: r#"const shared = { t: "s" };
+function C(props) { return <u>{props.t}</u>; }
+export const App = () => <p><C {...shared} /><C {...shared} t={t()} /></p>;
+"#,
+        reported: true,
+        crossed: true,
+    },
+    // audit 3 FP-2: a prop constant at every render site, read after an `await` in an async
+    // memo, against the same read before it.
+    Probe {
+        name: "after-await-constant",
+        rule: "solid/reactivity",
+        once: r#"import { createMemo, Loading } from "solid-js";
+function User(props) { const d = createMemo(async () => { await Promise.resolve(); return "user" + props.suffix; }); return <b>{d()}</b>; }
+export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={LABEL} /></Loading>{t()}</p>;
+"#,
+        live: r#"import { createMemo, Loading } from "solid-js";
+function User(props) { const d = createMemo(async () => { const s = props.suffix; await Promise.resolve(); return "user" + s; }); return <b>{d()}</b>; }
+export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={LABEL} /></Loading>{t()}</p>;
+"#,
+        reported: false,
+        crossed: true,
+    },
+    Probe {
+        name: "after-await-expression",
+        rule: "solid/reactivity",
+        once: r#"import { createMemo, Loading } from "solid-js";
+function User(props) { const d = createMemo(async () => { await Promise.resolve(); return "user" + props.suffix; }); return <b>{d()}</b>; }
+export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={t()} /></Loading></p>;
+"#,
+        live: r#"import { createMemo, Loading } from "solid-js";
+function User(props) { const d = createMemo(async () => { const s = props.suffix; await Promise.resolve(); return "user" + s; }); return <b>{d()}</b>; }
+export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={t()} /></Loading></p>;
+"#,
+        reported: true,
+        crossed: true,
+    },
+    // audit 3 FP-5 (L6): writes the modes fact proves never run, in a file TypeScript does
+    // not check: no `TypeError`, and nothing differs from the module without them.
+    Probe {
+        name: "dead-writes",
+        rule: "solid/reactivity",
+        once: r#"// @ts-nocheck
+const DEBUG = false;
+function View(props) {
+  if (false) props.label = "x";
+  if (DEBUG) props.label = "debug";
+  if (!LABEL) props.label++;
+  return <p>{props.label}</p>;
+  props.other = 1;
+}
+export const App = () => <div><View label={t()} /></div>;
+"#,
+        live: r#"// @ts-nocheck
+function View(props) {
+  return <p>{props.label}</p>;
+}
+export const App = () => <div><View label={t()} /></div>;
+"#,
+        reported: false,
+        crossed: true,
     },
 ];
 
@@ -314,10 +508,12 @@ fn prop_constancy_agrees_with_the_runtime() {
     let sources: Vec<(String, String)> = PROBES
         .iter()
         .map(|probe| {
-            (
-                format!("{SIGNAL}{}", probe.once),
-                format!("{SIGNAL}{}", probe.live),
-            )
+            // A pragma stays the file's first line.
+            let module = |source: &'static str| match source.strip_prefix("// @ts-nocheck\n") {
+                Some(rest) => format!("// @ts-nocheck\n{SIGNAL}{rest}"),
+                None => format!("{SIGNAL}{source}"),
+            };
+            (module(probe.once), module(probe.live))
         })
         .collect();
     for (probe, (once, _)) in PROBES.iter().zip(&sources) {
@@ -379,11 +575,19 @@ fn prop_constancy_agrees_with_the_runtime() {
                 .collect::<Vec<_>>()
         );
         // A dropped report: the sides never differ. A kept one: side A goes stale.
-        let stale = result
+        let differences: Vec<_> = result
             .differences
             .iter()
+            .filter(|difference| {
+                probe.crossed
+                    || !(difference.scenario.starts_with("hydrate A→B")
+                        || difference.scenario.starts_with("hydrate B→A"))
+            })
+            .collect();
+        let stale = differences
+            .iter()
             .any(|difference| difference.category == "dom");
-        if probe.reported != stale || (!probe.reported && !result.differences.is_empty()) {
+        if probe.reported != stale || (!probe.reported && !differences.is_empty()) {
             failures.push(format!(
                 "{}: expected {}, got {:#?}",
                 probe.name,
@@ -392,7 +596,7 @@ fn prop_constancy_agrees_with_the_runtime() {
                 } else {
                     "no difference"
                 },
-                result.differences
+                differences
             ));
         }
     }

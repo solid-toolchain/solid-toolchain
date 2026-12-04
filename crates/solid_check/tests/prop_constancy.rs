@@ -237,14 +237,33 @@ fn props_handed_on_keep_the_report() {
             "const get = () => props;",
             "{get().text}",
         ),
+        // The lone spread of a component tag without children: the compiler passes the object
+        // itself as `Kid2`'s props (`createComponent(Kid2, props)`), which `Kid2` writes.
+        ("a child's lone spread", "", "<Kid2 {...props} />"),
+        (
+            "a child's lone spread, parenthesized",
+            "",
+            "<Kid2 {...(props)} />",
+        ),
     ] {
-        assert_eq!(reported(REACTIVITY, &component(body, jsx)), 1, "{why}");
+        let source = component(body, jsx).replace(
+            "function Kid(k)",
+            "function Kid2(k) { k.text = \"b\"; return <i />; }\nfunction Kid(k)",
+        );
+        assert_eq!(reported(REACTIVITY, &source), 1, "{why}");
     }
     // Read only: member reads, a spread onto an element, an object pattern, Solid's
     // `merge`/`omit` and an alias, each read only.
     for (why, body, jsx) in [
         ("member reads", "const n = props.n; props.a.b.c();", "{n}"),
         ("a spread", "", "<i {...props} />"),
+        // A spread `mergeProps` reads: beside another attribute, children or another spread.
+        (
+            "a spread beside an attribute",
+            "",
+            "<Kid {...props} p={{}} />",
+        ),
+        ("a spread with children", "", "<Kid {...props}>x</Kid>"),
         ("an object pattern", "const { other } = props;", "{other}"),
         (
             "merge, omit, an alias",
@@ -564,5 +583,41 @@ fn destructured_functions_reading_arguments_cost_linear_work() {
             let found = check(DESTRUCTURE, source);
             assert!(!found.is_empty() && found.iter().all(|d| d.suggestions.is_empty()));
         },
+    );
+}
+
+/// n props read after an `await` in one async memo of a component every tag passes constants
+/// (audit 3 FP-2): the component's unwritten test once (`CheckCx::parameter_member_constant`,
+/// kept by function), then a lookup per read; n such components, each tested once.
+#[test]
+fn reads_after_await_of_constant_props_cost_linear_work() {
+    let module = |components: usize, props: usize| {
+        let mut source = String::from("import { createMemo } from 'solid-js';\n");
+        for c in 0..components {
+            let reads: String = (0..props).map(|p| format!(" + props.p{p}")).collect();
+            source.push_str(&format!(
+                "function C{c}(props) {{ const d = createMemo(async () => {{ await 0; return ''{reads}; }}); return <b>{{d()}}</b>; }}\n"
+            ));
+        }
+        source.push_str("export const App = () => <>");
+        for c in 0..components {
+            let attributes: String = (0..props).map(|p| format!(" p{p}=\"v\"")).collect();
+            source.push_str(&format!("<C{c}{attributes} />"));
+        }
+        source.push_str("</>;\n");
+        source
+    };
+    let measure = |source: &String| assert_eq!(check(REACTIVITY, source).len(), 0);
+    support::scaling::assert_linear(
+        "after-await constant props: n reads",
+        32,
+        |n| module(2, n),
+        measure,
+    );
+    support::scaling::assert_linear(
+        "after-await constant props: n components",
+        32,
+        |n| module(n, 4),
+        measure,
     );
 }

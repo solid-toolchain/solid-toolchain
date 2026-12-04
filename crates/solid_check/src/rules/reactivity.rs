@@ -12,7 +12,9 @@
 //!   from, or a prop (the props premise: a component's props, what `merge`/`omit` derive from
 //!   them, and their aliases, `const p = props`, may change; not where every read the snapshot
 //!   makes is a prop constant at every render site, `CheckCx::snapshot_constant`: a component
-//!   only this module's tags render, each tag passing a constant, a value the compiler writes as
+//!   only this module's tags (or member tags of a `const` object), direct calls with an object
+//!   literal of constants and row callbacks over a `const` array of such literals run, each
+//!   site passing a constant, a value the compiler writes as
 //!   a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded
 //!   `ctx={ctx}`: #145) or nothing at the key, no spread, the props never written, `merge`'s
 //!   default a literal; asked last, of a use about to be reported); with the type layer (ARCHITECTURE.md D12), a call the fact names a
@@ -121,8 +123,9 @@
 //! `merge`/`omit` of it, an alias) assigned or updated, the object itself the target's object.
 //! Solid 2.0.4 never sees it: a prop passed as an expression is a getter without a setter (the
 //! write throws in strict code), a `merge`/`omit` result ignores it, and a write that lands
-//! notifies nothing. Only where TypeScript accepts the write (`report_where_accepted`). No fix.
-//! See the submodule's documentation.
+//! notifies nothing. Not a write that never runs in either build (`CheckCx::reach`). Only where
+//! TypeScript accepts the write (`report_where_accepted`). No fix. See the submodule's
+//! documentation.
 //!
 //! # Expected function
 //!
