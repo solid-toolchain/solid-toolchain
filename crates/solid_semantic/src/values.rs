@@ -2138,17 +2138,33 @@ impl PartialEq for Prim {
 /// copied into one.
 const CHUNK: usize = 128;
 
-/// A computed string of at most this many bytes is one piece, copied (as cheap as a node).
+/// A computed string of at most this many bytes is one piece, copied (as cheap as a node),
+/// when the copy is [`cheap`].
 const SHORT: usize = 256;
 
+/// The bytes a copy may take beyond twice the new ones ([`cheap`]).
+const FREE: usize = 32;
+
+/// Whether copying two pieces of `a` and `b` bytes into one costs at most what is new: the
+/// longer is at most [`FREE`] bytes longer than the shorter, so the copy is at most twice the
+/// shorter's bytes and [`FREE`] more. A string grown one short part at a time (a `+` chain of
+/// constants, each prefix kept by node) then copies a bounded number of bytes per part, not
+/// its whole prefix again (#87); the parts it is made of stay longer than [`FREE`] together.
+fn cheap(a: usize, b: usize) -> bool {
+    a.max(b) <= a.min(b) + FREE
+}
+
 /// A string the fold holds, at most [`MAX_TEXT`] bytes: one piece of text, or several
-/// ([`Join`]). A computed string longer than [`SHORT`] shares the strings it is made of (a
-/// rope), so an answer costs a node and at most [`CHUNK`] bytes of copied text, not a copy of
-/// its text: `const k = big + "y"` adds a few dozen bytes, however long `big` is.
+/// ([`Join`]). A computed string longer than [`SHORT`], or one whose copy is not [`cheap`],
+/// shares the strings it is made of (a rope), so an answer costs a node and at most twice the
+/// new bytes and [`FREE`] more of copied text, not a copy of its text: `const k = big + "y"`
+/// adds a few dozen bytes, however long `big` is.
 ///
-/// No two neighbouring pieces of a join fit in one [`CHUNK`] together (joining two strings
-/// merges the two pieces that meet when they fit, and only those two are new neighbours), so a
-/// string has at most `2 × len / CHUNK + 1` pieces (129): reading it ([`Text::pieces`]),
+/// No two neighbouring pieces of a join are copied into one: they do not fit in one [`CHUNK`]
+/// together, or the copy is not [`cheap`] (joining two strings merges the two pieces that meet
+/// when both hold, and only those two are new neighbours); either way they hold more than
+/// [`FREE`] bytes together, so a string has at most `2 × len / FREE + 1` pieces (513): reading
+/// it ([`Text::pieces`]),
 /// comparing it or copying it out costs its length plus that many pieces, within the
 /// per-operation bound, however many parts it was made of.
 #[derive(Clone)]
@@ -2167,7 +2183,7 @@ struct Join {
     last: Arc<str>,
 }
 
-/// The middle pieces of a [`Join`], in order. As deep as it has pieces at most (about 130),
+/// The middle pieces of a [`Join`], in order. As deep as it has pieces at most (about 510),
 /// so it is walked and dropped recursively without risk.
 #[derive(Clone)]
 enum Tree {
@@ -2304,6 +2320,7 @@ impl Text {
     /// The parts, in order; `None` beyond [`MAX_TEXT`].
     fn concat<const N: usize>(parts: [Part; N]) -> Option<Text> {
         let len: usize = parts.iter().map(Part::len).sum();
+        let longest = parts.iter().map(Part::len).max().unwrap_or(0);
         if len > MAX_TEXT {
             return None;
         }
@@ -2314,7 +2331,7 @@ impl Text {
         if len == first.len() {
             return Some(first.into_text());
         }
-        if len <= SHORT {
+        if len <= SHORT && cheap(longest, len - longest) {
             solid_kernel::work::add(len);
             let mut text = String::with_capacity(len);
             for part in std::iter::once(first).chain(parts) {
@@ -2331,12 +2348,13 @@ impl Text {
     }
 
     /// `left` then `right`, both non-empty, at most [`MAX_TEXT`] bytes together: one piece up
-    /// to [`SHORT`] bytes, otherwise a node, the two pieces that meet merged when they fit in
-    /// a [`CHUNK`] (at most that many bytes copied, and the pieces stay few, see [`Text`]).
+    /// to [`SHORT`] bytes when the copy is [`cheap`], otherwise a node, the two pieces that
+    /// meet merged when they fit in a [`CHUNK`] and the copy is cheap (the pieces stay few,
+    /// see [`Text`]).
     fn join(left: &Text, right: &Text) -> Text {
         let len = left.len() + right.len();
         solid_kernel::work::tick();
-        if len <= SHORT {
+        if len <= SHORT && cheap(left.len(), right.len()) {
             let mut text = String::with_capacity(len);
             left.write(&mut text);
             right.write(&mut text);
@@ -2346,7 +2364,7 @@ impl Text {
         let (right_first, right_middle, right_last) = right.ends();
         // The pieces that meet.
         let (a, b) = (left_last.unwrap_or(left_first), right_first);
-        let (meet, meet_next) = if a.len() + b.len() <= CHUNK {
+        let (meet, meet_next) = if a.len() + b.len() <= CHUNK && cheap(a.len(), b.len()) {
             solid_kernel::work::add(a.len() + b.len());
             let mut text = String::with_capacity(a.len() + b.len());
             text.push_str(a);
@@ -2355,8 +2373,8 @@ impl Text {
         } else {
             (a.clone(), Some(b.clone()))
         };
-        // Every piece in order, the middles as subtrees; at least two, since `len` exceeds
-        // `SHORT` (two single pieces that fit in a chunk were copied above).
+        // Every piece in order, the middles as subtrees; at least two (two single pieces whose
+        // copy is cheap and fits in a chunk were copied above).
         let mut segments = [
             left_last.map(|_| Tree::Piece(left_first.clone())),
             left_middle.cloned(),
@@ -3941,7 +3959,7 @@ mod tests {
             let flat = format!("{}{}", left.1, right.1);
             assert_eq!(&*text.flat(), flat, "round {round}");
             let pieces = text.pieces().count();
-            assert!(pieces <= 2 * flat.len() / CHUNK + 1, "{pieces} pieces");
+            assert!(pieces <= 2 * flat.len() / FREE + 1, "{pieces} pieces");
             let one = Text::from(flat.as_str());
             assert_eq!(text.units(), flat.encode_utf16().count());
             assert_eq!(

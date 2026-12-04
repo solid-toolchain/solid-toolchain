@@ -512,6 +512,20 @@ fn wide_concatenations_are_linear() {
                 assert_eq!(answers.get("q3"), &Value::Unknown);
             },
         );
+        // Under the text bound and short (#87: each prefix's text is kept by node, and was
+        // copied whole up to 256 bytes): a string, and a string grown by numbers.
+        scaling::assert_linear(
+            "Values, short concatenations",
+            32,
+            |n| {
+                format!(
+                    "const q1 = \"a\"{};\nconst q2 = \"a\"{};",
+                    " + \"a\"".repeat(n),
+                    " + 7".repeat(n)
+                )
+            },
+            |source| module(source),
+        );
         // Under the bound, it folds.
         let mut source = String::from("const q1 = \"\"");
         for _ in 0..4_000 {
@@ -863,35 +877,40 @@ fn computed_strings_share_their_parts() {
 fn strings_of_many_small_parts_cost_their_length() {
     deep(|| {
         // Chains of n one-character parts (under the text bound), each then compared and
-        // measured 16 times (each of those costs the string's length).
-        scaling::assert_linear(
-            "Values, strings of many small parts",
-            1_024,
-            |n| {
-                let mut source = String::new();
-                for name in ["s", "s2"] {
-                    source.push_str(&format!("const {name} = \"x\""));
-                    for _ in 1..n {
-                        source.push_str(" + \"x\"");
+        // measured 16 times (each of those costs the string's length). From n = 16 too, short
+        // enough for a prefix to be copied whole (#87: a copy is bounded by the part it adds).
+        for size in [16, 1_024] {
+            scaling::assert_linear(
+                "Values, strings of many small parts",
+                size,
+                |n| {
+                    let mut source = String::new();
+                    for name in ["s", "s2"] {
+                        source.push_str(&format!("const {name} = \"x\""));
+                        for _ in 1..n {
+                            source.push_str(" + \"x\"");
+                        }
+                        source.push_str(";\n");
                     }
-                    source.push_str(";\n");
-                }
-                for index in 0..16 {
-                    writeln!(
-                        source,
-                        "const k{index} = s.length + (s < \"z\") + +s + (s === s2) + (s == s2);"
-                    )
-                    .unwrap();
-                }
-                source.push_str("const qlength = s.length;\nconst qsame = s == s2;\nexport {};\n");
-                (source, n)
-            },
-            |(source, n)| {
-                let answers = module(source);
-                assert_eq!(answers.get("qlength"), &number(*n as f64));
-                assert_eq!(answers.get("qsame"), &Value::Known(Const::Bool(true)));
-            },
-        );
+                    for index in 0..16 {
+                        writeln!(
+                            source,
+                            "const k{index} = s.length + (s < \"z\") + +s + (s === s2) + (s == s2);"
+                        )
+                        .unwrap();
+                    }
+                    source.push_str(
+                        "const qlength = s.length;\nconst qsame = s == s2;\nexport {};\n",
+                    );
+                    (source, n)
+                },
+                |(source, n)| {
+                    let answers = module(source);
+                    assert_eq!(answers.get("qlength"), &number(*n as f64));
+                    assert_eq!(answers.get("qsame"), &Value::Known(Const::Bool(true)));
+                },
+            );
+        }
         // Every expression asked innermost first: each prefix's answer holds its own text, so
         // the answers' size (not their cost per byte) is quadratic in the chain: asked once, at
         // the bound, not counted.
