@@ -1245,6 +1245,77 @@ fn a_pin_holds_only_its_own_difference() {
     assert_ne!(signature, pinned);
 }
 
+/// #118 over F3's module (`fuzz/5eed/8062`): a list in a component's children, with a later
+/// list whose rows set a `prop:` binding. `module(component)` declares the component and renders
+/// the list in it.
+fn f3_module(component: &str) -> String {
+    format!(
+        "{component}\nexport function C2(props) {{\n  return <Box flag b={{true}}>&nbsp;{{Array.from(props.list).map((item) => <b contenteditable />)}}</Box>;\n}}\nexport const list3 = (props) => props.list.map((item) => <i prop:value={{props.v}} value=\"l\"><details $key={{item}}>{{props.b()}}</details></i>);\n"
+    )
+}
+
+/// #118: a component of the module that inserts its children in place (`<div>{props.children}
+/// </div>`) creates `.map`'s rows and `<For>`'s in the same insertion: `solid/prefer-for`
+/// offers `<For>` there, and it keeps the contract (hydration included). In a component that
+/// reads its children without inserting them, the rule offers nothing, and the same `<For>`
+/// written by hand fails the check (F3's hydration difference, or the value it reads).
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_list_in_children_inserted_in_place_renders_the_same_through_for() {
+    for component in [
+        "function Box(props) { return <div>{props.children}</div>; }",
+        "const Box = (props) => <section class=\"s\"><Inner>{props.children}</Inner></section>;\nfunction Inner(props) { return <p>{props.children}</p>; }",
+        "function Box(props) { return <div title={props.flag ? \"a\" : \"b\"}><span>{props.children}</span></div>; }",
+    ] {
+        let source = f3_module(component);
+        let (case, offer) = offer(&source, "solid/prefer-for", "Render the list with <For>");
+        if let Some(failure) = runtime(&case, &offer) {
+            panic!("{source}\n{}", failure.describe());
+        }
+    }
+    // A component that reads its children without inserting them: F3's stub (an import the
+    // check stands in for, which reads every prop), and one that prints them (`.map` hands it
+    // the rows, `<For>` its accessor).
+    for component in [
+        "import { Other as Box } from \"./ui\";",
+        "function Box(props) { return <div title={String(props.children)} />; }",
+        // #135 B1: through `arguments[0]`, alone or beside the in-place read.
+        "function Box(props) { return <div title={String(arguments[0].children)} />; }",
+        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }",
+        "const Box = function (props) { const [p] = arguments; return <div title={String(p.children)} />; };",
+    ] {
+        let source = f3_module(component);
+        let case = case_of(&source);
+        let offers = fixes::offers(
+            &case,
+            &fixes::fix_tasks(),
+            &fixes::one_rule("solid/prefer-for"),
+        );
+        assert!(offers.is_empty(), "{source}: {offers:?}");
+        // The fix the rule withholds, written by hand.
+        let (_, model) = offer(
+            &f3_module("function Box(props) { return <div>{props.children}</div>; }"),
+            "solid/prefer-for",
+            "Render the list with <For>",
+        );
+        let by_hand = with_edits(
+            &case,
+            &model,
+            &[(
+                "{Array.from(props.list).map((item) => <b contenteditable />)}",
+                "<For each={Array.from(props.list)}>{(item) => <b contenteditable />}</For>",
+            )],
+        );
+        let by_hand = tampered(
+            &case,
+            &by_hand,
+            "export function C2",
+            "import { For } from \"solid-js\";\nexport function C2",
+        );
+        assert!(runtime(&case, &by_hand).is_some(), "{source}");
+    }
+}
+
 /// sol-pr40's scaling: a `--fix` over `n` sites in one file (`n` independent self-closing fixes)
 /// is built and applied in linear work: the overlap check looks up one kept range per edit, the
 /// fixed source is built in one forward pass. `offers` (the rule run under every task) and the

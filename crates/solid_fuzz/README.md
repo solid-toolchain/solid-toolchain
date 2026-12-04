@@ -117,6 +117,12 @@ web build's run shows a difference):
   and arrays of them, three levels, getters read untracked); a function, a stub, a node or a
   class instance by its shape. A callback passed to a stub is never called, so its body is not
   checked.
+- A component's children read outside their insertion and then dropped (`String(arguments[0]
+  .children);` while the component runs, or in an effect, beside the in-place
+  `{props.children}`): `.map` then builds its rows twice, once outside the insertion, and
+  nothing observable differs. Only a read whose value reaches the output (a `title`, a text
+  child) shows the difference; `solid/prefer-for` withholds the fix for any such read
+  (`CheckCx::in_props_not_in_place`, #135 B1).
 - Events: only the render container's elements (not a `<Portal>`'s, mounted outside it), the first
   64, those present when the dispatch starts (an element an earlier dispatch creates gets none);
   each dispatch sees the state the earlier ones left, not the first render's; events carry no
@@ -193,8 +199,12 @@ their reproductions stay in `fixes/` as inputs.
   insert. `.map` creates its rows when the children are read, `<For>` when its accessor is, so
   the module's later elements claim other hydration keys. Now there is no fix inside JSX a user
   component is handed (its children or an attribute's value, at any depth:
-  `CheckCx::in_component_props`); the runtime's in-place control flow (`<Show>`, `<Switch>`,
-  `<Match>`, `<For>`, `<Repeat>`) does not count.
+  `CheckCx::in_props_not_in_place`); the runtime's in-place control flow (`<Show>`, `<Switch>`,
+  `<Match>`, `<For>`, `<Repeat>`) does not count, nor (#118) a component of the module proven to
+  insert that prop in place (`<div>{props.children}</div>`, read nowhere else): the generator
+  declares one (`Box`) beside one that reads its children without inserting them (`Peek`), and
+  their twins reading through `arguments[0]` (`BoxArgs`, `PeekArgs`; #135 B1), and the gate
+  passes the fixes offered in the first and sees none in the others.
 
 ## Tests
 
