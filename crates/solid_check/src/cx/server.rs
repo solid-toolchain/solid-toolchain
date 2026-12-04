@@ -70,10 +70,12 @@ impl<'c> CheckCx<'c, '_> {
     /// (`Modes::find` with no host answering for its imports), since a compile has no project.
     /// A project's exported constants (#115, #125) rule out more code in [`CheckCx::modes`],
     /// and a capture there is still the pass's error, so its capture check must not read them.
-    /// Where the host has no module summaries the two views are one, and this is
-    /// [`CheckCx::modes`]'s slot. Computed on first use; opaque above the depth gate.
+    /// Where the host answers for none of the module's imports (no module summaries, or no
+    /// import they prove a constant: [`solid_semantic::Values::answered_outside`]) the two views
+    /// are one, and this is [`CheckCx::modes`]'s slot. Computed on first use; opaque above the
+    /// depth gate.
     pub fn pass_modes(&self) -> &Modes {
-        if self.outside().is_none() {
+        if self.outside().is_none() || !self.values().answered_outside() {
             return self.modes();
         }
         self.shared.server.pass_modes.get_or_init(|| {
