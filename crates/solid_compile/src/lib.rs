@@ -620,7 +620,7 @@ impl<'o> TransformOptions<'o> {
             Generate::Universal(universal) => Known::Known(universal.effect_wrapper.is_some()),
             Generate::Ssr(_) => Known::Unknown,
         };
-        RenderConfig {
+        let mut render = RenderConfig {
             generate: Known::Known(generate),
             hydratable: if universal {
                 Known::Unknown
@@ -651,7 +651,15 @@ impl<'o> TransformOptions<'o> {
             },
             ..RenderConfig::UNKNOWN
         }
-        .over(self.host.render.clone())
+        .over(self.host.render.clone());
+        // A test runner's module (by its path, as a project host decides it:
+        // `solid_semantic::host::test_module`) is compiled for the runner's environment
+        // (Vitest's `environment: "node"` compiles for the server), and the runner serves no
+        // requests: whether a server render runs it is not known, whatever the host says.
+        if solid_semantic::host::test_module(self.filename.unwrap_or("")) {
+            render.server_render = Known::Unknown;
+        }
+        render
     }
 
     /// What the JSX transform's facts and plans depend on: the options that change what the

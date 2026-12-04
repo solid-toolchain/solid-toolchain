@@ -96,7 +96,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `no-destructure` | error | ✅ shipped (also covers destructured prop members) | — |
 | `no-innerhtml` | error | ✅ shipped, narrowed (the text fact: a value not proven to be text the program writes, whatever its type; the content writers per mode for the children conflict, not where both print the same; a constant with no markup; React's form, no fix; nothing TypeScript rejects; the `textContent` fix held to Solid 2.0.4 by the fix check) | `allowStatic: false`, a spread's or a component's `innerHTML`, an imported constant (reported): see [`docs/rules/no-innerhtml.md`](rules/no-innerhtml.md) |
 | `no-invalid-server-capture` | error | ✅ shipped (the server-function pass's capture check, every capture at its reference, `this`/`arguments` of a marked arrow too; the method error is `valid-use-server`'s; the directive the host's pass extracts (`serverDirective`), nothing where none runs; an untyped `this` (TS2683) and a module-level `arguments` (TS2304) TypeScript rejects left to it; field/static-block `arguments` and misplaced `super` are parse errors) | — |
-| `no-module-scope-reactive-primitive` | error | — | future rule (SSR correctness) |
+| `no-module-scope-reactive-primitive` | error | ✅ shipped, narrowed to an SSR compile: a top-level `createSignal(value)` whose setter a component the module renders on the server writes once, from props, at a tag directly in an export | — |
 | `no-proxy-apis` | off | — | not planned |
 | `no-react-deps` | off in v2 | — | not planned (obsolete in Solid 2) |
 | `no-react-specific-props` | error | ✅ shipped | — |

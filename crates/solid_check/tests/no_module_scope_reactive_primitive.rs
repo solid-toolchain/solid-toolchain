@@ -1,0 +1,419 @@
+//! `solid/no-module-scope-reactive-primitive` on one module: the server build the host states
+//! (an SSR compile), the call graph's primitive calls and setter uses, and the mode facts' reach
+//! in the server build. The runtime's agreement (two requests on Solid 2.0.4's server build) is
+//! `solid_equiv`'s (`tests/no_module_scope_reactive_primitive.rs`).
+
+mod support;
+
+use oxc_allocator::Allocator;
+use solid_kernel::{Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::calls::Redirected;
+use solid_semantic::host::{AskRedirects, Build, Host, Known, Platform, RenderConfig, Unbuilt};
+
+const RULE: &str = "solid/no-module-scope-reactive-primitive";
+
+/// An SSR compile's configuration (`solid_compile`): the server build, a server render.
+fn ssr() -> RenderConfig {
+    RenderConfig {
+        build: Ok(Build::Server),
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    }
+}
+
+fn check(source: &str, render: &RenderConfig, redirects: Redirected) -> Vec<String> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let redirected = || redirects;
+    let options = AnalysisOptions {
+        host: Host {
+            render,
+            ask_redirects: Some(AskRedirects(&redirected)),
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let rule = solid_check::rule(RULE).expect("a rule");
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(rule, Severity::Warning)],
+    )
+    .iter()
+    .map(|diagnostic| {
+        assert_eq!(diagnostic.code, RULE);
+        assert!(diagnostic.suggestions.is_empty(), "no fix");
+        source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+    })
+    .collect()
+}
+
+fn reported(source: &str) -> Vec<String> {
+    check(source, &ssr(), Redirected::NONE)
+}
+
+#[track_caller]
+fn silent(source: &str) {
+    assert_eq!(reported(source), Vec::<String>::new(), "{source}");
+}
+
+const SIGNAL: &str = "import { createSignal, createStore } from \"solid-js\";\n";
+
+/// A component the module renders, writing the module's state from its props.
+fn leak(state: &str, write: &str) -> String {
+    format!(
+        "{SIGNAL}{state}\nfunction Child(props) {{\n  {write}\n  return <p>{{props.v}}</p>;\n}}\nexport function App(props) {{\n  return <div><Child v={{props.v}} /></div>;\n}}\n"
+    )
+}
+
+#[test]
+fn a_signal_a_rendered_component_writes() {
+    let source = leak(
+        "const [user, setUser] = createSignal(null);",
+        "setUser(props.v);",
+    );
+    assert_eq!(reported(&source), ["createSignal(null)"]);
+    let source = leak(
+        "const [user, setUser] = createSignal({ name: \"\" });",
+        "setUser(props.user);",
+    );
+    assert_eq!(reported(&source), ["createSignal({ name: \"\" })"]);
+    // An exported setter: another module may write it back (sol-pr11 2).
+    silent(&leak(
+        "export const [user, setUser] = createSignal(null);",
+        "setUser(props.user);",
+    ));
+    // Not a store: its server setter takes a draft function only (a value throws there).
+    silent(&leak(
+        "const [state, setState] = createStore({ items: [] });",
+        "setState({ items: props.items });",
+    ));
+    silent(&leak(
+        "const [state, setState] = createStore({ items: [] });",
+        "setState((draft) => { draft.items = props.items; });",
+    ));
+    // In JSX.
+    let source = format!(
+        "{SIGNAL}const [a, setA] = createSignal(0);\nfunction Child(props) {{ return <p>{{setA(props.b)}}</p>; }}\nexport const App = (props) => <div><Child b={{props.b}} /></div>;\n"
+    );
+    assert_eq!(reported(&source), ["createSignal(0)"]);
+    // A namespace import's member.
+    let source = "import * as S from \"solid-js\";\nconst [a, setA] = S.createSignal(0);\nfunction Child(props) { setA(props.a); return <p />; }\nexport const App = (props) => <div><Child a={props.a} /></div>;\n";
+    assert_eq!(reported(source), ["S.createSignal(0)"]);
+}
+
+/// Only an SSR compile proves the server build of a server render.
+#[test]
+fn only_in_the_server_build_of_a_server_render() {
+    let source = leak(
+        "const [user, setUser] = createSignal(null);",
+        "setUser(props.v);",
+    );
+    let client = RenderConfig {
+        build: Ok(Build::Client),
+        ..RenderConfig::UNKNOWN
+    };
+    let project = RenderConfig {
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    // A Node build with no server render: the server entry, but no requests.
+    let node = RenderConfig {
+        server_render: Known::Known(false),
+        ..RenderConfig::UNKNOWN
+    }
+    .resolved_with::<&str>(Platform::Node, None);
+    assert_eq!(node.module_build(), Ok(Build::Server));
+    let universal = RenderConfig {
+        build: Err(Unbuilt::Universal),
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    for render in [
+        client,
+        project,
+        node,
+        universal,
+        RenderConfig::UNKNOWN,
+        RenderConfig {
+            build: Ok(Build::Server),
+            ..RenderConfig::UNKNOWN
+        },
+    ] {
+        assert_eq!(
+            check(&source, &render, Redirected::NONE),
+            Vec::<String>::new(),
+            "{render:?}"
+        );
+    }
+    // A test runner's module: the build is the runner's.
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = ssr();
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            test_module: true,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let rule = solid_check::rule(RULE).unwrap();
+    let found = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(rule, Severity::Warning)],
+    );
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Identity: Solid's own primitive, not redirected by the host.
+#[test]
+fn solid_s_primitive_only() {
+    let source = leak(
+        "const [user, setUser] = createSignal(null);",
+        "setUser(props.v);",
+    );
+    assert_eq!(
+        check(
+            &source,
+            &ssr(),
+            Redirected::NONE.with(solid_semantic::calls::SolidPackage::SolidJs)
+        ),
+        Vec::<String>::new()
+    );
+    silent(
+        "import { createSignal } from \"./solid\";\nconst [a, setA] = createSignal(0);\nfunction Child(props) { setA(props.a); return <p />; }\nexport const App = (props) => <div><Child a={props.a} /></div>;\n",
+    );
+    // A local alias of the primitive, a shadowed name.
+    silent(
+        "import { createSignal } from \"solid-js\";\nconst make = createSignal;\nconst [a, setA] = make(0);\nfunction Child(props) { setA(props.a); return <p />; }\nexport const App = (props) => <div><Child a={props.a} /></div>;\n",
+    );
+    silent(
+        "import { createSignal } from \"solid-js\";\nconst [a, setA] = createSignal(0);\nfunction Child(props) { const setA = (v) => v; setA(props.a); return <p />; }\nexport const App = (props) => <div><Child a={props.a} /></div>;\n",
+    );
+}
+
+/// Created once, at the top level, where the server build runs it.
+#[test]
+fn created_at_the_top_level_in_the_server_build() {
+    // Per render: no shared state.
+    silent(&format!(
+        "{SIGNAL}function Child(props) {{ const [a, setA] = createSignal(0); setA(props.a); return <p />; }}\nexport const App = (props) => <div><Child a={{props.a}} /></div>;\n"
+    ));
+    // Not in the server build, or not proven to run there.
+    for state in [
+        "import { isServer } from \"@solidjs/web\";\nlet setA = (v) => {};\nif (!isServer) { [, setA] = createSignal(0); }",
+        "import { isServer } from \"@solidjs/web\";\nconst [a, setA] = isServer ? [() => 0, (v) => {}] : createSignal(0);",
+        "if (import.meta.env.SSR) { throw 0; }\nconst [a, setA] = createSignal(0);",
+        "if (globalThis.flag) { throw 0; }\nconst [a, setA] = createSignal(0);",
+        // A derived signal (a memo on the server), and a value that may be a function.
+        "const [a, setA] = createSignal(() => 0);",
+        "const [a, setA] = createSignal(initial);",
+        // Not the standard tuple shape.
+        "const pair = createSignal(0); const setA = pair[1];",
+        "let [a, setA] = createSignal(0);",
+        // Not a state primitive.
+        "import { createOptimistic } from \"solid-js\";\nconst [a, setA] = createOptimistic(0);",
+        // Through a helper or an IIFE (not followed).
+        "const [a, setA] = (() => createSignal(0))();",
+    ] {
+        silent(&leak(state, "setA(props.v);"));
+    }
+}
+
+/// Written where the server renders a request: a component's own body or JSX, rendered by a
+/// tag M proves runs in the server build.
+#[test]
+fn written_by_a_server_render() {
+    let state = "import { isServer } from \"@solidjs/web\";\nimport { createEffect, onSettled } from \"solid-js\";\nconst [a, setA] = createSignal(0);";
+    for write in [
+        // Client only, or later.
+        "if (!isServer) setA(props.v);",
+        "if (isServer) return <p />; setA(props.v);",
+        "const click = () => setA(props.v);",
+        "setTimeout(() => setA(props.v));",
+        "createEffect(() => props.v, (v) => setA(v));",
+        "onSettled(() => setA(props.v));",
+        // Data decides, or a nested function.
+        "if (props.flag) setA(props.v);",
+        "[1].forEach(() => setA(props.v));",
+        // The same value for every request, or an updater (not followed).
+        "setA(1);",
+        "setA(\"a\" + 1);",
+        "setA((c) => c + 1);",
+        // A spread, no argument.
+        "setA(...props.list);",
+        "setA();",
+    ] {
+        silent(&leak(state, write));
+    }
+    // A handler attribute.
+    silent(&format!(
+        "{SIGNAL}const [a, setA] = createSignal(0);\nfunction Child(props) {{ return <button onClick={{() => setA(props.v)}} />; }}\nexport const App = (props) => <div><Child v={{props.v}} /></div>;\n"
+    ));
+}
+
+/// The component runs in a server render: rendered by a tag the server build runs, and nothing
+/// else runs it.
+#[test]
+fn rendered_by_a_server_tag() {
+    let state = format!(
+        "{SIGNAL}import {{ isServer }} from \"@solidjs/web\";\nimport {{ Show }} from \"solid-js\";\nconst [a, setA] = createSignal(0);\nfunction Child(props) {{ setA(props.v); return <p />; }}\n"
+    );
+    for app in [
+        // Exported: another module renders it (not followed).
+        "export { Child };",
+        "export const App = (props) => Child(props);",
+        // Never rendered.
+        "export const App = (props) => <div />;",
+        // A tag the client alone renders, in a handler, or a component's children.
+        "export const App = (props) => <div>{isServer ? null : <Child v={props.v} />}</div>;",
+        "export const App = (props) => <button onClick={() => <Child v={props.v} />} />;",
+        "export const App = (props) => <Show when={props.on}><Child v={props.v} /></Show>;",
+    ] {
+        silent(&format!("{state}{app}\n"));
+    }
+}
+
+/// Nothing in server-only code (`"use server"`).
+#[test]
+fn not_in_server_only_code() {
+    silent(
+        "\"use server\";\nimport { createSignal } from \"solid-js\";\nconst [a, setA] = createSignal(0);\nfunction Child(props) { setA(props.v); return <p />; }\nexport const App = (props) => <div><Child v={props.v} /></div>;\n",
+    );
+}
+
+#[test]
+fn message() {
+    let source = leak(
+        "const [user, setUser] = createSignal(null);",
+        "setUser(props.v);",
+    );
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = ssr();
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let rule = solid_check::rule(RULE).unwrap();
+    let found = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(rule, Severity::Error)],
+    );
+    assert_eq!(found.len(), 1);
+    assert!(found[0].message.contains("every request shares it"));
+    assert_eq!(found[0].severity, Severity::Error);
+}
+
+/// The tag's holder is a component the module renders or an export: not a callback passed
+/// anywhere, not the module body.
+#[test]
+fn the_tag_s_holder_is_rendered() {
+    let state = format!(
+        "{SIGNAL}const [a, setA] = createSignal(0);\nfunction Child(props) {{ setA(props.v); return <p />; }}\n"
+    );
+    for app in [
+        "export const App = (props) => <div>{noop(() => <Child v={props.v} />)}</div>;",
+        "const el = <Child v={1} />;\nexport const App = () => el;",
+        "function Unused(props) { return <Child v={props.v} />; }",
+    ] {
+        silent(&format!("{state}{app}\n"));
+    }
+    // Two levels: the component between is not proven to run (sol-pr11 1: it may be in a dead
+    // branch, a handler or a detached cycle), so silent even where it does.
+    silent(&format!(
+        "{state}function Middle(props) {{ return <section><Child v={{props.v}} /></section>; }}\nexport default function App(props) {{ return <div><Middle v={{props.v}} /></div>; }}\n"
+    ));
+}
+
+fn many(n: usize, item: impl Fn(usize) -> String, separator: &str) -> String {
+    (0..n).map(item).collect::<Vec<_>>().join(separator)
+}
+
+/// n top-level signals, each written by its own component, all rendered by one export; n
+/// writes of one setter in one component rendered at n tags (each component's sites are read
+/// once, not once per write).
+#[test]
+fn many_signals_writes_and_tags_cost_linear_work() {
+    support::scaling::assert_linear(
+        "signals, each with a writer",
+        32,
+        |n| {
+            format!(
+                "{SIGNAL}{}\n{}\nexport const App = (props) => <div>{}</div>;\n",
+                many(
+                    n,
+                    |i| format!("const [a{i}, setA{i}] = createSignal({i});"),
+                    "\n"
+                ),
+                many(
+                    n,
+                    |i| format!("function C{i}(props) {{ setA{i}(props.v); return <p />; }}"),
+                    "\n"
+                ),
+                many(n, |i| format!("<C{i} v={{props.v}} />"), "")
+            )
+        },
+        |source| {
+            assert_eq!(
+                reported(source).len(),
+                source.matches("createSignal(").count()
+            )
+        },
+    );
+    support::scaling::assert_linear(
+        "writes and tags of one component",
+        32,
+        |n| {
+            format!(
+                "{SIGNAL}const [a, setA] = createSignal(0);\nfunction Child(props) {{ {} return <p />; }}\nexport const App = (props) => <div>{}</div>;\n",
+                many(n, |i| format!("setA(props.v{i});"), " "),
+                many(n, |_| "<Child v={props.v} />".to_owned(), "")
+            )
+        },
+        // More than one write: silent (sol-pr11 2), the uses still read once.
+        |source| silent(source),
+    );
+}
+
+/// sol-pr11's reproducers: each is silent.
+#[test]
+fn review_reproducers_are_silent() {
+    let head = "import { createSignal, onCleanup } from \"solid-js\";\nconst [a, setA] = createSignal(\"none\");\n";
+    for rest in [
+        // 1. A writer under a component no chain from the export proves runs.
+        "function Child(p) { setA(p.v); return <i>{a()}</i>; }\nfunction Parent(p) { return <Child v={p.v}/>; }\nexport function App(p) { return <main><b>{a()}</b>{false && <Parent v={p.v}/>}</main>; }",
+        "function Child(p) { setA(p.v); return <i>{a()}</i>; }\nfunction Left(p) { return <><Child v={p.v}/><Right v={p.v}/></>; }\nfunction Right(p) { return <Left v={p.v}/>; }\nexport function App(p) { return <main>{a()}{p.v}</main>; }",
+        "function Child(p) { setA(p.v); return <i>{a()}</i>; }\nfunction Middle(p) { return <section><Child v={p.v}/></section>; }\nexport function App(p) { return <main><button onClick={() => <Middle v={p.v}/>}/></main>; }",
+        "function Child(p) { setA(p.v); return <i>{a()}</i>; }\nfunction Parent(p) { return <Child v={p.v}/>; }\nexport async function rpc(p) { \"use server\"; return <Parent v={p.v}/>; }\nexport function App(p) { return <main><b>{a()}</b>{p.v}</main>; }",
+        // 2. The signal written back in the same render.
+        "function Child(p) {\n  try { setA(p.v); return <i>{a()}</i>; }\n  finally { setA(\"none\"); }\n}\nexport function App(p) { return <main><b>{a()}</b><Child v={p.v}/></main>; }",
+        "function Child(p) { setA(p.v); return <i>{a()}</i>; }\nexport function App(p) { setA(\"none\"); return <main><b>{a()}</b><Child v={p.v}/></main>; }",
+        "function Child(p) { onCleanup(() => setA(\"none\")); setA(p.v); return <i>{a()}</i>; }\nexport function App(p) { return <main><Child v={p.v}/></main>; }",
+        // 3. A value not proven to change the signal: an updater bound to a name, the current
+        // value, a helper's result, an asserted updater.
+        "const keep = x => x;\nfunction Child() { setA(keep); return <i>{a()}</i>; }\nexport function App() { return <Child/>; }",
+        "function Child() { setA(a()); return <i>{a()}</i>; }\nexport function App() { return <Child/>; }",
+        "function getFixed() { return a(); }\nfunction Child() { setA(getFixed()); return <i>{a()}</i>; }\nexport function App() { return <Child/>; }",
+        "function Child() { setA(((x: string) => x) as any); return <i>{a()}</i>; }\nexport function App() { return <Child/>; }",
+    ] {
+        silent(&format!("{head}{rest}\n"));
+    }
+}

@@ -53,6 +53,20 @@ describe('render: aliases', () => {
     expect(renderOption({}, {}).aliases).toBeUndefined();
   });
 
+  // sol-pr11 4: a plugin's `resolveId` may send `solid-js` anywhere, as a custom resolver may.
+  it("another plugin's resolveId hook is forwarded as an opaque entry, last", async () => {
+    const redirect = { name: 'redirect-solid', enforce: 'pre' as const, resolveId: () => null };
+    const config = await resolveConfig(
+      { configFile: false, logLevel: 'silent', plugins: [redirect] },
+      'serve',
+    );
+    expect(renderOption({}, config).aliases?.at(-1)).toEqual({ opaque: true });
+    // Vite's own resolvers alone add nothing.
+    const plain = await resolveConfig({ configFile: false, logLevel: 'silent' }, 'serve');
+    expect(renderOption({}, plain).aliases?.some((alias) => 'opaque' in alias)).toBe(false);
+    expect(renderOption({}, { plugins: [redirect] }).aliases).toEqual([{ opaque: true }]);
+  });
+
   // sol-pr28-r2 P1: the checker reports a restated default only where Vite's own resolver, with
   // the same aliases, still sends `solid-js` to Solid. Each list is resolved by a real Vite
   // server and checked by the compiler with what `renderOption` forwards.

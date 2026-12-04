@@ -22,6 +22,7 @@ What you get:
   - `solid/no-destructure`
   - `solid/no-innerhtml`
   - `solid/no-invalid-server-capture`
+  - `solid/no-module-scope-reactive-primitive`
   - `solid/no-react-specific-props`
   - `solid/no-restated-default-options`
   - `solid/no-single-arg-create-effect`
