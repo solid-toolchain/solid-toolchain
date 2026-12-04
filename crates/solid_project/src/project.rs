@@ -756,14 +756,16 @@ impl<R: Resolver> Project<R> {
             self.types_changed(path);
         }
         let change = self.graph.invalidate(paths);
-        let update = self.propagate(change);
+        let mut update = self.propagate(change);
+        self.reask_aliased(&mut update);
         self.rescope_js(update)
     }
 
     /// Replaces the resolver (a new configuration) and re-resolves every import.
     pub fn set_resolver(&mut self, resolver: R) -> Update {
         let change = self.graph.set_resolver(resolver);
-        let update = self.propagate(change);
+        let mut update = self.propagate(change);
+        self.reask_aliased(&mut update);
         self.rescope_js(update)
     }
 
@@ -777,8 +779,39 @@ impl<R: Resolver> Project<R> {
     /// Re-resolves every import after the resolver's configuration changed.
     pub fn resolve_all(&mut self) -> Update {
         let change = self.graph.resolve_all();
-        let update = self.propagate(change);
+        let mut update = self.propagate(change);
+        self.reask_aliased(&mut update);
         self.rescope_js(update)
+    }
+
+    /// After the resolver's configs may have changed ([`Project::invalidate`],
+    /// [`Project::resolve_all`], [`Project::set_resolver`]): a config an alias reads (a
+    /// `package.json`'s `imports`, a `tsconfig.json`'s `paths`) may move what a constant read
+    /// through one is without moving the graph's target (a `node` condition added beside it),
+    /// so the files that read one are asked again ([`Project::reconstant`]); those processed
+    /// again join the update's dirty files.
+    fn reask_aliased(&mut self, update: &mut Update) {
+        let aliased: Vec<FileId> = self
+            .graph
+            .files()
+            .filter(|&file| {
+                self.state(file)
+                    .and_then(|state| state.checks.as_ref()?.constants.as_ref())
+                    .is_some_and(|asked| {
+                        asked
+                            .iter()
+                            .any(|constant| !query::relative_specifier(&constant.specifier))
+                    })
+            })
+            .collect();
+        if aliased.is_empty() {
+            return;
+        }
+        for file in self.reconstant(&aliased) {
+            if !update.dirty.files.contains(&file) {
+                update.dirty.files.push(file);
+            }
+        }
     }
 
     /// The file's text; for a file loaded unread ([`Contents::Unread`]), read through the
@@ -876,12 +909,13 @@ impl<R: Resolver> Project<R> {
                 break;
             }
             deferred.sort_unstable();
-            for (importer, specifier) in deferred {
-                let change = self.graph.resolve_deferred(importer, &specifier);
-                updates.push(self.propagate(change));
-                // Its answer may now name a module to load.
-                waiting.insert((importer, specifier));
-            }
+            deferred.dedup();
+            // One change for the round (the resolver works them out ahead, in parallel), so one
+            // dirty walk: n imports a question needs cost n resolutions, not n walks.
+            let change = self.graph.resolve_deferred_many(&deferred);
+            updates.push(self.propagate(change));
+            // Their answers may now name modules to load.
+            waiting.extend(deferred);
         }
         let mut modules: Vec<(FileId, String)> = Vec::new();
         for (importer, specifier) in waiting {
@@ -1300,20 +1334,24 @@ impl<R: Resolver> Project<R> {
     /// changed or went away) is processed again, on every core, under the current answers.
     /// A summary depends on its text alone, so one round settles every file. The D8 cutoff
     /// makes the importers of a module whose `const` line changed dirty (its summary's hash
-    /// changed), and the files forwarding it; nothing else can change an answer.
-    fn reconstant(&mut self, files: &[FileId]) {
+    /// changed), and the files forwarding it; and an edit of a config an alias reads (a
+    /// `package.json`'s `imports`, a `tsconfig.json`'s `paths`) reaches the files whose imports
+    /// read it ([`Project::invalidate`]). The files processed again.
+    fn reconstant(&mut self, files: &[FileId]) -> Vec<FileId> {
         if self.checks.is_none() {
-            return;
+            return Vec::new();
         }
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
         // shared with a batch's threads).
         type Answers = FxHashMap<String, FxHashMap<String, Option<Constant>>>;
-        let stale: Vec<(FileId, String, Answers)> = {
-            let stored = Stored(&self.files);
+        let (stale, wanted) = {
+            // A deferred alias a constant is read through is wanted worked out
+            // ([`Project::take_demand`]): its importer is then a root, asked again here.
+            let stored = query::Demand::new(Stored(&self.files));
             // One query for the pass: each (module, name) resolved once.
             let mut query = query::ConstantQuery::new(&self.graph, &stored);
-            files
+            let stale: Vec<(FileId, String, Answers)> = files
                 .iter()
                 .filter_map(|&file| {
                     let asked = self.state(file)?.checks.as_ref()?.constants.as_ref()?;
@@ -1337,10 +1375,42 @@ impl<R: Resolver> Project<R> {
                     }
                     moved.then(|| Some((file, self.graph.path(file)?.to_owned(), answers)))?
                 })
-                .collect()
+                .collect();
+            drop(query);
+            // Only a deferred alias: a constant never loads a file the graph does not hold, and
+            // a relative specifier is never deferred. Each importer's deferred imports are
+            // listed once (a file with n unresolved imports costs n, not n²).
+            let mut wanted: Vec<(FileId, String)> = stored
+                .into_wanted()
+                .into_iter()
+                .filter(|(_, specifier)| !query::relative_specifier(specifier))
+                .collect();
+            wanted.sort_unstable();
+            wanted.dedup();
+            let mut deferred: FxHashMap<FileId, FxHashSet<&str>> = FxHashMap::default();
+            wanted.retain(|(importer, specifier)| {
+                deferred
+                    .entry(*importer)
+                    .or_insert_with(|| {
+                        self.graph
+                            .deferred(*importer)
+                            .filter(|record| {
+                                !matches!(
+                                    record.kind,
+                                    crate::scan::ImportKind::TypeOnly
+                                        | crate::scan::ImportKind::Dynamic
+                                )
+                            })
+                            .map(|record| record.specifier.as_str())
+                            .collect()
+                    })
+                    .contains(specifier.as_str())
+            });
+            (stale, wanted)
         };
+        self.demand.extend(wanted);
         if stale.is_empty() {
-            return;
+            return Vec::new();
         }
         let inputs: Vec<(FileId, String, String, Answers)> = stale
             .into_iter()
@@ -1376,8 +1446,10 @@ impl<R: Resolver> Project<R> {
             }
             parsed
         });
+        let mut reprocessed = Vec::with_capacity(inputs.len());
         for ((file, ..), parsed) in inputs.iter().zip(processed) {
             let file = *file;
+            reprocessed.push(file);
             self.types.candidates.insert(file);
             let state = self.state_mut(file);
             // The text and its summary are unchanged: only the checks read the answers.
@@ -1387,6 +1459,7 @@ impl<R: Resolver> Project<R> {
                 checks.resolve(Some(answers));
             }
         }
+        reprocessed
     }
 
     fn check_args(&self) -> Option<CheckArgs<'_>> {

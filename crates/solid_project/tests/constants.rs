@@ -527,3 +527,125 @@ fn near_misses_read_the_runtime_binding() {
     ]);
     assert_eq!(reported(&p, "/src/App.jsx"), Vec::<String>::new());
 }
+
+/// A host whose aliases are given (`Resolver::alias_targets`): each maps its specifier to the
+/// targets listed, and the graph resolves it to the first file that exists under the first.
+struct Aliases(&'static [(&'static str, &'static [&'static str])]);
+
+impl solid_project::Resolver for Aliases {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        match self.0.iter().find(|(alias, _)| *alias == specifier) {
+            Some((_, targets)) => {
+                RelativeResolver::default().resolve("/x", &format!(".{}", targets[0]), files)
+            }
+            None => RelativeResolver::default().resolve(importer, specifier, files),
+        }
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+
+    fn alias_targets(&self, _: &str, specifier: &str) -> Option<Vec<String>> {
+        self.0
+            .iter()
+            .find(|(alias, _)| *alias == specifier)
+            .map(|(_, targets)| targets.iter().map(|target| (*target).to_owned()).collect())
+    }
+}
+
+/// An alias is followed where every target names one file, the graph's target among them,
+/// and (for the import itself) every one holds the same constant; a re-export hop only where
+/// it names one file. A non-relative specifier no alias proves stays opaque.
+#[test]
+fn an_alias_reads_a_constant_every_host_agrees_on() {
+    let check = |aliases: &'static [(&'static str, &'static [&'static str])],
+                 files: &[(&str, &str)],
+                 expected: &[&str]| {
+        let mut project = Project::with_checks(Aliases(aliases), checks());
+        project.update_many(files.iter().copied());
+        assert_eq!(
+            reported(&project, "/src/app.jsx"),
+            expected,
+            "{aliases:?} {files:?}"
+        );
+    };
+    let app = |specifier: &str| APP.replace("'./flags.js'", &format!("'{specifier}'"));
+    let off = "export const FEATURE = false;\n";
+    let on = "export const FEATURE = true;\n";
+    // One target; two of the same value; an extension's TypeScript sibling.
+    check(
+        &[("#f", &["/src/flags.js"])],
+        &[("/src/flags.js", off), ("/src/app.jsx", &app("#f"))],
+        &[],
+    );
+    check(
+        &[("#f", &["/src/flags.js", "/src/node.js"])],
+        &[
+            ("/src/flags.js", off),
+            ("/src/node.js", off),
+            ("/src/app.jsx", &app("#f")),
+        ],
+        &[],
+    );
+    check(
+        &[("@/flags", &["/src/flags.js"])],
+        &[("/src/flags.ts", off), ("/src/app.jsx", &app("@/flags"))],
+        &[],
+    );
+    // Two targets of different values; one target that names two files; one the project does
+    // not hold; no alias proven (a bare package).
+    check(
+        &[("#f", &["/src/flags.js", "/src/node.js"])],
+        &[
+            ("/src/flags.js", off),
+            ("/src/node.js", on),
+            ("/src/app.jsx", &app("#f")),
+        ],
+        &[RETURN],
+    );
+    check(
+        &[("#f", &["/src/flags"])],
+        &[
+            ("/src/flags.js", off),
+            ("/src/flags.ts", off),
+            ("/src/app.jsx", &app("#f")),
+        ],
+        &[RETURN],
+    );
+    check(
+        &[("#f", &["/src/flags.js", "/src/gone.js"])],
+        &[("/src/flags.js", off), ("/src/app.jsx", &app("#f"))],
+        &[RETURN],
+    );
+    check(
+        &[],
+        &[("/src/flags.js", off), ("/src/app.jsx", &app("flags"))],
+        &[RETURN],
+    );
+    // Re-export hops: through one target; not through two, even of the same value.
+    check(
+        &[("#f", &["/src/flags.js"])],
+        &[
+            ("/src/flags.js", off),
+            ("/src/mid.js", "export { FEATURE } from '#f';\n"),
+            ("/src/app.jsx", &app("./mid.js")),
+        ],
+        &[],
+    );
+    check(
+        &[("#f", &["/src/flags.js", "/src/node.js"])],
+        &[
+            ("/src/flags.js", off),
+            ("/src/node.js", off),
+            ("/src/mid.js", "export * from '#f';\n"),
+            ("/src/app.jsx", &app("./mid.js")),
+        ],
+        &[RETURN],
+    );
+}

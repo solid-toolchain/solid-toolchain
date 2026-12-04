@@ -75,7 +75,8 @@ an imported `const`, a literal-typed prop or a call typed to return a literal is
 the plugin reports it. An imported constant is the module summaries' to prove (D8's `const`
 lines, through the constants' `Outside` seam, #73): in a project host (the CLI, the language
 server), an exported `const` of the declaring module folded to a string is static, as a local
-one is; any other import is reported.
+one is, whether imported by a relative path, a `package.json` `imports` key (`#contract`) or a
+tsconfig `paths` alias every host maps to the same file; any other import is reported.
 
 ## Which fact answers what
 

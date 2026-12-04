@@ -1718,6 +1718,72 @@ fn watch_follows_a_redirected_solid() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+/// `--watch` follows the aliases an imported constant is read through: an edit of the
+/// `package.json` `imports` (a `node` condition to a file of another value, the browser target
+/// unchanged) or of the tsconfig `paths` (a fallback target) rechecks the importer, which
+/// reports the early return the constant had silenced, and is silent again once undone.
+#[test]
+fn watch_follows_the_aliases_of_imported_constants() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let imports = r##"{ "type": "module", "imports": { "#c": "./src/c.js" } }"##;
+    let paths = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "paths": { "@/*": ["./src/*"] } } }"#;
+    let early = |specifier: &str| {
+        format!(
+            "import {{ FLAG }} from \"{specifier}\";\nexport function B() {{\n  if (FLAG) return null;\n  return <b>x</b>;\n}}\n"
+        )
+    };
+    let dir = layout(
+        "watch-alias-constants",
+        &[
+            GIT,
+            ("package.json", imports),
+            ("tsconfig.json", paths),
+            ("src/c.js", "export const FLAG = false;\n"),
+            ("src/d.js", "export const FLAG = true;\n"),
+            ("src/a.jsx", &early("#c")),
+            ("src/e.jsx", &early("@/c.js")),
+            ("src/z.js", UNASSIGNED),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started("no-unassigned-vars");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("components-return-once")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(
+        dir.join("package.json"),
+        r##"{ "type": "module", "imports": { "#c": { "node": "./src/d.js", "default": "./src/c.js" } } }"##,
+    )
+    .unwrap();
+    let seen = watch.until("components-return-once");
+    assert!(
+        seen.iter().any(|line| line.contains("src/a.jsx")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(dir.join("package.json"), imports).unwrap();
+    watch.until("src/a.jsx: no problems");
+    pause();
+    std::fs::write(
+        dir.join("tsconfig.json"),
+        paths.replace(r#"["./src/*"]"#, r#"["./gen/*", "./src/*"]"#),
+    )
+    .unwrap();
+    let seen = watch.until("components-return-once");
+    assert!(
+        seen.iter().any(|line| line.contains("src/e.jsx")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(dir.join("tsconfig.json"), paths).unwrap();
+    watch.until("src/e.jsx: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 // no-single-arg-create-effect:end
 // removed-api:begin
 /// A project with Solid 2.0.4's package shape (`solid-js` exports `.` and `./internal`, no

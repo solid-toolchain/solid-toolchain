@@ -1028,11 +1028,23 @@ candidate (an exported `const` whose initializer has a foldable shape) pays for 
 caller's when it has them) and the fold. In the project host, an importer's checks read them
 through the host's `ask_import` (`solid_semantic::host`), the constants' `Outside` seam:
 `query::ConstantQuery` resolves the import to the declaring module's entry only through relative
-specifiers the graph resolves to project files (a bare specifier, an alias or an absolute path
-may load another file, #86), each the only candidate any host could take for it
-(`resolve::names_one_file`: Vite tries `.js` before `.ts` and reads a directory's
-`package.json`, TypeScript and esbuild do neither, so two candidates, on the project's files or
-on disk through `Resolver::exists_beyond_project`, are no answer), never from a `"use server"`
+specifiers, or aliases every host that may build the importer maps alike, that the graph resolves
+to project files (a bare specifier or an absolute path may load another file, #86), each the
+only candidate any host could take for it (`resolve::names_one_file`, `resolve::one_file`: Vite
+tries `.js` before `.ts` and reads a directory's `package.json`, TypeScript and esbuild do
+neither, so two candidates, on the project's files or on disk through
+`Resolver::exists_beyond_project`, are no answer). An alias is `Resolver::alias_targets`'s to
+prove (`NodeResolver`): a `#` specifier through the nearest `package.json`'s `imports` (an exact
+key or the one matching pattern; every target any condition set may pick, `types` aside, so a
+`browser` and a `node` target are both kept and the import is answered only where all of them
+hold the same constant; no fallback array, no package target, no `paths` mapping it too), or
+another one through one `paths` pattern of the importer's config with one target, mapped alike
+by every config at or above it that maps it, and naming no installed package, Node builtin or
+the package itself, so a build without the mapping (plain Vite) fails to resolve it instead of
+loading another module. Vite's `resolve.alias` is not read: a specifier only it maps stays
+opaque. A deferred alias a constant is read through is wanted worked out (`Project::take_demand`),
+and a config edit asks every importer that read one again (`Project::invalidate`,
+`resolve_all`). Never from a `"use server"`
 module (its exports are server references on the client), re-exports and stars
 followed as `resolve_export` follows them (a cycle, an ambiguous star or an opaque module is no
 answer). The file's checks record every answer they read (`FileChecks::constants`, in the
