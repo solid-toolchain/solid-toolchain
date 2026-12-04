@@ -264,10 +264,8 @@ fn the_oracle_failing_gives_the_fast_results() {
     ]);
     let fast_view = shown(&p, "/p/view.tsx");
     let fast_list = shown(&p, "/p/list.tsx");
-    assert_eq!(
-        fast_list,
-        ["solid/prefer-for: props.items.map((i) => <li>{i}</li>)"]
-    );
+    // `props.items` is not proven an array: `solid/prefer-for` waits for the type layer.
+    assert!(fast_list.is_empty(), "{fast_list:?}");
     let mut oracle = Fake {
         fail: true,
         ..fake(&["count"])
@@ -333,31 +331,45 @@ fn answers_persist_in_the_disk_cache() {
 }
 
 #[test]
-fn prefer_for_needs_an_array_only_with_types() {
+fn prefer_for_needs_an_array_proven_by_the_types() {
     let list =
         "export function L(props) { return <ul>{props.items.map((i) => <li>{i}</li>)}</ul>; }";
-    let mut p = project(&[("/p/list.tsx", list)]);
-    struct NotArray;
-    impl TypeOracle for NotArray {
+    struct Answering(Answer);
+    impl TypeOracle for Answering {
         fn identity(&self) -> String {
-            "not-array".to_owned()
+            format!("answering-{:?}", self.0)
         }
         fn answer(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
             Ok(TypeReply {
                 answers: batch
                     .requests
                     .iter()
-                    .map(|request| Some(vec![Answer::No; request.questions.len()]))
+                    .map(|request| Some(vec![self.0; request.questions.len()]))
                     .collect(),
                 ..TypeReply::default()
             })
         }
     }
-    let batch = p.type_plan();
-    let reply = NotArray.answer(&batch);
-    let changed = p.apply_types(&batch, reply);
-    assert_eq!(changed.len(), 1);
+    // Not proven by the facts: nothing until the type layer answers (facts-gaps L2: `<For>`
+    // over a custom collection's own `.map` renders nothing).
+    let mut p = project(&[("/p/list.tsx", list)]);
     assert!(shown(&p, "/p/list.tsx").is_empty());
+    // Not an array's `.map`: still nothing.
+    let batch = p.type_plan();
+    let reply = Answering(Answer::No).answer(&batch);
+    assert!(p.apply_types(&batch, reply).is_empty());
+    assert!(shown(&p, "/p/list.tsx").is_empty());
+    // An array's: reported, with the `<For>` fix.
+    let mut p = project(&[("/p/list.tsx", list)]);
+    let batch = p.type_plan();
+    let reply = Answering(Answer::Yes).answer(&batch);
+    assert_eq!(p.apply_types(&batch, reply).len(), 1);
+    assert_eq!(
+        shown(&p, "/p/list.tsx"),
+        ["solid/prefer-for: props.items.map((i) => <li>{i}</li>)"]
+    );
+    let file = p.graph().file("/p/list.tsx").unwrap();
+    assert_eq!(p.diagnostics(file)[0].suggestions.len(), 1);
 }
 
 #[test]

@@ -27,13 +27,15 @@ fn prefer_for_asks_at_the_map_token() {
 fn prefer_for_only_on_an_array() {
     let source =
         "function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }";
-    // Unknown: the fast-facts result, the same as without the type layer.
+    // Unknown: the fast-facts result, the same as without the type layer: nothing, since
+    // `<For>` over a receiver not proven an array may render nothing (facts-gaps L2).
     let (unknown, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Unknown);
     assert_eq!(unknown, check(PREFER_FOR, source));
-    assert_eq!(unknown.len(), 1);
+    assert!(unknown.is_empty(), "{unknown:#?}");
     // An array: reported with its fix.
     let (array, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Yes);
-    assert_eq!(array, unknown);
+    assert_eq!(array.len(), 1);
+    assert_eq!(array[0].suggestions.len(), 1);
     // Not an array (a custom collection's `.map`): not reported.
     let (other, _) = check_typed(PREFER_FOR, source, |_, _| Answer::No);
     assert!(other.is_empty(), "{other:#?}");

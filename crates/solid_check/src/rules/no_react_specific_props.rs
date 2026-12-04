@@ -9,15 +9,29 @@
 //! (`solid_semantic::host::RenderConfig::generate`: a compile's own mode, the Vite plugin's,
 //! `solid-check.json`'s `render.generate`); where the host does not know it, nothing is
 //! reported.
+//!
+//! **Never duplicating TypeScript** (D12): Solid 2.0.4's JSX types declare none of the three
+//! names on a native element, so in a file TypeScript checks, `tsc` reports TS2322 at the
+//! attribute (for the first undeclared attribute of the element: `<div className="a" key="k">`
+//! gets it on `className` alone). Each attribute goes through the gate
+//! (`CheckCx::report_where_accepted`): reported at once in a file TypeScript does not check
+//! (`// @ts-nocheck`, JavaScript no checking program holds), and elsewhere only where the type
+//! layer answers that TypeScript reports no [`REJECTED`] code starting at the attribute (a
+//! project with its own JSX types, a spread typed `any`, the second undeclared attribute).
+//! Without a type layer, a file TypeScript may check gets nothing.
 
 use oxc_ast::ast::*;
 use solid_kernel::{Edit, Span, Suggestion};
 
-use crate::{Check, CheckCx, Visits};
+use crate::{Check, CheckCx, Needs, Visits};
 
 pub struct NoReactSpecificProps;
 
 const RENAMED: [(&str, &str); 2] = [("className", "class"), ("htmlFor", "for")];
+
+/// What TypeScript reports on an attribute the element's JSX type does not declare (TS2322,
+/// "Property '…' does not exist on type '…'", at the attribute's name).
+const REJECTED: [u32; 1] = [2322];
 
 /// The rule's registration (`build.rs` collects it): its presets' levels and options.
 pub(crate) const RULE: crate::RuleMeta =
@@ -30,6 +44,10 @@ impl Check for NoReactSpecificProps {
 
     fn description(&self) -> &'static str {
         "React's `className`/`htmlFor` and `key` on a native element: Solid writes them as plain attributes"
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::TYPES
     }
 
     fn visits(&self) -> Visits {
@@ -69,7 +87,7 @@ impl Check for NoReactSpecificProps {
                     vec![Edit::new(name.span, to)],
                 )
             });
-            cx.report(
+            let diagnostic = cx.diagnostic(
                 attribute.span,
                 format!(
                     "`{from}` is React's name: on <{}> Solid writes it as the HTML attribute `{}`. Use `{to}`",
@@ -78,10 +96,11 @@ impl Check for NoReactSpecificProps {
                 ),
                 suggestion.into_iter().collect(),
             );
+            cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
         }
         if let Some(key) = find_attribute(element, "key") {
             let removal = removal(cx.source(), key.span);
-            cx.report(
+            let diagnostic = cx.diagnostic(
                 key.span,
                 format!(
                     "`key` means nothing to Solid: on <{}> it is written as an HTML attribute. `<For>` keys its items by reference",
@@ -92,6 +111,7 @@ impl Check for NoReactSpecificProps {
                     vec![Edit::new(removal, "")],
                 )],
             );
+            cx.report_where_accepted(&REJECTED, key.span, diagnostic);
         }
     }
 }

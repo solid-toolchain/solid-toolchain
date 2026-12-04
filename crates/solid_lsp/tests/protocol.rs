@@ -10,7 +10,9 @@ const STATE: &str = "import { createSignal } from \"solid-js\";\nexport const [c
 const APP: &str = "import { count } from \"./state\";\nexport function App() {\n  return <div data-title={count}>{count()}</div>;\n}\n";
 const OTHER: &str =
     "export function Other(props) {\n  const { a } = props;\n  return <p>{a}</p>;\n}\n";
-const LIST: &str = "export function List(props) {\n  return (\n    <div>\n      <ul>{props.items.map((item) => <li>{item}</li>)}</ul>\n      <ol>{props.rows.map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n";
+/// Two `solid/prefer-for` cases over receivers the facts prove arrays (`Array.from`): the rule
+/// reports nothing over an unproven one without a type layer.
+const LIST: &str = "export function List(props) {\n  return (\n    <div>\n      <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>\n      <ol>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n";
 
 fn app() -> Project {
     Project::new(
@@ -174,7 +176,7 @@ fn a_code_action_applies_and_clears_the_diagnostic() {
     // Apply the quick fix: one diagnostic left.
     let text = apply_edits(LIST, change["edits"].as_array().unwrap());
     assert!(
-        text.contains("<For each={props.items}>{(item) => <li>{item}</li>}</For>"),
+        text.contains("<For each={Array.from(props.items)}>{(item) => <li>{item}</li>}</For>"),
         "{text}"
     );
     client.change(&list, None, &text);

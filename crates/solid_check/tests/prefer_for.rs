@@ -1,17 +1,47 @@
 mod support;
+use solid_check::types::{Answer, Ask};
+use solid_kernel::Diagnostic;
 use support::*;
 
 const RULE: &str = "solid/prefer-for";
+
+/// The rule with a type layer that answers [`Ask::ArrayMap`] yes: every receiver typed an
+/// array.
+fn arrays(source: &str) -> Vec<Diagnostic> {
+    check_typed(RULE, source, |ask, _| {
+        assert_eq!(ask, Ask::ArrayMap);
+        Answer::Yes
+    })
+    .0
+}
+
+/// [`support::fixed`] under [`arrays`]: the only diagnostic's first fix applied, which leaves
+/// nothing to report.
+fn fixed_array(source: &str) -> String {
+    let diagnostics = arrays(source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let fixed = diagnostics[0]
+        .suggestions
+        .first()
+        .unwrap_or_else(|| panic!("no fix: {diagnostics:#?}"))
+        .apply(source);
+    let after = arrays(&fixed);
+    assert!(
+        after.is_empty(),
+        "the fix left diagnostics:\n{fixed}\n{after:#?}"
+    );
+    fixed
+}
 
 #[test]
 fn map_child() {
     let source = "function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }";
     assert_eq!(
-        spans(source, &check(RULE, source)),
+        spans(source, &arrays(source)),
         ["props.items.map((item) => <li>{item.name}</li>)"]
     );
     assert_eq!(
-        fixed(RULE, source),
+        fixed_array(source),
         "function List(props) { return <ul><For each={props.items}>{(item) => <li>{item.name}</li>}</For></ul>; }"
     );
 }
@@ -20,7 +50,7 @@ fn map_child() {
 fn optional_chain_and_function_callback() {
     let source = "const a = <ul>{items()?.map(function (item) { return <li>{item}</li>; })}</ul>;";
     assert_eq!(
-        fixed(RULE, source),
+        fixed_array(source),
         "const a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
     );
 }
@@ -28,10 +58,10 @@ fn optional_chain_and_function_callback() {
 #[test]
 fn with_an_index() {
     let source = "const a = <ol>{rows.map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
-    let diagnostics = check(RULE, source);
+    let diagnostics = arrays(source);
     assert!(diagnostics[0].message.contains("`i` becomes `i()`"));
     assert_eq!(
-        fixed(RULE, source),
+        fixed_array(source),
         "const a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
     );
 }
@@ -39,10 +69,7 @@ fn with_an_index() {
 #[test]
 fn without_a_parameter() {
     assert_eq!(
-        fixed(
-            RULE,
-            "let C = (props) => <ol>{props.data.map(() => <li />)}</ol>;"
-        ),
+        fixed_array("let C = (props) => <ol>{props.data.map(() => <li />)}</ol>;"),
         "let C = (props) => <ol><For each={props.data}>{() => <li />}</For></ol>;"
     );
 }
@@ -58,7 +85,7 @@ fn reported_without_a_fix() {
         "const a = <ol>{rows.map((row, i) => <li>{(i += 1)}</li>)}</ol>;",
         "const a = <ol>{rows.map(function (row) { return <li>{arguments[1]}</li>; })}</ol>;",
     ] {
-        let diagnostics = check(RULE, source);
+        let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
         assert!(diagnostics[0].message.contains("keyed={false}"), "{source}");
@@ -71,7 +98,7 @@ fn for_not_the_built_in_no_fix() {
         "import { For } from './my-for';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
         "function A(props) { const For = props.for; return <ul>{rows.map((row) => <li>{row}</li>)}</ul>; }",
     ] {
-        let diagnostics = check(RULE, source);
+        let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
@@ -80,7 +107,7 @@ fn for_not_the_built_in_no_fix() {
         "import { For } from 'solid-js';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
         "import type { For } from './types';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
     ] {
-        assert_eq!(check(RULE, source)[0].suggestions.len(), 1, "{source}");
+        assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
     }
 }
 
@@ -99,6 +126,7 @@ fn not_reported() {
         "const a = <ul>{rows.flatMap((row) => [<li>{row}</li>])}</ul>;",
     ] {
         assert_none(RULE, source);
+        assert!(arrays(source).is_empty(), "{source}");
     }
 }
 
@@ -151,9 +179,90 @@ fn a_deep_member_chain_does_not_overflow_a_worker() {
     );
     let count = std::thread::Builder::new()
         .stack_size(2 << 20)
-        .spawn(move || check(RULE, &source).len())
+        .spawn(move || arrays(&source).len())
         .expect("a thread")
         .join()
         .expect("no overflow");
     assert_eq!(count, 1);
+}
+
+/// L2 (facts-gaps): a receiver not proven an array is not reported, so no `<For>` fix there:
+/// `<For>` over a custom collection whose own `.map` renders the rows renders nothing.
+#[test]
+fn a_receiver_not_proven_an_array_is_not_reported() {
+    let pager = "class Paginator { constructor(rows) { this.rows = rows; } map(fn) { return this.rows.map(fn); } }\n";
+    for source in [
+        "function List(props) { return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>; }",
+        "function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }",
+        "const a = <ul>{items()?.map((item) => <li>{item}</li>)}</ul>;",
+    ] {
+        // No type layer: unknown, nothing.
+        assert_none(RULE, source);
+        let source = format!("{pager}{source}");
+        assert_none(RULE, &source);
+        // The type layer says the `.map` is not an array's: nothing.
+        assert!(
+            check_typed(RULE, &source, |_, _| Answer::No).0.is_empty(),
+            "{source}"
+        );
+        // Typed an array: reported, with the fix.
+        let typed = arrays(&source);
+        assert_eq!(typed.len(), 1, "{source}");
+        assert_eq!(typed[0].suggestions.len(), 1, "{source}");
+    }
+}
+
+/// Controls for L2: receivers the facts prove arrays are reported with the fix, unasked.
+#[test]
+fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
+    for (source, each) in [
+        // An array literal whose items are not constants.
+        (
+            "const a = <ul>{[first(), second()].map((item) => <li>{item}</li>)}</ul>;",
+            "[first(), second()]",
+        ),
+        // A `const` holding one, mapped to elements that read a signal.
+        (
+            "function A() { const ROWS = [{ id: 1 }]; return <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>; }",
+            "ROWS",
+        ),
+        // `Array.from` and an array method's result.
+        (
+            "const a = <ul>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ul>;",
+            "Array.from(props.rows)",
+        ),
+        (
+            "const a = <ul>{Object.keys(props.rows).map((key) => <li>{key}</li>)}</ul>;",
+            "Object.keys(props.rows)",
+        ),
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, |_, _| {
+            panic!("asked about a proven array: {source}")
+        });
+        assert!(pending.is_empty(), "{source}");
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let fixed = fixed(RULE, source);
+        assert!(fixed.contains(&format!("<For each={{{each}}}>")), "{fixed}");
+    }
+}
+
+/// Control for L2: a `createSignal<T[]>` accessor's `.map` is reported with the fix where the
+/// type layer proves the array (asked at the `map` token).
+#[test]
+fn a_typed_signal_array_is_reported_with_the_fix() {
+    let source = "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((row) => <li>{row}</li>)}</ul>; }";
+    assert_none(RULE, source);
+    let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
+        assert_eq!((ask, token), (Ask::ArrayMap, "map"));
+        Answer::Yes
+    });
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        spans(source, &diagnostics),
+        ["rows().map((row) => <li>{row}</li>)"]
+    );
+    assert_eq!(
+        diagnostics[0].suggestions[0].apply(source),
+        "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul><For each={rows()}>{(row) => <li>{row}</li>}</For></ul>; }"
+    );
 }

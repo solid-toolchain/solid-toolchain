@@ -85,7 +85,7 @@ async function run() {
   check("applyEdit quick fix", quick && (await vscode.workspace.applyEdit(quick.edit)));
   const one = await waitFor(() => solid(list).length === 1 && solid(list));
   check("one prefer-for left", Boolean(one), solid(list));
-  check("the fix wrote <For>", listDocument.getText().includes("<For each={props.items}>"), listDocument.getText());
+  check("the fix wrote <For>", listDocument.getText().includes("<For each={Array.from(props.items)}>"), listDocument.getText());
   const fixAll = await vscode.commands.executeCommand(
     "vscode.executeCodeActionProvider",
     list,

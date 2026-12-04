@@ -155,22 +155,40 @@ fn components_return_once_invalid() {
 
 #[test]
 fn prefer_for_invalid() {
+    use solid_check::types::Answer;
     for (index, source) in cases::PREFER_FOR_INVALID.iter().enumerate() {
-        let found = reported_by(source, &["solid/prefer-for"]);
+        // Every case maps `props.data`, which the facts do not prove an array: without a type
+        // layer, not reported (a `<For>` over a custom collection's own `.map` renders
+        // nothing: facts-gaps L2).
+        assert_eq!(
+            reported_by(source, &["solid/prefer-for"]),
+            [],
+            "invalid[{index}]: {source}"
+        );
+        // Where the type layer proves it an array, reported as eslint-plugin-solid does.
+        let typed = |source: &str| check_typed("solid/prefer-for", source, |_, _| Answer::Yes).0;
+        let found = typed(source);
         assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
         // A rest parameter (6) cannot be `<For>`'s child; an index (7) is read as its accessor.
         assert_eq!(
-            found[0].2,
+            found[0].suggestions.len(),
             usize::from(index != 6),
             "invalid[{index}]: {source}"
         );
-        fixes_apply(source);
+        for suggestion in &found[0].suggestions {
+            let fixed = suggestion.apply(source);
+            assert_eq!(typed(&fixed), [], "{source}\n=>\n{fixed}");
+        }
     }
 }
 
 #[test]
 fn no_react_specific_props_invalid() {
+    // eslint-plugin-solid's cases are untyped JavaScript: a file TypeScript does not check
+    // (`// @ts-nocheck` here, since `check` parses TSX). In a checked file TypeScript reports
+    // TS2322 on each, and the rule leaves them to it (facts-gaps L4).
     for (index, source) in cases::NO_REACT_SPECIFIC_PROPS_INVALID.iter().enumerate() {
+        let source = &format!("// @ts-nocheck\n{source}");
         let found = reported_by(source, &["solid/no-react-specific-props"]);
         // `className`/`htmlFor` on a component (4, 8): its props are its own, and Solid passes
         // them on as written; only a native element writes them as HTML attributes.

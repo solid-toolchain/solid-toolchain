@@ -50,15 +50,19 @@ describe("checkRules", () => {
 });
 
 describe("check", () => {
-  // `ü→` before the findings: offsets are UTF-16 code units.
-  const SOURCE = `const title = "ü→";
+  // `ü→` before the findings: offsets are UTF-16 code units. `// @ts-nocheck`: TypeScript
+  // reports `className` itself in a file it checks (TS2322), which
+  // `solid/no-react-specific-props` leaves to it. `Array.from`: `solid/prefer-for` reports only
+  // a receiver proven an array.
+  const SOURCE = `// @ts-nocheck
+const title = "ü→";
 export function Greeting({ name }) {
   return <h1 className="title">{title} {name}</h1>;
 }
 export function List(props) {
   const label = props.label;
   if (!props.items) return null;
-  return <ul aria-label={label}>{props.items.map((item) => <li>{item}</li>)}</ul>;
+  return <ul aria-label={label}>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;
 }
 `;
 
@@ -69,7 +73,7 @@ export function List(props) {
       ["solid/no-react-specific-props", 'className="title"', "error"],
       ["solid/components-return-once", "return null;", "warning"],
       ["solid/reactivity", "label", "warning"],
-      ["solid/prefer-for", "props.items.map((item) => <li>{item}</li>)", "error"]
+      ["solid/prefer-for", "Array.from(props.items).map((item) => <li>{item}</li>)", "error"]
     ]);
     for (const diagnostic of diagnostics) expect(diagnostic.line).toBeGreaterThan(1);
     expect(compiler.check(SOURCE, { filename: "list.tsx", rules: "solid/v2-strict" })).toEqual(
@@ -701,10 +705,11 @@ describe("solid/no-invalid-server-capture", () => {
 });
 
 // The host render configuration (`render`, and the compile's own mode over it): validated, and
-// the premise of `solid/no-react-specific-props` (a DOM or SSR write).
+// the premise of `solid/no-react-specific-props` (a DOM or SSR write; in a file TypeScript does
+// not check, since it reports `className` itself in one it does).
 describe("render", () => {
   const rules = { "solid/no-react-specific-props": "warn" };
-  const source = `export const A = () => <div className="a" />;\n`;
+  const source = `// @ts-nocheck\nexport const A = () => <div className="a" />;\n`;
   test("validated", () => {
     const ok = { serverRender: true, serverRuntime: "workerd", aliases: [{ find: "~", replacement: "/src" }] };
     expect(() => compiler.check(source, { filename: "a.tsx", rules, render: ok })).not.toThrow();
