@@ -40,7 +40,19 @@ function settings() {
     rules: solid.get("rules") ?? {},
     diagnostics: { workspace: solid.get("diagnostics.workspace") ?? false },
     inlayHints: { reactivity: solid.get("inlayHints.reactivity") ?? false },
+    typescript: { inferredCheckJs: inferredCheckJs() },
   };
+}
+
+/** Whether VS Code's TypeScript checks a JavaScript file no tsconfig/jsconfig holds: its
+ * inferred project's `checkJs`, a setting no file of the workspace holds. The server needs it
+ * to know where TypeScript already reports (it would show the same error a second time). */
+function inferredCheckJs() {
+  const unified = vscode.workspace.getConfiguration("js/ts").get("implicitProjectConfig.checkJs");
+  const legacy = vscode.workspace
+    .getConfiguration("javascript")
+    .get("implicitProjectConfig.checkJs");
+  return (unified ?? false) || (legacy ?? false);
 }
 
 /** Rename is TypeScript's except for the `.tsrx` bindings whose rename TypeScript cannot spell
@@ -72,8 +84,10 @@ exports.activate = async function activate(context) {
       initializationOptions: settings(),
       // The server registers its own file watchers (didChangeWatchedFiles) and reads
       // solid-check.json itself. `synchronize.configurationSection` pushes the `solid` section
-      // whole on every change, the shape `initializationOptions` has.
-      synchronize: { configurationSection: "solid" },
+      // whole on every change, the shape `initializationOptions` has, and beside it the
+      // editor's own `js/ts` and `javascript` sections, where the server reads
+      // `implicitProjectConfig.checkJs` (see `inferredCheckJs`).
+      synchronize: { configurationSection: ["solid", "js/ts", "javascript"] },
       middleware,
     }
   );

@@ -1583,3 +1583,93 @@ fn coverage_follows_extended_and_created_configs() {
     assert_eq!(client.take_published(), [(uri(&a), vec![])]);
     client.shutdown();
 }
+
+/// sol-pr32 3: a JavaScript file no `tsconfig.json`/`jsconfig.json` holds is in the editor's
+/// inferred TypeScript project, whose `checkJs` is an editor setting no file holds (VS Code's
+/// `js/ts.implicitProjectConfig.checkJs`). With it on, TypeScript reports TS2305 at the 1.x
+/// import and TS2322 at `classList` (recorded from `typescript@6.0.3`'s `tsserver`), so the
+/// server must not report the same tokens. Not told: unknown, silent. Told off (the
+/// `typescript.inferredCheckJs` setting, or the editor's own section synchronized beside
+/// `solid`): reported. A file a `jsconfig.json` holds is that project's whatever the editor
+/// infers.
+#[test]
+fn an_editors_inferred_check_js_decides_a_loose_javascript_file() {
+    const ENTRY: &str = "import { equalFn } from \"solid-js\";\nexport const eq = equalFn;\nexport const v = <div classList={{ a: true }} />;\n";
+    const REPORTS: [&str; 2] = ["solid/removed-api", "solid/removed-api"];
+    let project = Project::new(
+        "inferred-check-js",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "type": "module" }"#),
+            (
+                "solid-check.json",
+                r#"{ "extends": "solid/v2", "render": { "generate": "dom" } }"#,
+            ),
+            (
+                "node_modules/solid-js/package.json",
+                r#"{ "name": "solid-js", "version": "2.0.4", "type": "module", "exports": { ".": "./index.js" } }"#,
+            ),
+            (
+                "node_modules/solid-js/index.js",
+                "export const isEqual = (a, b) => a === b;\n",
+            ),
+            ("entry.jsx", ENTRY),
+            ("held/jsconfig.json", r#"{ "include": ["."] }"#),
+            ("held/entry.jsx", ENTRY),
+        ],
+    );
+    let (loose, held) = (project.path("entry.jsx"), project.path("held/entry.jsx"));
+    // The editor said nothing.
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    client.open(&loose, ENTRY);
+    client.open(&held, ENTRY);
+    assert!(codes(&client.wait_diagnostics(&uri(&loose))).is_empty());
+    assert_eq!(codes(&client.wait_diagnostics(&uri(&held))), REPORTS);
+    client.wait_loaded();
+    client.take_published();
+    // It says its inferred project does not check JavaScript (VS Code's default).
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": {}, "js/ts": { "implicitProjectConfig": { "checkJs": false } } } }),
+    );
+    let published = client.take_published();
+    let of = |published: &[(String, Vec<Value>)], path: &std::path::Path| {
+        published
+            .iter()
+            .rev()
+            .find(|(file, _)| *file == uri(path))
+            .map(|(_, diagnostics)| codes(diagnostics))
+    };
+    assert_eq!(
+        of(&published, &loose).as_deref(),
+        Some(&REPORTS.map(String::from)[..])
+    );
+    // It checks JavaScript: TypeScript's to report.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": {}, "js/ts": { "implicitProjectConfig": { "checkJs": true } } } }),
+    );
+    let published = client.take_published();
+    assert_eq!(of(&published, &loose).as_deref(), Some(&[][..]));
+    // The file a `jsconfig.json` holds never moved.
+    assert!(of(&published, &held).is_none_or(|codes| codes == REPORTS));
+    client.shutdown();
+    // The server's own setting, from the start; the older editor section turns it on too.
+    for (options, reports) in [
+        (json!({ "typescript": { "inferredCheckJs": false } }), 2),
+        (json!({ "typescript": { "inferredCheckJs": true } }), 0),
+        (
+            json!({ "solid": {}, "javascript": { "implicitProjectConfig": { "checkJs": true } }, "js/ts": { "implicitProjectConfig": { "checkJs": false } } }),
+            0,
+        ),
+    ] {
+        let mut client = Client::start(&project.root, options.clone(), &[]);
+        client.open(&loose, ENTRY);
+        assert_eq!(
+            client.wait_diagnostics(&uri(&loose)).len(),
+            reports,
+            "{options}"
+        );
+        client.shutdown();
+    }
+}

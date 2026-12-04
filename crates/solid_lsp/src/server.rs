@@ -144,6 +144,9 @@ pub struct Server {
     packages: Packages,
     /// The resolver's options, to rebuild it when the configuration changes them.
     resolve: ResolveOptions,
+    /// What the settings attested of the editor's inferred project when the resolver was
+    /// built: a change rebuilds it, as a change of `resolve` does.
+    inferred: solid_project::InferredProject,
     roots: Vec<String>,
     settings: Settings,
     client: Client,
@@ -204,10 +207,12 @@ impl Server {
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
         let mut project = Project::with_checks(
-            NodeResolver::new(resolve.clone()).with_observed_workspace(
-                config_roots(&roots),
-                observed_roots(&roots, client.watch_registration),
-            ),
+            NodeResolver::new(resolve.clone())
+                .with_observed_workspace(
+                    config_roots(&roots),
+                    observed_roots(&roots, client.watch_registration),
+                )
+                .with_inferred_project(settings.inferred_project()),
             checks,
         );
         // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
@@ -218,6 +223,7 @@ impl Server {
             project,
             packages: Packages::new(),
             resolve,
+            inferred: settings.inferred_project(),
             roots,
             settings,
             client,
@@ -1106,14 +1112,18 @@ impl Server {
         for problem in problems {
             self.show(MessageType::WARNING, problem);
         }
-        if resolve != self.resolve {
+        let inferred = self.settings.inferred_project();
+        if resolve != self.resolve || inferred != self.inferred {
             let update = self.project.set_resolver(
-                NodeResolver::new(resolve.clone()).with_observed_workspace(
-                    config_roots(&self.roots),
-                    observed_roots(&self.roots, self.client.watch_registration),
-                ),
+                NodeResolver::new(resolve.clone())
+                    .with_observed_workspace(
+                        config_roots(&self.roots),
+                        observed_roots(&self.roots, self.client.watch_registration),
+                    )
+                    .with_inferred_project(inferred),
             );
             self.resolve = resolve;
+            self.inferred = inferred;
             self.absorb(&update);
             // Any import may now name a file to load.
             let graph = self.project.graph();

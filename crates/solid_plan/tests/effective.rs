@@ -715,7 +715,7 @@ fn removed_attributes_are_every_one_the_web_transforms_refuse() {
         let keys: Vec<_> = verdicts
             .iter()
             .map(|verdict| match verdict {
-                Verdict::RemovedAttribute(removed) => removed.key.as_str(),
+                Verdict::RemovedAttribute(attribute) => attribute.key.as_str(),
                 Verdict::OptionValueJsx(_) => "",
             })
             .collect();

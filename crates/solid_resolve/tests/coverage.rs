@@ -1132,3 +1132,65 @@ fn a_cache_directory_is_outside_the_search() {
         );
     }
 }
+
+/// sol-pr32 3: an editor's inferred project is one more program, with options no file of the
+/// workspace holds (VS Code's `js/ts.implicitProjectConfig.checkJs`). It takes a JavaScript
+/// file no config holds, so there the coverage follows what the host attests
+/// (`InferredProject`): unknown when the editor said nothing, checked or unchecked when it
+/// did; a file a config holds is that config's project's in the editor too. Recorded from
+/// `typescript@6.0.3`'s `tsserver` (`compilerOptionsForInferredProjects`): with `checkJs`,
+/// TS2339 in the file no config holds, none in the `jsconfig.json`'s; without it, none.
+#[test]
+fn an_editors_inferred_project() {
+    use solid_project::InferredProject::{Absent, CheckJs, Unattested};
+    let files = [
+        GIT,
+        ("loose/a.js", BAD),
+        ("held/jsconfig.json", r#"{ "include": ["."] }"#),
+        ("held/b.js", BAD),
+        // A TypeScript config holds no JavaScript file without `allowJs`.
+        ("typed/tsconfig.json", r#"{ "include": ["."] }"#),
+        ("typed/c.js", BAD),
+        ("typed/d.ts", "export {};\n"),
+        (
+            "allowed/tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "noEmit": true }, "include": ["."] }"#,
+        ),
+        ("allowed/e.js", BAD),
+    ];
+    let fixture = Fixture::new(&files);
+    let answers = |inferred| {
+        let resolver = resolver_at(vec![fixture.root.clone()]).with_inferred_project(inferred);
+        ["loose/a.js", "held/b.js", "typed/c.js", "allowed/e.js"]
+            .map(|path| resolver.js_programs(&fixture.path(path)))
+    };
+    use JsPrograms::{Checked as Yes, Unchecked as No, Unknown as Maybe};
+    // No editor (`solid-check`, a build): as `tsc -p` of every config.
+    assert_eq!(answers(Absent), [No, No, No, No]);
+    assert_eq!(answers(CheckJs(false)), [No, No, No, No]);
+    assert_eq!(answers(Unattested), [Maybe, No, Maybe, No]);
+    assert_eq!(answers(CheckJs(true)), [Yes, No, Yes, No]);
+    // A program that checks JavaScript by a config is checked whatever the editor says.
+    fixture.write(
+        "held/jsconfig.json",
+        r#"{ "compilerOptions": { "checkJs": true }, "include": ["."] }"#,
+    );
+    for inferred in [Absent, Unattested, CheckJs(false), CheckJs(true)] {
+        let resolver = resolver_at(vec![fixture.root.clone()]).with_inferred_project(inferred);
+        assert_eq!(resolver.js_programs(&fixture.path("held/b.js")), Yes);
+        // Elsewhere nothing is proven unchecked any more (a config checks JavaScript).
+        assert_ne!(resolver.js_programs(&fixture.path("loose/a.js")), No);
+        // The type layer is told the posture, and its membership key changes with it.
+        let configs = resolver.program_configs().expect("a workspace");
+        assert_eq!(configs.inferred, inferred);
+    }
+    let digest = |inferred| {
+        resolver_at(vec![fixture.root.clone()])
+            .with_inferred_project(inferred)
+            .program_configs()
+            .expect("a workspace")
+            .digest
+    };
+    assert_ne!(digest(Absent), digest(Unattested));
+    assert_ne!(digest(CheckJs(true)), digest(CheckJs(false)));
+}

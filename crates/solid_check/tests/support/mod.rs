@@ -255,3 +255,37 @@ pub fn dom_options() -> AnalysisOptions<'static> {
         ..AnalysisOptions::default()
     }
 }
+
+/// `source` followed by an exported array of every value binding its imports declare.
+pub fn with_uses(source: &str, source_type: SourceType) -> String {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, source_type)
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let mut names = Vec::new();
+    for statement in &module.program.body {
+        let Statement::ImportDeclaration(declaration) = statement else {
+            continue;
+        };
+        if declaration.import_kind.is_type() {
+            continue;
+        }
+        for specifier in declaration.specifiers.iter().flatten() {
+            match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(specifier)
+                    if !specifier.import_kind.is_type() =>
+                {
+                    names.push(specifier.local.name.as_str());
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
+                    names.push(specifier.local.name.as_str());
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                    names.push(specifier.local.name.as_str());
+                }
+                ImportDeclarationSpecifier::ImportSpecifier(_) => {}
+            }
+        }
+    }
+    format!("{source}\nexport const __used = [{}];\n", names.join(", "))
+}

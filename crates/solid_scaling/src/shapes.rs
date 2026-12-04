@@ -1347,22 +1347,26 @@ static CONSTRUCTS: &[Construct] = &[
     )),
     // ---- A module TypeScript does not check ------------------------------------------------
     // `solid/imports`: names written in the module that does not export them, each a candidate
-    // with its fix (the host's answers asked once per module and name).
+    // with its fix (the host's answers asked once per module and name). Each binding is used
+    // (an exported list): the rule reports a name only where the module keeps a use of it.
     construct!("solid-specifiers", Siblings, Unchecked, |n| format!(
-        "import {{ Portal }} from \"@solidjs/web\";\nimport {{ {} }} from \"solid-js\";",
-        items(n, ", ", |i| format!("render as r{i}"))
+        "import {{ Portal }} from \"@solidjs/web\";\nimport {{ {} }} from \"solid-js\";\nexport const used = [{}];",
+        items(n, ", ", |i| format!("render as r{i}")),
+        items(n, ", ", |i| format!("r{i}"))
     )),
     construct!("solid-declarations", Siblings, Unchecked, |n| format!(
-        "import {{ Portal }} from \"@solidjs/web\";\n{}",
+        "import {{ Portal }} from \"@solidjs/web\";\n{}\nexport const used = [{}];",
         items(n, "\n", |i| format!(
             "import {{ render as r{i} }} from \"solid-js\";"
-        ))
+        )),
+        items(n, ", ", |i| format!("r{i}"))
     )),
     construct!("solid-pairs", Siblings, Unchecked, |n| format!(
-        "import {{ Portal }} from \"@solidjs/web\";\n{}",
+        "import {{ Portal }} from \"@solidjs/web\";\n{}\nexport const used = [{}];",
         items(n, "\n", |i| format!(
             "import {{ createSignal as s{i}, /* c{i} */ render as r{i} }} from \"solid-js\";"
-        ))
+        )),
+        items(n, ", ", |i| format!("r{i}"))
     )),
     construct!("solid-reexports", Siblings, Unchecked, |n| items(
         n,

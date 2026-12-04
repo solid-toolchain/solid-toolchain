@@ -353,7 +353,7 @@ pub static PLUGIN_RULES: [PluginRule; 38] = [
         "solid/removed-api",
         v2(2, 2),
         &[],
-        Future("partly the compiler's removed 1.x JSX forms"),
+        Future("Solid 2 migration"),
     ),
     rule(
         "solid/require-async-server-function",

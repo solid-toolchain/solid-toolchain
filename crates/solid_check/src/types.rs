@@ -93,6 +93,22 @@ pub enum Ask {
     /// the host derives nothing (rule: imports, for its fix).
     ExportedBy(SolidModule),
     // imports:end
+    // removed-api:begin
+    /// Whether the module an import names (the [`ImportedToken`] at the module's string
+    /// literal, whose `imported` is empty) is proven to load nowhere when the importer runs:
+    /// every installed copy of the package has an `exports` field that names no such subpath
+    /// and no pattern that could (Node's `ERR_PACKAGE_PATH_NOT_EXPORTED`, a bundler's resolve
+    /// error), and the importer runs as written, as [`Ask::MissingExport`] requires. The
+    /// project host answers it from its resolver's runtime module fact
+    /// (`solid_project::Resolver::runtime_module`), never the type layer; unknown otherwise.
+    /// A **gate** (rule: removed-api).
+    MissingModule,
+    /// Whether `import { R }` from the module the token's import names, written in the same
+    /// file, is proven to link, where `R` is the Solid 2 name [`Rename`] gives (as
+    /// [`Ask::ExportedBy`] is answered). The rule names the name; the host derives nothing
+    /// (rule: removed-api, for its rename fix).
+    Renamed(Rename),
+    // removed-api:end
 }
 
 impl Ask {
@@ -109,6 +125,10 @@ impl Ask {
             Ask::ExportedBy(SolidModule::Solid) => "exported-by:solid-js",
             Ask::ExportedBy(SolidModule::Web) => "exported-by:@solidjs/web",
             // imports:end
+            // removed-api:begin
+            Ask::MissingModule => "missing-module",
+            Ask::Renamed(Rename::IsEqual) => "renamed:isEqual",
+            // removed-api:end
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
@@ -132,7 +152,10 @@ impl Ask {
     /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
     /// reports nothing, whatever its other answers.
     pub fn is_gate(self) -> bool {
-        matches!(self, Ask::AcceptsFunction | Ask::Any | Ask::MissingExport)
+        matches!(
+            self,
+            Ask::AcceptsFunction | Ask::Any | Ask::MissingExport | Ask::MissingModule
+        )
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -147,6 +170,10 @@ impl Ask {
             "exported-by:solid-js" => Some(Ask::ExportedBy(SolidModule::Solid)),
             "exported-by:@solidjs/web" => Some(Ask::ExportedBy(SolidModule::Web)),
             // imports:end
+            // removed-api:begin
+            "missing-module" => Some(Ask::MissingModule),
+            "renamed:isEqual" => Some(Ask::Renamed(Rename::IsEqual)),
+            // removed-api:end
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -189,6 +216,25 @@ impl SolidModule {
     }
 }
 // imports:end
+
+// removed-api:begin
+/// A Solid 2 export a Solid 1.x name was renamed to, with the same behaviour
+/// ([`Ask::Renamed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Rename {
+    /// `isEqual`, 1.x's `equalFn` (`a === b`).
+    IsEqual,
+}
+
+impl Rename {
+    /// The Solid 2 name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rename::IsEqual => "isEqual",
+        }
+    }
+}
+// removed-api:end
 
 /// The diagnostic codes an [`Ask::Rejected`] asks about: one to [`Codes::MAX`] of them, sorted,
 /// without duplicates (so a question has one spelling and one hash).
@@ -428,6 +474,8 @@ impl Pending {
 pub struct ImportedToken {
     pub token: Span,
     pub specifier: String,
+    /// Empty for a token that names the module alone ([`Ask::MissingModule`], at its string
+    /// literal).
     pub imported: String,
 }
 
@@ -467,6 +515,8 @@ mod tests {
             Ask::MissingExport,
             Ask::ExportedBy(super::SolidModule::Solid),
             Ask::ExportedBy(super::SolidModule::Web),
+            Ask::MissingModule,
+            Ask::Renamed(super::Rename::IsEqual),
             Ask::rejected(&[2683]).unwrap(),
             Ask::rejected(&[7005, 2454, 2454, 18048]).unwrap(),
             Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 80_001]).unwrap(),

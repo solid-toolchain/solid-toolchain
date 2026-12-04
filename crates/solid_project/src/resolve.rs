@@ -171,6 +171,33 @@ pub trait Resolver: Sync {
         let _ = (importer, specifier, name);
         RuntimeExport::Unknown(RuntimeUnknown::NotAttested)
     }
+
+    /// Whether `import … from "specifier"`, written in the file at `importer`, loads a module
+    /// when the module runs ([`RuntimeModule`]): the module half of
+    /// [`Resolver::runtime_export`], under the same conditions (a JavaScript importer that runs
+    /// as written, no path mapping, every installed copy). `solid/removed-api` reports a Solid
+    /// 1.x subpath (`solid-js/web`) only where it is [`RuntimeModule::NotExported`]. Unknown by
+    /// default ([`RuntimeUnknown::NotAttested`]).
+    fn runtime_module(&self, importer: &str, specifier: &str) -> RuntimeModule {
+        let _ = (importer, specifier);
+        RuntimeModule::Unknown(RuntimeUnknown::NotAttested)
+    }
+}
+
+/// Whether a specifier loads a module at run time ([`Resolver::runtime_module`]), read from the
+/// installed packages' manifests under every `exports` condition set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuntimeModule {
+    /// Every installed copy's `exports` selects an existing file for the subpath under every
+    /// condition set.
+    Loads,
+    /// Every installed copy has an `exports` field that names no such subpath, with no pattern
+    /// (`./*`) or directory mapping (`./`) that could: Node throws
+    /// `ERR_PACKAGE_PATH_NOT_EXPORTED`, a bundler fails to resolve it (`Missing "./web"
+    /// specifier in "solid-js" package`).
+    NotExported,
+    /// Not proven either way (the copies disagree: [`RuntimeUnknown::Conditions`]).
+    Unknown(RuntimeUnknown),
 }
 
 /// Whether a named import links at run time ([`Resolver::runtime_export`]): the answer for the
@@ -204,6 +231,9 @@ pub enum RuntimeUnknown {
     /// A `tsconfig`/`jsconfig` `paths` pattern or `baseUrl` may redirect the specifier in a
     /// build that applies them.
     PathMapping,
+    /// The resolver does not send the Solid specifier, written in the importer, to that
+    /// package's installed copy ([`Resolver::solid_redirects`]).
+    Redirected,
     /// The specifier names no package entry or file by a rule every loader shares (`#imports`,
     /// `node:`, a URL, an absolute path, a package importing itself).
     Specifier,
@@ -241,6 +271,7 @@ impl RuntimeUnknown {
             RuntimeUnknown::Transformed => "transformed",
             RuntimeUnknown::TypeScriptEmit => "typescript-emit",
             RuntimeUnknown::PathMapping => "path-mapping",
+            RuntimeUnknown::Redirected => "redirected",
             RuntimeUnknown::Specifier => "specifier",
             RuntimeUnknown::NotInstalled => "not-installed",
             RuntimeUnknown::WorkspacePackage => "workspace-package",
@@ -256,11 +287,50 @@ impl RuntimeUnknown {
     }
 }
 
+/// What the host attests of TypeScript's **inferred project**: the program an editor's language
+/// service gives a file no config holds, with options that are the editor's own (VS Code's
+/// `js/ts.implicitProjectConfig.checkJs`) and written in no file of the workspace. Part of the
+/// coverage fact ([`Resolver::js_programs`], [`ProgramConfigs::inferred`]): where one may check
+/// JavaScript, a file no config holds is never proven unchecked (sol-pr32 3: an editor showed
+/// TS2305 and TS2322 beside the rules' reports of the same tokens).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum InferredProject {
+    /// No editor reads the results (`solid-check`, a build): only a config's program reports,
+    /// as `tsc -p` does.
+    #[default]
+    Absent,
+    /// An editor reads them and did not say what its inferred project checks: unknown.
+    Unattested,
+    /// The editor's inferred project checks JavaScript (`true`) or does not (`false`).
+    CheckJs(bool),
+}
+
+impl InferredProject {
+    /// Whether an inferred project may report on a JavaScript file no config holds.
+    pub fn may_check_js(self) -> bool {
+        matches!(
+            self,
+            InferredProject::Unattested | InferredProject::CheckJs(true)
+        )
+    }
+
+    /// A stable spelling (caches, logs).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InferredProject::Absent => "absent",
+            InferredProject::Unattested => "unattested",
+            InferredProject::CheckJs(true) => "check-js",
+            InferredProject::CheckJs(false) => "no-check-js",
+        }
+    }
+}
+
 /// What a resolver's configuration says of whether TypeScript checks a JavaScript file with no
 /// pragma ([`Resolver::js_programs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JsPrograms {
-    /// A program with an effective `checkJs` (and `allowJs`) includes it.
+    /// A program with an effective `checkJs` (and `allowJs`) includes it, or no config holds
+    /// it and the editor's inferred project checks JavaScript ([`InferredProject::CheckJs`]).
     Checked,
     /// No program can check it, with no per-file reasoning: the resolver read every JSON file of
     /// the workspace's repository, whatever its name, ignored and hidden ones included, every
@@ -269,7 +339,9 @@ pub enum JsPrograms {
     /// what their `extends` and `references` reach, and the configs of the repository's
     /// ancestors), and none sets `checkJs`; and the search was complete (a repository's root
     /// with no repository or package manager's workspace above it, no symbolic link out of it,
-    /// a live host observing all of it). A package's file under `node_modules` too.
+    /// a live host observing all of it). A package's file under `node_modules` too. Where an
+    /// editor's inferred project may check JavaScript ([`InferredProject::may_check_js`]), only
+    /// for a file a config holds (its configured project is then the one that reports).
     Unchecked,
     /// Some programs check JavaScript and none includes the file: one checks it only when an
     /// import from its files reaches it. Those programs' files all lie in the workspace, so a
@@ -279,7 +351,9 @@ pub enum JsPrograms {
     /// it in.
     Imported,
     /// The configuration is not known (no workspace given, no configs read, a config that does
-    /// not load), or a checking program's files lie outside the workspace.
+    /// not load), a checking program's files lie outside the workspace, or no config holds the
+    /// file and the editor did not say what its inferred project checks
+    /// ([`InferredProject::Unattested`]).
     Unknown,
     /// Another thread is reading the configs now: ask again once it is done. A project load
     /// that meets it takes a provisional answer and asks again when the load is complete, so
@@ -317,9 +391,15 @@ pub struct ProgramConfigs {
     /// The cache directories the search skipped, normalized with a trailing `/`: their
     /// configs were not read, so a file there is never proven unchecked.
     pub caches: Vec<String>,
-    /// A hash of every file the search read and of its completeness: part of the disk cache's
-    /// key of an [`solid_check::types::Ask::Checked`] answer.
+    /// A hash of every file the search read, of its completeness and of
+    /// [`ProgramConfigs::inferred`]: part of the disk cache's key of an
+    /// [`solid_check::types::Ask::Checked`] answer.
     pub digest: u128,
+    /// What the host attests of the editor's inferred project ([`InferredProject`]): where it
+    /// may check JavaScript, a JavaScript file no listed program holds is not proven
+    /// unchecked, and what the type layer's own inferred project reports on one is no proof of
+    /// what the editor's does.
+    pub inferred: InferredProject,
 }
 
 impl ProgramConfigs {

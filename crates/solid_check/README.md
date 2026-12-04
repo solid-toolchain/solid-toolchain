@@ -50,6 +50,14 @@ what guarantees a check is read-only.
   `solid_compile::Session` keeps it with the tree, so two check runs on one session and the
   project's cross-module rule (`Shared::{imports, origins, server_code, file_type_scope}`, the
   slots the `CheckCx` accessors read) read the same slots (#63).
+- `CheckCx::retained()` and `CheckCx::import_use(symbol)` (`src/cx/retained.rs`): whether the
+  module keeps a value use of an import that may run in the host's build, `Ok(())` or
+  `Unused::{Dropped(Unreferenced | Unkept | Opaque(reason)), Build(mode, run)}`. Import
+  retention (`solid_semantic::retained`: one walk, then one propagation over the references;
+  what a tree-shaker keeps, every rule erring towards "dropped") with `CheckCx::reach` and
+  `CheckCx::module_build` (both builds when the host does not know which loads the module).
+  For a rule whose report is "this import fails when the module is loaded": `solid/imports`
+  and `solid/removed-api` (sol-pr32 1).
 - `CheckCx::modes()` and `CheckCx::reach(span)` (FACTS.md M, `src/cx/modes.rs`): whether a
   node runs in the client build and in the server build, `Reach { client, server }`, each
   `Run::{Runs, Never, Unknown(Why)}` (`solid_semantic::modes`): conditions folded by the
@@ -106,6 +114,14 @@ what guarantees a check is read-only.
   name, token and span, and the first declaration of each module (`first`, `first_named`).
 - `CheckCx::solid_host()`: what the host attests of Solid's packages (`Host::SOLID` with the
   bundler's forwarded aliases applied; unknown aliases keep the premise).
+<!-- removed-api:begin -->
+- `CheckCx::host_modes()` (`cx/render.rs`): the render facts' modes the host's build compiles
+  the module in, from its render configuration (`generate`, `hydratable`: both of a web
+  output's modes when hydration is unknown; dynamic output only over plans built for its element
+  list), or why not (`Unbuilt`). `CheckCx::host_compiles()` (`cx/host.rs`): the host compiles the
+  module after the checks (`Host::compiles`, a transform with checks), so the backend reports
+  its own refusals: a rule that renames a compiler verdict (`Render::verdicts`) is silent there.
+<!-- removed-api:end -->
 <!-- writers:begin -->
 - `Render::writers(node, mode)` and `Render::component_props(node)` (`cx/render.rs`): the
   render facts' writers per sink, with the winner and the `Reasons` it is not known to remain
@@ -219,6 +235,7 @@ compiler's facts decide.
 | `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
 | `solid/prefer-structured-class` | a native element's `class` built as a string (eslint-plugin-solid's trigger: a template or `+` holding a conditional, logical or call part, or `.join`), written by that attribute alone (the writers: `Sole::Yes` on the class in the DOM, no class token apart, not under a static marker) in an effect (`WritePath::Unknown { effect: Some(true) }`: the host knows its effect wrapper is on; not a compile for the server), re-run by a proven signal, memo or store read of a source that can change (`Reruns::Yes`, `Calls::changes`), every piece's printed text known (`Values::leaves`; a join's nullish and a filtered join's falsy leaves print nothing in both forms) with the token sequence a class array's item prints the same in the DOM and on the server (`print::class_item`: no inherited name such as `toString`, no array index, no repeat) and an order the array's writes keep (`print::class_array`: one piece changes, the last that prints, its outcomes sharing no class; two outcomes at most unless the host says `hydratable: false`), whole class names, and a list (a class always there before the piece that changes) | none: the array form keeps classes code outside the element adds, the string form wipes them |
 | `solid/reactivity` | a top-level `const` of a component holding a value read once (`CheckCx::captures`, `solid_semantic::snapshots`), at a path the module shows can change: a prop (`props.a`, on the props or Solid's `merge`/`omit` of them: the props premise), a signal's call whose setter is used, a store's member chain at a path the module writes, a memo's call whose function re-runs on a read its result is computed from, a store's member destructured, or a value computed from such reads with operators only (`props.size ?? "md"`, `count() * 2`), used as a whole value: in a tracked JSX position; in the own code of a computation or a native element's function child; in code that runs after the body (a native event handler and its helpers, a timer, an observer, `onCleanup`, an effect or a computation that re-runs). Not a member of a value (`props.user.name`, `user().name`), an array pattern, a use marked `/*@static*/`, a cleanup or computation under a `createRoot` callback | read the source there, when the value is one proven source's read (never a computed value), every name means the same at the use, and the use is not in an effect's callback or a helper the setup or an effect also calls |
+| `solid/removed-api` | an import of a Solid 1.x name from `solid-js`/`@solidjs/web` that does not link (`Ask::MissingExport`), or from a 1.x subpath that loads nowhere (`Ask::MissingModule`, one report at the module), only where TypeScript does not check the file and no alias touches Solid; a removed 1.x attribute form the host's web output refuses (`solid_plan::effective::Verdict::RemovedAttribute` in `CheckCx::host_modes`, every one), only in a check-only host (`CheckCx::host_compiles`) and where TypeScript reports no TS2322 there | `isEqual as equalFn`, where `isEqual` links (`Ask::Renamed`) |
 | `solid/self-closing-comp` | an element with no children (every child ASCII whitespace the compiler's `trim_jsx_text` reduces to nothing: whitespace across lines) written with a closing tag; with the plugin's options (`SelfClosingComp::with_options`: `component` `"all"`/`"none"`, `html` `"all"`/`"void"`/`"none"`; `RULES` runs the defaults, `solid_project`'s `Config::checks` the configured instance), also a self-closing element that should not be. Beside a spread or a content property (`children`, `innerHTML`, `textContent`, `innerText`) too: whitespace children are none there in every mode (`has_jsx_children`) | ` />`; `></tag>` |
 | `solid/style-prop` | in a native element's `style`, decided from facts (`docs/rules/style-prop.md`): the render facts' writers (the DOM or the server writes it, the plan's winner of the style sink, none of `SPREAD_AFTER`/`REPEATED`/`ALIAS`/`REFUSED`/`UNIVERSAL`/`UNPLANNED`), the host's output mode (`RenderConfig::dom_tag`), the style object fact (`CheckCx::style_object`) and the constants' attribute values; a camelCase key whose lowercase spelling no CSS property is (`fontSize`, `unknownStyleProp`; not `COLOR`, not a name the data does not know, not a key that is no plain identifier: `" coLor "` is `color` in the markup), only where TypeScript does not report TS2353/TS2561 on it (`report_where_accepted`); a string written in place (a literal or a template) | `"font-size"` for a key, where the rename is proven to add that declaration and change no other (every key named, no spread or `__proto__`, the key defined once, every other key a custom property or a camelCase key that is no property, with a plain literal value; not computed; in a file TypeScript may check not into a declared property); a string's object form from its declarations (`print::style_declarations`: plain ones only, and only where the object prints the string's own text in the markup; every name a known or custom property), not beside a spread (`SPREAD_BEFORE`), nor where the server's markup may not be as written (`MARKUP`), nor over a comment |
 <!-- rule-list:check-rules end -->
@@ -314,7 +331,7 @@ from the attribute's name first:
 const [count] = createSignal(0);
 <div class={count} />          // TypeScript's error (TS2322): not reported
 <div data-count={count} />     // reported, fix `count()`
-<div attr:title={count} />     // the compiler's error (`solid/removed-attribute`): not reported
+<div attr:title={count} />     // the compiler's error (`solid/removed-attribute`; `solid/removed-api` in a check-only host): not reported
 <svg stroke-width={count} />   // asked: typed `string | number`, so TypeScript's: not reported
 <svg my-attr={count} />        // asked: undeclared, TypeScript accepts it: reported
 ```

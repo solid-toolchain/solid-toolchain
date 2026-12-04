@@ -1289,21 +1289,29 @@ fn imports_need_a_resolver_that_reads_the_packages() {
 #[test]
 fn imports_linear_in_reported_specifiers() {
     let views = |n: usize| {
+        // Every reported binding is used: the rule leaves an import the module does not keep.
+        let used = format!(
+            "export const used = [{}];\n",
+            (0..n)
+                .map(|i| format!("r{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         let one = format!(
-            "import {{ render }} from '@solidjs/web';\nimport {{ {} }} from 'solid-js';\n",
+            "import {{ render }} from '@solidjs/web';\nimport {{ {} }} from 'solid-js';\n{used}",
             (0..n)
                 .map(|i| format!("render as r{i}"))
                 .collect::<Vec<_>>()
                 .join(", ")
         );
         let each = format!(
-            "{}import {{ render }} from '@solidjs/web';\n",
+            "{}import {{ render }} from '@solidjs/web';\n{used}",
             (0..n)
                 .map(|i| format!("import {{ render as r{i} }} from 'solid-js';\n"))
                 .collect::<String>()
         );
         let renamed = format!(
-            "{}import {{ render }} from '@solidjs/web';\n",
+            "{}import {{ render }} from '@solidjs/web';\n{used}",
             (0..n)
                 .map(|i| format!(
                     "import {{ createSignal as s{i}, render as r{i} }} from 'solid-js';\n"
@@ -1524,3 +1532,152 @@ setUnused(1);
         );
     }
 }
+// removed-api:begin
+/// A resolver for `solid/removed-api` whose runtime facts are tables (`solid_resolve`'s read
+/// the installed packages; its own tests and `solid_equiv`'s run them against Node): Solid
+/// 2.0.4's `solid-js` exports `createSignal` and `isEqual`, `@solidjs/web` `render` and
+/// `mergeProps`; `solid-js`'s 1.x subpaths load nowhere. TypeScript dialects are not answered.
+/// Every JavaScript file is unchecked.
+#[derive(Default)]
+struct Solid2;
+
+impl solid_project::Resolver for Solid2 {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+
+    fn runtime_export(
+        &self,
+        importer: &str,
+        specifier: &str,
+        name: &str,
+    ) -> solid_project::RuntimeExport {
+        use solid_project::{RuntimeExport, RuntimeUnknown};
+        if !importer.ends_with(".jsx") {
+            return RuntimeExport::Unknown(RuntimeUnknown::Transformed);
+        }
+        let exports: &[&str] = match specifier {
+            "solid-js" => &["createSignal", "isEqual"],
+            "@solidjs/web" => &["render", "mergeProps"],
+            _ => return RuntimeExport::Unknown(RuntimeUnknown::NotInstalled),
+        };
+        if exports.contains(&name) {
+            RuntimeExport::Exported
+        } else {
+            RuntimeExport::Missing
+        }
+    }
+
+    fn runtime_module(&self, importer: &str, specifier: &str) -> solid_project::RuntimeModule {
+        use solid_project::{RuntimeModule, RuntimeUnknown};
+        if !importer.ends_with(".jsx") {
+            return RuntimeModule::Unknown(RuntimeUnknown::Transformed);
+        }
+        match specifier {
+            "solid-js" | "@solidjs/web" => RuntimeModule::Loads,
+            _ if specifier.starts_with("solid-js/") => RuntimeModule::NotExported,
+            _ => RuntimeModule::Unknown(RuntimeUnknown::NotInstalled),
+        }
+    }
+}
+
+/// The text of each `solid/removed-api` diagnostic of `path`, `+` when it has a fix.
+fn removed_shown<R: solid_project::Resolver>(p: &Project<R>, path: &str) -> Vec<String> {
+    let file = p.graph().file(path).unwrap();
+    let text = p.text(file).unwrap();
+    p.diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "solid/removed-api")
+        .map(|diagnostic| {
+            let fixed = if diagnostic.suggestions.is_empty() {
+                ""
+            } else {
+                "+"
+            };
+            format!(
+                "{}{fixed}",
+                &text[diagnostic.span.start as usize..diagnostic.span.end as usize]
+            )
+        })
+        .collect()
+}
+
+/// `solid/removed-api`'s API part decides from the resolver's runtime facts alone: a 1.x name
+/// proven missing is reported (fixed only for `equalFn` where `isEqual` is proven to link), a
+/// name the module still exports never, a 1.x subpath that loads nowhere once at its module;
+/// never a type question. Without a resolver that reads the packages, nothing.
+#[test]
+fn removed_api_from_the_runtime_facts() {
+    let view = "import { createResource, equalFn, createSignal } from 'solid-js';\nimport { mergeProps, renderToStringAsync } from '@solidjs/web';\nimport { render, createDynamic } from 'solid-js/web';\nimport 'solid-js/store';\nexport const all = [createResource, equalFn, createSignal, mergeProps, renderToStringAsync, render, createDynamic];\n";
+    let mut p = Project::with_checks(Solid2, Checks::default());
+    p.update_many([
+        ("/src/view.jsx", view),
+        ("/src/view.tsx", view),
+        ("/src/nocheck.tsx", &format!("// @ts-nocheck\n{view}")),
+    ]);
+    assert_eq!(
+        removed_shown(&p, "/src/view.jsx"),
+        [
+            "createResource",
+            "equalFn+",
+            "renderToStringAsync",
+            "'solid-js/web'",
+            "'solid-js/store'"
+        ]
+    );
+    // TypeScript reports them (TS2305, TS2724, TS2307); where it does not check a TypeScript
+    // file, the facts do not answer for one (unused imports are erased).
+    assert!(removed_shown(&p, "/src/view.tsx").is_empty());
+    assert!(removed_shown(&p, "/src/nocheck.tsx").is_empty());
+    assert_eq!(p.type_plan().questions(), 0);
+    let mut p = Project::with_checks(NoChecking, Checks::default());
+    p.update_many([("/src/view.jsx", view)]);
+    assert!(removed_shown(&p, "/src/view.jsx").is_empty());
+}
+
+/// The JSX part reads `render.generate`: the web outputs' verdicts, nothing for universal
+/// output or an unknown one; in TypeScript only where it answers it reports no TS2322 there (no
+/// type layer here: silent).
+#[test]
+fn removed_api_jsx_by_the_render_config() {
+    use solid_semantic::host::{Known, OutputMode};
+    let view = "export const V = () => <div classList={{ a: true }} on:click={() => 1} />;\n";
+    let shown = |generate: Known<OutputMode>, path: &str| {
+        let checks = Checks {
+            render: solid_semantic::host::RenderConfig {
+                generate,
+                ..Checks::default().render
+            },
+            ..Checks::default()
+        };
+        let mut p = Project::with_checks(NoChecking, checks);
+        p.update_many([(path, view)]);
+        removed_shown(&p, path)
+    };
+    for generate in [OutputMode::Dom, OutputMode::Ssr] {
+        assert_eq!(
+            shown(Known::Known(generate), "/src/view.jsx"),
+            ["classList={{ a: true }}", "on:click={() => 1}"]
+        );
+    }
+    assert!(shown(Known::Known(OutputMode::Universal), "/src/view.jsx").is_empty());
+    assert!(
+        shown(
+            Known::Known(OutputMode::Dynamic(vec!["div".to_owned()])),
+            "/src/view.jsx"
+        )
+        .is_empty()
+    );
+    assert!(shown(Known::Unknown, "/src/view.jsx").is_empty());
+    assert!(shown(Known::Known(OutputMode::Dom), "/src/view.tsx").is_empty());
+}
+// removed-api:end

@@ -329,9 +329,16 @@ impl RemovedAttribute {
     /// Whether `key` (as written) is a removed form.
     pub fn is_removed(key: &str) -> bool {
         key == "classList"
-            || key.split_once(':').is_some_and(|(namespace, _)| {
-                matches!(namespace, "on" | "oncapture" | "attr" | "bool" | "use")
-            })
+            || key
+                .split_once(':')
+                .is_some_and(|(namespace, _)| Self::is_removed_namespace(namespace))
+    }
+
+    /// Whether `namespace:name` is a removed form for every `name` (`on`, `oncapture`, `attr`,
+    /// `bool`, `use`): [`RemovedAttribute::is_removed`]'s test of a namespaced name, for a
+    /// reader that holds its two parts.
+    pub fn is_removed_namespace(namespace: &str) -> bool {
+        matches!(namespace, "on" | "oncapture" | "attr" | "bool" | "use")
     }
 
     /// The migration message for the attribute on `<tag>` (Babel's `removedAttributeMessage`).

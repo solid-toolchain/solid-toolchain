@@ -228,7 +228,9 @@ use crate::{Element, PlanNode, Plans, RemovedAttribute, RootKey};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// `solid/removed-attribute`: a Solid 1.x attribute form the web transforms refuse (every
-    /// one, not only the first the compile reports).
+    /// one, not only the first the compile reports). The tag its message names is the
+    /// element's, kept once per element ([`RenderFacts::removed_message`]), never per verdict:
+    /// an element with n removed forms and a tag of t bytes costs n + t, not n × t (sol-pr32 4).
     RemovedAttribute(RemovedAttribute),
     /// `solid/option-value-jsx`: JSX in an `<option>`'s value the server reads twice: unless the
     /// option is in a `<select>` with no `value` in the same server template (a spread
@@ -273,7 +275,27 @@ pub struct RenderFacts {
 #[derive(Default)]
 struct ModeFacts {
     elements: FxHashMap<NodeId, ElementFacts>,
-    verdicts: FxHashMap<NodeId, Vec<Verdict>>,
+    verdicts: FxHashMap<NodeId, ElementVerdicts>,
+}
+
+/// The longest tag [`RenderFacts::removed_message`] writes whole, in bytes (HTML's longest
+/// element name is 10; a custom element's is its author's).
+pub const MAX_MESSAGE_TAG: usize = 64;
+
+/// A copy of an element's tag for the facts to keep. Its bytes are charged to the work counter:
+/// a copy is one allocation and no loop of ours whatever its length, so the scaling gate's
+/// exact meters see neither its size nor how often it is made (sol-pr32 4: one per verdict,
+/// n × t bytes for n removed forms on a t-byte tag, with every count linear).
+fn copied_tag(tag: &str) -> Box<str> {
+    solid_kernel::work::add(tag.len());
+    tag.into()
+}
+
+/// The verdicts on one emitted element, with what they share.
+struct ElementVerdicts {
+    /// The element's tag as planned (what the compile's message names): one copy per element.
+    tag: Box<str>,
+    list: Vec<Verdict>,
 }
 
 /// An element's fact, and whether the mode emits it and renders it.
@@ -324,6 +346,12 @@ struct Context {
     namespace: Option<Namespace>,
     /// Inside an HTML `form`: the parser makes no element of a nested `form` start tag.
     in_form: bool,
+    /// In a DOM mode, below a `<noscript>` the mode emits, through native elements alone: the
+    /// DOM transform renders none of a `<noscript>`'s children, and still refuses a removed
+    /// form anywhere in its template root's native subtree before it lays anything out
+    /// (`solid_emit_dom`'s `removed_attribute`). Such an element is not emitted and has the
+    /// backend's verdict all the same.
+    refused_unemitted: bool,
 }
 
 /// What a root's elements may do to its tree (see [`RenderFacts::in_root_tree`]), with the
@@ -521,12 +549,43 @@ impl RenderFacts {
     }
 
     /// The backend's verdicts on the element at `node` in `mode`, in source order: only on an
-    /// element the mode emits.
+    /// element the mode emits, or one the DOM refuses without emitting it (a native element
+    /// below a `<noscript>` the mode emits, through native elements alone: its removed
+    /// forms).
     pub fn verdicts(&self, plans: &Plans, node: NodeId, mode: Mode) -> &[Verdict] {
         self.mode(plans, mode)
             .verdicts
             .get(&node)
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], |verdicts| verdicts.list.as_slice())
+    }
+
+    /// The compile's message for `verdict`, a removed attribute on the element at `node` in
+    /// `mode` (one of [`RenderFacts::verdicts`]' for that node and mode), without the
+    /// `(line:column)` the emitter appends (a diagnostic's span gives it); `None` for another
+    /// verdict, or a node with none. Formatted on request: nothing is kept per verdict. A tag
+    /// longer than [`MAX_MESSAGE_TAG`] bytes is cut there (`<a-very-long-…>`): a caller that
+    /// reports every removed form of an element writes n messages, each naming the tag, and
+    /// would otherwise write n × t bytes.
+    pub fn removed_message(
+        &self,
+        plans: &Plans,
+        node: NodeId,
+        mode: Mode,
+        verdict: &Verdict,
+    ) -> Option<String> {
+        let Verdict::RemovedAttribute(removed) = verdict else {
+            return None;
+        };
+        let verdicts = self.mode(plans, mode).verdicts.get(&node)?;
+        let tag = &*verdicts.tag;
+        if tag.len() <= MAX_MESSAGE_TAG {
+            return Some(removed.message(tag));
+        }
+        let mut end = MAX_MESSAGE_TAG;
+        while !tag.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(removed.message(&format!("{}…", &tag[..end])))
     }
 
     /// Every planned native element's fact in `mode`, in no order.
@@ -612,6 +671,7 @@ impl RenderFacts {
                 foreign: false,
                 namespace: None,
                 in_form: false,
+                refused_unemitted: false,
             };
             let scan = &mut scans[family];
             // A root the mode emits in an attribute value of its parent's elements.
@@ -818,10 +878,25 @@ impl RenderFacts {
                         }
                     }
                 }
-                if emitted == Some(true) {
-                    let verdicts = verdicts(element, mode, context.select);
-                    if !verdicts.is_empty() {
-                        facts.verdicts.insert(element.node, verdicts);
+                if emitted == Some(true) || (context.refused_unemitted && !incompatible) {
+                    let list = verdicts(element, mode, context.select);
+                    if !list.is_empty() {
+                        // The scaling gate's `verdict-tag-copy` mutant
+                        // (`solid_kernel::work::mutant`): the tag copied again for every
+                        // verdict, as each verdict once held its own (sol-pr32 4).
+                        #[cfg(solid_scaling)]
+                        if solid_kernel::work::mutant("verdict-tag-copy") {
+                            for _ in &list {
+                                std::hint::black_box(copied_tag(&element.tag));
+                            }
+                        }
+                        facts.verdicts.insert(
+                            element.node,
+                            ElementVerdicts {
+                                tag: copied_tag(&element.tag),
+                                list,
+                            },
+                        );
                     }
                 }
                 let retained = matches!(
@@ -901,6 +976,11 @@ impl RenderFacts {
                         namespace: child_namespace,
                         in_form: context.in_form
                             || (tag == "form" && namespace == Some(Namespace::Html)),
+                        refused_unemitted: matches!(mode, Mode::Dom | Mode::DomHydratable)
+                            && !incompatible
+                            && matches!(child, PlanNode::Element(_))
+                            && (context.refused_unemitted
+                                || (tag == "noscript" && emitted == Some(true))),
                     };
                     self.walk(child, mode, context, facts, dropped, scan);
                 }
@@ -931,6 +1011,7 @@ impl RenderFacts {
                     template_root: true,
                     adopted: false,
                     select: Select::None,
+                    refused_unemitted: false,
                     ..context
                 };
                 for child in &component.children {
@@ -945,6 +1026,7 @@ impl RenderFacts {
                     template_root: true,
                     adopted: false,
                     select: Select::None,
+                    refused_unemitted: false,
                     ..context
                 };
                 for child in &fragment.children {

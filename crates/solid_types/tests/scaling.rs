@@ -99,6 +99,7 @@ impl Resolver for Universe {
             complete: true,
             caches: Vec::new(),
             digest: 1,
+            inferred: solid_project::InferredProject::Absent,
         }))
     }
 }

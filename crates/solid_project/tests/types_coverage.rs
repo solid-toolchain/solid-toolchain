@@ -90,6 +90,7 @@ struct Universe {
     digest: AtomicU64,
     asked: AtomicU64,
     complete: Mutex<bool>,
+    inferred: Mutex<solid_project::InferredProject>,
 }
 
 impl Resolver for Universe {
@@ -108,6 +109,7 @@ impl Resolver for Universe {
             programs_complete: complete,
             caches: Vec::new(),
             digest: u128::from(self.digest.load(Ordering::Relaxed)),
+            inferred: *self.inferred.lock().unwrap(),
         }))
     }
 }

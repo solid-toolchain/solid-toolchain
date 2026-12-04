@@ -399,8 +399,9 @@ fn unknown_with_its_reason() {
     }
 }
 
-/// Every installed copy the importer can reach is answered: Node loads the nearest, a build
-/// that dedupes the root's; a package's own dependency likewise.
+/// Every installed copy the workspace holds is answered: Node loads the nearest, a build that
+/// dedupes the one at its own root, which may be any directory of the workspace (sol-pr32 2);
+/// a package's own dependency likewise.
 #[test]
 fn every_installed_copy() {
     let entry = package("pkg", r#""./index.js""#);
@@ -452,10 +453,135 @@ fn every_installed_copy() {
             "{name}"
         );
     }
-    // From the root, only the root's copy is reachable.
+    // From the root too: Node reaches only the root's copy there, but a build rooted in `app`
+    // that dedupes `pkg` loads `app`'s for this file.
     let main = fixture.path("src/main.js");
     assert_eq!(
         resolver.runtime_export(&main, "pkg", "root"),
+        RuntimeExport::Unknown(RuntimeUnknown::Conditions)
+    );
+    assert_eq!(
+        resolver.runtime_export(&main, "pkg", "x"),
+        RuntimeExport::Exported
+    );
+    assert_eq!(
+        resolver.runtime_export(&main, "pkg", "nothing"),
+        RuntimeExport::Missing
+    );
+}
+
+/// sol-pr32 2: an app of the workspace with its own copy of the package. Vite, rooted in the
+/// app with `resolve.dedupe`, resolves the shared package's import from the app's copy, which
+/// the shared file's own ancestors never reach: the copies disagree, so nothing is proven.
+/// Without that copy (the hoisted one alone), and with the pnpm layout (every package's
+/// `node_modules` linking the one real copy), the answer is the hoisted copy's.
+#[cfg(unix)]
+#[test]
+fn a_copy_another_root_of_the_workspace_holds() {
+    use solid_project::RuntimeModule;
+    let hoisted = package("solid-js", r#"{ ".": "./index.js" }"#);
+    let local = package("solid-js", r#"{ ".": "./index.js", "./web": "./web.js" }"#);
+    let shared_files: [(&str, &str); 4] = [
+        ("node_modules/solid-js/package.json", &hoisted),
+        (
+            "node_modules/solid-js/index.js",
+            "export const isEqual = 1;\n",
+        ),
+        ("apps/web/package.json", MODULE),
+        ("packages/shared/package.json", MODULE),
+    ];
+    let shared = "packages/shared/shared.js";
+    // The hoisted copy alone.
+    let (fixture, resolver) = fixture(&shared_files);
+    let importer = fixture.path(shared);
+    assert_eq!(
+        resolver.runtime_module(&importer, "solid-js/web"),
+        RuntimeModule::NotExported
+    );
+    assert_eq!(
+        resolver.runtime_export(&importer, "solid-js", "equalFn"),
+        RuntimeExport::Missing
+    );
+    // An app with its own copy, which exports the subpath and the name.
+    fixture.write("apps/web/node_modules/solid-js/package.json", &local);
+    fixture.write(
+        "apps/web/node_modules/solid-js/index.js",
+        "export const isEqual = 1;\nexport const equalFn = 1;\n",
+    );
+    fixture.write(
+        "apps/web/node_modules/solid-js/web.js",
+        "export const render = 1;\n",
+    );
+    resolver.invalidate_all();
+    assert_eq!(
+        resolver.runtime_module(&importer, "solid-js/web"),
+        RuntimeModule::Unknown(RuntimeUnknown::Conditions)
+    );
+    assert_eq!(
+        resolver.runtime_export(&importer, "solid-js", "equalFn"),
+        RuntimeExport::Unknown(RuntimeUnknown::Conditions)
+    );
+    // What every copy agrees on is still proven, both ways.
+    assert_eq!(
+        resolver.runtime_export(&importer, "solid-js", "isEqual"),
+        RuntimeExport::Exported
+    );
+    assert_eq!(
+        resolver.runtime_export(&importer, "solid-js", "createResource"),
+        RuntimeExport::Missing
+    );
+    // A copy in a hidden or ignored directory is one too (a build may be rooted anywhere).
+    let (fixture, resolver) = self::fixture(&shared_files);
+    fixture.write(".gitignore", "examples/\n");
+    fixture.write("examples/demo/node_modules/solid-js/package.json", &local);
+    fixture.write(
+        "examples/demo/node_modules/solid-js/index.js",
+        "export const isEqual = 1;\n",
+    );
+    fixture.write(
+        "examples/demo/node_modules/solid-js/web.js",
+        "export const render = 1;\n",
+    );
+    assert_eq!(
+        resolver.runtime_module(&fixture.path(shared), "solid-js/web"),
+        RuntimeModule::Unknown(RuntimeUnknown::Conditions)
+    );
+    // pnpm's layout: each package's `node_modules/solid-js` links the one real copy.
+    let (fixture, resolver) = self::fixture(&[
+        (
+            "node_modules/.pnpm/solid-js@2/node_modules/solid-js/package.json",
+            &hoisted,
+        ),
+        (
+            "node_modules/.pnpm/solid-js@2/node_modules/solid-js/index.js",
+            "export const isEqual = 1;\n",
+        ),
+        ("apps/web/package.json", MODULE),
+        ("packages/shared/package.json", MODULE),
+    ]);
+    let real = fixture
+        .root
+        .join("node_modules/.pnpm/solid-js@2/node_modules/solid-js");
+    for directory in [
+        "node_modules",
+        "apps/web/node_modules",
+        "packages/shared/node_modules",
+    ] {
+        let directory = fixture.root.join(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::os::unix::fs::symlink(&real, directory.join("solid-js")).unwrap();
+    }
+    let importer = fixture.path(shared);
+    assert_eq!(
+        resolver.runtime_module(&importer, "solid-js/web"),
+        RuntimeModule::NotExported
+    );
+    assert_eq!(
+        resolver.runtime_export(&importer, "solid-js", "equalFn"),
+        RuntimeExport::Missing
+    );
+    assert_eq!(
+        resolver.runtime_export(&importer, "solid-js", "isEqual"),
         RuntimeExport::Exported
     );
 }
@@ -508,6 +634,39 @@ fn a_referenced_config_s_paths() {
         let (fixture, resolver) = fixture(&files);
         assert_eq!(link(&fixture, &resolver, "x"), expected, "{paths}");
     }
+}
+
+/// One view of where a Solid specifier goes from a file (`Resolver::solid_redirects`): where
+/// the resolver does not send it to the package's installed copy (here a workspace directory
+/// linked under the name), the link facts prove nothing of it, with that reason; a package
+/// that is not Solid's is answered by the copies themselves.
+#[cfg(unix)]
+#[test]
+fn a_redirected_solid_specifier_is_unknown() {
+    use solid_project::RuntimeModule;
+    let (fixture, resolver) = fixture(&[
+        (
+            "packages/fork/package.json",
+            &package("solid-js", r#"{ ".": "./index.js", "./web": "./web.js" }"#),
+        ),
+        ("packages/fork/index.js", "export const equalFn = 1;\n"),
+        ("packages/fork/web.js", "export const render = 1;\n"),
+        ("app/package.json", MODULE),
+    ]);
+    let modules = fixture.root.join("app/node_modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::os::unix::fs::symlink(fixture.root.join("packages/fork"), modules.join("solid-js"))
+        .unwrap();
+    let main = fixture.path("app/src/main.js");
+    assert!(resolver.solid_redirects(&main).contains("solid-js"));
+    assert_eq!(
+        resolver.runtime_export(&main, "solid-js", "equalFn"),
+        RuntimeExport::Unknown(RuntimeUnknown::Redirected)
+    );
+    assert_eq!(
+        resolver.runtime_module(&main, "solid-js/web"),
+        RuntimeModule::Unknown(RuntimeUnknown::Redirected)
+    );
 }
 
 /// What was read is dropped with the resolver's caches: a config edit, an install.
@@ -697,3 +856,124 @@ fn linear_in_the_modules_and_names() {
     assert!(steps(star_chain, 20_000, one, 1) > 20_000);
     assert!(steps(named_chain, 20_000, one, 1) > 20_000);
 }
+
+// removed-api:begin
+/// The module half (`Resolver::runtime_module`): a subpath no installed copy's `exports`
+/// names, with no pattern that could, loads nowhere (`solid-js/web` under Solid 2.0.4); a
+/// subpath every copy maps to existing files loads; anything else is unknown with its reason,
+/// under the same importer conditions as the names.
+#[test]
+fn a_module_no_copy_exports() {
+    use solid_project::RuntimeModule::{Loads, NotExported, Unknown};
+    let solid = package(
+        "solid-js",
+        r#"{ ".": { "browser": "./dist/solid.js", "default": "./dist/server.js" }, "./internal": "./dist/internal.js", "./package.json": "./package.json" }"#,
+    );
+    let (fixture, resolver) = fixture(&[
+        ("node_modules/solid-js/package.json", &solid),
+        (
+            "node_modules/solid-js/dist/solid.js",
+            "export const a = 1;\n",
+        ),
+        (
+            "node_modules/solid-js/dist/server.js",
+            "export const a = 1;\n",
+        ),
+        (
+            "node_modules/solid-js/dist/internal.js",
+            "export const i = 1;\n",
+        ),
+        (
+            "node_modules/patterned/package.json",
+            &package("patterned", r#"{ ".": "./index.js", "./*": "./lib/*.js" }"#),
+        ),
+        ("node_modules/patterned/index.js", "export const p = 1;\n"),
+        (
+            "node_modules/single/package.json",
+            &package("single", r#""./index.js""#),
+        ),
+        ("node_modules/single/index.js", "export const s = 1;\n"),
+        (
+            "node_modules/gone/package.json",
+            &package("gone", r#"{ ".": "./index.js", "./web": "./missing.js" }"#),
+        ),
+        ("node_modules/gone/index.js", "export const g = 1;\n"),
+    ]);
+    let main = fixture.path("src/main.js");
+    for (specifier, expected) in [
+        ("solid-js/web", NotExported),
+        ("solid-js/store", NotExported),
+        ("solid-js/h", NotExported),
+        ("solid-js", Loads),
+        ("solid-js/internal", Loads),
+        ("single/web", NotExported),
+        ("single", Loads),
+        ("patterned/web", Unknown(RuntimeUnknown::Manifest)),
+        // A file the manifest names but no one installed.
+        ("gone/web", Unknown(RuntimeUnknown::File)),
+        ("absent/web", Unknown(RuntimeUnknown::NotInstalled)),
+        ("./local.js", Unknown(RuntimeUnknown::Specifier)),
+    ] {
+        assert_eq!(
+            resolver.runtime_module(&main, specifier),
+            expected,
+            "{specifier}"
+        );
+    }
+    // The importer's own conditions: a TypeScript dialect, a path mapping.
+    assert_eq!(
+        resolver.runtime_module(&fixture.path("src/main.ts"), "solid-js/web"),
+        Unknown(RuntimeUnknown::Transformed)
+    );
+    fixture.write(
+        "jsconfig.json",
+        r#"{ "compilerOptions": { "paths": { "solid-js/*": ["./shim/*"] } } }"#,
+    );
+    resolver.invalidate(&[&fixture.path("jsconfig.json")]);
+    assert_eq!(
+        resolver.runtime_module(&main, "solid-js/web"),
+        Unknown(RuntimeUnknown::PathMapping)
+    );
+}
+
+/// Every installed copy must agree: one that exports the subpath and one that does not leave it
+/// unknown; read again once the resolver's caches are dropped.
+#[test]
+fn a_module_every_copy_agrees_on() {
+    use solid_project::RuntimeModule::{Loads, NotExported, Unknown};
+    let without = package("pkg", r#"{ ".": "./index.js" }"#);
+    let with = package("pkg", r#"{ ".": "./index.js", "./web": "./web.js" }"#);
+    let (fixture, resolver) = fixture(&[
+        ("node_modules/pkg/package.json", &without),
+        ("node_modules/pkg/index.js", "export const x = 1;\n"),
+        ("app/node_modules/pkg/package.json", &with),
+        ("app/node_modules/pkg/index.js", "export const x = 1;\n"),
+        ("app/node_modules/pkg/web.js", "export const w = 1;\n"),
+    ]);
+    assert_eq!(
+        resolver.runtime_module(&fixture.path("app/src/main.js"), "pkg/web"),
+        Unknown(RuntimeUnknown::Conditions)
+    );
+    // From the root too, whose own ancestors hold one copy: a build rooted in `app` may load
+    // the other for it (sol-pr32 2).
+    let main = fixture.path("src/main.js");
+    assert_eq!(
+        resolver.runtime_module(&main, "pkg/web"),
+        Unknown(RuntimeUnknown::Conditions)
+    );
+    fixture.write("node_modules/pkg/package.json", &with);
+    fixture.write("node_modules/pkg/web.js", "export const w = 1;\n");
+    assert_eq!(
+        resolver.runtime_module(&main, "pkg/web"),
+        Unknown(RuntimeUnknown::Conditions),
+        "kept until told"
+    );
+    resolver.invalidate_all();
+    assert_eq!(resolver.runtime_module(&main, "pkg/web"), Loads);
+    // And when no copy has it.
+    fixture.write("node_modules/pkg/package.json", &without);
+    fixture.write("app/node_modules/pkg/package.json", &without);
+    resolver.invalidate_all();
+    assert_eq!(resolver.runtime_module(&main, "pkg/web"), NotExported);
+}
+// removed-api:end

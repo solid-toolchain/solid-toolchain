@@ -713,6 +713,22 @@ every one tested reported and not reported, every fix applied and re-checked):
   a `createRoot` callback and what it calls), code whose timing the facts do not show (a
   callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
   module that may be a classic script.
+- `solid/removed-api`: Solid 1.x APIs and forms that fail under Solid 2.0.4. An import of a 1.x
+  name from `solid-js`/`@solidjs/web` that does not link (`Ask::MissingExport`, the runtime link
+  fact), or from a 1.x subpath that loads nowhere (`Ask::MissingModule`, one report at the
+  module), only where TypeScript does not check the file (TS2305/TS2307 otherwise) and no
+  alias touches Solid; a name only where the module keeps a use of it that may run in the
+  host's build (`CheckCx::import_use`: import retention, `solid_semantic::retained`, with the
+  mode facts and `CheckCx::module_build`; a build that leaves Solid external drops an unused
+  import, and then nothing fails); fixed only `equalFn` → `isEqual as equalFn` where `isEqual`
+  links (`Ask::Renamed`). The link facts answer for every copy of the package the workspace
+  holds (a bundler may resolve from another root), and the coverage fact follows what an
+  editor attests of its inferred project (`solid_project::InferredProject`). And a removed 1.x attribute form where the host's web output refuses it:
+  the compiler's own verdict (`solid_plan::effective::Verdict::RemovedAttribute`, every one) in
+  the modes the host's render configuration names (`CheckCx::host_modes`), renamed, only in a
+  check-only host (`CheckCx::host_compiles`: a compile reports its own error) and where
+  TypeScript reports no TS2322 in the attribute (`Ask::Rejected`). Nothing without a project
+  host for the imports, nothing for an unknown or universal output.
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,
   "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
   the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
@@ -2134,6 +2150,15 @@ answered by tsrs linked into the binary.
     workspace package, a package without `exports`, a `browser` field object and a module that
     is not provably an ES module are unknown. Always decided at once, the same in every mode.
   <!-- imports:end -->
+  <!-- removed-api:begin -->
+  - `Ask::MissingModule` (a **gate**) and `Ask::Renamed(name)` (rule: removed-api), answered
+    the same way, never by the type layer: whether the module an import names (its token is the
+    module literal, the `ImportedToken`'s `imported` empty) loads nowhere
+    (`Resolver::runtime_module`: every installed copy's `exports` names no such subpath and
+    holds no pattern or directory mapping that could; the importer's conditions as for
+    `runtime_export`), and whether the Solid 2 name the question carries (`Rename`: `isEqual`)
+    is proven to link from the token's module. Each (directory, module) is read once.
+  <!-- removed-api:end -->
 - **Per rule.**
   - `solid/no-accessor-as-prop` (eslint-plugin-solid's id; `solid/uncalled-signal` before):
     any binding of the file set bare as a native element's attribute
@@ -2166,6 +2191,9 @@ answered by tsrs linked into the binary.
     is proven an accessor: a custom primitive's, a library's, a memo passed as a prop. Every
     callee of a derived value must be (`count() * 2`). Unknown: silent, as before. Still zero
     false positives by construction: only a proven accessor counts.
+  - `solid/removed-api`: the import questions above (never the type layer's), `Ask::Checked`
+    where the file's coverage is unknown, and `Ask::Rejected` for TS2322 at a removed attribute
+    in a file TypeScript may check (`report_where_accepted`).
 - **Batched per file, at identifier spans.** One batch for the project (each file's
   `getTypesAtPositions` and `getSymbolsAtPositions` over its tokens; byte offsets converted to
   the API's UTF-16 ones), then one request per distinct alias or parent symbol.

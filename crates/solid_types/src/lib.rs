@@ -504,6 +504,9 @@ impl TsrsOracle {
         let mut doubt = index.doubt;
         // The file's default project, when it is a configured one the index does not hold.
         let mut extra: Option<ProjectInfo> = None;
+        // Whether the file's default project is a config's: the project an editor shows it
+        // in, so its inferred project does not report on it.
+        let mut configured = false;
         if let Ok(project) = self.call(
             "getDefaultProjectForFile",
             json!({ "snapshot": snapshot, "file": path }),
@@ -512,6 +515,7 @@ impl TsrsOracle {
             .and_then(Value::as_str)
             .is_some()
         {
+            configured = true;
             match ProjectInfo::of(&project) {
                 Some(info) if !index.by_id.contains_key(&info.id) => {
                     // A checking program the search did not list: it missed one.
@@ -573,8 +577,14 @@ impl TsrsOracle {
             return Answer::Yes;
         }
         match programs {
+            // No config holds it: an editor's inferred project is then the program that
+            // reports, by options no file holds (sol-pr32 3).
             Some(programs)
-                if !doubt && !index.untracked && javascript && programs.decides(path) =>
+                if !doubt
+                    && !index.untracked
+                    && javascript
+                    && programs.decides(path)
+                    && (configured || !programs.inferred.may_check_js()) =>
             {
                 Answer::No
             }
@@ -766,13 +776,19 @@ impl TsrsOracle {
         }
         // Proven all: the universe holds every program, each was opened and listed, and the
         // default project is one of them (or the inferred one: no config holds the file).
+        // This inferred project is the type layer's own: where the editor's may check
+        // JavaScript by options no file holds, what this one leaves unreported on a
+        // JavaScript file is no proof of what the editor's reports (sol-pr32 3).
+        let editor_may_differ = solid_project::is_javascript(path)
+            && programs.is_some_and(|programs| programs.inferred.may_check_js());
         let all = programs.is_some_and(|programs| programs.decides_all(path))
             && holders.is_some_and(|holders| {
                 !holders.doubt
                     && !holders.untracked
-                    && project
-                        .as_str()
-                        .is_some_and(|id| id == INFERRED_PROJECT || holders.listed.contains(id))
+                    && project.as_str().is_some_and(|id| {
+                        (id == INFERRED_PROJECT && !editor_may_differ)
+                            || holders.listed.contains(id)
+                    })
             });
         let mut failed = false;
         let mut found = vec![false; asked.len()];

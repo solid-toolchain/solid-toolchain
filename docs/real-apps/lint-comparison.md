@@ -488,6 +488,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-write-in-pure-computation`](../rules/no-write-in-pure-computation.md): rebuilt on the call-graph facts, report only
 - [`prefer-onSettled-for-side-effects`](../rules/prefer-onSettled-for-side-effects.md): not shipped
 - [`prefer-structured-class`](../rules/prefer-structured-class.md)
+- [`removed-api`](../rules/removed-api.md): 1.x imports that do not link and the compile's removed-attribute verdict, renamed
 - [`self-closing-comp`](../rules/self-closing-comp.md)
 - [`style-prop`](../rules/style-prop.md): rebuilt on the writers, keys and printed-text facts; fixes held to Solid 2.0.4
 <!-- rule-list:rule-pages end -->

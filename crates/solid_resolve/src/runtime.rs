@@ -8,8 +8,15 @@
 //! loader can pick instead, and only where they all agree:
 //!
 //! - **Every installed copy.** A bare specifier is looked up in the `node_modules` of every
-//!   ancestor of the importer (its path as written and its real path): Node takes the nearest,
-//!   a bundler that dedupes takes the root's. All of them are answered.
+//!   ancestor of the importer (its path as written and its real path) and in every other
+//!   `node_modules` directory of the workspace (`crate::programs::Programs::modules`, the
+//!   search's own walk): Node takes the nearest; a bundler resolves from its own root when it
+//!   dedupes the package (Vite's `resolve.dedupe`), and that root may be any directory of the
+//!   workspace, a sibling app's with its own copy (sol-pr32 2); a workspace package linked into
+//!   an app is resolved from the link when links are preserved. All of them are answered, and
+//!   copies that disagree are [`RuntimeUnknown::Conditions`]. What no file of the workspace
+//!   holds (a bundler's alias the host did not forward) is the host's to say
+//!   (`CheckCx::solid_host`).
 //! - **Every condition set.** A package's `exports` entry is expanded to every file some set of
 //!   conditions selects ([`leaves`]): `browser`, `node`, `worker`, `development`, a custom one.
 //!   `types` (no loader sets it) and `require` (an `import` never matches it) are left out.
@@ -33,7 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use solid_project::{Binding, ExportKind, Imported, RuntimeExport, RuntimeUnknown, Summary};
+use solid_project::{
+    Binding, ExportKind, Imported, RuntimeExport, RuntimeModule, RuntimeUnknown, Summary,
+};
 
 use crate::resolver::in_node_modules;
 
@@ -98,13 +107,26 @@ pub(crate) struct Linker {
     by_name: FxHashMap<(u32, Box<str>), u32>,
     /// Per (importer's directory, specifier): what a project file's import can load.
     entries: FxHashMap<(PathBuf, String), Targets>,
+    /// Per (importer's directory, specifier): whether it loads a module at all ([`Linker::loads`]).
+    loaded: FxHashMap<(PathBuf, String), RuntimeModule>,
+    /// Every `node_modules` directory of the workspace (the caller's, [`Linker::within`]).
+    workspace: Arc<[PathBuf]>,
+    /// Per package name: its copies in [`Linker::workspace`], by real path, looked up once.
+    copies: FxHashMap<String, Arc<[PathBuf]>>,
     work: u64,
 }
 
 impl Linker {
     /// Whether `import { name } from "specifier"` written in the project file at `importer`
     /// links (the module documentation).
-    pub(crate) fn export(&mut self, importer: &Path, specifier: &str, name: &str) -> RuntimeExport {
+    pub(crate) fn export(
+        &mut self,
+        importer: &Path,
+        specifier: &str,
+        name: &str,
+        workspace: &Arc<[PathBuf]>,
+    ) -> RuntimeExport {
+        self.within(workspace);
         let Some(directory) = importer.parent() else {
             return RuntimeExport::Unknown(RuntimeUnknown::Specifier);
         };
@@ -127,6 +149,46 @@ impl Linker {
             answers.push(self.answer(node));
         }
         agree(answers.into_iter())
+    }
+
+    /// Answers from here on are for a workspace whose `node_modules` directories are
+    /// `workspace`: what was answered for another list of them is dropped (the modules read
+    /// stay: a file's summary does not depend on who can reach it).
+    fn within(&mut self, workspace: &Arc<[PathBuf]>) {
+        if Arc::ptr_eq(&self.workspace, workspace) || self.workspace == *workspace {
+            return;
+        }
+        self.workspace = Arc::clone(workspace);
+        self.copies.clear();
+        self.entries.clear();
+        self.loaded.clear();
+        for module in &mut self.modules {
+            module.targets.clear();
+        }
+        // The questions rest on the targets: asked again.
+        self.nodes.clear();
+        self.by_name.clear();
+    }
+
+    /// The copies of `package` the workspace's `node_modules` directories hold, by real path
+    /// (one lookup per directory, once per package).
+    fn copies(&mut self, package: &str) -> Arc<[PathBuf]> {
+        if let Some(found) = self.copies.get(package) {
+            return Arc::clone(found);
+        }
+        self.work += self.workspace.len() as u64;
+        let mut found: Vec<PathBuf> = Vec::new();
+        for modules in self.workspace.iter() {
+            if let Ok(real) = std::fs::canonicalize(modules.join(package))
+                && real.is_dir()
+                && !found.contains(&real)
+            {
+                found.push(real);
+            }
+        }
+        let found: Arc<[PathBuf]> = found.into();
+        self.copies.insert(package.to_owned(), Arc::clone(&found));
+        found
     }
 
     /// How many steps the answers took so far (a module read, a specifier resolved, a question
@@ -158,6 +220,31 @@ impl Linker {
         scope: Option<&Manifest>,
         specifier: &str,
     ) -> Targets {
+        let (installs, subpath) = self.installs(directories, scope, specifier)?;
+        let mut modules: Vec<u32> = Vec::new();
+        for (install, manifest) in installs {
+            let exports = manifest.exports.as_ref().ok_or(RuntimeUnknown::Manifest)?;
+            let entry = entry_of(exports, &subpath)?.ok_or(RuntimeUnknown::Manifest)?;
+            for module in self.leaf_modules(&install, entry)? {
+                if !modules.contains(&module) {
+                    modules.push(module);
+                }
+            }
+        }
+        Ok(modules.into())
+    }
+
+    /// Every installed copy of the package a bare `specifier` names that `directories` (each
+    /// with its ancestors) can reach or that the workspace holds elsewhere
+    /// ([`Linker::copies`]), by real path, with its manifest, and the subpath (`.`, `./web`).
+    /// An error when none is, or one cannot be read alike by every loader.
+    #[allow(clippy::type_complexity)]
+    fn installs(
+        &mut self,
+        directories: &[PathBuf],
+        scope: Option<&Manifest>,
+        specifier: &str,
+    ) -> Result<(Vec<(PathBuf, Arc<Manifest>)>, String), RuntimeUnknown> {
         self.work += 1;
         let (package, subpath) = package_name(specifier).ok_or(RuntimeUnknown::Specifier)?;
         // A package importing its own name is answered from its own `exports` by Node, from
@@ -184,10 +271,16 @@ impl Linker {
                 }
             }
         }
+        // And every other copy the workspace holds: a build may resolve from another root.
+        for copy in self.copies(package).iter() {
+            if !installs.contains(copy) {
+                installs.push(copy.clone());
+            }
+        }
         if installs.is_empty() {
             return Err(RuntimeUnknown::NotInstalled);
         }
-        let mut modules: Vec<u32> = Vec::new();
+        let mut found = Vec::with_capacity(installs.len());
         for install in installs {
             if !in_node_modules(&install.to_string_lossy()) {
                 return Err(RuntimeUnknown::WorkspacePackage);
@@ -196,21 +289,91 @@ impl Linker {
             if manifest.browser_map {
                 return Err(RuntimeUnknown::BrowserField);
             }
-            let exports = manifest.exports.as_ref().ok_or(RuntimeUnknown::Manifest)?;
-            let mut files = Vec::new();
-            let total = leaves(entry_of(exports, &subpath)?, &mut files)?;
-            if !total || files.is_empty() {
-                return Err(RuntimeUnknown::Manifest);
-            }
-            for file in files {
-                let path = leaf_path(&install, file).ok_or(RuntimeUnknown::Manifest)?;
-                let module = self.module(&path)?;
-                if !modules.contains(&module) {
-                    modules.push(module);
+            found.push((install, manifest));
+        }
+        Ok((found, subpath))
+    }
+
+    /// The modules every condition set of the `exports` target `entry` of the package at
+    /// `install` selects (each must exist as written).
+    fn leaf_modules(
+        &mut self,
+        install: &Path,
+        entry: &serde_json::Value,
+    ) -> Result<Vec<u32>, RuntimeUnknown> {
+        let mut files = Vec::new();
+        let total = leaves(entry, &mut files)?;
+        if !total || files.is_empty() {
+            return Err(RuntimeUnknown::Manifest);
+        }
+        let mut modules = Vec::with_capacity(files.len());
+        for file in files {
+            let path = leaf_path(install, file).ok_or(RuntimeUnknown::Manifest)?;
+            modules.push(self.module(&path)?);
+        }
+        Ok(modules)
+    }
+
+    /// Whether `import … from "specifier"` written in the project file at `importer` loads a
+    /// module ([`RuntimeModule`]): every installed copy's `exports` decides the subpath alike
+    /// (each selects existing files under every condition set, or each names no such subpath
+    /// and has no pattern that could match it). A relative specifier names a project file,
+    /// which a build transforms: unknown.
+    pub(crate) fn loads(
+        &mut self,
+        importer: &Path,
+        specifier: &str,
+        workspace: &Arc<[PathBuf]>,
+    ) -> RuntimeModule {
+        self.within(workspace);
+        let Some(directory) = importer.parent() else {
+            return RuntimeModule::Unknown(RuntimeUnknown::Specifier);
+        };
+        let key = (directory.to_owned(), specifier.to_owned());
+        if let Some(&found) = self.loaded.get(&key) {
+            return found;
+        }
+        let found = self.read_loads(directory, specifier);
+        self.loaded.insert(key, found);
+        found
+    }
+
+    fn read_loads(&mut self, directory: &Path, specifier: &str) -> RuntimeModule {
+        let scope = self.scope(directory);
+        if scope.as_ref().is_some_and(|scope| scope.browser_map) {
+            return RuntimeModule::Unknown(RuntimeUnknown::BrowserField);
+        }
+        let mut directories = vec![directory.to_owned()];
+        if let Ok(real) = std::fs::canonicalize(directory)
+            && real != directory
+        {
+            directories.push(real);
+        }
+        let (installs, subpath) = match self.installs(&directories, scope.as_deref(), specifier) {
+            Ok(found) => found,
+            Err(reason) => return RuntimeModule::Unknown(reason),
+        };
+        let mut answer: Option<RuntimeModule> = None;
+        for (install, manifest) in installs {
+            let Some(exports) = manifest.exports.as_ref() else {
+                return RuntimeModule::Unknown(RuntimeUnknown::Manifest);
+            };
+            let this = match entry_of(exports, &subpath) {
+                Err(reason) => return RuntimeModule::Unknown(reason),
+                Ok(None) => RuntimeModule::NotExported,
+                Ok(Some(entry)) => match self.leaf_modules(&install, entry) {
+                    Ok(_) => RuntimeModule::Loads,
+                    Err(reason) => return RuntimeModule::Unknown(reason),
+                },
+            };
+            match answer {
+                Some(previous) if previous != this => {
+                    return RuntimeModule::Unknown(RuntimeUnknown::Conditions);
                 }
+                _ => answer = Some(this),
             }
         }
-        Ok(modules.into())
+        answer.unwrap_or(RuntimeModule::Unknown(RuntimeUnknown::NotInstalled))
     }
 
     /// What `specifier`, written in the package module `from`, can load (resolved once).
@@ -485,7 +648,7 @@ fn stars(answers: impl Iterator<Item = RuntimeExport>) -> RuntimeExport {
 /// The package a bare specifier names and the subpath in it (`"."`, `"./web"`); `None` for
 /// what is no package by every loader's rule: a relative or absolute path, `#imports`, a scheme
 /// (`node:`, `data:`, a URL), a Node builtin's name, a malformed name.
-fn package_name(specifier: &str) -> Option<(&str, String)> {
+pub(crate) fn package_name(specifier: &str) -> Option<(&str, String)> {
     if specifier.is_empty()
         || specifier.starts_with(['.', '/', '#'])
         || specifier.contains([':', '\\', '%', '\0'])
@@ -560,26 +723,40 @@ const BUILTINS: &[&str] = &[
 ];
 
 /// The `exports` target of `subpath`: the exact key of a subpath map, or the whole field for
-/// `"."` when it is a target itself. A pattern (`./*`), a directory mapping, or no entry is not
+/// `"."` when it is a target itself. `None` when the field provably exports no such subpath
+/// (no key of the map is the subpath, and none is a pattern, `./*`, or a directory mapping,
+/// `./`, that could match it; or the field is one target and the subpath is not `"."`). A
+/// pattern or directory key, an array field, or a map mixing subpaths and conditions is not
 /// decided here.
 fn entry_of<'e>(
     exports: &'e serde_json::Value,
     subpath: &str,
-) -> Result<&'e serde_json::Value, RuntimeUnknown> {
-    let subpaths = match exports {
+) -> Result<Option<&'e serde_json::Value>, RuntimeUnknown> {
+    match exports {
         serde_json::Value::Object(map) => {
             let dotted = map.keys().filter(|key| key.starts_with('.')).count();
             if dotted != 0 && dotted != map.len() {
                 return Err(RuntimeUnknown::Manifest);
             }
-            (dotted != 0).then_some(map)
+            if dotted == 0 {
+                // Conditions for `"."` alone.
+                return Ok((subpath == ".").then_some(exports));
+            }
+            if let Some(entry) = map.get(subpath) {
+                return Ok(Some(entry));
+            }
+            if map
+                .keys()
+                .any(|key| key.contains('*') || key.ends_with('/'))
+            {
+                return Err(RuntimeUnknown::Manifest);
+            }
+            Ok(None)
         }
-        _ => None,
-    };
-    match subpaths {
-        Some(map) => map.get(subpath).ok_or(RuntimeUnknown::Manifest),
-        None if subpath == "." => Ok(exports),
-        None => Err(RuntimeUnknown::Manifest),
+        serde_json::Value::String(_) => Ok((subpath == ".").then_some(exports)),
+        // An array: its fallbacks are read by `leaves` (for `"."` only).
+        _ if subpath == "." => Ok(Some(exports)),
+        _ => Err(RuntimeUnknown::Manifest),
     }
 }
 
@@ -658,10 +835,45 @@ mod tests {
     fn files(exports: &str, subpath: &str) -> Result<(Vec<String>, bool), RuntimeUnknown> {
         let exports: serde_json::Value = serde_json::from_str(exports).unwrap();
         let mut found = Vec::new();
-        let total = leaves(entry_of(&exports, subpath)?, &mut found)?;
+        let entry = entry_of(&exports, subpath)?.ok_or(RuntimeUnknown::Manifest)?;
+        let total = leaves(entry, &mut found)?;
         let mut found: Vec<String> = found.into_iter().map(str::to_owned).collect();
         found.sort();
         Ok((found, total))
+    }
+
+    /// `solid/removed-api`'s module fact: a subpath the field names nowhere is not exported,
+    /// unless a pattern or a directory mapping could match it.
+    #[test]
+    fn a_subpath_the_exports_name_nowhere() {
+        let entry = |exports: &str, subpath: &str| {
+            let exports: serde_json::Value = serde_json::from_str(exports).unwrap();
+            entry_of(&exports, subpath).map(|entry| entry.is_some())
+        };
+        // Solid 2.0.4's `solid-js`: no `./web`, `./store`, `./h`, ...
+        let solid = r#"{ ".": { "browser": "./dist/solid.js", "default": "./dist/server.js" }, "./internal": "./dist/internal.js", "./package.json": "./package.json" }"#;
+        assert_eq!(entry(solid, "./web"), Ok(false));
+        assert_eq!(entry(solid, "./store"), Ok(false));
+        assert_eq!(entry(solid, "./internal"), Ok(true));
+        assert_eq!(entry(solid, "."), Ok(true));
+        // One target, or conditions for `"."` alone: no other subpath.
+        assert_eq!(entry(r#""./index.js""#, "./web"), Ok(false));
+        assert_eq!(entry(r#"{ "import": "./a.js" }"#, "./web"), Ok(false));
+        assert_eq!(entry(r#"{ "import": "./a.js" }"#, "."), Ok(true));
+        // A pattern or a directory mapping may match: not decided.
+        for exports in [
+            r#"{ ".": "./a.js", "./*": "./dist/*.js" }"#,
+            r#"{ ".": "./a.js", "./w*b": "./dist/*.js" }"#,
+            r#"{ ".": "./a.js", "./": "./dist/" }"#,
+            r#"{ ".": "./a.js", "import": "./b.js" }"#,
+            r#"["./a.js"]"#,
+        ] {
+            assert_eq!(
+                entry(exports, "./web"),
+                Err(RuntimeUnknown::Manifest),
+                "{exports}"
+            );
+        }
     }
 
     #[test]

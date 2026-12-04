@@ -19,6 +19,11 @@
 //!   `Q` 815 → 13,103, still under that case's curvature bound (43,941) and outside the
 //!   instruction cover: the per-case baseline (`baseline/`, +12,288 past a tolerance of 128).
 //!
+//! - `verdict-tag-copy`: the render facts copying an element's tag once per verdict (sol-pr32 4:
+//!   n × t bytes for n removed forms on a t-byte tag). A copy is one allocation and no loop of
+//!   ours, so the facts charge its bytes by hand (`solid_plan::effective`'s `copied_tag`): the
+//!   counters, on the one shape whose tag grows with its removed forms.
+//!
 //! Not caught by the exact meters, by design (the standard library is not instrumented, and a
 //! copy is one allocation whatever its length): only the instruction gate sees them, per pull
 //! request on its cover (`scaling` job's Valgrind step), weekly on the whole catalog. The test
@@ -29,7 +34,7 @@
 
 /// `mutant`, the filter of the cases it is run on, the verdicts the gate may print for it (empty:
 /// the exact gate passes), and the fewest cases that must fail with them.
-const MUTANTS: [(&str, &str, &[&str], usize); 7] = [
+const MUTANTS: [(&str, &str, &[&str], usize); 8] = [
     ("rule-scan", "check siblings/", &["NEW super-linear"], 61),
     // Every one of the 30 cases that reach the loop rises past its baseline; 15 of them are
     // also NEW by the curvature bound (the emitter's sibling scans were linear by PR #45, so no
@@ -48,6 +53,14 @@ const MUTANTS: [(&str, &str, &[&str], usize); 7] = [
         "universal-input-scan",
         "siblings/inputs@",
         &["ROSE past its baseline"],
+        1,
+    ),
+    // The one shape with removed forms on a native element, under the check workload (the web
+    // compiles refuse it before any fact is asked).
+    (
+        "verdict-tag-copy",
+        "check siblings/removed-native-attributes@",
+        &["NEW super-linear"],
         1,
     ),
     ("reference-contains", "references/", &[], 0),

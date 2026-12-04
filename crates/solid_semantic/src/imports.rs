@@ -239,6 +239,9 @@ pub struct Named {
     pub span: Span,
     /// `{ type name }`.
     pub type_only: bool,
+    /// The binding it declares (the program's scopes built), for the facts kept by symbol
+    /// ([`Imports`], [`crate::retained`]).
+    pub local: Option<SymbolId>,
 }
 
 /// The module's import declarations, in source order, with their named specifiers, and the
@@ -279,6 +282,7 @@ impl Declarations {
                             token: specifier.imported.span(),
                             span: specifier.span,
                             type_only: specifier.import_kind.is_type(),
+                            local: specifier.local.symbol_id.get(),
                         });
                     }
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => default = true,

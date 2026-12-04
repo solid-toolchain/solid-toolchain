@@ -11,14 +11,11 @@ JSX types and runtime, this compiler, and `tsc` from `typescript@7.0.2`:
     (`solid_plan::RemovedAttribute`), a compile error with the replacement named, e.g.
     "`on:click` on <div> uses the `on:` namespace, which was removed in Solid 2.0. Use a
     camelCase handler such as `onClick={handler}`…".
-  - **solid-check and the LSP do not report it.** Their project check (`solid_project`: the
-    compiler's analysis and its check rules) does not lower to DOM or SSR, where the error is
-    raised. `solid-check` prints `0 errors` on `.jsx` and `.tsx` files with all ten forms (five
-    prefixes on `<div>` and `<my-el>`), with or without the type layer; the LSP runs the same
-    project check (by code path). The error shows up only when the file is built.
-    This is the known gap of the `removed-api` row: exposing the compiler's removed-JSX-form
-    error to the check paths (for the web targets) is that rule's work, under one public id.
-    It is not a reason to ship this plugin rule, whose broad report would be a second name for it.
+  - **solid-check and the LSP report it as `solid/removed-api`** (since PR #32's rebuild): the
+    compiler's own verdict under `solid-check.json`'s `render.generate` (`dom` or `ssr`), in a
+    file TypeScript does not check or where TypeScript reports no TS2322 at the attribute
+    (`on:unit-event`, which it admits). A compile reports its own `solid/removed-attribute`.
+    So the plugin rule's broad report would be a second name for it: not shipped.
   - The universal renderer receives the prop as written
     (`createElement("div", { "on:click": f })`): a custom renderer may give it meaning, and the
     plugin's report there would be wrong.
@@ -47,7 +44,7 @@ event name through `Dynamic` with a literal native tag) type-checks, compiles wi
 diagnostic in DOM and SSR, and renders a literal attribute (`<button on:unit-event="…">`); the
 handler is never called (jsdom: dispatching `unit-event` calls it 0 times). The non-hyphenated
 `on:click` there is TS2322. A file TypeScript does not check misses `on:click` the same way
-(`.jsx`: it compiles, and solid-check reports nothing). A targeted compiler diagnostic for `Dynamic` imported from `@solidjs/web` with a literal native
+(`.jsx`: it compiles, and solid-check reports nothing: `Dynamic`'s props are a component's). A targeted compiler diagnostic for `Dynamic` imported from `@solidjs/web` with a literal native
 tag could catch it; the broad plugin rule cannot ship for it, since it would also report working
 components and custom renderers.
 

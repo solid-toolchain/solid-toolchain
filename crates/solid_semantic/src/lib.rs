@@ -30,6 +30,7 @@ pub mod signal_tuples;
 pub mod snapshots;
 // no-unused-signal: end
 pub mod refresh;
+pub mod retained;
 // no-unassigned-vars:begin
 pub mod script;
 // no-unassigned-vars:end

@@ -488,13 +488,10 @@ pub fn transform_observed(
     // The checks read the compile's render configuration (its own output mode over the
     // host's); only they read it, so it is built only for a compile that runs them.
     let render = (!checks.is_empty()).then(|| options.render_config());
-    let session = Session::parse(
-        &allocator,
-        source,
-        path,
-        source_type,
-        options.analysis_with(render.as_ref()),
-    )?;
+    let mut analysis = options.analysis_with(render.as_ref());
+    // This compile emits after its checks: its backend reports its own refusals.
+    analysis.host.compiles = true;
+    let session = Session::parse(&allocator, source, path, source_type, analysis)?;
     transform_session(session, options, cache, checks, observer)
 }
 
