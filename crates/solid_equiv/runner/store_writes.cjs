@@ -1,0 +1,118 @@
+"use strict";
+// The oracle for `solid/no-store-mutation-outside-setter`: runs each probe against Solid 2.0.4's
+// browser entries (`solid-js`, `@solidjs/web`, `@solidjs/signals`), in development (the
+// `development` condition) or production, and reads back whether its write took effect.
+//
+// Input (stdin): a JSON array of cases `{ key, probe, dev }`, `probe` the compiled module (DOM),
+// which exports `App` and `result()` (the probed value, read after the run). Output (stdout): a
+// JSON array of `{ key, value, warnings, errors }`:
+//   value     `JSON.stringify(result())` at the end of the run,
+//   warnings  the diagnostics Solid reported with `STORE_WRITE_OUTSIDE_SETTER`,
+//   errors    what threw or was logged as an error.
+//
+// Each case: `App` is rendered under `createRoot` into the document and flushed (phase
+// `render`); then every element with `data-probe` is clicked from the runner's own stack, as a
+// browser's dispatch starts, with nothing of the probe's on it (`click`), and flushed; then
+// the host's timers and microtasks run (`timers`) and the probe is flushed again.
+
+const { requireFromCompiler, compilerDir } = require("./paths.cjs");
+
+const esbuild = requireFromCompiler("esbuild");
+const { JSDOM } = requireFromCompiler("jsdom");
+
+const ENTRY = `
+import { createRoot, flush } from "solid-js";
+import { render } from "@solidjs/web";
+import * as probe from "./probe.js";
+const log = window.__log;
+const step = (name, fn) => {
+  try { fn(); } catch (error) { log.errors.push(name + ": " + (error && error.message || String(error))); }
+};
+step("render", () => render(() => probe.App({}), document.body));
+step("flush", () => flush());
+window.__click = () => {
+  for (const element of document.querySelectorAll("[data-probe]")) step("click", () => element.click());
+  step("flush", () => flush());
+};
+window.__done = () => {
+  step("flush", () => flush());
+  step("result", () => { log.value = JSON.stringify(probe.result()); });
+};
+`;
+
+async function bundle(probe, dev) {
+  const files = { "./probe.js": probe };
+  const result = await esbuild.build({
+    stdin: { contents: ENTRY, resolveDir: compilerDir, sourcefile: "entry.js", loader: "js" },
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    conditions: dev ? ["development"] : [],
+    target: "es2022",
+    logLevel: "silent",
+    define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' },
+    plugins: [
+      {
+        name: "case-files",
+        setup(build) {
+          build.onResolve({ filter: /^\.\/probe\.js$/ }, (args) => ({ path: args.path, namespace: "case" }));
+          build.onLoad({ filter: /.*/, namespace: "case" }, (args) => ({
+            contents: files[args.path],
+            loader: "js",
+            resolveDir: compilerDir
+          }));
+        }
+      }
+    ]
+  });
+  return result.outputFiles[0].text;
+}
+
+async function run(testCase) {
+  const out = { key: testCase.key, value: null, warnings: [], errors: [] };
+  let code;
+  try {
+    code = await bundle(testCase.probe, testCase.dev);
+  } catch (error) {
+    out.errors.push("bundle: " + (error && error.message || String(error)));
+    return out;
+  }
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
+  const { window } = dom;
+  window.__log = out;
+  const text = (args) => args.map((arg) => (arg && arg.message) || String(arg)).join(" ");
+  window.console.warn = (...args) => {
+    const message = text(args);
+    if (message.includes("STORE_WRITE_OUTSIDE_SETTER")) out.warnings.push(message);
+  };
+  window.console.error = (...args) => out.errors.push("console.error: " + text(args));
+  window.addEventListener("error", (event) => out.errors.push("uncaught: " + (event.message || event.error)));
+  try {
+    window.eval(code);
+  } catch (error) {
+    out.errors.push("eval: " + (error && error.message || String(error)));
+  }
+  // The clicks run as a browser's dispatch does: from the event loop, on an empty stack.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  if (window.__click) window.__click();
+  // The probe's timers, microtasks and animation frames.
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  if (window.__done) window.__done();
+  window.close();
+  return out;
+}
+
+async function main() {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  const cases = JSON.parse(input);
+  const results = [];
+  for (const testCase of cases) results.push(await run(testCase));
+  process.stdout.write(JSON.stringify(results));
+}
+
+main().catch((error) => {
+  process.stderr.write(String(error && error.stack || error));
+  process.exit(1);
+});

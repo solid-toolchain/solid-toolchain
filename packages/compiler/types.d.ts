@@ -289,6 +289,7 @@ export type CheckRuleId =
   | "solid/no-react-specific-props"
   | "solid/no-restated-default-options"
   | "solid/no-single-arg-create-effect"
+  | "solid/no-store-mutation-outside-setter"
   | "solid/no-unassigned-vars"
   | "solid/no-unused-signal"
   | "solid/no-write-in-pure-computation"

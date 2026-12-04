@@ -847,7 +847,7 @@ pub struct Site {
 
 /// The global functions whose first argument runs later, from the host's event loop
 /// ([`Scheduled::Timer`]; `queueMicrotask`'s is [`Scheduled::Microtask`]).
-const TIMERS: [&str; 4] = [
+pub const TIMERS: [&str; 4] = [
     "setTimeout",
     "setInterval",
     "requestAnimationFrame",
