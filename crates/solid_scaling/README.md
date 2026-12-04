@@ -251,7 +251,11 @@ compiles and checks a fixed sample of real files under the 7 workloads and sums 
   differ. A fall never fails. The report (`--report`, in the job's summary on failure) breaks
   the change down by workload and lists the 20 largest moves by file.
 - **Recording:** `solid-scaling corpus --record` and `corpus --instructions --record` rewrite
-  their meter's lines, on arm64 Linux (the same guard as the pins); review the diff.
+  their meter's lines, on arm64 Linux (the same guard as the pins); review the diff. Record the
+  instruction lines on the runner, not in a local container (its counts differ from the
+  runner's by up to about 3%, past the threshold): `gh workflow run scaling-report.yml --ref
+  <branch> -f engine=corpus -f record=true` records both meters there and uploads
+  `corpus/baseline.tsv` as the `scaling-record-corpus` artifact.
 
 ## The report
 

@@ -8,6 +8,7 @@ name: scaling (report)
 #
 #   gh workflow run scaling-report.yml --ref <branch>                         # counters, allocations
 #   gh workflow run scaling-report.yml --ref <branch> -f engine=instructions  # callgrind, arm64
+#   gh workflow run scaling-report.yml --ref <branch> -f engine=corpus        # the corpus gate
 #
 # Record mode (`-f record=true`, optionally `-f filter=<text>`): `--record` on the runner itself,
 # the platform the pins and the baseline are CI's on. The `scaling-record-<engine>` artifact holds
@@ -16,14 +17,20 @@ name: scaling (report)
 # (instructions: pins/instructions.tsv's lines). Use it for pins near a threshold (an instruction
 # ratio within a few hundredths of 2.2, a dip that moves between machines): a local arm64
 # container does not reproduce the runner's dips.
+#
+# engine=corpus: the corpus gate (README "The corpus gate"), both meters on this runner: the
+# counters (the counter meter's build) and instructions (callgrind, the plain release build).
+# With record=true, the `scaling-record-corpus` artifact holds corpus/baseline.tsv with both
+# meters' lines written here: an arm64 container's instruction counts differ from this runner's
+# by up to about 3%, more than the gate's 1%, so the corpus baseline is recorded here.
 
 on:
   workflow_dispatch:
     inputs:
       engine:
-        description: "work: the exact meters, counters and allocations (about a minute); instructions: callgrind (minutes). Both on ubuntu-24.04-arm, where the pins are recorded"
+        description: "work: the exact meters, counters and allocations (about a minute); instructions: callgrind (minutes); corpus: the corpus gate, both meters. All on ubuntu-24.04-arm, where the pins are recorded"
         type: choice
-        options: [work, instructions]
+        options: [work, instructions, corpus]
         default: work
       record:
         description: "record: --record on this runner (CI's platform); the files it writes are the scaling-record-<engine> artifact"
@@ -67,32 +74,67 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: ${{ inputs.engine == 'instructions' && 'scaling-instructions-arm64' || 'scaling-counters-arm64' }}
+          key: ${{ inputs.engine == 'work' && 'scaling-counters-arm64' || 'scaling-instructions-arm64' }}
           save-if: false
       # Valgrind 3.28.0 built from its release tarball (checksum pinned:
       # crates/solid_scaling/scripts/valgrind.sh, which the arm64 recording container runs too),
       # cached by version and runner arch. Not apt's: the pins are this version's counts.
       - name: Cache valgrind
-        if: ${{ inputs.engine == 'instructions' }}
+        if: ${{ inputs.engine != 'work' }}
         id: valgrind-cache
         uses: actions/cache@v6
         with:
           path: ~/valgrind
           key: valgrind-3.28.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/solid_scaling/scripts/valgrind.sh') }}
       - name: Build valgrind 3.28.0
-        if: ${{ steps.valgrind-cache.outputs.cache-hit != 'true' && inputs.engine == 'instructions' }}
+        if: ${{ steps.valgrind-cache.outputs.cache-hit != 'true' && inputs.engine != 'work' }}
         run: crates/solid_scaling/scripts/valgrind.sh "$HOME/valgrind"
       - name: Valgrind on the PATH
-        if: ${{ inputs.engine == 'instructions' }}
+        if: ${{ inputs.engine != 'work' }}
         run: echo "$HOME/valgrind/bin" >> "$GITHUB_PATH"
+      # The corpus gate's sample: files of the real-world corpus, fetched (never committed).
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.engine == 'corpus' }}
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@v6
+        if: ${{ inputs.engine == 'corpus' }}
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        if: ${{ inputs.engine == 'corpus' }}
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - name: The corpus gate, both meters (record=true writes corpus/baseline.tsv)
+        if: ${{ inputs.engine == 'corpus' }}
+        env:
+          RECORD: ${{ inputs.record }}
+        run: |
+          args=()
+          if [ "$RECORD" = true ]; then args+=(--record); fi
+          status=0
+          crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- corpus "${args[@]}" \
+            --report corpus-counters.md || status=$?
+          cargo run -p solid_scaling --release -- corpus --instructions "${args[@]}" \
+            --report corpus-instructions.md || status=$?
+          {
+            echo "# Corpus gate (${GITHUB_SHA::8})"
+            echo
+            cat corpus-counters.md corpus-instructions.md 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p record
+          cp crates/solid_scaling/corpus/baseline.tsv record/
+          echo "gate exit status: $status (not the job's)"
       # work: the counter meter's build (crates/solid_scaling/coverage/cargo); instructions: the
       # plain release build.
       - name: Build
+        if: ${{ inputs.engine != 'corpus' }}
         run: |
           if [ "${{ inputs.engine }}" = work ]; then cargo=crates/solid_scaling/coverage/cargo; else cargo=cargo; fi
           echo "CARGO_FOR_SCALING=$cargo" >> "$GITHUB_ENV"
           $cargo build -p solid_scaling --release
       - name: Measure (${{ inputs.engine }})
+        if: ${{ inputs.engine != 'corpus' }}
         id: measure
         # The gate's exit status is the report's verdict, not the job's: kept for the summary.
         env:
@@ -109,7 +151,7 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           test -s report.md
       - name: Report
-        if: ${{ always() }}
+        if: ${{ always() && inputs.engine != 'corpus' }}
         run: |
           if [ -s report.md ]; then
             {
@@ -127,13 +169,13 @@ jobs:
             echo "No report: the measure failed before the gate (see its log)." >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@v7
-        if: ${{ always() }}
+        if: ${{ always() && inputs.engine != 'corpus' }}
         with:
           name: scaling-report-${{ inputs.engine }}
           path: scaling-${{ inputs.engine }}.tsv
           if-no-files-found: warn
       - name: Collect what --record wrote
-        if: ${{ always() && inputs.record }}
+        if: ${{ always() && inputs.record && inputs.engine != 'corpus' }}
         run: |
           mkdir -p record
           if [ "${{ inputs.engine }}" = work ]; then
