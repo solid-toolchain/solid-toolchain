@@ -86,7 +86,9 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "behaviour ssr [calls] #60ec58d5, ssr [html] #d3b39bde, ssr [html-bytes] #8711a108, ssr-hydratable [calls] #60ec58d5, ssr-hydratable [html] #d3b39bde, ssr-hydratable [html-bytes] #8711a108, hydrate B/B vs A/A [calls] #16207f44, hydrate B/B vs A/A [dom] #ba908866",
     ),
     // F3: hydrating a `<For>` row (not the first) sets `value` on an `<i>` as a property, where
-    // the `.map` row it replaces (and the first row) leaves the attribute alone.
+    // the `.map` row it replaces (and the first row) leaves the attribute alone. (The generator
+    // maps `Array.from(props.list)`: `solid/prefer-for` offers `<For>` only over a receiver
+    // proven an array, and this module's `.map` is still offered the fix.)
     (
         "solid/prefer-for",
         "fuzz/5eed/8062",
@@ -329,11 +331,17 @@ fn a_tracked_read_renders_the_same_first() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_list_renders_the_same_through_for() {
-    let source = "export function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    // `Array.from`: `solid/prefer-for` offers `<For>` only over a receiver proven an array.
+    let source = "export function List(props) { return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>; }\n";
     let (case, offer) = offer(source, "solid/prefer-for", "Render the list with <For>");
     assert!(runtime(&case, &offer).is_none());
     // The same `<For>` over one item less: the first render differs.
-    let bad = tampered(&case, &offer, "props.items.map", "props.items.slice(1).map");
+    let bad = tampered(
+        &case,
+        &offer,
+        "Array.from(props.items).map",
+        "Array.from(props.items).slice(1).map",
+    );
     assert!(runtime(&case, &bad).is_some());
 }
 
@@ -519,7 +527,10 @@ fn an_event_handler_rename_changes_nothing_else() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_react_prop_rename_changes_nothing_else() {
-    let source = "export const A = () => <label className=\"a\" title=\"t\">x</label>;\n";
+    // `// @ts-nocheck` here and in the other probes of this rule: in a file TypeScript checks it
+    // reports these names itself (TS2322), and the rule leaves them to it.
+    let source =
+        "// @ts-nocheck\nexport const A = () => <label className=\"a\" title=\"t\">x</label>;\n";
     let (case, offer) = fix_of(
         source,
         "solid/no-react-specific-props",
@@ -538,7 +549,7 @@ fn a_react_prop_rename_changes_nothing_else() {
         &[("className=\"a\" title=\"t\"", "class=\"a\"")],
     );
     behaviour_fails(&case, &dropped, "dom");
-    let source = "export const A = () => <label htmlFor=\"i\">x</label>;\n";
+    let source = "// @ts-nocheck\nexport const A = () => <label htmlFor=\"i\">x</label>;\n";
     let (case, offer) = fix_of(
         source,
         "solid/no-react-specific-props",
@@ -759,7 +770,7 @@ fn a_first_render_fix_keeps_its_handlers_and_calls() {
         &tampered(&case, &offer, "props.a(1)", "props.b(1)"),
         "calls",
     );
-    let source = "export function List(props) { return <ul>{props.items.map((item) => <li onClick={() => props.pick(item)}>{item}</li>)}</ul>; }\n";
+    let source = "export function List(props) { return <ul>{Array.from(props.items).map((item) => <li onClick={() => props.pick(item)}>{item}</li>)}</ul>; }\n";
     let (case, offer) = fix_of(source, "solid/prefer-for", "Render the list with <For>");
     assert!(
         runtime(&case, &offer).is_none(),
@@ -873,7 +884,7 @@ fn a_moved_comment_excuses_no_other_change() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_rename_reaches_only_the_edited_elements() {
-    let source = "export const A = () => <div><b className=\"fix\">x</b><i classname=\"inert\">y</i></div>;\n";
+    let source = "// @ts-nocheck\nexport const A = () => <div><b className=\"fix\">x</b><i classname=\"inert\">y</i></div>;\n";
     let (case, offer) = fix_of(
         source,
         "solid/no-react-specific-props",
@@ -890,7 +901,7 @@ fn a_rename_reaches_only_the_edited_elements() {
         "dom",
     );
     // One `key` removed; the other element's changed with it.
-    let source = "export const A = () => <div><b key=\"a\">x</b><i key=\"keep\">y</i></div>;\n";
+    let source = "// @ts-nocheck\nexport const A = () => <div><b key=\"a\">x</b><i key=\"keep\">y</i></div>;\n";
     let case = case_of(source);
     let offer = fixes::offers(
         &case,
@@ -945,7 +956,7 @@ fn user_text_is_never_masked() {
         &case,
         &tampered(&case, &offer, "probe.tsx:12:37", "probe.tsx:4:9"),
     );
-    let source = "export const A = () => <label className=\"a\" title=\"() => 1\">settings.r[\"one\"]</label>;\n";
+    let source = "// @ts-nocheck\nexport const A = () => <label className=\"a\" title=\"() => 1\">settings.r[\"one\"]</label>;\n";
     let (case, offer) = fix_of(
         source,
         "solid/no-react-specific-props",
@@ -1067,7 +1078,7 @@ fn a_handler_is_observed_whole() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn portals_and_stateful_properties_are_observed() {
-    let source = "import { Portal } from \"@solidjs/web\";\nexport const A = () => <label className=\"a\"><input type=\"checkbox\" prop:indeterminate={true} /><video prop:volume={0.5} /><Portal><b>in portal</b></Portal></label>;\n";
+    let source = "// @ts-nocheck\nimport { Portal } from \"@solidjs/web\";\nexport const A = () => <label className=\"a\"><input type=\"checkbox\" prop:indeterminate={true} /><video prop:volume={0.5} /><Portal><b>in portal</b></Portal></label>;\n";
     let (case, offer) = fix_of(
         source,
         "solid/no-react-specific-props",

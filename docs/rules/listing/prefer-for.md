@@ -2,18 +2,18 @@
 
 ## check-readme
 
-| `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
+| `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, over a receiver proven an array (the facts, or the type layer), not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
 
 ## check-readme-decisions
 
 | `prefer-for` | re-evaluated, holds JSX | the JSX facts | unchanged |
 | `prefer-for` | an array whose items never change | literals by AST kind | `Origins::constant_array`: a literal whose elements the compiler's static folding (`solid_semantic::static_value`: literals, templates and operators of them) evaluates, or `true`/`false`/`null`, or a `const` never written holding one (through `as const`, `satisfies`) |
-| `prefer-for` | the receiver is an array | always the type layer (`Ask::ArrayMap`) | `Origins::is_array` first (a literal, `Array.from`/`of`, `Object.keys`/`values`/`entries`, array methods of an array, a `const` holding one, an array-typed assertion or `as const`): reported unasked; the type layer only for the rest |
+| `prefer-for` | the receiver is an array | always the type layer (`Ask::ArrayMap`; unknown: reported, with the fix) | `Origins::is_array` first (a literal, `Array.from`/`of`, `Object.keys`/`values`/`entries`, array methods of an array, a `const` holding one, an array-typed assertion or `as const`): reported unasked; the type layer only for the rest, reported only on its yes (unknown: silent, since `<For>` over a custom collection renders nothing) |
 | `prefer-for` | a `function` callback reads `arguments` (no fix) | the text contains `arguments` | the scopes: an unresolved `arguments` whose nearest non-arrow function is the callback (`origins::reads_arguments`) |
 
 ## check-readme-facts
 
-- `prefer-for`: the JSX facts (dynamic, JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's references), shadowing; types for an unknown receiver.
+- `prefer-for`: the JSX facts (dynamic, JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's references), shadowing; types for a receiver the origins do not prove an array (reported only when it is one).
 
 ## compiler-readme
 
@@ -23,7 +23,8 @@
 
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
-  JSX, over anything but an array whose items never change (a literal of constants, or a
+  JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
+  `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).

@@ -17,11 +17,15 @@
 //! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
 //! pattern, has a default or is written, or a `function` that reads `arguments`.
 //!
-//! With the type layer (ARCHITECTURE.md D12): only when the `.map` is the standard library's
-//! `Array` (or `ReadonlyArray`) method, so a `.map` of anything else (a `Map`-like store, an
-//! observable, a typed array, a custom collection) is not reported. The question is asked at the
-//! `map` token; without a type layer, or for a file it cannot type, the case is reported as
-//! before.
+//! Only over a receiver proven an array: `<For>` over anything else (a custom collection's own
+//! `.map`, an observable, a typed array) renders nothing, so the fix would break the page and
+//! the advice is wrong. The facts prove it unasked (`Origins::is_array`: a literal,
+//! `Array.from`/`of`, `Object.keys`/`values`/`entries`, an array method's result, a `const`
+//! holding one, an array-typed assertion); any other receiver is reported only when the type
+//! layer (ARCHITECTURE.md D12) answers that the `.map` is the standard library's `Array` (or
+//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token). Without a type layer,
+//! or for a file it cannot type, such a receiver is not reported (`props.items.map(...)`,
+//! `items().map(...)`: a miss, never a broken fix).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -75,9 +79,11 @@ impl Check for PreferFor {
         {
             return;
         }
-        // A receiver the facts know is an array (`solid_semantic::origins`: a literal,
-        // `Array.from`, a `const` holding one, ...) is reported; any other is reported unless the
-        // type layer proves it is not an array.
+        // The report and its fix need the receiver proven an array: `<For>` over anything else
+        // (a custom collection's own `.map`, an observable) renders nothing, and the advice is
+        // wrong there. Proven by the facts (`solid_semantic::origins`: a literal, `Array.from`,
+        // a `const` holding one, ...) unasked; otherwise only by the type layer (`Ask::ArrayMap`
+        // yes). Disproven or unknown: nothing.
         let known_array = cx.origins().is_array(&cx.facts.scoping, array);
         let report = |cx: &mut CheckCx<'_, '_>, diagnostic: solid_kernel::Diagnostic| {
             if known_array {
@@ -85,9 +91,9 @@ impl Check for PreferFor {
             } else {
                 cx.ask(
                     vec![Question::new(Ask::ArrayMap, method)],
-                    Some(Clone::clone(&diagnostic)),
-                    None,
                     Some(diagnostic),
+                    None,
+                    None,
                 );
             }
         };

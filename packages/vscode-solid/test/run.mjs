@@ -67,7 +67,7 @@ const files = {
   "src/App.tsx":
     'import { total } from "./index";\nexport function App(props) {\n  return <div class={props.kind} data-title={total}>{total()}</div>;\n}\n',
   "src/List.tsx":
-    "export function List(props) {\n  return (\n    <div>\n      <ul>{props.items.map((item) => <li>{item}</li>)}</ul>\n      <ol>{props.rows.map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n",
+    "export function List(props) {\n  return (\n    <div>\n      <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>\n      <ol>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n",
   "src/View.tsrx": 'export function View() @{\n  const title = "t";\n  <input {title} />\n}\n',
 };
 for (const [file, text] of Object.entries(files)) {

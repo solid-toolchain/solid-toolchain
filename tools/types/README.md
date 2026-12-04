@@ -36,6 +36,10 @@ crate or a `unicode-id-start` older than 1.4).
   a package base turned off, local and monorepo bases, `project.json`, `checkJs` alone, `noCheck`,
   a JSDoc `@import`, pragmas), an import added and removed elsewhere, an incomplete universe
   (no repository, a script's `--checkJs`, `--no-resolve`), and diagnostic codes on spans.
+  `tests/no_react_specific_props.rs` and `tests/prefer_for.rs`: those rules against
+  `typescript@7.0.2`'s verdicts (TS2322 on `className`/`htmlFor`/`key`, the first undeclared
+  attribute only; a custom collection's `.map` never reported, a typed signal's array only
+  with the type layer).
 - `solid_typed`: the binaries `solid-check` and `solid-lsp` (`link()`, then
   `solid_check_cli::main` / `solid_lsp::main`), the builds to use. It runs those crates' test
   files (`crates/solid_check_cli/tests/cli.rs`, `crates/solid_lsp/tests/{protocol,measure}.rs`)

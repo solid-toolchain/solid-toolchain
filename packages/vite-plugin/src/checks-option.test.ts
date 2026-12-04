@@ -18,7 +18,7 @@ import { createProject } from '../test/fork-harness.js';
 import solidPlugin, { type Options } from './index.js';
 
 const LIST = `export function List(props: { items: string[] }) {
-  return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>;
+  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;
 }
 `;
 const GREETING = `export function Greeting({ name }: { name: string }) {
@@ -32,7 +32,7 @@ const FILES: Record<string, string> = {
   // The asset URL becomes an import ahead of the compile: positions map back.
   'src/Logo.tsx': `export function Logo(props: { items: string[] }) {
   const logo = <img src="./logo.png" />;
-  return <ul>{logo}{props.items.map((item) => <li>{item}</li>)}</ul>;
+  return <ul>{logo}{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;
 }
 `,
   'src/logo.png': 'png',
@@ -131,7 +131,7 @@ describe('checks in dev', () => {
     expect(warning).toContain('Plugin: solid');
     expect(warning).toContain(`File: ${file('List.tsx')}:2:14`);
     expect(warning).toContain(
-      '> 2 |   return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>;',
+      '> 2 |   return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;',
     );
     expect(warning).toMatch(/\n\s+\| {15}\^\n/);
   });
@@ -142,7 +142,7 @@ describe('checks in dev', () => {
     });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain(`File: ${file('Logo.tsx')}:3:20`);
-    expect(warnings[0]).toContain('> 3 |   return <ul>{logo}{props.items.map');
+    expect(warnings[0]).toContain('> 3 |   return <ul>{logo}{Array.from(props.items).map');
   });
 
   it('reports a fix when the rule has one', async () => {
@@ -224,7 +224,7 @@ describe('checks in vite build', () => {
     expect(prefer).toHaveLength(1);
     expect(destructure).toHaveLength(1);
     expect(prefer[0]).toContain(`at ${file('List.tsx')}:2:15`);
-    expect(prefer[0]).toContain('> 2 |   return <ul>{props.items.map');
+    expect(prefer[0]).toContain('> 2 |   return <ul>{Array.from(props.items).map');
     expect(destructure[0]).toContain(`at ${file('Greeting.tsx')}:1:26`);
     expect(warnings.some((w) => w.includes('node_modules/lib/Bad.tsx'))).toBe(false);
   }, 60_000);

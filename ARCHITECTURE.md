@@ -609,6 +609,8 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
+  Reported only where TypeScript does not already report TS2322 on the attribute (Solid's JSX
+  types declare none of them): a file it does not check, or the type layer's no.
 - `solid/no-restated-default-options` (style): an option or prop passed the value Solid 2.0.4
   uses without it, from one table (`solid_semantic::defaults`: primitive options read by their
   truth, `mapArray`'s and `<For>`'s `keyed: true`, `<Show>`'s `keyed={false}` where
@@ -693,7 +695,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   graph.
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
-  JSX, over anything but an array whose items never change (a literal of constants, or a
+  JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
+  `Ask::ArrayMap`; unknown: silent), but not an array whose items never change (a literal of constants, or a
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
@@ -2262,8 +2265,10 @@ answered by tsrs linked into the binary.
     attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4) and a project without JSX types.
   - Before asking, the facts and the summaries answer what they know (*Facts first*, below);
     only the rest is asked.
-  - `solid/prefer-for`: asked at the `map` token; a `.map` proven not an array's is no longer
-    reported. Unknown (no type layer, an untyped receiver): reported, as before.
+  - `solid/prefer-for`: asked at the `map` token; reported only where the `.map` is proven an
+    array's (with the `<For>` fix). Unknown (no type layer, an untyped receiver) or no:
+    silent, since `<For>` over a custom collection whose own `.map` renders the rows renders
+    nothing (facts-gaps L2).
   - `solid/reactivity`: a zero-argument call of a `const`, an import or a member of one
     (`value()`, `props.count()`, `const { a } = data()`) is a read made once when the callee
     is proven an accessor: a custom primitive's, a library's, a memo passed as a prop. Every

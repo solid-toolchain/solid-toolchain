@@ -1,0 +1,160 @@
+//! `solid/prefer-for` against `typescript@7.0.2`'s types (facts-gaps L2): a `.map` child is
+//! reported, with the `<For>` fix, only over a receiver proven an array: by the facts
+//! (`Origins::is_array`, unasked), or by the type layer (`Ask::ArrayMap` at the `map` token).
+//! A custom collection's own `.map` (`<For>` over it renders nothing) is never reported, with
+//! or without the type layer; a `createSignal<T[]>` accessor's array only with it. The real
+//! rule runs through the project store with this type layer, on a scratch project with Solid
+//! 2.0.4's own types (the repository's `node_modules`: `pnpm install` first).
+
+use std::path::{Path, PathBuf};
+
+use solid_check::RuleSetting;
+use solid_kernel::Severity;
+use solid_project::{Checks, Project, TypeOracle};
+use solid_resolve::{NodeResolver, ResolveOptions};
+use solid_semantic::host::{Known, OutputMode, RenderConfig};
+
+struct Row {
+    name: &'static str,
+    text: &'static str,
+    /// What the rule shows without the type layer: the `.map` call's text, and `(fix)`.
+    fast: &'static [&'static str],
+    /// What it shows with the type layer's answers.
+    typed: &'static [&'static str],
+}
+
+const ROWS: &[Row] = &[
+    // L2's reproducer: `Paginator` has its own `.map`.
+    Row {
+        name: "pager",
+        text: "class Paginator<T> {\n  constructor(public rows: T[]) {}\n  map<U>(fn: (r: T) => U): U[] { return this.rows.map(fn); }\n}\nexport function List(props: { pager: Paginator<string> }) {\n  return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>;\n}\n",
+        fast: &[],
+        typed: &[],
+    },
+    // A `createSignal<T[]>` accessor's array: only the type layer proves it.
+    Row {
+        name: "signal",
+        text: "import { createSignal } from \"solid-js\";\nexport function List() {\n  const [rows] = createSignal<string[]>([]);\n  return <ul>{rows().map((r) => <li>{r}</li>)}</ul>;\n}\n",
+        fast: &[],
+        typed: &["rows().map((r) => <li>{r}</li>) (fix)"],
+    },
+    // An array literal: the facts prove it.
+    Row {
+        name: "literal",
+        text: "import { createSignal } from \"solid-js\";\nexport function List() {\n  const [a] = createSignal(\"a\");\n  return <ul>{[a(), \"b\"].map((r) => <li>{r}</li>)}</ul>;\n}\n",
+        fast: &["[a(), \"b\"].map((r) => <li>{r}</li>) (fix)"],
+        typed: &["[a(), \"b\"].map((r) => <li>{r}</li>) (fix)"],
+    },
+];
+
+/// The repository's installed package `name` (`packages/compiler/node_modules`), resolved.
+fn installed(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/compiler/node_modules")
+        .join(name);
+    std::fs::canonicalize(&path).unwrap_or_else(|_| {
+        panic!(
+            "{} is not installed: run `pnpm install --frozen-lockfile` at the repository root",
+            path.display()
+        )
+    })
+}
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[cfg(windows)]
+fn link(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::windows::fs::symlink_dir(target, at).unwrap();
+}
+
+fn shown(project: &Project<NodeResolver>, path: &str, text: &str) -> Vec<String> {
+    let file = project.graph().file(path).unwrap();
+    project
+        .diagnostics(file)
+        .iter()
+        .map(|diagnostic| {
+            let fix = if diagnostic.suggestions.is_empty() {
+                ""
+            } else {
+                " (fix)"
+            };
+            format!(
+                "{}{fix}",
+                &text[diagnostic.span.start as usize..diagnostic.span.end as usize]
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn reported_only_over_a_proven_array() {
+    let root = std::env::temp_dir().join(format!("solid-types-prefer-for-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(
+        root.join("tsconfig.json"),
+        r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "jsxImportSource": "@solidjs/web", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true }, "include": ["src"] }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    link(&installed("solid-js"), &root.join("node_modules/solid-js"));
+    link(
+        &installed("@solidjs/web"),
+        &root.join("node_modules/@solidjs/web"),
+    );
+    let files: Vec<(String, String)> = ROWS
+        .iter()
+        .map(|row| {
+            let path = root.join(format!("src/{}.tsx", row.name));
+            std::fs::write(&path, row.text).unwrap();
+            (path.to_string_lossy().into_owned(), row.text.to_owned())
+        })
+        .collect();
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
+    let rule = solid_check::rule("solid/prefer-for").expect("the rule");
+    let mut project = Project::with_checks(
+        resolver,
+        Checks {
+            render: RenderConfig {
+                generate: Known::Known(OutputMode::Dom),
+                ..Checks::default_render()
+            },
+            rules: vec![RuleSetting::new(rule, Severity::Warning)],
+            project_rules: Vec::new(),
+            ..Checks::default()
+        },
+    );
+    project.update_many_owned(files.clone());
+    let mut wrong = Vec::new();
+    for (row, (path, text)) in ROWS.iter().zip(&files) {
+        let fast = shown(&project, path, text);
+        if fast != row.fast {
+            wrong.push(format!(
+                "{path}: fast facts {fast:?}, expected {:?}",
+                row.fast
+            ));
+        }
+    }
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let batch = project.type_plan();
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    project.apply_types(&batch, reply);
+    for (row, (path, text)) in ROWS.iter().zip(&files) {
+        let typed = shown(&project, path, text);
+        if typed != row.typed {
+            wrong.push(format!("{path}: typed {typed:?}, expected {:?}", row.typed));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -126,14 +126,9 @@ fn shown(project: &Project<RelativeResolver>, root: &Path, path: &str) -> Vec<St
 fn real_answers_refine_the_rules() {
     let root = fixture("answers");
     let mut project = load(&root);
-    // Fast facts: `count` comes from a custom primitive; both `.map`s look alike.
-    assert_eq!(
-        shown(&project, &root, "src/view.tsx"),
-        [
-            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
-            "solid/prefer-for: props.bag.map((n) => <i>{n}{count()}</i>) (fix)",
-        ]
-    );
+    // Fast facts: `count` comes from a custom primitive; neither `.map`'s receiver is proven
+    // an array (facts-gaps L2), so neither is reported.
+    assert!(shown(&project, &root, "src/view.tsx").is_empty());
     let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     assert!(!oracle.stats.started);
     let asked = pass(&mut project, &mut oracle);
