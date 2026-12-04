@@ -188,6 +188,7 @@ impl CommentTable {
             ..CommentTable::default()
         };
         for (index, comment) in comments.iter().enumerate() {
+            solid_kernel::work::tick();
             let line = comment.is_line();
             table.entries.push(Entry {
                 span: comment.span,
@@ -273,6 +274,7 @@ impl<'t> Comments<'t> {
 
     /// The indices of the comments starting inside `span` (O(log n)).
     pub fn in_span(self, span: Span) -> Range<usize> {
+        solid_kernel::work::tick();
         let entries = &self.table.entries;
         let first = entries.partition_point(|entry| entry.span.start < span.start);
         let end = entries[first..].partition_point(|entry| entry.span.start < span.end);
@@ -287,6 +289,7 @@ impl<'t> Comments<'t> {
         }
         let mut kinds = Kinds::PLAIN;
         for &entry in &self.kinds()[range] {
+            solid_kernel::work::tick();
             kinds |= entry;
         }
         if kinds.is_plain() {
@@ -372,6 +375,8 @@ pub fn body(text: &str, line: bool) -> &str {
 /// What the comment spelled `text` (delimiters included) means. `content` is oxc's annotation
 /// kind, which oxc sets from the comment's position as well as its text: it only adds kinds.
 pub fn classify(text: &str, line: bool, content: CommentContent) -> Kinds {
+    // Each scan below reads the text once.
+    solid_kernel::work::add(text.len());
     let body = body(text, line);
     let trimmed = body.trim_matches(is_js_whitespace);
     let mut kinds = Kinds::PLAIN;
@@ -543,6 +548,7 @@ fn is_triple_slash_directive(body: &str) -> bool {
 /// A JSDoc tag: `@` then an ASCII letter.
 fn has_jsdoc_tag(body: &str) -> bool {
     body.match_indices('@').any(|(at, _)| {
+        solid_kernel::work::tick();
         body[at + 1..]
             .chars()
             .next()
@@ -553,6 +559,7 @@ fn has_jsdoc_tag(body: &str) -> bool {
 /// `prefix` followed by an ASCII uppercase letter: `webpackChunkName`, `turbopackOptional`.
 fn has_option(body: &str, prefix: &str) -> bool {
     body.match_indices(prefix).any(|(at, _)| {
+        solid_kernel::work::tick();
         body[at + prefix.len()..]
             .chars()
             .next()

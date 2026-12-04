@@ -1162,7 +1162,12 @@ impl<R: Resolver> Project<R> {
                         && resolver.js_programs(path) == JsPrograms::Imported
                 })
         };
-        let waiting: Vec<FileId> = self.graph.files().filter(|&file| waits(file)).collect();
+        let waiting: Vec<FileId> = self
+            .graph
+            .files()
+            .inspect(|_| solid_kernel::work::tick())
+            .filter(|&file| waits(file))
+            .collect();
         if waiting.is_empty() {
             return reach;
         }
@@ -1171,6 +1176,7 @@ impl<R: Resolver> Project<R> {
         let mut stack = waiting;
         while let Some(file) = stack.pop() {
             for &importer in self.graph.importers(file) {
+                solid_kernel::work::tick();
                 if project_path(importer).is_some() && leading.insert(importer) {
                     stack.push(importer);
                 }
@@ -1185,6 +1191,7 @@ impl<R: Resolver> Project<R> {
         reach.reached.extend(stack.iter().copied());
         while let Some(file) = stack.pop() {
             for &dependency in self.graph.dependencies(file) {
+                solid_kernel::work::tick();
                 if leading.contains(&dependency) && reach.reached.insert(dependency) {
                     stack.push(dependency);
                 }
@@ -1651,6 +1658,7 @@ impl<R: Resolver> Project<R> {
             return;
         }
         for file in std::mem::take(&mut self.types.checked_files) {
+            solid_kernel::work::tick();
             let Some(Some(state)) = self.files.get_mut(file.index()) else {
                 continue;
             };
@@ -1681,6 +1689,8 @@ impl<R: Resolver> Project<R> {
                 ))
             })
             .collect();
+        // One unit per file keyed (the sort is n log n).
+        solid_kernel::work::add(files.len());
         files.sort_unstable();
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         hasher.update(&configs.digest.to_le_bytes());

@@ -3,6 +3,7 @@ use oxc_allocator::Allocator;
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::{Host, TypeScope};
+use support::scaling::assert_linear;
 use support::*;
 
 #[path = "support/eslint_no_unused_signal.rs"]
@@ -652,37 +653,25 @@ fn merge_gate_3_handler_own_reads_are_reads() {
 
 /// PR #18's merge gate 3, blocker 3: one tuple with 64,000 writes. Matching each getter call to
 /// an enclosing write was quadratic (605 ms in release against 17 ms with the rule off); the
-/// pre-check now only checks that each write is a call, and the walk stays linear.
+/// pre-check now only checks that each write is a call, and the walk stays linear. Counted
+/// work (`solid_kernel::work`: the rule's walks and each write checked), never timed.
 #[test]
 fn merge_gate_3_many_writes_are_linear() {
-    let source = solid(&"setN(1);\n".repeat(64_000)).replacen(
-        "\nsetN",
-        "\nconst [, setN] = createSignal(0);\nsetN",
-        1,
-    );
-    let allocator = Allocator::default();
-    let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
-    let options = AnalysisOptions::default();
-    let started = std::time::Instant::now();
-    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-    let off = solid_check::run(&module, &facts, None, &options, &[]);
-    let analysis = started.elapsed();
-    assert!(off.is_empty());
-    let check = solid_check::rule(RULE).unwrap();
-    let started = std::time::Instant::now();
-    let found = solid_check::run(
-        &module,
-        &facts,
-        None,
-        &options,
-        &[solid_check::RuleSetting::new(check, Severity::Warning)],
-    );
-    let rule = started.elapsed();
-    assert_eq!(spans(&source, &found), ["[, setN]"]);
-    // Linear: the rule costs about what the analysis does; quadratic took seconds.
-    assert!(
-        rule < analysis * 3 + std::time::Duration::from_millis(50),
-        "rule {rule:?}, analysis {analysis:?}"
+    assert_linear(
+        "one tuple, many writes",
+        4_000,
+        |n| {
+            let source = solid(&"setN(1);\n".repeat(n)).replacen(
+                "\nsetN",
+                "\nconst [, setN] = createSignal(0);\nsetN",
+                1,
+            );
+            Analyzed::new(source, SourceType::jsx(), AnalysisOptions::default())
+        },
+        |analyzed| {
+            let found = analyzed.run(RULE);
+            assert_eq!(spans(analyzed.source, &found), ["[, setN]"]);
+        },
     );
 }
 

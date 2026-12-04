@@ -4,6 +4,8 @@ use oxc_allocator::Allocator;
 use solid_kernel::{Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::TypeScope;
+use support::Analyzed;
+use support::scaling::assert_linear;
 
 const RULE: &str = "solid/no-unassigned-vars";
 
@@ -396,32 +398,56 @@ fn compiled_and_commonjs_files_are_modules() {
 }
 
 /// The JSDoc lookup is linear: each statement's comment run is walked once, and the comments
-/// between a keyword (or declarator) and its binding are found by binary search. Quadratic, the
-/// first input took 25 s and the second 2.4 s in a debug build.
+/// between a keyword (or declarator) and its binding are found by binary search. Quadratic, 8,000
+/// declarators took 25 s and 20,000 statements 2.4 s in a debug build. Counted work
+/// (`solid_kernel::work`: each comment looked at for a JSDoc `@type`), never timed.
 #[test]
 fn jsdoc_lookup_scales() {
-    let declarators: Vec<String> = (0..8_000).map(|i| format!("/* c{i} */ a{i}")).collect();
-    let reads: Vec<String> = (0..8_000).map(|i| format!("a{i}")).collect();
-    let run: String = (0..8_000).map(|i| format!("  // r{i}\n")).collect();
-    let one_statement = format!(
-        "export function f() {{\n{run}  let {};\n  return [{}];\n}}",
-        declarators.join(", "),
-        reads.join(", ")
-    );
-    let statements: String = (0..20_000)
-        .map(|i| format!("  /* c{i} */ /** n{i} */ let a{i}; use(a{i});\n"))
-        .collect();
-    let many_statements = format!("export function f() {{\n{statements}}}");
-    for (source, count) in [(one_statement, 8_000), (many_statements, 20_000)] {
-        let start = std::time::Instant::now();
-        assert_eq!(reported_as(&source, SourceType::jsx()).len(), count);
-        let elapsed = start.elapsed();
-        // Linear: 0.05 s and 0.18 s on a laptop; quadratic, 25 s and 2.4 s.
-        assert!(
-            elapsed.as_secs_f64() < 1.5,
-            "{count} declarators: {elapsed:?}"
+    let one_statement = |n: usize| {
+        let declarators: Vec<String> = (0..n).map(|i| format!("/* c{i} */ a{i}")).collect();
+        let reads: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let run: String = (0..n).map(|i| format!("  // r{i}\n")).collect();
+        format!(
+            "export function f() {{\n{run}  let {};\n  return [{}];\n}}",
+            declarators.join(", "),
+            reads.join(", ")
+        )
+    };
+    let many_statements = |n: usize| {
+        let statements: String = (0..n)
+            .map(|i| format!("  /* c{i} */ /** n{i} */ let a{i}; use(a{i});\n"))
+            .collect();
+        format!("export function f() {{\n{statements}}}")
+    };
+    for (shape, make) in [
+        (
+            "declarators of one statement",
+            &one_statement as &dyn Fn(usize) -> String,
+        ),
+        ("statements", &many_statements),
+    ] {
+        assert_linear(
+            &format!("JSDoc lookup, {shape}"),
+            1_000,
+            |n| (unchecked(make(n), SourceType::jsx()), n),
+            |(analyzed, n)| assert_eq!(analyzed.run(RULE).len(), *n),
         );
     }
+}
+
+/// [`Analyzed`] under a host that knows no checking program holds the file.
+fn unchecked(source: String, source_type: SourceType) -> Analyzed {
+    Analyzed::new(
+        source,
+        source_type,
+        AnalysisOptions {
+            host: solid_semantic::host::Host {
+                programs: TypeScope::Unchecked,
+                ..Default::default()
+            },
+            ..AnalysisOptions::default()
+        },
+    )
 }
 
 /// Review fix round 3 (#27): TypeScript attaches a JSDoc before `export` to the whole statement
@@ -824,52 +850,36 @@ fn padded_line_comments() {
 
 /// Round 5: whether a script global's read is in a function (TS7034's flow containers) is found
 /// once per scope, not by walking every read's ancestors: N globals read at the bottom of N
-/// nested blocks was N² scope steps.
+/// nested blocks was N² scope steps. Counted work (`solid_kernel::work`: each scope step), never
+/// timed.
 #[test]
 fn scope_walk_scales() {
     let run = || {
-        let n = 3_072;
-        let names: Vec<String> = (0..n).map(|i| format!("x{i}")).collect();
-        let source = format!(
-            "let {};\n{}[{}];\n{}\n<div />;",
-            names.join(", "),
-            "{ let y;\n".repeat(n),
-            names.join(", "),
-            "}".repeat(n)
-        );
-        // The rule's time only (the parse and the analysis are the same either way).
-        let allocator = Allocator::default();
-        let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
-        let options = AnalysisOptions {
-            host: solid_semantic::host::Host {
-                programs: TypeScope::Unchecked,
-                ..Default::default()
+        assert_linear(
+            "N globals read under N nested blocks",
+            256,
+            |n| {
+                let names: Vec<String> = (0..n).map(|i| format!("x{i}")).collect();
+                let source = format!(
+                    "let {};\n{}[{}];\n{}\n<div />;",
+                    names.join(", "),
+                    "{ let y;\n".repeat(n),
+                    names.join(", "),
+                    "}".repeat(n)
+                );
+                (unchecked(source, SourceType::jsx()), n)
             },
-            ..AnalysisOptions::default()
-        };
-        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-        let check = solid_check::rule(RULE).expect("a rule");
-        let start = std::time::Instant::now();
-        let reported = solid_check::run(
-            &module,
-            &facts,
-            None,
-            &options,
-            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+            // The rule's work only (the parse and the analysis are the same either way).
+            |(analyzed, n)| assert_eq!(analyzed.run(RULE).len(), *n),
         );
-        let elapsed = start.elapsed();
-        assert_eq!(reported.len(), n);
-        elapsed
     };
     // Deep nesting: a thread with room for the parser's and the visitors' recursion.
-    let elapsed = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(run)
         .unwrap()
         .join()
         .unwrap();
-    // Linear: 6 ms in a debug build; N² scope steps took 157 ms.
-    assert!(elapsed.as_secs_f64() < 0.06, "3,072 globals: {elapsed:?}");
 }
 
 /// Round 6: a namespace's exported `let`/`var` is a property of the namespace object (every
@@ -898,49 +908,30 @@ fn namespace_exports() {
 }
 
 /// Round 6: a ref's nested conditionals (`el ? el : c ? f : c ? f : … : f`) are walked once:
-/// each conditional rescanned the applied reads of every conditional below it (N²).
+/// each conditional rescanned the applied reads of every conditional below it (N²). Counted
+/// work (`solid_kernel::work`: each step of the ref's walk), never timed.
 #[test]
 fn nested_ref_conditionals_scale() {
     let run = || {
-        let n = 16_384;
-        let source = format!(
-            "let el;\nconst f = () => {{}};\nexport const V = (c) => <div ref={{el ? el : {}f}} />;",
-            "c ? f : ".repeat(n)
-        );
-        let allocator = Allocator::default();
-        let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
-        let options = AnalysisOptions {
-            host: solid_semantic::host::Host {
-                programs: TypeScope::Unchecked,
-                ..Default::default()
+        assert_linear(
+            "a ref's nested conditionals",
+            1_024,
+            |n| {
+                let source = format!(
+                    "let el;\nconst f = () => {{}};\nexport const V = (c) => <div ref={{el ? el : {}f}} />;",
+                    "c ? f : ".repeat(n)
+                );
+                unchecked(source, SourceType::jsx())
             },
-            ..AnalysisOptions::default()
-        };
-        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-        let check = solid_check::rule(RULE).expect("a rule");
-        let start = std::time::Instant::now();
-        let reported = solid_check::run(
-            &module,
-            &facts,
-            None,
-            &options,
-            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+            |analyzed| assert!(analyzed.run(RULE).is_empty()),
         );
-        let elapsed = start.elapsed();
-        assert!(reported.is_empty());
-        elapsed
     };
-    let elapsed = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(512 << 20)
         .spawn(run)
         .unwrap()
         .join()
         .unwrap();
-    // Linear: 5 ms in a debug build; the N² rescan took 2.3 s.
-    assert!(
-        elapsed.as_secs_f64() < 0.25,
-        "16,384 conditionals: {elapsed:?}"
-    );
 }
 
 /// The coverage fact (`TypeScope`): JavaScript with no pragma is reported only where the host

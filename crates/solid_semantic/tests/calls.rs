@@ -1,8 +1,6 @@
 //! The call graph, primitive calls and component use sites (`solid_semantic::calls`), on the
 //! reproducers of the #9, #10 and #18 reviews and on adversarial cost inputs.
 
-use std::time::{Duration, Instant};
-
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::calls::{
@@ -714,73 +712,89 @@ fn the_facts_are_linear_on_every_shape() {
         .unwrap();
 }
 
-fn timed(source: &str) -> (Facts, Duration) {
-    let start = Instant::now();
-    let f = facts(source);
-    (f, start.elapsed())
-}
-
+/// A call chain 2,000 / 4,000 / 8,000 functions long: building the facts and asking how far
+/// the setter's region reaches are linear. Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn deep_call_chain_is_linear() {
-    let count = 20_000;
-    let mut source = String::from(
-        "import { createStore } from 'solid-js';\nconst [s, set] = createStore({});\nset(() => f0());\n",
+    scaling::assert_linear(
+        "Calls::find and a region, a long call chain",
+        2_000,
+        |count| {
+            let mut source = String::from(
+                "import { createStore } from 'solid-js';\nconst [s, set] = createStore({});\nset(() => f0());\n",
+            );
+            for index in 0..count {
+                source.push_str(&format!("function f{index}() {{ f{}(); }}\n", index + 1));
+            }
+            source.push_str(&format!("function f{count}() {{ 'END'; }}\n"));
+            source
+        },
+        |source| {
+            let f = facts(source);
+            assert_eq!(f.reach(SETTER, "'END'"), Reach::Unknown);
+        },
     );
-    for index in 0..count {
-        source.push_str(&format!("function f{index}() {{ f{}(); }}\n", index + 1));
-    }
-    source.push_str(&format!("function f{count}() {{ 'END'; }}\n"));
-    let (f, elapsed) = timed(&source);
-    let start = Instant::now();
-    assert_eq!(f.reach(SETTER, "'END'"), Reach::Unknown);
-    let region = start.elapsed();
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-    assert!(region < Duration::from_secs(1), "{region:?}");
 }
 
+/// Many functions and a long alias chain: building the facts and an `enclosing` query per
+/// function are linear. Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn many_functions_and_aliases_are_linear() {
-    let count = 20_000;
-    let mut source = String::from("function a0() {}\n");
-    for index in 1..count {
-        source.push_str(&format!("const a{index} = a{};\n", index - 1));
-    }
-    source.push_str(&format!("a{}();\n", count - 1));
-    for index in 0..count {
-        source.push_str(&format!("const g{index} = () => g{index}();\n"));
-    }
-    let (f, elapsed) = timed(&source);
-    assert_eq!(f.calls.sites(f.bound("a0")).len(), 1);
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-    let start = Instant::now();
-    let all: Vec<FnId> = (0..f.calls.functions().len())
-        .map(|index| f.calls.enclosing(f.calls.functions()[index].span.start))
-        .collect();
-    assert_eq!(all.len(), f.calls.functions().len());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    scaling::assert_linear(
+        "Calls::find and enclosing, many functions and aliases",
+        2_000,
+        |count| {
+            let mut source = String::from("function a0() {}\n");
+            for index in 1..count {
+                source.push_str(&format!("const a{index} = a{};\n", index - 1));
+            }
+            source.push_str(&format!("a{}();\n", count - 1));
+            for index in 0..count {
+                source.push_str(&format!("const g{index} = () => g{index}();\n"));
+            }
+            source
+        },
+        |source| {
+            let f = facts(source);
+            assert_eq!(f.calls.sites(f.bound("a0")).len(), 1);
+            let all: Vec<FnId> = (0..f.calls.functions().len())
+                .map(|index| f.calls.enclosing(f.calls.functions()[index].span.start))
+                .collect();
+            assert_eq!(all.len(), f.calls.functions().len());
+        },
+    );
 }
 
+/// Functions nested 25 / 50 / 100 deep (the parser itself overflows a debug test thread near
+/// 150): every level is run, synchronously and certainly, by the one above, and asking it is
+/// linear in the depth. Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn deeply_nested_functions() {
-    let depth = 100; // the parser itself overflows a debug test thread near 150
-    let mut source = String::from("import { runWithOwner } from 'solid-js';\n");
-    for _ in 0..depth {
-        source.push_str("runWithOwner(null, () => {");
-    }
-    source.push_str("'IN';");
-    for _ in 0..depth {
-        source.push_str("});");
-    }
-    let (f, elapsed) = timed(&source);
-    // Every level is run, synchronously and certainly, by the one above.
-    assert_eq!(f.calls.runs_in(f.at("'IN'"), FnId::MODULE), Reach::Yes);
+    scaling::assert_linear(
+        "Calls::find and runs_in, nested functions",
+        25,
+        |depth| {
+            let mut source = String::from("import { runWithOwner } from 'solid-js';\n");
+            for _ in 0..depth {
+                source.push_str("runWithOwner(null, () => {");
+            }
+            source.push_str("'IN';");
+            for _ in 0..depth {
+                source.push_str("});");
+            }
+            source
+        },
+        |source| {
+            let f = facts(source);
+            assert_eq!(f.calls.runs_in(f.at("'IN'"), FnId::MODULE), Reach::Yes);
+        },
+    );
     // An IIFE is a direct call: never `Yes` (round 5).
     let iife = facts("(() => { 'IN'; })();");
     assert_eq!(
         iife.calls.runs_in(iife.at("'IN'"), FnId::MODULE),
         Reach::Unknown
     );
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
 // ---- Soundness probes --------------------------------------------------------------------------
@@ -1246,27 +1260,31 @@ var g = set; var g = () => {}; g(1);"#,
 }
 
 /// Review §7: an alias chain whose first canonicalization walks it whole, then a canonical
-/// query for every symbol: linear.
+/// query for every symbol: linear. Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn long_alias_chains_are_linear() {
-    let count = 32_000;
-    let mut source = format!("function use() {{ a{count}(); }}\nfunction a0() {{}}\n");
-    for index in 1..=count {
-        source.push_str(&format!("const a{index} = a{};\n", index - 1));
-    }
-    let (f, elapsed) = timed(&source);
-    let start = Instant::now();
-    let mut found = 0;
-    for symbol in f.scoping.symbol_ids() {
-        if f.calls.canonical(symbol) == f.symbol("a0") {
-            found += 1;
-        }
-    }
-    let queries = start.elapsed();
-    assert_eq!(found, count + 1);
-    assert_eq!(f.calls.sites(f.bound("a0")).len(), 1);
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-    assert!(queries < Duration::from_secs(1), "{queries:?}");
+    scaling::assert_linear(
+        "Calls::find and canonical, a long alias chain",
+        2_000,
+        |count| {
+            let mut source = format!("function use() {{ a{count}(); }}\nfunction a0() {{}}\n");
+            for index in 1..=count {
+                source.push_str(&format!("const a{index} = a{};\n", index - 1));
+            }
+            (source, count)
+        },
+        |(source, count)| {
+            let f = facts(source);
+            let mut found = 0;
+            for symbol in f.scoping.symbol_ids() {
+                if f.calls.canonical(symbol) == f.symbol("a0") {
+                    found += 1;
+                }
+            }
+            assert_eq!(found, count + 1);
+            assert_eq!(f.calls.sites(f.bound("a0")).len(), 1);
+        },
+    );
 }
 
 /// Round 5 (review round 4 §7): a classic script, strict or not, shares its top-level bindings
@@ -1644,68 +1662,65 @@ fn deep_nest(depth: usize) -> String {
 
 /// Round 4 §3: building the facts and an `enclosing` query per function stay linear in nesting
 /// depth (they were quadratic: each alias call walked the parent chain). Only [`Calls::find`]
-/// is timed: building the scoping is itself quadratic in depth.
+/// and the queries are counted (`solid_kernel::work`, never timed): building the scoping is
+/// itself quadratic in depth.
 #[test]
 fn deep_nesting_is_linear() {
     deep(|| {
-        let mut times = Vec::new();
-        for depth in [8_000, 16_000] {
-            let source = deep_nest(depth);
-            let allocator = Allocator::default();
-            let document = Document::new(&source, "test.tsx");
-            let module = solid_syntax::parse(&allocator, &document).unwrap();
-            let scoping = build_scoping(&module);
-            let imports = Imports::find(&module.program);
-            let start = Instant::now();
-            let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-            let built = start.elapsed();
-            let start = Instant::now();
-            let mut innermost = FnId::MODULE;
-            for function in calls.functions() {
-                innermost = innermost.max(calls.enclosing(function.span.end - 1));
-            }
-            let queries = start.elapsed();
-            assert_eq!(innermost.index(), depth + 1);
-            let h = calls.enclosing(source.find("'H'").unwrap() as u32);
-            assert_eq!(calls.sites(h).len(), depth);
-            times.push((built, queries));
-        }
-        let (small, large) = (times[0], times[1]);
-        // Doubling the depth roughly doubles the time; quadratic work quadruples it.
-        let slack = Duration::from_millis(20);
-        assert!(large.0 < small.0 * 3 + slack, "{times:?}");
-        assert!(large.1 < small.1 * 3 + slack, "{times:?}");
+        scaling::assert_linear(
+            "Calls::find and enclosing, deep nesting",
+            1_000,
+            |depth| (parsed(deep_nest(depth)), depth),
+            |(module, depth)| {
+                let calls = Calls::find(
+                    module.program,
+                    &module.scoping,
+                    &module.imports,
+                    Host::SOLID,
+                );
+                let mut innermost = FnId::MODULE;
+                for function in calls.functions() {
+                    innermost = innermost.max(calls.enclosing(function.span.end - 1));
+                }
+                assert_eq!(innermost.index(), depth + 1);
+                let h = calls.enclosing(module.program.source_text.find("'H'").unwrap() as u32);
+                assert_eq!(calls.sites(h).len(), *depth);
+            },
+        );
     });
 }
 
 /// Review round 4, cost: a single N-link member chain (`s.a.a.…`) was Θ(N²) (every member
 /// node walked its suffix to the root). The chain is classified once, at its outermost member.
+/// Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn long_member_chains_are_linear() {
     deep(|| {
-        let mut times = Vec::new();
-        for links in [8_000, 16_000] {
-            let source = format!(
-                "const s = {{}};\nvoid s{};\nexport {{}};",
-                ".a".repeat(links)
-            );
-            let allocator = Allocator::default();
-            let document = Document::new(&source, "test.tsx");
-            let module = solid_syntax::parse(&allocator, &document).unwrap();
-            let scoping = build_scoping(&module);
-            let imports = Imports::find(&module.program);
-            let start = Instant::now();
-            let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-            times.push(start.elapsed());
-            let s = scoping
-                .symbol_ids()
-                .find(|&symbol| scoping.symbol_name(symbol) == "s")
-                .unwrap();
-            let kinds: Vec<UseKind> = calls.uses(s).iter().map(|(_, used)| used.kind).collect();
-            assert_eq!(kinds, [UseKind::Member { write: false }]);
-        }
-        let slack = Duration::from_millis(20);
-        assert!(times[1] < times[0] * 3 + slack, "{times:?}");
+        scaling::assert_linear(
+            "Calls::find, a long member chain",
+            2_000,
+            |links| {
+                parsed(format!(
+                    "const s = {{}};\nvoid s{};\nexport {{}};",
+                    ".a".repeat(links)
+                ))
+            },
+            |module| {
+                let calls = Calls::find(
+                    module.program,
+                    &module.scoping,
+                    &module.imports,
+                    Host::SOLID,
+                );
+                let s = module
+                    .scoping
+                    .symbol_ids()
+                    .find(|&symbol| module.scoping.symbol_name(symbol) == "s")
+                    .unwrap();
+                let kinds: Vec<UseKind> = calls.uses(s).iter().map(|(_, used)| used.kind).collect();
+                assert_eq!(kinds, [UseKind::Member { write: false }]);
+            },
+        );
     });
 }
 
@@ -2224,9 +2239,9 @@ fn round7_possible_tdz_reads_prevent_yes() {
 }
 
 /// §4: a binding declared N times costs O(N), not O(N²), ambient declarations aside or not.
+/// Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn round7_repeated_declarations_are_linear() {
-    let count = 20_000;
     for (prefix, repeated) in [
         ("", "var alias = root;"),
         ("", "function repeated() {}"),
@@ -2236,14 +2251,19 @@ fn round7_repeated_declarations_are_linear() {
             "function repeated() {}",
         ),
     ] {
-        let mut source = format!("{prefix}function outer() {{ function root() {{}}\n");
-        for _ in 0..count {
-            source.push_str(repeated);
-        }
-        source.push('}');
-        let (f, elapsed) = timed(&source);
-        assert!(f.calls.functions().len() > 1);
-        assert!(elapsed < Duration::from_secs(2), "{repeated}: {elapsed:?}");
+        scaling::assert_linear(
+            &format!("Calls::find, {prefix:?} then {repeated} repeated"),
+            2_000,
+            |count| {
+                let mut source = format!("{prefix}function outer() {{ function root() {{}}\n");
+                for _ in 0..count {
+                    source.push_str(repeated);
+                }
+                source.push('}');
+                source
+            },
+            |source| assert!(facts(source).calls.functions().len() > 1),
+        );
     }
 }
 
@@ -2344,38 +2364,40 @@ new K();"#;
     assert_eq!(region_reach(source, Host::SOLID), Reach::Yes);
 }
 
-/// §3: nested class bodies cost O(N), like every other nesting.
+/// §3: nested class bodies cost O(N), like every other nesting. Counted work
+/// (`solid_kernel::work`), never timed.
 #[test]
 fn round8_nested_classes_are_linear() {
-    std::thread::Builder::new()
-        .stack_size(1 << 30)
-        .spawn(|| {
-            let count = 16_000;
-            let mut source = String::from("import { runWithOwner } from 'solid-js';\nconst C = ");
-            for _ in 0..count {
-                source.push_str(
-                    "class { static a = runWithOwner(null, () => 0); static u = C; static b = ",
+    deep(|| {
+        scaling::assert_linear(
+            "Calls::find and a region, nested classes",
+            1_000,
+            |count| {
+                let mut source =
+                    String::from("import { runWithOwner } from 'solid-js';\nconst C = ");
+                for _ in 0..count {
+                    source.push_str(
+                        "class { static a = runWithOwner(null, () => 0); static u = C; static b = ",
+                    );
+                }
+                source.push('0');
+                for _ in 0..count {
+                    source.push_str("; }");
+                }
+                source.push_str(";\nexport {};");
+                parsed(source)
+            },
+            |module| {
+                let calls = Calls::find(
+                    module.program,
+                    &module.scoping,
+                    &module.imports,
+                    Host::SOLID,
                 );
-            }
-            source.push('0');
-            for _ in 0..count {
-                source.push_str("; }");
-            }
-            source.push_str(";\nexport {};");
-            let allocator = Allocator::default();
-            let document = Document::new(&source, "test.mjs");
-            let module = solid_syntax::parse(&allocator, &document).unwrap();
-            let scoping = build_scoping(&module);
-            let imports = Imports::find(&module.program);
-            let start = Instant::now();
-            let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-            let elapsed = start.elapsed();
-            std::hint::black_box(calls.region([FnId::MODULE]));
-            assert!(elapsed < Duration::from_millis(250), "{elapsed:?}");
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+                std::hint::black_box(calls.region([FnId::MODULE]));
+            },
+        );
+    });
 }
 
 // ---- Review round 9 ----------------------------------------------------------------------------

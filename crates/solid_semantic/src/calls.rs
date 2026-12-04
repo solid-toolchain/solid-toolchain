@@ -1546,6 +1546,7 @@ impl Calls {
     /// The innermost function (or class body) whose span holds `offset`; the module otherwise.
     /// `O(log n)`.
     pub fn enclosing(&self, offset: u32) -> FnId {
+        solid_kernel::work::tick();
         let after = self.bounds.partition_point(|(at, _)| *at <= offset);
         after
             .checked_sub(1)
@@ -1713,6 +1714,7 @@ impl Calls {
         if self.opaque {
             let mut reach = vec![Reach::Unknown; count];
             for context in contexts {
+                solid_kernel::work::tick();
                 let function = &self.functions[context.index()];
                 if !function.deferred && !function.derived {
                     reach[context.index()] = Reach::Yes;
@@ -1738,10 +1740,13 @@ impl Calls {
             }
         };
         for context in contexts {
+            solid_kernel::work::tick();
             enter(&mut reach, &mut queue, context);
         }
         while let Some(id) = queue.pop() {
+            solid_kernel::work::tick();
             for site in self.sites_from(id) {
+                solid_kernel::work::tick();
                 if site.certain && site.kind.timing() == Timing::Sync {
                     enter(&mut reach, &mut queue, site.to);
                 }
@@ -1754,9 +1759,11 @@ impl Calls {
             }
         };
         for id in later {
+            solid_kernel::work::tick();
             seed(&mut reach, &mut queue, id);
         }
         for (index, function) in self.functions.iter().enumerate() {
+            solid_kernel::work::tick();
             if function.escape.is_some() {
                 seed(&mut reach, &mut queue, FnId(index as u32));
             }
@@ -1765,6 +1772,7 @@ impl Calls {
         // scheduler, which any code may do; a site in a foreign component's props whenever the
         // component reads them.
         for site in &self.sites {
+            solid_kernel::work::tick();
             if site.props || site.kind.timing() != Timing::Sync {
                 seed(&mut reach, &mut queue, site.to);
             }
@@ -1772,7 +1780,9 @@ impl Calls {
         // What a reached function may run (uncertain sites included).
         queue.extend(yes);
         while let Some(id) = queue.pop() {
+            solid_kernel::work::tick();
             for site in self.sites_from(id) {
+                solid_kernel::work::tick();
                 if reach[site.to.index()] == Reach::No {
                     reach[site.to.index()] = Reach::Unknown;
                     queue.push(site.to);
@@ -2043,6 +2053,7 @@ fn evaluates_keys_first(class: &Class<'_>) -> bool {
 /// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
 fn strip<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
     loop {
+        solid_kernel::work::tick();
         expression = match expression {
             Expression::ParenthesizedExpression(inner) => &inner.expression,
             Expression::TSAsExpression(inner) => &inner.expression,
@@ -2119,6 +2130,7 @@ fn chain_links(expression: &Expression<'_>) -> u32 {
     let mut links = 0;
     let mut expression = strip(expression);
     loop {
+        solid_kernel::work::tick();
         expression = match expression {
             Expression::StaticMemberExpression(member) => strip(&member.object),
             Expression::ComputedMemberExpression(member) => strip(&member.object),
@@ -2194,6 +2206,7 @@ fn continues_chain(object: &Expression<'_>) -> bool {
 fn member_root<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b IdentifierReference<'a>> {
     let mut expression = strip(expression);
     loop {
+        solid_kernel::work::tick();
         expression = match expression {
             Expression::StaticMemberExpression(member) => strip(&member.object),
             Expression::ComputedMemberExpression(member) => strip(&member.object),
@@ -2259,6 +2272,7 @@ impl Walk<'_> {
         let mut functions = false;
         let mut pending: Vec<(&Expression<'_>, u32)> = vec![(root, 0)];
         while let Some((value, level)) = pending.pop() {
+            solid_kernel::work::tick();
             match strip(value) {
                 Expression::BooleanLiteral(_)
                 | Expression::NullLiteral(_)
@@ -3554,6 +3568,7 @@ fn canonical_table(aliases: &FxHashMap<SymbolId, SymbolId>) -> FxHashMap<SymbolI
     let mut path: Vec<SymbolId> = Vec::new();
     let mut on_path: FxHashSet<SymbolId> = FxHashSet::default();
     for &start in aliases.keys() {
+        solid_kernel::work::tick();
         if table.contains_key(&start) {
             continue;
         }
@@ -3561,6 +3576,7 @@ fn canonical_table(aliases: &FxHashMap<SymbolId, SymbolId>) -> FxHashMap<SymbolI
         path.push(start);
         on_path.insert(start);
         let end = loop {
+            solid_kernel::work::tick();
             let Some(&next) = aliases.get(&current) else {
                 break current;
             };
@@ -3575,6 +3591,7 @@ fn canonical_table(aliases: &FxHashMap<SymbolId, SymbolId>) -> FxHashMap<SymbolI
             current = next;
         };
         for step in path.drain(..) {
+            solid_kernel::work::tick();
             on_path.remove(&step);
             table.insert(step, end);
         }
@@ -3645,16 +3662,19 @@ impl Walk<'_> {
         let ends = &self.ends;
         let mut children_at = vec![0u32; functions_ref.len() + 1];
         for function in functions_ref {
+            solid_kernel::work::tick();
             if let Some(parent) = function.parent {
                 children_at[parent.index() + 1] += 1;
             }
         }
         for index in 0..functions_ref.len() {
+            solid_kernel::work::tick();
             children_at[index + 1] += children_at[index];
         }
         let mut children = vec![FnId::MODULE; functions_ref.len().saturating_sub(1)];
         let mut fill = children_at.clone();
         for (index, function) in functions_ref.iter().enumerate() {
+            solid_kernel::work::tick();
             if let Some(parent) = function.parent {
                 children[fill[parent.index()] as usize] = FnId(index as u32);
                 fill[parent.index()] += 1;
@@ -3700,6 +3720,7 @@ impl Walk<'_> {
         // H;`: `g` holds `undefined`). A `let` or `const` read too early throws instead.
         let mut aliases = FxHashMap::default();
         for raw in &self.uses {
+            solid_kernel::work::tick();
             if let UseKind::Alias(alias) = raw.used.kind
                 && alias != raw.symbol
                 && plain(alias)
@@ -3728,6 +3749,7 @@ impl Walk<'_> {
         let mut primitive_of: Vec<Option<(SolidPrimitive, SolidPackage, bool)>> =
             Vec::with_capacity(self.calls.len());
         for record in &self.calls {
+            solid_kernel::work::tick();
             let primitive = match (&record.callee, record.plain) {
                 (Callee::Symbol(symbol), false) => solid(*symbol).or_else(|| {
                     solid(canonical(*symbol))
@@ -3742,6 +3764,7 @@ impl Walk<'_> {
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
+            solid_kernel::work::tick();
             if let Some((primitive, package, proven)) = primitive_of[index] {
                 primitives.insert(
                     record.node,
@@ -3780,6 +3803,7 @@ impl Walk<'_> {
             .filter(|&(symbol, _)| constant(symbol))
             .collect();
         for declared in &self.declared {
+            solid_kernel::work::tick();
             let Some(call) = primitives.get_mut(&declared.call) else {
                 continue;
             };
@@ -3840,6 +3864,7 @@ impl Walk<'_> {
         // (parents precede their children): linear in nested class bodies too.
         let mut lifted: Vec<FnId> = Vec::with_capacity(functions_ref.len());
         for (index, function) in functions_ref.iter().enumerate() {
+            solid_kernel::work::tick();
             let id = match (function.kind, function.parent) {
                 (FunctionKind::Class, Some(parent)) => lifted[parent.index()],
                 (FunctionKind::Class, None) => FnId::MODULE,
@@ -3850,6 +3875,7 @@ impl Walk<'_> {
         let lift = |id: FnId| lifted[id.index()];
         let mut first_unsafe = vec![u32::MAX; functions_ref.len()];
         for raw in &self.uses {
+            solid_kernel::work::tick();
             let (from, offset) = (raw.used.from, raw.used.span.start);
             if !tdz_safe(raw.symbol, from, offset) {
                 let slot = &mut first_unsafe[lift(from).index()];
@@ -3860,6 +3886,7 @@ impl Walk<'_> {
         // `emitDecoratorMetadata` emits value reads of type annotations there
         // (`design:type`, `design:paramtypes`, `design:returntype`) that no reference records.
         for &(class, offset) in &self.decorators {
+            solid_kernel::work::tick();
             let slot = &mut first_unsafe[lift(class).index()];
             *slot = (*slot).min(offset);
         }
@@ -3905,6 +3932,7 @@ impl Walk<'_> {
             }
         };
         for (index, roles) in self.roles.iter().enumerate() {
+            solid_kernel::work::tick();
             let id = FnId(index as u32);
             if functions[index].kind != FunctionKind::Function || self.bodiless.contains(&id) {
                 continue;
@@ -3917,6 +3945,7 @@ impl Walk<'_> {
                 escape(&mut functions, id, Escape::Other);
             }
             for role in roles.iter().flatten() {
+                solid_kernel::work::tick();
                 match *role {
                     Pending::Bound(symbol) => {
                         if plain(symbol) {
@@ -4002,6 +4031,7 @@ impl Walk<'_> {
         let mut handled = vec![false; functions.len()];
         let mut other = vec![false; functions.len()];
         for (index, raw) in self.uses.iter().enumerate() {
+            solid_kernel::work::tick();
             let Some(&id) = bindings.get(&canonical(raw.symbol)) else {
                 continue;
             };
@@ -4073,12 +4103,14 @@ impl Walk<'_> {
         }
         if opaque {
             for function in functions.iter_mut().skip(1) {
+                solid_kernel::work::tick();
                 function.escape.get_or_insert(Escape::Eval);
             }
         }
         // A generator's or `async` function's body runs when its iterator or promise resumes,
         // wherever that is (round 7).
         for function in functions.iter_mut() {
+            solid_kernel::work::tick();
             if function.deferred {
                 function.escape.get_or_insert(Escape::Deferred);
             }
@@ -4088,9 +4120,11 @@ impl Walk<'_> {
         // unused.
         let mut called = vec![false; functions.len()];
         for site in &sites {
+            solid_kernel::work::tick();
             called[site.to.index()] = true;
         }
         for (index, function) in functions.iter_mut().enumerate() {
+            solid_kernel::work::tick();
             if function.kind != FunctionKind::Function {
                 continue;
             }
@@ -4111,6 +4145,7 @@ impl Walk<'_> {
         }
 
         for &(function, _, call, index) in &callbacks {
+            solid_kernel::work::tick();
             if let Some(primitive) = primitives.get_mut(&call) {
                 primitive.callbacks.push((index, function));
             }
@@ -4121,6 +4156,7 @@ impl Walk<'_> {
             }
         }
         for primitive in primitives.values_mut() {
+            solid_kernel::work::tick();
             primitive.callbacks.sort_unstable();
             primitive.literals.sort_unstable();
         }
@@ -4129,14 +4165,17 @@ impl Walk<'_> {
         let count = functions.len();
         let mut sites_at = vec![0u32; count + 1];
         for site in &sites {
+            solid_kernel::work::tick();
             sites_at[site.to.index() + 1] += 1;
         }
         for index in 0..count {
+            solid_kernel::work::tick();
             sites_at[index + 1] += sites_at[index];
         }
         let mut fill = sites_at.clone();
         let mut by_target: Vec<Option<Site>> = vec![None; sites.len()];
         for site in sites {
+            solid_kernel::work::tick();
             let slot = &mut fill[site.to.index()];
             by_target[*slot as usize] = Some(site);
             *slot += 1;
@@ -4144,14 +4183,17 @@ impl Walk<'_> {
         let sites: Vec<Site> = by_target.into_iter().flatten().collect();
         let mut out_at = vec![0u32; count + 1];
         for site in &sites {
+            solid_kernel::work::tick();
             out_at[site.from.index() + 1] += 1;
         }
         for index in 0..count {
+            solid_kernel::work::tick();
             out_at[index + 1] += out_at[index];
         }
         let mut fill = out_at.clone();
         let mut out = vec![0u32; sites.len()];
         for (index, site) in sites.iter().enumerate() {
+            solid_kernel::work::tick();
             let slot = &mut fill[site.from.index()];
             out[*slot as usize] = index as u32;
             *slot += 1;
@@ -4165,13 +4207,16 @@ impl Walk<'_> {
         let own_sites =
             |index: usize| &sites[sites_at[index] as usize..sites_at[index + 1] as usize];
         for (index, function) in functions.iter().enumerate() {
+            solid_kernel::work::tick();
             if function.escape.is_some() || own_sites(index).iter().any(|site| site.props) {
                 outside[index] = true;
                 queue.push(FnId(index as u32));
             }
         }
         while let Some(id) = queue.pop() {
+            solid_kernel::work::tick();
             for &site in &out[out_at[id.index()] as usize..out_at[id.index() + 1] as usize] {
+                solid_kernel::work::tick();
                 let to = sites[site as usize].to;
                 if !outside[to.index()] {
                     outside[to.index()] = true;
@@ -4250,14 +4295,17 @@ impl Walk<'_> {
         let symbols = scoping.symbols_len();
         let mut uses_at = vec![0u32; symbols + 1];
         for raw in &self.uses {
+            solid_kernel::work::tick();
             uses_at[raw.symbol.index() + 1] += 1;
         }
         for index in 0..symbols {
+            solid_kernel::work::tick();
             uses_at[index + 1] += uses_at[index];
         }
         let mut fill = uses_at.clone();
         let mut slots: Vec<Option<(SymbolId, Use)>> = vec![None; self.uses.len()];
         for raw in &self.uses {
+            solid_kernel::work::tick();
             let slot = &mut fill[raw.symbol.index()];
             slots[*slot as usize] = Some((raw.symbol, raw.used));
             *slot += 1;
@@ -4269,6 +4317,7 @@ impl Walk<'_> {
         let mut tracked: FxHashMap<SymbolId, Tracked> = FxHashMap::default();
         if !opaque {
             for call in primitives.values().filter(|call| call.proven) {
+                solid_kernel::work::tick();
                 use SolidPrimitive::*;
                 let (symbol, kind) = match call.primitive {
                     CreateSignal | CreateOptimistic => (call.getter, Tracked::Accessor),
@@ -4282,6 +4331,7 @@ impl Walk<'_> {
                 }
             }
             for &(symbol, id) in &self.first_parameters {
+                solid_kernel::work::tick();
                 if functions[id.index()].rendered == Rendered::Written
                     && scoping
                         .get_resolved_references(symbol)
@@ -4308,6 +4358,7 @@ impl Walk<'_> {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
             for call in primitives.values().filter(|call| call.proven) {
+                solid_kernel::work::tick();
                 match call.primitive {
                     CreateSignal | CreateOptimistic | CreateStore | CreateOptimisticStore => {
                         if let (Some(getter), Some(setter)) = (call.getter, call.setter)
@@ -4333,6 +4384,7 @@ impl Walk<'_> {
             }
             let mut readers: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
             for (symbol, used) in &uses {
+                solid_kernel::work::tick();
                 if used.certain
                     && matches!(used.kind, UseKind::Call { .. })
                     && matches!(tracked.get(symbol), Some(Tracked::Accessor | Tracked::Memo))
@@ -4343,7 +4395,9 @@ impl Walk<'_> {
             }
             let mut pending: Vec<SymbolId> = changing.iter().copied().collect();
             while let Some(source) = pending.pop() {
+                solid_kernel::work::tick();
                 for reader in readers.get(&source).map_or(&[][..], Vec::as_slice) {
+                    solid_kernel::work::tick();
                     if changing.insert(*reader) {
                         pending.push(*reader);
                     }
@@ -4360,6 +4414,7 @@ impl Walk<'_> {
             } = shape;
             let mut written = false;
             for (_, used) in uses_of(symbol) {
+                solid_kernel::work::tick();
                 // A value passed on is no object only below the deepest level that may hold
                 // one, and a function is an object at any level (its own members, its
                 // `prototype`: whoever receives it can define a getter there), frozen or not.
@@ -4387,10 +4442,12 @@ impl Walk<'_> {
         let mut data: FxHashMap<SymbolId, Data> = FxHashMap::default();
         if !opaque {
             for (symbol, shape) in candidates {
+                solid_kernel::work::tick();
                 data.insert(symbol, closed(symbol, shape, DataOrigin::Literal));
             }
             if host.bundled {
                 for (symbol, import) in imports.iter() {
+                    solid_kernel::work::tick();
                     if import.kind == ImportKind::Stylesheet {
                         let shape = Shape {
                             objects: 0,
@@ -4414,6 +4471,7 @@ impl Walk<'_> {
         let mut open = vec![FnId::MODULE];
         let close = |open: &mut Vec<FnId>, bounds: &mut Vec<(u32, FnId)>, before: u32| {
             while open.len() > 1 {
+                solid_kernel::work::tick();
                 let top = functions[open[open.len() - 1].index()].span.end;
                 if top > before {
                     break;
@@ -4423,6 +4481,7 @@ impl Walk<'_> {
             }
         };
         for id in order {
+            solid_kernel::work::tick();
             let start = functions[id.index()].span.start;
             close(&mut open, &mut bounds, start);
             open.push(id);

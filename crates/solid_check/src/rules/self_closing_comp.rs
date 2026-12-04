@@ -189,6 +189,7 @@ impl Check for SelfClosingComp {
                 let removed = Span::new(opening.span.end - 1, closing.span.end);
                 let mut replacement = String::new();
                 for comment in cx.module.comments_in(removed) {
+                    solid_kernel::work::tick();
                     let end = comment.span.end as usize;
                     replacement.push(' ');
                     replacement.push_str(&source[comment.span.start as usize..end]);
@@ -253,6 +254,7 @@ impl Check for SelfClosingComp {
 /// The offset before `at` without the whitespace and comments that end the text before it.
 fn skip_comments_back(source: &str, comments: &[oxc_ast::Comment], mut at: u32) -> u32 {
     loop {
+        solid_kernel::work::tick();
         let end = source[..at as usize].trim_end().len() as u32;
         match solid_syntax::comments::ending_at(comments, end) {
             Some(comment) => at = comment.span.start,

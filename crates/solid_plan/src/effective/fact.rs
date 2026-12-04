@@ -416,6 +416,7 @@ impl Effective {
         // the JSX in it).
         if !effective.spread {
             for attribute in &mut effective.attributes {
+                solid_kernel::work::tick();
                 attribute.emitted =
                     !matches!(attribute.fate, Fate::ShadowedBy(_) | Fate::Omitted(_));
             }
@@ -455,6 +456,7 @@ impl Effective {
         // attributes the page's lack), and a hydrating client adopts the page's.
         if mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body") {
             for attribute in &mut effective.attributes {
+                solid_kernel::work::tick();
                 unknown(attribute);
             }
             effective.merged.clear();
@@ -529,6 +531,7 @@ fn confine(element: &Element, effective: &mut Effective) {
                     .any(|slot| matches!(slot, AttrSlot::Ref(_)))));
     if opaque {
         for attribute in &mut effective.attributes {
+            solid_kernel::work::tick();
             // A universal renderer may never read a child property it is given.
             let evaluated = if effective.spread
                 || (effective.renderer == Renderer::Universal
@@ -561,6 +564,7 @@ fn confine(element: &Element, effective: &mut Effective) {
         .collect();
     written.sort_unstable_by(|a, b| names[*a].cmp(&names[*b]));
     for pair in written.windows(2) {
+        solid_kernel::work::tick();
         if names[pair[0]] == names[pair[1]] {
             known[pair[0]] = false;
             known[pair[1]] = false;
@@ -570,6 +574,7 @@ fn confine(element: &Element, effective: &mut Effective) {
     // own `selected` says, and a hydrating client adopts that markup.
     if tag == "option" && effective.mode != Mode::Dom {
         for (index, name) in names.iter().enumerate() {
+            solid_kernel::work::tick();
             if name == "selected" {
                 known[index] = false;
             }
@@ -598,6 +603,7 @@ fn confine(element: &Element, effective: &mut Effective) {
                     })
             });
     for (index, name) in names.iter().enumerate() {
+        solid_kernel::work::tick();
         if name == "nonce" || (named_details && name == "open") {
             known[index] = false;
         }
@@ -611,6 +617,7 @@ fn confine(element: &Element, effective: &mut Effective) {
             .iter()
             .any(|attribute| attribute.name == "$key");
         for (index, name) in names.iter().enumerate() {
+            solid_kernel::work::tick();
             if (name == "hk" && effective.mode.hydratable()) || (name == "key" && keyed) {
                 known[index] = false;
             }
@@ -676,6 +683,7 @@ fn confine(element: &Element, effective: &mut Effective) {
     }
     let void = solid_html::is_void_element(tag);
     for &index in &content_sources {
+        solid_kernel::work::tick();
         if !matches!(writer, ContentWriter::Attribute { index: at, .. } if at == index) {
             known[index] = false;
             // Whether a void element's content source is read is not known (the server
@@ -686,6 +694,7 @@ fn confine(element: &Element, effective: &mut Effective) {
         }
     }
     for (index, attribute) in effective.attributes.iter_mut().enumerate() {
+        solid_kernel::work::tick();
         let keep = known[index]
             && match attribute.fate {
                 Fate::Final => {
@@ -745,6 +754,7 @@ fn confine(element: &Element, effective: &mut Effective) {
         effective.merged.clear();
     }
     for index in 0..effective.attributes.len() {
+        solid_kernel::work::tick();
         let known = match effective.attributes[index].fate {
             Fate::MergedInto(Some(into)) => effective.attributes[into].fate == Fate::Final,
             Fate::MergedInto(None) => !effective.merged.is_empty(),
@@ -767,6 +777,7 @@ fn normalize_markup(effective: &mut Effective) {
         .filter(|write| write.path == WritePath::Template)
         .chain(effective.merged.iter_mut());
     for write in writes {
+        solid_kernel::work::tick();
         if (write.target == "class" || write.target == "style")
             && let WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) =
                 &mut write.value
@@ -826,6 +837,7 @@ fn fold_into<'b>(name: &str, buffer: &'b mut [u8; 16]) -> Option<&'b [u8]> {
         .map_or(0, |at| at + 1);
     let mut length = 0;
     for &byte in &bytes[start..] {
+        solid_kernel::work::tick();
         if byte == b'-' || byte == b'_' {
             continue;
         }
@@ -891,10 +903,12 @@ fn single_writes(writes: &[Write]) -> bool {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut styles = 0;
     for write in writes {
+        solid_kernel::work::tick();
         if write.target.eq_ignore_ascii_case("style")
             && let WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) = &write.value
         {
             for declaration in text.split(';') {
+                solid_kernel::work::tick();
                 let Some((name, _)) = declaration.split_once(':') else {
                     continue;
                 };
@@ -1054,11 +1068,13 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
     let mut sinks: rustc_hash::FxHashMap<String, Vec<(usize, String, bool)>> =
         rustc_hash::FxHashMap::default();
     for write in merged.iter() {
+        solid_kernel::work::tick();
         if let Some((sink, full, prop)) = sink(&write.target) {
             sinks.entry(sink).or_default().push((MERGED, full, prop));
         }
     }
     for (index, attribute) in attributes.iter().enumerate() {
+        solid_kernel::work::tick();
         if !matches!(
             attribute.fate,
             Fate::Final | Fate::MaybeOverridden | Fate::Unknown { .. }
@@ -1066,6 +1082,7 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
             continue;
         }
         for write in &attribute.writes {
+            solid_kernel::work::tick();
             if matches!(
                 write.path,
                 WritePath::Listener { .. } | WritePath::Ref | WritePath::Content(_)
@@ -1079,6 +1096,7 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
     }
     let mut colliding = Vec::new();
     for writes in sinks.values() {
+        solid_kernel::work::tick();
         let first = writes[0].0;
         if writes.iter().all(|(index, ..)| *index == first) {
             continue;
@@ -1090,9 +1108,11 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
         let mut spellings: rustc_hash::FxHashMap<&str, Vec<usize>> =
             rustc_hash::FxHashMap::default();
         for (index, full, _) in writes {
+            solid_kernel::work::tick();
             spellings.entry(full).or_default().push(*index);
         }
         for indexes in spellings.values() {
+            solid_kernel::work::tick();
             if indexes.iter().any(|index| *index != indexes[0]) {
                 colliding.extend(indexes);
             }
@@ -1102,9 +1122,11 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
         return;
     }
     for index in colliding {
+        solid_kernel::work::tick();
         if index == MERGED {
             merged.clear();
             for attribute in attributes.iter_mut() {
+                solid_kernel::work::tick();
                 if attribute.fate == Fate::MergedInto(None) {
                     unknown(attribute);
                 }
@@ -1115,6 +1137,7 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
     }
     // A static class merged into a class whose winner is unknown.
     for index in 0..attributes.len() {
+        solid_kernel::work::tick();
         if let Fate::MergedInto(Some(into)) = attributes[index].fate
             && matches!(attributes[into].fate, Fate::Unknown { .. })
         {
@@ -1166,6 +1189,7 @@ fn dom_content_sources(effective: &mut Effective) {
         return;
     }
     for &index in sources.iter().chain(&promoted) {
+        solid_kernel::work::tick();
         unknown(&mut effective.attributes[index]);
     }
     effective.content.writer = ContentWriter::Unknown;
@@ -1175,6 +1199,7 @@ fn dom_content_sources(effective: &mut Effective) {
 /// inert content a client walk is not proven to reach (the mount may throw first).
 pub(super) fn forget_inert(effective: &mut Effective) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         attribute.fate = Fate::Unknown { evaluated: None };
     }
     effective.merged.clear();
@@ -1186,6 +1211,7 @@ pub(super) fn forget_inert(effective: &mut Effective) {
 /// evaluated and nothing is written.
 pub(super) fn forget_unemitted(effective: &mut Effective) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         attribute.fate = Fate::Unknown {
             evaluated: Some(false),
         };
@@ -1202,6 +1228,7 @@ pub(super) fn forget_tree(effective: &mut Effective) {
     effective.content.writer = ContentWriter::Unknown;
     effective.content.writers.clear();
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         if content_name(&attribute.name) {
             unknown(attribute);
         }
@@ -1234,6 +1261,7 @@ pub(super) fn forget_server_tree(effective: &mut Effective) {
 /// `false`, of what it evaluates (the element may not be built).
 pub(super) fn forget_mounted(effective: &mut Effective, evaluated: bool) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         if evaluated {
             unknown(attribute);
         } else {
@@ -1248,6 +1276,7 @@ pub(super) fn forget_mounted(effective: &mut Effective, evaluated: bool) {
 /// Nothing is known of the element: its universal facts over plans built for another renderer.
 pub(super) fn forget_all(effective: &mut Effective) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         attribute.fate = Fate::Unknown { evaluated: None };
         attribute.emitted = true;
     }
@@ -1264,7 +1293,9 @@ pub(super) fn forget_all(effective: &mut Effective) {
 pub(super) fn forget_options(effective: &mut Effective, effect_wrapper: bool) {
     let dom = effective.renderer == Renderer::Dom;
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         for write in &mut attribute.writes {
+            solid_kernel::work::tick();
             let effect = match write.path {
                 WritePath::Dom { effect, .. } | WritePath::Prop { effect } => {
                     effect_wrapper.then_some(effect)
@@ -1295,6 +1326,7 @@ pub(super) fn forget_options(effective: &mut Effective, effect_wrapper: bool) {
 /// shell's tags in a template, markup the hydrating client adopts).
 fn forget(effective: &mut Effective) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         if matches!(
             attribute.fate,
             Fate::Final | Fate::MaybeOverridden | Fate::MergedInto(_)
@@ -1312,6 +1344,7 @@ fn forget(effective: &mut Effective) {
 /// server's. Only listeners, refs and plain property assignments are as on a fresh element.
 fn hydration(effective: &mut Effective) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         if !matches!(
             attribute.fate,
             Fate::Final | Fate::MaybeOverridden | Fate::MergedInto(_)
@@ -1347,6 +1380,7 @@ fn hydration(effective: &mut Effective) {
 /// scripting is on). The client's omission says nothing of the adopted element.
 fn adopted_server_writes(element: &Element, effective: &mut Effective) {
     for attribute in &mut effective.attributes {
+        solid_kernel::work::tick();
         if matches!(
             attribute.fate,
             Fate::Omitted(Omission::Key | Omission::Xmlns)
@@ -1511,6 +1545,7 @@ fn dom_fact(
             || tag == "math");
     let Ok(planned) = dom::plan_attributes(element, skip_xmlns, attr_options) else {
         for attribute in &mut attributes {
+            solid_kernel::work::tick();
             attribute.fate = Fate::Unknown { evaluated: None };
         }
         let effective = Effective {
@@ -1533,6 +1568,7 @@ fn dom_fact(
     let mut merged = Vec::new();
     let mut writers = Vec::new();
     for plan in &planned.attributes {
+        solid_kernel::work::tick();
         let mut value = dom_value(&plan.value);
         // A marker before an object marks each of its properties (`dom::bound_in_effect`).
         if plan.marked
@@ -1630,6 +1666,7 @@ fn dom_fact(
         }
     }
     for &(slot, winner) in &planned.shadowed {
+        solid_kernel::work::tick();
         planned_slots[slot] = true;
         attributes[slot].fate = match winner {
             Some(winner) => Fate::ShadowedBy(winner),
@@ -1637,11 +1674,13 @@ fn dom_fact(
         };
     }
     for &(slot, into) in &planned.merged {
+        solid_kernel::work::tick();
         planned_slots[slot] = true;
         attributes[slot].fate = Fate::MergedInto(into);
     }
     // A slot written and omitted in parts (a class object's falsy properties) is written.
     for attribute in &mut attributes {
+        solid_kernel::work::tick();
         if !attribute.writes.is_empty() {
             attribute.fate = Fate::Final;
         }
@@ -1657,6 +1696,7 @@ fn dom_fact(
     }
     let promoted = promoted_children(element);
     for (slot, attribute) in element.attrs.iter().enumerate() {
+        solid_kernel::work::tick();
         if planned_slots[slot] {
             continue;
         }
@@ -1691,6 +1731,7 @@ fn dom_fact(
     }
     // A slot every part of which folded away (a class object of falsy values) writes nothing.
     for (slot, attribute) in attributes.iter_mut().enumerate() {
+        solid_kernel::work::tick();
         if attribute.fate == Fate::Final && attribute.writes.is_empty() && planned_slots[slot] {
             attribute.fate = Fate::Omitted(Omission::Empty);
         }
@@ -1753,6 +1794,7 @@ fn server_fact(element: &Element, mode: Mode) -> Effective {
     let mut content = ssr::Content::default();
     let mut content_slots = Vec::new();
     for attribute in &planned.attributes {
+        solid_kernel::work::tick();
         let slot = attribute.slot;
         let value = match &attribute.value {
             ssr::Value::Bare => WriteValue::Bare,
@@ -1812,9 +1854,11 @@ fn server_fact(element: &Element, mode: Mode) -> Effective {
         }
     }
     for &(slot, winner) in &planned.shadowed {
+        solid_kernel::work::tick();
         attributes[slot].fate = Fate::ShadowedBy(winner);
     }
     for &slot in bound {
+        solid_kernel::work::tick();
         attributes[slot].fate = Fate::Final;
         attributes[slot].writes.push(Write {
             target: "value".to_owned(),
@@ -1825,6 +1869,7 @@ fn server_fact(element: &Element, mode: Mode) -> Effective {
     // Only the last bound `value` is read.
     if let Some((&last, earlier)) = bound.split_last() {
         for &slot in earlier {
+            solid_kernel::work::tick();
             attributes[slot].fate = Fate::ShadowedBy(last);
             attributes[slot].writes.clear();
         }
@@ -1842,6 +1887,7 @@ fn server_fact(element: &Element, mode: Mode) -> Effective {
     // Only the last child property is written, and none beside JSX children.
     let last = content_slots.last().copied();
     for &slot in &content_slots {
+        solid_kernel::work::tick();
         if !replaces || textarea.is_some() {
             attributes[slot].fate = Fate::Omitted(Omission::BesideJsxChildren);
             attributes[slot].writes.clear();
@@ -1907,6 +1953,7 @@ fn universal_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effec
     // Every attribute is a prop, in source order: the renderer decides what a repeated one
     // does, so none shadows another here.
     for (index, slot) in element.attrs.iter().enumerate() {
+        solid_kernel::work::tick();
         let (name, _) = slot_name(slot);
         let path = match slot {
             AttrSlot::Ref(_) => WritePath::Ref,
@@ -1937,6 +1984,7 @@ fn universal_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effec
     // (two props of one name both reach it; one may replace the content).
     let mut props = false;
     for attribute in &mut attributes {
+        solid_kernel::work::tick();
         if attribute
             .writes
             .iter()
@@ -2009,6 +2057,7 @@ fn spread_fact(
     let mut last_of: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
     let mut tail_targets: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
     for (index, entry) in spread.entries.iter().enumerate() {
+        solid_kernel::work::tick();
         let (name, span, write, emitted) = match entry {
             SpreadEntry::Source {
                 value,
@@ -2112,6 +2161,7 @@ fn spread_fact(
         .rposition(|attribute| !attribute.writes.is_empty())
     {
         for attribute in &mut attributes[..last_write] {
+            solid_kernel::work::tick();
             if attribute.fate == Fate::Final && attribute.name == "..." {
                 attribute.fate = Fate::MaybeOverridden;
             }
@@ -2129,6 +2179,7 @@ fn spread_fact(
         })
         .collect();
     for (index, attribute) in attributes.iter_mut().enumerate() {
+        solid_kernel::work::tick();
         if tail[index] {
             continue;
         }
@@ -2154,6 +2205,7 @@ fn spread_fact(
         }
     }
     for slot in &element.attrs {
+        solid_kernel::work::tick();
         if let AttrSlot::Ref(shape) = slot {
             // The server runs a ref only when evaluating it calls something (its setup).
             let applied = !server || shape.calls;

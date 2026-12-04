@@ -404,9 +404,10 @@ impl Prefilter<'_> {
         }
         // Never read.
         getter.is_none_or(|getter| self.values(getter).next().is_none())
-            && setter_values
-                .iter()
-                .all(|reference| self.callees.contains(reference))
+            && setter_values.iter().all(|reference| {
+                solid_kernel::work::tick();
+                self.callees.contains(reference)
+            })
     }
 }
 

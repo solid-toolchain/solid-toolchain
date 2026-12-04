@@ -1423,6 +1423,8 @@ impl Reading {
 /// [`scan`] on a few threads: the host's load runs beside it on every core.
 fn scan_all(paths: &[PathBuf]) -> Vec<Scan> {
     const THREADS: usize = 2;
+    // One read of each config (on whichever thread: charged here, on the caller's).
+    solid_kernel::work::add(paths.len());
     if paths.len() < 64 {
         return paths.iter().map(|path| scan(path)).collect();
     }
@@ -1467,6 +1469,7 @@ fn read_programs(
     let mut configs: Vec<Arc<TsConfig>> = Vec::new();
     let mut queue: Vec<Arc<TsConfig>> = loaded.into_iter().flatten().collect();
     while let Some(config) = queue.pop() {
+        solid_kernel::work::tick();
         if !seen.insert(config.path().to_owned()) {
             continue;
         }
@@ -1477,6 +1480,7 @@ fn read_programs(
     let normalized = |path: &Path| solid_project::normalize_path(&path.to_string_lossy());
     let mut extended: FxHashSet<String> = FxHashSet::default();
     for config in &configs {
+        solid_kernel::work::tick();
         let specifiers: Vec<&str> = match &config.extends {
             Some(ExtendsField::Single(specifier)) => vec![specifier.as_str()],
             Some(ExtendsField::Multiple(specifiers)) => {
@@ -1485,6 +1489,7 @@ fn read_programs(
             None => Vec::new(),
         };
         for specifier in specifiers {
+            solid_kernel::work::tick();
             if is_path_specifier(specifier) {
                 extended.insert(normalized(&extended_path(config.directory(), specifier)));
             }
@@ -1496,6 +1501,7 @@ fn read_programs(
         .map(|reference| normalized(reference.path()))
         .collect();
     for config in configs {
+        solid_kernel::work::tick();
         let checks = config.compiler_options.check_js == Some(true)
             && js_config::allows_js(&config)
             && !js_config::is_solution(&config);
@@ -1517,7 +1523,9 @@ fn read_programs(
         .iter()
         .all(|bases| bases.iter().all(|base| under(base, roots)));
     for (program, bases) in bases.iter().enumerate() {
+        solid_kernel::work::tick();
         for base in bases {
+            solid_kernel::work::tick();
             let programs = programs.index.entry(key(base)).or_default();
             if programs.last() != Some(&program) {
                 programs.push(program);
@@ -1566,12 +1574,14 @@ fn chains_check(
     // Per node: whether its chain sets `checkJs`, and the chain's depth.
     let mut found: Vec<Option<(bool, usize)>> = vec![None; nodes];
     for root in 0..nodes {
+        solid_kernel::work::tick();
         if state[root] != UNSEEN {
             continue;
         }
         state[root] = OPEN;
         let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
         while let Some((node, at)) = stack.last().copied() {
+            solid_kernel::work::tick();
             if at < edge_count(node) {
                 stack.last_mut().expect("non-empty").1 += 1;
                 if let Some(next) = edge(node, at) {
@@ -1591,6 +1601,7 @@ fn chains_check(
             let mut depth = 0;
             let mut unknown = cyclic[node];
             for at in 0..edge_count(node) {
+                solid_kernel::work::tick();
                 if let Some(next) = edge(node, at) {
                     match found[next] {
                         // A package is no level of the chain: its config is.
@@ -1625,10 +1636,12 @@ impl Programs {
         }
         let mut asked: FxHashSet<usize> = FxHashSet::default();
         for ancestor in path.ancestors() {
+            solid_kernel::work::tick();
             let Some(programs) = self.index.get(&key(ancestor)) else {
                 continue;
             };
             for &program in programs {
+                solid_kernel::work::tick();
                 if !asked.insert(program) {
                     continue;
                 }

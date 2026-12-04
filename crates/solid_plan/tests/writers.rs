@@ -2,6 +2,9 @@
 //! sink, the planned writers, the winner and the reasons. Its runtime agreement is
 //! `solid_equiv/tests/render_facts.rs` (`writers_agree_with_the_runtime`).
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use oxc_syntax::node::NodeId;
 use solid_kernel::Document;
@@ -463,20 +466,9 @@ fn component_props() {
     assert_eq!((winner, reasons, sole), (None, Reasons::NONE, Sole::No));
 }
 
-fn timed(mut f: impl FnMut()) -> std::time::Duration {
-    (0..3)
-        .map(|_| {
-            let start = std::time::Instant::now();
-            f();
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
-}
-
 /// The fact is linear: at n, 2n and 4n (many attributes on one element, many elements, many
 /// spreads, many class tokens beside repeated classes), building it and asking every sink of
-/// every element grows by at most 3× per doubling (2× is linear; the margin absorbs noise).
+/// every element does linear work (`solid_kernel::work`, counted, never timed).
 #[test]
 fn writers_stay_linear() {
     let attributes = |n: usize| {
@@ -542,39 +534,30 @@ fn writers_stay_linear() {
         ("component props and spreads", components),
     ];
     for (name, shape) in shapes {
-        let n = 8_000;
-        let times: Vec<std::time::Duration> = [n, 2 * n, 4 * n]
-            .into_iter()
-            .map(|size| {
-                let plans = plans_of(&shape(size));
-                timed(|| {
-                    for mode in [Mode::Dom, Mode::Ssr] {
-                        let facts = RenderFacts::new(&plans, ModeOptions::default());
-                        let mut asked = 0usize;
-                        for (node, _) in facts.all(&plans, mode) {
-                            let writers = facts.writers(&plans, node, mode).unwrap();
-                            for sink in writers.sinks() {
-                                asked += writers.of(&sink).planned.len();
-                            }
+        scaling::assert_linear(
+            &format!("RenderFacts writers, {name}"),
+            1_000,
+            |size| (plans_of(&shape(size)), size),
+            |(plans, size)| {
+                for mode in [Mode::Dom, Mode::Ssr] {
+                    let facts = RenderFacts::new(plans, ModeOptions::default());
+                    let mut asked = 0usize;
+                    for (node, _) in facts.all(plans, mode) {
+                        let writers = facts.writers(plans, node, mode).unwrap();
+                        for sink in writers.sinks() {
+                            asked += writers.of(&sink).planned.len();
                         }
-                        for node in nodes(&plans, "C") {
-                            let props = facts.component_props(&plans, node).unwrap();
-                            for index in 0..size {
-                                asked += props.prop(&format!("a{index}")).planned.len();
-                            }
-                        }
-                        assert!(asked > 0 || name.starts_with("component"));
                     }
-                })
-            })
-            .collect();
-        eprintln!("{name}: {:?} at n, 2n, 4n (n = {n})", times);
-        for pair in times.windows(2) {
-            assert!(
-                pair[1] < pair[0] * 3 + std::time::Duration::from_millis(2),
-                "{name}: {times:?} at n, 2n, 4n"
-            );
-        }
+                    for node in nodes(plans, "C") {
+                        let props = facts.component_props(plans, node).unwrap();
+                        for index in 0..*size {
+                            asked += props.prop(&format!("a{index}")).planned.len();
+                        }
+                    }
+                    assert!(asked > 0 || name.starts_with("component"));
+                }
+            },
+        );
     }
 }
 

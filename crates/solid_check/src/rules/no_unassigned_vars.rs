@@ -291,6 +291,7 @@ impl<'s> Nearest<'s> {
         let mut path = Vec::new();
         let mut at = Some(scope);
         let found = loop {
+            solid_kernel::work::tick();
             let Some(current) = at else {
                 break None;
             };
@@ -446,6 +447,7 @@ enum FileCheck {
 
 /// Whether `comment` is a JSDoc comment with a `@type` tag (not `@typedef`, `@typeParam`).
 fn jsdoc_type(source: &str, comment: &Comment) -> bool {
+    solid_kernel::work::tick();
     if !comment.is_jsdoc() {
         return false;
     }
@@ -517,6 +519,7 @@ fn applied_reads(scoping: &Scoping, value: &Expression<'_>, reads: &mut Vec<Refe
     }
     let mut stack = vec![Step::Visit(value)];
     while let Some(step) = stack.pop() {
+        solid_kernel::work::tick();
         let value = match step {
             Step::Visit(value) => value,
             Step::Close(tested, symbol, first) => {
@@ -564,6 +567,7 @@ fn applied_reads(scoping: &Scoping, value: &Expression<'_>, reads: &mut Vec<Refe
         }
     }
     for (tested, symbol, first, end) in tests {
+        solid_kernel::work::tick();
         if let Some(at) = positions.get(&symbol)
             && at
                 .get(at.partition_point(|&at| at < first))

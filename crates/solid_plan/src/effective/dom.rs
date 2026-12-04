@@ -61,6 +61,7 @@ impl PlanValue<'_> {
                 None => found(container.0),
                 Some(keep) => {
                     for &index in keep {
+                        solid_kernel::work::tick();
                         found(object.properties[index as usize].value.0);
                     }
                 }
@@ -200,6 +201,7 @@ pub fn plan_attributes<'p>(
 ) -> Result<Planned<'p>, Unsupported> {
     let mut plans = Vec::with_capacity(element.attrs.len());
     for (index, slot) in element.attrs.iter().enumerate() {
+        solid_kernel::work::tick();
         let (name, span, value, marked) = match slot {
             AttrSlot::Inline {
                 name,
@@ -495,6 +497,7 @@ pub fn spread_key<'n>(tag: &str, name: &'n str) -> &'n str {
 /// passes below leave it whole; the wrap drops a static marker.
 fn wrap_styles_for_no_inline(plans: &mut [PlannedAttribute<'_>]) {
     for plan in plans.iter_mut().filter(|plan| plan.key == "style") {
+        solid_kernel::work::tick();
         if matches!(plan.value, PlanValue::None) {
             continue;
         }
@@ -540,6 +543,7 @@ fn merge_static_styles(
             PlanValue::Object { object, keep, .. } => {
                 let mut retained = Vec::new();
                 for index in kept(object, keep) {
+                    solid_kernel::work::tick();
                     let property = &object.properties[index as usize];
                     let ObjectKey::Static { name, .. } = &property.key else {
                         retained.push(index);
@@ -612,6 +616,7 @@ fn split_style_object(plans: &mut Vec<PlannedAttribute<'_>>) {
     let mut split = Vec::new();
     let mut retained = Vec::new();
     for property_index in kept(object, keep) {
+        solid_kernel::work::tick();
         let property = &object.properties[property_index as usize];
         let ObjectKey::Static { name, .. } = &property.key else {
             retained.push(property_index);
@@ -733,6 +738,7 @@ fn split_class_list(plans: &mut Vec<PlannedAttribute<'_>>) {
     let (object, container) = (*object, *container);
     let mut split = Vec::new();
     for property_index in kept(object, keep) {
+        solid_kernel::work::tick();
         let property = &object.properties[property_index as usize];
         let ObjectKey::Static { name, .. } = &property.key else {
             continue;
@@ -786,6 +792,7 @@ fn combine_class_attributes(
     }
     let mut joined = String::new();
     for (position, &index) in classes.iter().enumerate() {
+        solid_kernel::work::tick();
         match &plans[index].value {
             PlanValue::Literal(text) => joined.push_str(text),
             PlanValue::None => {}
@@ -806,6 +813,7 @@ fn combine_class_attributes(
     // Last first, as the merges were always recorded; then one compaction pass (removing each
     // in turn moves the tail every time).
     for &index in classes[1..].iter().rev() {
+        solid_kernel::work::tick();
         if let Some(slot) = plans[index].slot
             && Some(slot) != first
         {
@@ -843,6 +851,7 @@ pub fn bound_in_effect(plan: &PlannedAttribute<'_>, effect: bool) -> bool {
             let mut dynamic = keep.is_none() && *dynamic;
             let mut confident = true;
             for index in kept(object, keep) {
+                solid_kernel::work::tick();
                 let property = &object.properties[index as usize];
                 let (key_confident, key_dynamic) = match property.key {
                     ObjectKey::Spread => (false, true),

@@ -512,6 +512,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
         name: Option<&str>,
         compute: impl FnOnce() -> ExportKind,
     ) -> ExportKind {
+        solid_kernel::work::tick();
         let key = (node, name.map(str::to_owned));
         if let Some(known) = self.functions.borrow().get(&key) {
             return known.unwrap_or(ExportKind::Function);

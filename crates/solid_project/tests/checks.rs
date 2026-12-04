@@ -5,6 +5,9 @@
 //! cross-module ones; and a randomized test of the incremental store against a project built
 //! from scratch.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1281,8 +1284,8 @@ fn imports_need_a_resolver_that_reads_the_packages() {
 
 /// Linear in the reported specifiers, in one declaration or one per declaration with the
 /// preferred module's import last (gate-pr34 D: each question scanned the file's import records,
-/// 19 s at 24,000 declarations). Each (module, name) is asked of the resolver once per file:
-/// the time at 4n against n stays far from 16x.
+/// 19 s at 24,000 declarations). Each (module, name) is asked of the resolver once per file,
+/// and the work (`solid_kernel::work`, counted, never timed) at n, 2n and 4n is linear.
 #[test]
 fn imports_linear_in_reported_specifiers() {
     let views = |n: usize| {
@@ -1309,22 +1312,22 @@ fn imports_linear_in_reported_specifiers() {
         );
         [one, each, renamed]
     };
-    let time = |view: &str, n: usize| {
-        let start = std::time::Instant::now();
-        let mut p = Project::with_checks(Linked::default(), Checks::default());
-        p.update_many([("/src/view.jsx", view)]);
-        assert_eq!(imports_shown(&p, "/src/view.jsx").len(), n);
-        let asked = &p.graph().resolver().asked;
-        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
-        start.elapsed()
-    };
-    for (small, large) in views(2_000).iter().zip(&views(8_000)) {
-        // Best of three: a shared CI runner's noise only ever adds time.
-        let small = (0..3).map(|_| time(small, 2_000)).min().unwrap();
-        let large = (0..3).map(|_| time(large, 8_000)).min().unwrap();
-        assert!(
-            large < small * 8 || large < std::time::Duration::from_millis(300),
-            "{small:?} at 2,000, {large:?} at 8,000"
+    for (shape, at) in ["one declaration", "one per declaration", "renamed"]
+        .into_iter()
+        .zip(0..)
+    {
+        scaling::assert_linear(
+            &format!("solid/imports, {shape}"),
+            500,
+            |n| (views(n)[at].clone(), n),
+            |(view, n)| {
+                let mut p = Project::with_checks(Linked::default(), Checks::default());
+                p.update_many([("/src/view.jsx", view.as_str())]);
+                assert_eq!(imports_shown(&p, "/src/view.jsx").len(), *n);
+                // Each (module, name) asked of the resolver once per file.
+                let asked = &p.graph().resolver().asked;
+                assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+            },
         );
     }
 }

@@ -383,14 +383,18 @@ impl<'m, 'a> Text<'m, 'a> {
     /// The offset after the whitespace (line breaks included) from `at`.
     fn whitespace_after(&self, at: u32) -> u32 {
         let rest = &self.source[at as usize..];
-        at + (rest.len() - rest.trim_start_matches(is_js_whitespace).len()) as u32
+        let skipped = rest.len() - rest.trim_start_matches(is_js_whitespace).len();
+        solid_kernel::work::add(skipped + 1);
+        at + skipped as u32
     }
 
     /// The offset of the whitespace (line breaks included) ending at `at`.
     fn whitespace_before(&self, at: u32) -> u32 {
-        self.source[..at as usize]
+        let kept = self.source[..at as usize]
             .trim_end_matches(is_js_whitespace)
-            .len() as u32
+            .len();
+        solid_kernel::work::add(at as usize - kept + 1);
+        kept as u32
     }
 
     /// Whether a comment ends at `at` (a space after it reads better than `*//>`).
@@ -514,6 +518,7 @@ impl<'m, 'a> Text<'m, 'a> {
         // Each node walks only its own run.
         let mut before = self.whitespace_before(node.start);
         while let Some((comment, kinds)) = table.kinds_ending_at(before) {
+            solid_kernel::work::tick();
             if applies_to_next(kinds, comment, self.source) {
                 return Removal::Refused(Refusal::Meaningful(kinds));
             }

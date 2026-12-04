@@ -1,5 +1,8 @@
 //! `load` per language, the lazy token table, the origin table, and the two tool-side filters.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use oxc_span::Span;
 use solid_frontend::{Language, LoadOptions, load};
@@ -291,32 +294,41 @@ mod tsrx {
         assert_eq!(suggestions_load(script, "x", &refs[..2]), vec![true, true]);
     }
 
-    /// 1,024 fixes of one file cost a load or so, not 1,024 (a load per fix took seconds).
+    /// n fixes of one file cost a load or so, not n (a load per fix took seconds): the work
+    /// (`solid_kernel::work`, counted, never timed) is linear in the fixes and the file.
     #[test]
     fn a_thousand_fixes_of_one_file_are_checked_in_a_few_loads() {
-        let source = many_elements(1024);
-        let allocator = Allocator::default();
-        let front = load(&allocator, "v.tsrx", &source, &LoadOptions::default()).unwrap();
-        let diagnostics: Vec<Diagnostic> = source
-            .match_indices("className")
-            .map(|(at, _)| {
-                let span = Span::new(at as u32, at as u32 + 9);
-                let mut diagnostic = Diagnostic::warning("solid/x", span, "w");
-                diagnostic.suggestions = vec![Suggestion {
-                    message: "fix".to_owned(),
-                    edits: vec![Edit::new(span, "class")],
-                }];
-                diagnostic
-            })
-            .collect();
-        let started = std::time::Instant::now();
-        let kept = front.admit(diagnostics);
-        let elapsed = started.elapsed();
-        assert_eq!(kept.len(), 1024);
-        assert!(kept.iter().all(|d| d.suggestions.len() == 1));
-        assert!(
-            elapsed < std::time::Duration::from_secs(3),
-            "1,024 fixes checked in {elapsed:?}"
+        /// The file loaded once (its allocator and source leaked), and its fixes.
+        struct Loaded {
+            front: solid_frontend::FrontEnd<'static>,
+            diagnostics: Vec<Diagnostic>,
+        }
+        crate::scaling::assert_linear(
+            "FrontEnd::admit, one fix per element",
+            256,
+            |n| {
+                let source: &'static str = Box::leak(many_elements(n).into_boxed_str());
+                let allocator: &'static Allocator = Box::leak(Box::default());
+                let front = load(allocator, "v.tsrx", source, &LoadOptions::default()).unwrap();
+                let diagnostics: Vec<Diagnostic> = source
+                    .match_indices("className")
+                    .map(|(at, _)| {
+                        let span = Span::new(at as u32, at as u32 + 9);
+                        let mut diagnostic = Diagnostic::warning("solid/x", span, "w");
+                        diagnostic.suggestions = vec![Suggestion {
+                            message: "fix".to_owned(),
+                            edits: vec![Edit::new(span, "class")],
+                        }];
+                        diagnostic
+                    })
+                    .collect();
+                (Loaded { front, diagnostics }, n)
+            },
+            |(loaded, n)| {
+                let kept = loaded.front.admit(loaded.diagnostics.clone());
+                assert_eq!(kept.len(), *n);
+                assert!(kept.iter().all(|d| d.suggestions.len() == 1));
+            },
         );
     }
 

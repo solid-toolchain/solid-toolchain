@@ -9,12 +9,15 @@
 //!   binary search in the diagnostics indexed by code;
 //! - diagnostics per file, the same.
 //!
-//! Requests are counted exactly (linear by construction); the times are asserted loosely (4n
-//! under 8× n: linear is about 4×, quadratic 16×). `--nocapture` prints the table.
+//! Requests and work are counted exactly (`solid_kernel::work`, never timed): the work at n, 2n
+//! and 4n grows by the scaling kit's rule (`solid_check/tests/support/scaling.rs`: each step at
+//! most 2.2×). `--nocapture` prints the table.
+
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use solid_check::{Check, CheckCx, Needs, RuleSetting};
@@ -164,14 +167,14 @@ impl ApiClient for Fake {
 }
 
 struct Measured {
-    time: Duration,
+    work: u64,
     requests: usize,
 }
 
-/// One type pass over `files` (loaded first, not timed), the fastest of three.
+/// One type pass over `files` (loaded first, not counted): its work (`solid_kernel::work`) and
+/// the requests the client received.
 fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> Measured {
-    let mut best: Option<Measured> = None;
-    for _ in 0..3 {
+    {
         let mut p = Project::with_checks(
             Universe {
                 relative: RelativeResolver::default(),
@@ -209,18 +212,15 @@ fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> M
                 }) as Box<dyn ApiClient>)
             }),
         );
-        let started = Instant::now();
-        let batch = p.type_plan();
-        let reply = oracle.answer(&batch);
-        assert!(reply.is_ok(), "{reply:?}");
-        p.apply_types(&batch, reply);
-        let time = started.elapsed();
+        let (work, ()) = solid_kernel::work::counted(|| {
+            let batch = p.type_plan();
+            let reply = oracle.answer(&batch);
+            assert!(reply.is_ok(), "{reply:?}");
+            p.apply_types(&batch, reply);
+        });
         let requests = requests.load(Ordering::Relaxed);
-        if best.as_ref().is_none_or(|best| time < best.time) {
-            best = Some(Measured { time, requests });
-        }
+        Measured { work, requests }
     }
-    best.unwrap()
 }
 
 fn js_files(count: usize, projects: usize) -> Vec<(String, String)> {
@@ -256,28 +256,36 @@ fn wide_markers(count: usize) -> Vec<(String, String)> {
 }
 
 fn row(name: &str, n: usize, runs: [Measured; 3]) {
-    let ms = |m: &Measured| m.time.as_secs_f64() * 1e3;
+    let scaling = scaling::Scaling {
+        n,
+        counts: runs.each_ref().map(|run| run.work),
+    };
     println!(
-        "| {name} | {n} / {} / {} | {:.2} / {:.2} / {:.2} ms | {:.2}× / {:.2}× | {} / {} / {} |",
+        "| {name} | {n} / {} / {} | {} / {} / {} | {} / {} / {} |",
         2 * n,
         4 * n,
-        ms(&runs[0]),
-        ms(&runs[1]),
-        ms(&runs[2]),
-        ms(&runs[1]) / ms(&runs[0]),
-        ms(&runs[2]) / ms(&runs[0]),
+        runs[0].work,
+        runs[1].work,
+        runs[2].work,
         runs[0].requests,
         runs[1].requests,
         runs[2].requests
     );
-    let ratio = runs[2].time.as_secs_f64() / runs[0].time.as_secs_f64();
-    assert!(ratio < 8.0, "{name}: 4n took {ratio:.1}× n");
+    eprintln!("scaling: {name} | {scaling}");
+    assert!(runs[0].work > 0, "{name}: no work counted");
+    assert!(
+        scaling
+            .ratios()
+            .into_iter()
+            .all(|ratio| ratio <= scaling::MAX_RATIO),
+        "{name} is super-linear: n | W(n) | W(2n) | W(4n) | ratios = {scaling}"
+    );
 }
 
 #[test]
 fn coverage_questions_scale_linearly() {
-    println!("| what | n / 2n / 4n | pass time | 2n, 4n vs n | requests |");
-    println!("| --- | --- | --- | --- | --- |");
+    println!("| what | n / 2n / 4n | pass work | requests |");
+    println!("| --- | --- | --- | --- |");
     const PROJECTS: usize = 8;
     let n = 400;
     let runs = [n, 2 * n, 4 * n].map(|count| measure(&js_files(count, PROJECTS), PROJECTS, 0));

@@ -199,6 +199,7 @@ impl std::fmt::Debug for Reasons {
         }
         f.write_str("Reasons(")?;
         for (index, name) in self.names().enumerate() {
+            solid_kernel::work::tick();
             if index > 0 {
                 f.write_str(" | ")?;
             }
@@ -488,6 +489,7 @@ impl Writers {
     /// The writers of `sink`; a sink nothing on the element writes has no planned writer, and
     /// the reasons that apply to any sink (a spread, a ref, ...).
     pub fn of(&self, sink: &Sink) -> SinkWriters<'_> {
+        solid_kernel::work::tick();
         static EMPTY: std::sync::LazyLock<Entry> = std::sync::LazyLock::new(Entry::default);
         let tag = if self.textarea { "textarea" } else { "" };
         let key = match sink {
@@ -654,6 +656,7 @@ impl Writers {
         }
         // The refs, which run user code with the element on a client.
         for slot in &element.attrs {
+            solid_kernel::work::tick();
             if let AttrSlot::Ref(shape) = slot
                 && client
             {
@@ -669,6 +672,7 @@ impl Writers {
             .map_or(0, |spread| spread.entries.len());
         let mut named_details = false;
         for (index, attribute) in effective.attributes.iter().enumerate() {
+            solid_kernel::work::tick();
             let name = attribute.name.as_str();
             let sink = if effective.spread {
                 if index >= entries {
@@ -731,6 +735,7 @@ impl Writers {
                     }
                 }
                 for write in &attribute.writes {
+                    solid_kernel::work::tick();
                     let Some(part) = write.target.strip_prefix(prefix) else {
                         continue;
                     };
@@ -800,6 +805,7 @@ impl Writers {
         // written: writers of their own).
         if !universal {
             for removed in &element.removed {
+                solid_kernel::work::tick();
                 writers
                     .sinks
                     .entry(refused_key(removed, tag))
@@ -824,6 +830,7 @@ impl Writers {
                 .any(|attribute| attribute.name == "$key"),
         };
         for entry in writers.sinks.values_mut() {
+            solid_kernel::work::tick();
             let sources = entry.kept.len() + usize::from(entry.children);
             (entry.winner, entry.repeated) = if effective.spread {
                 // The runtime's `spread` takes a key from the last source holding it: of one
@@ -908,6 +915,7 @@ impl ComponentProps {
             ..ComponentProps::default()
         };
         for (index, entry) in component.props.iter().enumerate() {
+            solid_kernel::work::tick();
             let name = match entry {
                 PropEntry::Bare { name, .. }
                 | PropEntry::Text { name, .. }
@@ -933,6 +941,7 @@ impl ComponentProps {
 
     /// The entries that write prop `name`, the winner and the reasons.
     pub fn prop(&self, name: &str) -> SinkWriters<'_> {
+        solid_kernel::work::tick();
         let planned = self.names.get(name).map_or(&[][..], Vec::as_slice);
         let children = self.children && name == "children";
         let winner = planned.last().copied().filter(|_| !children);

@@ -2,6 +2,9 @@
 //! (`solid_semantic::server::ServerOnly`): the facts the lint rules decide which functions they
 //! look at and where they report from.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::{ComponentShapes, ServerOnly, build_scoping};
@@ -135,34 +138,47 @@ fn the_finder_reads_only_its_nodes() {
 }
 
 /// Many server functions and many queries: each query is a binary search over the outermost
-/// server spans, not a scan of all of them (40k × 40k scans took seconds).
+/// server spans, not a scan of all of them (40k × 40k scans took seconds). Counted work
+/// (`solid_kernel::work`: each span a query looks at), never timed.
 #[test]
 fn server_only_queries_scale_with_many_server_functions() {
-    let count = 40_000;
-    let mut source = String::new();
-    for index in 0..count {
-        source.push_str(&format!(
-            "export async function s{index}() {{ \"use server\"; return {index}; }}\n"
-        ));
+    /// A module parsed once (its allocator leaked), with its server-only spans.
+    struct Found {
+        source: String,
+        only: ServerOnly,
     }
-    let allocator = Allocator::default();
-    let document = Document::new(&source, "test.tsx");
-    let module = solid_syntax::parse(&allocator, &document).unwrap();
-    let scoping = build_scoping(&module);
-    let only = ServerOnly::find(&module, &scoping, "use server");
-    let started = std::time::Instant::now();
-    let mut inside = 0;
-    for (at, _) in source.match_indices("return") {
-        let at = at as u32;
-        inside += usize::from(only.holds(oxc_span::Span::new(at, at + 6)));
-        // Between two functions: no span holds it.
-        assert!(!only.holds(oxc_span::Span::new(at.saturating_sub(40), at)));
-    }
-    assert_eq!(inside, count);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
+    scaling::assert_linear(
+        "ServerOnly::holds, many server functions",
+        2_000,
+        |count| {
+            let mut source = String::new();
+            for index in 0..count {
+                source.push_str(&format!(
+                    "export async function s{index}() {{ \"use server\"; return {index}; }}\n"
+                ));
+            }
+            let allocator: &'static Allocator = Box::leak(Box::default());
+            let text: &'static str = Box::leak(source.clone().into_boxed_str());
+            let document = Document::new(text, "test.tsx");
+            let module = Box::leak(Box::new(solid_syntax::parse(allocator, &document).unwrap()));
+            let scoping = build_scoping(module);
+            let only = ServerOnly::find(module, &scoping, "use server");
+            (Found { source, only }, count)
+        },
+        |(found, count)| {
+            let mut inside = 0;
+            for (at, _) in found.source.match_indices("return") {
+                let at = at as u32;
+                inside += usize::from(found.only.holds(oxc_span::Span::new(at, at + 6)));
+                // Between two functions: no span holds it.
+                assert!(
+                    !found
+                        .only
+                        .holds(oxc_span::Span::new(at.saturating_sub(40), at))
+                );
+            }
+            assert_eq!(inside, *count);
+        },
     );
 }
 

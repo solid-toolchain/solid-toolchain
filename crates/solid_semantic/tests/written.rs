@@ -269,29 +269,33 @@ fn linear_in_the_expression() {
 #[test]
 fn linear_in_an_unfolded_chain() {
     // A `+` chain the constants do not fold (its first operand too long to hold), left- and
-    // right-nested, ending in a dynamic operand and in none.
+    // right-nested, ending in a dynamic operand and in none; operands of one width, so the
+    // input grows as n. From n = 10 too: the right-nested constant one folds each suffix,
+    // kept by node, which was copied whole up to 256 bytes (#87).
     for (name, right, dynamic) in [
         ("left, dynamic", false, true),
         ("right, dynamic", true, true),
         ("left, constant", false, false),
         ("right, constant", true, false),
     ] {
-        scaling::assert_linear(
-            &format!("written: an unfolded chain ({name})"),
-            50,
-            |n| {
-                let long = long();
-                let last = if dynamic { "props.html" } else { "H" };
-                if right {
-                    let chain: String = (0..n).map(|i| format!("\"{i}\" + (")).collect();
-                    format!("{long} + ({chain}{last}{})", ")".repeat(n))
-                } else {
-                    let chain: String = (0..n).map(|i| format!(" + \"{i}\"")).collect();
-                    format!("{long}{chain} + {last}")
-                }
-            },
-            |expression| of(expression),
-        );
+        for size in [10, 50] {
+            scaling::assert_linear(
+                &format!("written: an unfolded chain ({name})"),
+                size,
+                |n| {
+                    let long = long();
+                    let last = if dynamic { "props.html" } else { "H" };
+                    if right {
+                        let chain: String = (0..n).map(|i| format!("\"{i:03}\" + (")).collect();
+                        format!("{long} + ({chain}{last}{})", ")".repeat(n))
+                    } else {
+                        let chain: String = (0..n).map(|i| format!(" + \"{i:03}\"")).collect();
+                        format!("{long}{chain} + {last}")
+                    }
+                },
+                |expression| of(expression),
+            );
+        }
     }
     scaling::assert_linear(
         "written: an array literal read once",

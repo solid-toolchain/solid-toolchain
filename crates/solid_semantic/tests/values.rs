@@ -3,7 +3,6 @@
 //! declaration, sources) and adversarial cost inputs.
 
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
@@ -481,36 +480,52 @@ fn the_facts_are_linear_on_every_shape() {
     });
 }
 
-fn timed(limit: Duration, run: impl FnOnce()) {
-    let start = Instant::now();
-    run();
-    let elapsed = start.elapsed();
-    assert!(elapsed < limit, "took {elapsed:?}");
-}
-
+/// Left-nested `+` chains of n operands (strings, numbers, mixed), past the text bound at every
+/// size: their text stays unknown, the numbers fold. Counted work (`solid_kernel::work`: the
+/// walk, each piece read and each byte copied), never timed.
 #[test]
 fn wide_concatenations_are_linear() {
     deep(|| {
-        // 40,000 operands, left-nested: its text grows past the bound and stays unknown.
-        let mut source = String::from("const q1 = \"a\"");
-        for _ in 0..40_000 {
-            source.push_str(" + \"a\"");
-        }
-        source.push_str(";\nconst q2 = 1");
-        for _ in 0..40_000 {
-            source.push_str(" + 1");
-        }
-        source.push_str(";\nconst q3 = \"a\"");
-        for index in 0..40_000 {
-            write!(source, " + {}", index % 10).unwrap();
-        }
-        source.push(';');
-        timed(Duration::from_secs(20), || {
-            let answers = module(&source);
-            assert_eq!(answers.get("q1"), &Value::Unknown);
-            assert_eq!(answers.get("q2"), &number(40_001.0));
-            assert_eq!(answers.get("q3"), &Value::Unknown);
-        });
+        scaling::assert_linear(
+            "Values, wide concatenations",
+            10_000,
+            |n| {
+                let mut source = String::from("const q1 = \"a\"");
+                for _ in 0..n {
+                    source.push_str(" + \"a\"");
+                }
+                source.push_str(";\nconst q2 = 1");
+                for _ in 0..n {
+                    source.push_str(" + 1");
+                }
+                source.push_str(";\nconst q3 = \"a\"");
+                for index in 0..n {
+                    write!(source, " + {}", index % 10).unwrap();
+                }
+                source.push(';');
+                (source, n)
+            },
+            |(source, n)| {
+                let answers = module(source);
+                assert_eq!(answers.get("q1"), &Value::Unknown);
+                assert_eq!(answers.get("q2"), &number(*n as f64 + 1.0));
+                assert_eq!(answers.get("q3"), &Value::Unknown);
+            },
+        );
+        // Under the text bound and short (#87: each prefix's text is kept by node, and was
+        // copied whole up to 256 bytes): a string, and a string grown by numbers.
+        scaling::assert_linear(
+            "Values, short concatenations",
+            32,
+            |n| {
+                format!(
+                    "const q1 = \"a\"{};\nconst q2 = \"a\"{};",
+                    " + \"a\"".repeat(n),
+                    " + 7".repeat(n)
+                )
+            },
+            |source| module(source),
+        );
         // Under the bound, it folds.
         let mut source = String::from("const q1 = \"\"");
         for _ in 0..4_000 {
@@ -525,29 +540,36 @@ fn wide_concatenations_are_linear() {
 #[test]
 fn long_alias_chains_do_not_recurse() {
     deep(|| {
-        // 20,000 aliases, in source order and reversed through functions (each read folds
-        // a later declaration first).
-        let mut source = String::from("const a0 = \"x\";\n");
-        for index in 1..=20_000 {
-            writeln!(source, "const a{index} = a{};", index - 1).unwrap();
-        }
-        source.push_str("const q1 = a20000 + \"!\";\n");
-        source.push_str("function f() { const q2 = b0; }\n");
-        for index in 0..20_000 {
-            writeln!(
-                source,
-                "function g{index}() {{ const b{index} = b{}; }}",
-                index + 1
-            )
-            .unwrap();
-        }
-        source.push_str("const b20000 = \"y\";\n");
-        timed(Duration::from_secs(20), || {
-            let answers = module(&source);
-            assert_eq!(answers.get("q1"), &string("x!"));
-            // `b{index}` is local to `g{index}`: `b0` in `f` is undeclared.
-            assert_eq!(answers.get("q2"), &Value::Dynamic(Source::Global));
-        });
+        // n aliases, in source order and reversed through functions (each read folds a later
+        // declaration first). Counted work (`solid_kernel::work`), never timed.
+        scaling::assert_linear(
+            "Values, long alias chains",
+            5_000,
+            |n| {
+                let mut source = String::from("const a0 = \"x\";\n");
+                for index in 1..=n {
+                    writeln!(source, "const a{index} = a{};", index - 1).unwrap();
+                }
+                writeln!(source, "const q1 = a{n} + \"!\";").unwrap();
+                source.push_str("function f() { const q2 = b0; }\n");
+                for index in 0..n {
+                    writeln!(
+                        source,
+                        "function g{index}() {{ const b{index} = b{}; }}",
+                        index + 1
+                    )
+                    .unwrap();
+                }
+                writeln!(source, "const b{n} = \"y\";").unwrap();
+                source
+            },
+            |source| {
+                let answers = module(source);
+                assert_eq!(answers.get("q1"), &string("x!"));
+                // `b{index}` is local to `g{index}`: `b0` in `f` is undeclared.
+                assert_eq!(answers.get("q2"), &Value::Dynamic(Source::Global));
+            },
+        );
         // Nested arrows, each folding a later declaration of the scope around it: the
         // innermost read folds the whole chain first, on an explicit stack. Each arrow nests
         // six levels (`MAX_DEPTH`): 160 deep folds, 5,000 deep is opaque.
@@ -574,29 +596,41 @@ fn long_alias_chains_do_not_recurse() {
     });
 }
 
+/// n bindings and a right-nested conditional chain on an undecided test, as deep as the walk
+/// descends (`MAX_DEPTH`: `OneOf` widens). Counted work (`solid_kernel::work`), never timed.
 #[test]
 fn many_bindings_and_conditions_stay_linear() {
     deep(|| {
-        let mut source = String::new();
-        for index in 0..50_000 {
-            writeln!(
-                source,
-                "const k{index} = {index} % 7 ? \"odd{index}\" : {index};"
-            )
-            .unwrap();
-        }
-        // A right-nested conditional chain on an undecided test, as deep as the walk descends
-        // (`MAX_DEPTH`): `OneOf` widens.
-        source.push_str("const q1 = ");
-        for index in 0..1_000 {
-            write!(source, "Math.random() ? {index} : ").unwrap();
-        }
-        source.push_str("0;\nconst q2 = k49999;");
-        timed(Duration::from_secs(20), || {
-            let answers = module(&source);
-            assert_eq!(answers.get("q1"), &Value::Dynamic(Source::Choice));
-            assert_eq!(answers.get("q2"), &string("odd49999"));
-        });
+        scaling::assert_linear(
+            "Values, many bindings and a deep conditional",
+            10_000,
+            |n| {
+                let mut source = String::new();
+                for index in 0..n {
+                    writeln!(
+                        source,
+                        "const k{index} = {index} % 7 ? \"odd{index}\" : {index};"
+                    )
+                    .unwrap();
+                }
+                source.push_str("const q1 = ");
+                for index in 0..1_000 {
+                    write!(source, "Math.random() ? {index} : ").unwrap();
+                }
+                write!(source, "0;\nconst q2 = k{};", n - 1).unwrap();
+                (source, n - 1)
+            },
+            |(source, last)| {
+                let answers = module(source);
+                assert_eq!(answers.get("q1"), &Value::Dynamic(Source::Choice));
+                let expected = if last % 7 != 0 {
+                    string(&format!("odd{last}"))
+                } else {
+                    number(*last as f64)
+                };
+                assert_eq!(answers.get("q2"), &expected);
+            },
+        );
     });
 }
 
@@ -643,13 +677,19 @@ fn ask_everything(source: &str, bottom_up: bool) -> Vec<Value> {
 #[test]
 fn asking_every_part_is_linear() {
     deep(|| {
-        for operands in [20_000, 40_000] {
+        // Every expression asked, outermost first and innermost first, on a left-nested chain
+        // of n operands and on nested conditionals beside n others. Counted work
+        // (`solid_kernel::work`), never timed.
+        let chain = |operands: usize| {
             // A left-nested chain, every operand and every prefix asked.
             let mut chain = String::from("const q1 = 1");
             for _ in 1..operands {
                 chain.push_str(" + 1");
             }
             chain.push_str(";\nexport {};");
+            (chain, operands)
+        };
+        let nested = |operands: usize| {
             // Nested conditionals: undecided (both branches folded), decided (the branch not
             // taken holds the rest), and parenthesized at every level; as deep as the walk
             // descends (`MAX_DEPTH`, two levels each), the rest of the operands beside them.
@@ -666,12 +706,24 @@ fn asking_every_part_is_linear() {
                 write!(nested, ";\nconst q{index}x = Math.random() ? {index} : 1").unwrap();
             }
             nested.push_str(";\nexport {};");
-            for source in [&chain, &nested] {
-                for bottom_up in [false, true] {
-                    timed(Duration::from_secs(10), || {
-                        assert!(ask_everything(source, bottom_up).len() >= operands);
-                    });
-                }
+            (nested, operands)
+        };
+        for (shape, make) in [
+            (
+                "a left-nested chain",
+                &chain as &dyn Fn(usize) -> (String, usize),
+            ),
+            ("nested conditionals", &nested),
+        ] {
+            for bottom_up in [false, true] {
+                scaling::assert_linear(
+                    &format!("Values, every part asked, {shape}, bottom up: {bottom_up}"),
+                    5_000,
+                    make,
+                    |(source, operands)| {
+                        assert!(ask_everything(source, bottom_up).len() >= *operands);
+                    },
+                );
             }
         }
         // Answers from memory are the answers asked afresh, parts first or whole first.
@@ -698,32 +750,42 @@ fn asking_every_part_is_linear() {
     });
 }
 
+/// A literal past the text bound is never kept: reading it costs nothing however long it is.
+/// n uses of a literal of 256·n bytes cost linear work (`solid_kernel::work`: the bytes copied
+/// among the rest), never timed; copying it at each use would cost n².
 #[test]
 fn large_literals_are_unknown_and_cheap() {
     deep(|| {
-        let big = "7".repeat(1 << 20);
-        let mut source = format!("const big = \"{big}\";\nconst big2 = `{big}`;\n");
-        source.push_str("const q1 = big;\nconst q2 = big2;\n");
-        for index in 0..5_000 {
-            writeln!(
-                source,
-                "const r{index} = big.length + (big < big2) + +big + (big === big2) + big2.length;"
-            )
-            .unwrap();
-        }
-        let at_bound = "x".repeat(solid_semantic::values::MAX_TEXT);
-        writeln!(source, "const q3 = \"{at_bound}\".length;").unwrap();
-        writeln!(source, "const q4 = \"{at_bound}y\".length;").unwrap();
-        timed(Duration::from_secs(5), || {
-            let answers = module(&source);
-            assert_eq!(answers.get("q1"), &Value::Unknown);
-            assert_eq!(answers.get("q2"), &Value::Unknown);
-            assert_eq!(
-                answers.get("q3"),
-                &number(solid_semantic::values::MAX_TEXT as f64)
-            );
-            assert_eq!(answers.get("q4"), &Value::Unknown);
-        });
+        let make = |n: usize| {
+            let big = "7".repeat(256 * n);
+            let mut source = format!("const big = \"{big}\";\nconst big2 = `{big}`;\n");
+            source.push_str("const q1 = big;\nconst q2 = big2;\n");
+            for index in 0..n {
+                writeln!(
+                    source,
+                    "const r{index} = big.length + (big < big2) + +big + (big === big2) + big2.length;"
+                )
+                .unwrap();
+            }
+            let at_bound = "x".repeat(solid_semantic::values::MAX_TEXT);
+            writeln!(source, "const q3 = \"{at_bound}\".length;").unwrap();
+            writeln!(source, "const q4 = \"{at_bound}y\".length;").unwrap();
+            source
+        };
+        scaling::assert_linear(
+            "Values, many uses of a long literal",
+            1_000,
+            make,
+            |source| module(source),
+        );
+        let answers = module(&make(1_000));
+        assert_eq!(answers.get("q1"), &Value::Unknown);
+        assert_eq!(answers.get("q2"), &Value::Unknown);
+        assert_eq!(
+            answers.get("q3"),
+            &number(solid_semantic::values::MAX_TEXT as f64)
+        );
+        assert_eq!(answers.get("q4"), &Value::Unknown);
     });
 }
 
@@ -807,12 +869,59 @@ fn computed_strings_share_their_parts() {
     }
 }
 
+/// The review's shapes: strings grown one character at a time (a piece per part unless small
+/// pieces are merged), then compared, deduplicated, converted and measured many times, every
+/// expression asked innermost first. Quadratic in a chain's length before; counted work
+/// (`solid_kernel::work`: each piece read and each byte copied), never timed.
 #[test]
 fn strings_of_many_small_parts_cost_their_length() {
-    // The review's shapes: strings grown one character at a time (a piece per part unless
-    // small pieces are merged), then compared, deduplicated, converted and measured many
-    // times, every expression asked innermost first. Quadratic in a chain's length before.
     deep(|| {
+        // Chains of n one-character parts (under the text bound), each then compared and
+        // measured 16 times (each of those costs the string's length). From n = 16 too, short
+        // enough for a prefix to be copied whole (#87: a copy is bounded by the part it adds).
+        for size in [16, 1_024] {
+            scaling::assert_linear(
+                "Values, strings of many small parts",
+                size,
+                |n| {
+                    let mut source = String::new();
+                    for name in ["s", "s2"] {
+                        source.push_str(&format!("const {name} = \"x\""));
+                        for _ in 1..n {
+                            source.push_str(" + \"x\"");
+                        }
+                        source.push_str(";\n");
+                    }
+                    for index in 0..16 {
+                        writeln!(
+                            source,
+                            "const k{index} = s.length + (s < \"z\") + +s + (s === s2) + (s == s2);"
+                        )
+                        .unwrap();
+                    }
+                    source.push_str(
+                        "const qlength = s.length;\nconst qsame = s == s2;\nexport {};\n",
+                    );
+                    (source, n)
+                },
+                |(source, n)| {
+                    let answers = module(source);
+                    assert_eq!(answers.get("qlength"), &number(*n as f64));
+                    assert_eq!(answers.get("qsame"), &Value::Known(Const::Bool(true)));
+                },
+            );
+        }
+        // Every expression asked innermost first: each prefix's answer holds its own text, so
+        // the answers' size (not their cost per byte) is quadratic in the chain: asked once, at
+        // the bound, not counted.
+        let mut source = String::from("const s = \"x\"");
+        for _ in 1..8_192 {
+            source.push_str(" + \"x\"");
+        }
+        source.push_str(";\nconst qlength = s.length;\nexport {};\n");
+        assert!(ask_everything(&source, true).len() > 16_000);
+        // Past the cap: a chain grown from a 4,096-byte choice is `Unknown` from where it
+        // crosses it.
         let filler = "x".repeat(4096);
         let mut source = format!(
             "declare const u: () => boolean;\n\
@@ -825,34 +934,12 @@ fn strings_of_many_small_parts_cost_their_length() {
             }
             source.push_str(";\n");
         }
-        for name in ["s", "s2"] {
-            source.push_str(&format!("const {name} = \"x\""));
-            for _ in 1..8_192 {
-                source.push_str(" + \"x\"");
-            }
-            source.push_str(";\n");
-        }
-        for index in 0..1_000 {
-            writeln!(
-                source,
-                "const k{index} = s.length + (s < \"z\") + +s + (s === s2) + (s == s2);"
-            )
-            .unwrap();
-        }
-        source.push_str(
-            "const qlength = s.length;\nconst qsame = s == s2;\nconst qlast = qchain3.length;\n",
-        );
-        timed(Duration::from_secs(10), || {
-            let source = format!("{source}export {{}};\n");
-            let everything = ask_everything(&source, true);
-            assert!(everything.len() > 40_000);
-            let answers = module(&source);
-            // 4,096 + 1 + 4,100 is past the cap: the last parts are `Unknown`.
-            assert_eq!(answers.get("qchain0"), &Value::Unknown);
-            assert_eq!(answers.get("qlength"), &number(8_192.0));
-            assert_eq!(answers.get("qsame"), &Value::Known(Const::Bool(true)));
-            assert_eq!(answers.get("qlast"), &Value::Unknown);
-        });
+        source.push_str("const qlast = qchain3.length;\nexport {};\n");
+        assert!(ask_everything(&source, true).len() > 16_000);
+        let answers = module(&source);
+        // 4,096 + 1 + 4,100 is past the cap: the last parts are `Unknown`.
+        assert_eq!(answers.get("qchain0"), &Value::Unknown);
+        assert_eq!(answers.get("qlast"), &Value::Unknown);
     });
 }
 

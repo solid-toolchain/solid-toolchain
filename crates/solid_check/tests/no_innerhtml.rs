@@ -676,8 +676,9 @@ fn linear() {
         check,
     );
     // A left chain within the depth gate, then past it (the constants opaque, `CheckCx::depth`:
-    // not proven, so reported too).
-    for (n, reported) in [(50, 1), (300, 1)] {
+    // not proven, so reported too). Each prefix's text is kept by node: from n = 10 it is
+    // short enough to be copied whole (#87: the copy is now bounded by the part it adds).
+    for (n, reported) in [(10, 1), (50, 1), (300, 1)] {
         let chain = |n: usize| {
             let chain: String = (0..n).map(|i| format!("\"a{i}\" + ")).collect();
             module(&format!("<div innerHTML={{{chain}props.x}} />"))

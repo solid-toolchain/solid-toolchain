@@ -322,6 +322,7 @@ impl Offer {
         );
         let mut at = 0;
         for edit in edits {
+            solid_kernel::work::tick();
             out.push_str(&source[at..edit.start.max(at)]);
             out.push_str(&edit.replacement);
             at = at.max(edit.end);
@@ -491,6 +492,7 @@ pub fn offers(case: &Case, tasks: &[Task], rules: &str) -> Vec<Offer> {
                     continue;
                 };
                 let overlaps = edits.iter().any(|edit| {
+                    solid_kernel::work::tick();
                     let (start, end) = range(edit);
                     kept.range(..end)
                         .next_back()

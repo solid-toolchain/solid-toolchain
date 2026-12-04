@@ -15,10 +15,10 @@
 //!   `assert_linear`), which runs in an ordinary `cargo test`, without the coverage build: there
 //!   every walk counts its nodes in `enter_node` ([`tick`]).
 //!
-//! Off unless the `count-work` feature is on: [`tick`] and [`add`] are then empty and inlined
-//! away, so a release build pays nothing.
+//! Off unless the `count-work` feature is on (or in this crate's own unit tests): [`tick`] and
+//! [`add`] are then empty and inlined away, so a release build pays nothing.
 
-#[cfg(feature = "count-work")]
+#[cfg(any(test, feature = "count-work"))]
 thread_local! {
     static COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -32,20 +32,20 @@ pub fn tick() {
 /// `units` units of work (a scan that looked at `units` items).
 #[inline(always)]
 pub fn add(units: usize) {
-    #[cfg(feature = "count-work")]
+    #[cfg(any(test, feature = "count-work"))]
     COUNT.with(|count| count.set(count.get() + units as u64));
-    #[cfg(not(feature = "count-work"))]
+    #[cfg(not(any(test, feature = "count-work")))]
     let _ = units;
 }
 
 /// Whether this build counts (the `count-work` feature).
-pub const COUNTS: bool = cfg!(feature = "count-work");
+pub const COUNTS: bool = cfg!(any(test, feature = "count-work"));
 
 /// The units counted on this thread so far (0 without the feature).
 pub fn count() -> u64 {
-    #[cfg(feature = "count-work")]
+    #[cfg(any(test, feature = "count-work"))]
     return COUNT.with(std::cell::Cell::get);
-    #[cfg(not(feature = "count-work"))]
+    #[cfg(not(any(test, feature = "count-work")))]
     0
 }
 

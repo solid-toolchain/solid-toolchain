@@ -780,6 +780,7 @@ impl<'g, R: Resolver> ExportAnswers<'g, R> {
 
     fn answer(&self, ask: Ask, token: &'g ImportedToken) -> Answer {
         use crate::RuntimeExport;
+        solid_kernel::work::tick();
         let specifier = match ask {
             Ask::ExportedBy(module) => module.as_str(),
             _ => token.specifier.as_str(),

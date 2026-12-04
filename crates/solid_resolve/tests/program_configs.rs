@@ -5,6 +5,8 @@
 //! proven unchecked. Each layout's checking configs were confirmed with `typescript@7.0.2`
 //! (`tsc -p <config> --noEmit`, a JavaScript file counted checked when it reports TS2339 there).
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
 mod support;
 
 use solid_project::Resolver;
@@ -431,31 +433,11 @@ fn the_universe_is_read_only_when_asked() {
 
 /// The universe's read grows linearly in the configs, in an `extends` chain's length and in a
 /// `references` chain's length (each file and edge read once; the chains' `checkJs` memoized
-/// over the `extends` graph, iteratively, with a depth and cycle guard). A measurement: run
-/// with `--ignored --nocapture` for the table (the PR's); asserts 4n under 8× n.
+/// over the `extends` graph, iteratively, with a depth and cycle guard). Counted work
+/// (`solid_kernel::work`: each config read, each file-system probe and each step of the
+/// chains), never timed.
 #[test]
-#[ignore = "a measurement"]
 fn the_universe_scales_linearly() {
-    fn time(files: &[(String, String)]) -> (f64, usize, bool) {
-        let mut best = f64::MAX;
-        let mut found = (0, false);
-        for _ in 0..3 {
-            let all: Vec<(&str, &str)> = files
-                .iter()
-                .map(|(p, t)| (p.as_str(), t.as_str()))
-                .chain(std::iter::once(GIT))
-                .collect();
-            let fixture = Fixture::new(&all);
-            let resolver = NodeResolver::new(ResolveOptions::default());
-            resolver.set_workspace(vec![fixture.root.clone()]);
-            let started = std::time::Instant::now();
-            let configs = resolver.program_configs().unwrap();
-            best = best.min(started.elapsed().as_secs_f64() * 1e3);
-            found = (configs.configs.len(), configs.complete);
-            let _ = std::fs::remove_dir_all(&fixture.root);
-        }
-        (best, found.0, found.1)
-    }
     let layouts: [Layout; 4] = [
         ("configs sharing one package base", 250, |n| {
             let mut files: Vec<(String, String)> = (0..n)
@@ -522,23 +504,24 @@ fn the_universe_scales_linearly() {
                 .collect()
         }),
     ];
-    println!("| what | n / 2n / 4n | universe read | 2n, 4n vs n | configs listed |");
-    println!("| --- | --- | --- | --- | --- |");
     for (name, n, make) in layouts {
-        let runs = [n, 2 * n, 4 * n].map(|count| time(&make(count)));
-        println!(
-            "| {name} | {n} / {} / {} | {:.1} / {:.1} / {:.1} ms | {:.2}× / {:.2}× | {} / {} / {} |",
-            2 * n,
-            4 * n,
-            runs[0].0,
-            runs[1].0,
-            runs[2].0,
-            runs[1].0 / runs[0].0,
-            runs[2].0 / runs[0].0,
-            runs[0].1,
-            runs[1].1,
-            runs[2].1,
+        scaling::assert_linear(
+            &format!("the universe, {name}"),
+            n,
+            |count| {
+                let files = make(count);
+                let all: Vec<(&str, &str)> = files
+                    .iter()
+                    .map(|(p, t)| (p.as_str(), t.as_str()))
+                    .chain(std::iter::once(GIT))
+                    .collect();
+                Fixture::new(&all)
+            },
+            |fixture| {
+                let resolver = NodeResolver::new(ResolveOptions::default());
+                resolver.set_workspace(vec![fixture.root.clone()]);
+                assert!(resolver.program_configs().is_some());
+            },
         );
-        assert!(runs[2].0 / runs[0].0 < 8.0, "{name}");
     }
 }
