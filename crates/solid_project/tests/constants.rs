@@ -248,24 +248,6 @@ fn an_imported_environment_read_is_constant_per_build() {
     assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
 }
 
-/// #149 (review S2): a test of the environment that converts nothing is the build's too, through
-/// an import (the summary records it, `Constant::Environment`), and through a `const` of the
-/// component holding it: nothing reported.
-#[test]
-fn an_imported_environment_test_is_constant_per_build() {
-    let p = project(&[
-        (
-            "/src/env.js",
-            "export const BETA = import.meta.env.VITE_BETA === '1';\n",
-        ),
-        (
-            "/src/app.jsx",
-            "import { BETA } from './env.js';\nexport function App() {\n  if (!BETA) return null;\n  return <div />;\n}\nexport function Alias() {\n  const beta = BETA;\n  if (!beta) return null;\n  return <div />;\n}\n",
-        ),
-    ]);
-    assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
-}
-
 const LINK: &str = "import { HREF } from './links.js';
 export const Link = () => <a href={HREF}>go</a>;
 ";

@@ -788,17 +788,6 @@ export default NAME;
         summary("export default import.meta.env.DEV;").constant("default"),
         Some(&Constant::Environment)
     );
-    // #149: a test of the environment that converts nothing is the build's too; a binding in
-    // it (followed by the importer's own rules, not here) or a conversion is not.
-    let tests = summary(
-        "const LOCAL = true;\nexport const BETA = import.meta.env.VITE_BETA === \"1\";\nexport const OFF = !import.meta.env.DEV || import.meta.env.MODE == null;\nexport const PICK = import.meta.env.DEV ? \"a\" : \"b\";\nexport const BIG = import.meta.env.VITE_N > 1;\nexport const MIXED = LOCAL && import.meta.env.DEV;\n",
-    );
-    for name in ["BETA", "OFF", "PICK"] {
-        assert_eq!(tests.constant(name), Some(&Constant::Environment), "{name}");
-    }
-    for name in ["BIG", "MIXED"] {
-        assert_ne!(tests.constant(name), Some(&Constant::Environment), "{name}");
-    }
     // A declaration file's declarations are ambient, whatever they are written as.
     for path in ["/src/flags.d.ts", "/src/flags.d.mts", "/src/flags.d.css.ts"] {
         let module = summarize("export const FLAG = false;", path).unwrap();

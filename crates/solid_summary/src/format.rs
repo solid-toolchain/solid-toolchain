@@ -2,7 +2,7 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.5
+//! solid-summary 1.4
 //! server
 //! export Button component
 //! export LABEL value
@@ -38,10 +38,6 @@
 //!
 //! 1.4 changes no line: a type-only re-export (`export type { A } from`, `export { type A }
 //! from`) is an `export <name> type` line, no `reexport` (it provides no value).
-//!
-//! 1.5 changes no line: a `const <name> env` line also records an exported `const` holding a
-//! test of the build's environment that converts nothing (`import.meta.env.MODE === "test"`,
-//! `solid_semantic::origins::environment_test`; #149).
 //!
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
 //! specifier, then the `plain` lines sorted by name, then the `const` lines sorted by name, then
