@@ -1,5 +1,6 @@
 //! What the host says the project builds (`solid_semantic::host`): [`CheckCx::render_config`],
-//! read from the analysis options, and what it attests of Solid's packages
+//! read from the analysis options, whether it compiles the module after the checks
+//! ([`CheckCx::host_compiles`]), and what it attests of Solid's packages
 //! ([`CheckCx::solid_host`]), resolved once per run.
 
 use std::cell::OnceCell;
@@ -13,6 +14,13 @@ impl<'c> CheckCx<'c, '_> {
     /// whose premise is a field reports only when the field is known.
     pub fn render_config(&self) -> &'c solid_semantic::host::RenderConfig {
         self.options.host.render
+    }
+
+    /// Whether the host compiles the module after the checks ([`solid_semantic::host::Host`]'s
+    /// `compiles`): the backend then reports its own refusals, and a rule that renames a
+    /// compiler verdict is silent (FACTS.md V: one owner per problem).
+    pub fn host_compiles(&self) -> bool {
+        self.options.host.compiles
     }
 
     /// What the host attests of Solid's packages ([`solid_semantic::calls::Host::of_bundler`]):

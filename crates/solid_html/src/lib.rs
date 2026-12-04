@@ -199,7 +199,21 @@ pub fn normalize_attribute_value(name: &str, value: &str) -> String {
     if name != "style" && name != "class" {
         return value.to_owned();
     }
-    let mut normalized = String::new();
+    // Already normal (the common case): ASCII with no white space but single spaces, and for a
+    // style no space after `;` or `:`. The loop below would copy it unchanged.
+    let bytes = value.as_bytes();
+    if value.is_ascii()
+        && !bytes.iter().enumerate().any(|(index, &byte)| {
+            matches!(byte, b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
+                || (byte == b' '
+                    && index > 0
+                    && (bytes[index - 1] == b' '
+                        || (name == "style" && matches!(bytes[index - 1], b';' | b':'))))
+        })
+    {
+        return value.to_owned();
+    }
+    let mut normalized = String::with_capacity(value.len());
     let mut previous_was_whitespace = false;
     for character in value.chars().filter(|c| *c != '\r') {
         if character.is_whitespace() {

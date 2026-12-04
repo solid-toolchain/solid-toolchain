@@ -1,0 +1,286 @@
+//! `solid/removed-api`'s JSX part against the compile it renames: the compile's own `check()`
+//! (a check-only host, the compile's options as its render configuration) reports exactly
+//! where the transform with the same options refuses a removed 1.x attribute form, in every
+//! output mode, and a transform with the rule on reports its own `solid/removed-attribute`
+//! error alone (one owner per problem). Each merge-gate shape of PR #32 is an input here.
+
+use solid_compile::check::{CheckOptions, RuleSetting, check};
+use solid_compile::{
+    Diagnostic, DomOptions, DynamicOptions, Generate, Severity, SsrOptions, TransformOptions,
+    UniversalOptions, transform, transform_with_checks,
+};
+
+const RULE: &str = "solid/removed-api";
+
+fn dom(hydratable: bool) -> DomOptions<'static> {
+    DomOptions {
+        module_name: "@solidjs/web",
+        hydratable,
+        context_to_custom_elements: true,
+        omit_quotes: true,
+        omit_attribute_spacing: true,
+        inline_styles: true,
+        omit_nested_closing_tags: false,
+        omit_last_closing_tag: true,
+        validate: true,
+        wrap_conditionals: true,
+        effect_wrapper: Some("effect"),
+        dev: false,
+        delegate_events: true,
+        delegated_events: &[],
+        memo_wrapper: Some("memo"),
+        binding_names: false,
+        location_base: None,
+        component_names: false,
+    }
+}
+
+fn ssr(hydratable: bool) -> SsrOptions<'static> {
+    SsrOptions {
+        module_name: "@solidjs/web",
+        hydratable,
+        validate: true,
+        wrap_conditionals: true,
+        memo_wrapper: Some("memo"),
+        component_names: false,
+        location_base: None,
+        hoist_props: true,
+        dev: false,
+    }
+}
+
+const ELEMENTS: [&str; 2] = ["div", "main"];
+
+fn generates(elements: &[String]) -> Vec<(&'static str, Generate<'_>)> {
+    vec![
+        ("dom", Generate::Dom(dom(false))),
+        ("dom-hydratable", Generate::Dom(dom(true))),
+        ("ssr", Generate::Ssr(ssr(false))),
+        ("ssr-hydratable", Generate::Ssr(ssr(true))),
+        (
+            "universal",
+            Generate::Universal(UniversalOptions {
+                module_name: "./renderer.mjs",
+                effect_wrapper: Some("effect"),
+                memo_wrapper: Some("memo"),
+                wrap_conditionals: true,
+            }),
+        ),
+        (
+            "dynamic",
+            Generate::Dynamic(DynamicOptions {
+                dom: dom(false),
+                module_name: "./renderer.mjs",
+                elements,
+            }),
+        ),
+    ]
+}
+
+fn options<'o>(generate: Generate<'o>, built_ins: &'o [String]) -> TransformOptions<'o> {
+    TransformOptions {
+        host: Default::default(),
+        server_directive: Some("use server"),
+        filename: Some("input.jsx"),
+        require_import_source: None,
+        tsrx: false,
+        source_map: false,
+        static_marker: "@static",
+        built_ins,
+        lower_show: true,
+        generate,
+        passes: Default::default(),
+    }
+}
+
+fn rules(severity: Severity) -> [RuleSetting; 1] {
+    [RuleSetting::new(
+        solid_compile::check::rule(RULE).expect("the rule"),
+        severity,
+    )]
+}
+
+fn reports(source: &str, transform: &TransformOptions<'_>) -> Vec<Diagnostic> {
+    check(
+        source,
+        &CheckOptions::new(transform, &rules(Severity::Warning)),
+    )
+    .unwrap_or_else(|error| panic!("{}: {source}", error.message))
+    .into_iter()
+    .filter(|diagnostic| diagnostic.code == RULE)
+    .collect()
+}
+
+/// Every gate shape, unchecked by TypeScript (`// @ts-nocheck`).
+const SHAPES: &[&str] = &[
+    "export const a = <div classList={{ a: b }} on:click={f} attr:title={t} />;",
+    "export const a = <div bool:hidden={h} />;",
+    "export const a = <input use:activate />;",
+    "export const a = <button oncapture:click={() => {}} />;",
+    "export const a = <div on:unit-event={f} />;",
+    "export const a = <main><p><b classList={{ x: 1 }} /></p></main>;",
+    "export const a = <my-el use:tip />;",
+    "export const a = <svg:rect classList={{ a: 1 }} />;",
+    "export const a = <template><i on:click={f} /></template>;",
+    "export const a = <Show when={x}><div classList={{ a: 1 }} /></Show>;",
+    "export const a = <For each={xs}>{(x) => <li classList={{ a: x }} />}</For>;",
+    "export const App = () => (\n  <view classList={{ active: true }}>\n    <circle classList={{ round: true }} />\n    <text on:click={() => \"click\"}>caption</text>\n  </view>\n);",
+    "export const A = () => <circle classList={{ a: true }} />;",
+    "export const A = () => <div><circle classList={{ a: true }} /></div>;",
+    "export const A = () => <main><Comp><div classList={{ a: 1 }} /></Comp></main>;",
+    "export const App = () => (\n  <div children={<span classList={{ active: true }} />}>ok</div>\n);",
+    "export const App = () => <input children={<span classList={{a:true}} />} />;",
+    "export const App = () => <div children={<span classList={{ a: 1 }} />} />;",
+    "export const App = () => <div title={<b on:click={f} />} />;",
+    "export const App = () => <div {...rest} classList={{ a: 1 }} />;",
+    "export const a = <Button classList={{ a: b }} on:click={f} />;",
+    "export const a = <ui.Button classList={{ a: b }} />;",
+    r##"export const a = <svg><use xlink:href="#a" /></svg>;"##,
+    "export const a = <div class={{ a: b }} onClick={f} prop:value={v} />;",
+    "export const a = <><div classList={{ a: 1 }} /><p on:click={f} /></>;",
+    "export const a = x ? <div classList={{ a: 1 }} /> : <p />;",
+    "export const a = <div>{x && <span attr:id=\"y\" />}</div>;",
+    "export const a = <table><tr><td classList={{ a: 1 }} /></tr></table>;",
+    "export const a = <div title={<b classList={{ a: 1 }} />} title=\"x\" />;",
+    "export const a = <div innerHTML=\"x\"><span classList={{ a: 1 }} /></div>;",
+    "export const a = <div textContent=\"x\"><span classList={{ a: 1 }} /></div>;",
+    "export const a = <div innerHTML={h}><span classList={{ a: 1 }} /></div>;",
+    "export const a = <div children={<span classList={{ a: 1 }} />} children=\"x\" />;",
+    "export const a = <div children={<span classList={{ a: 1 }} />}>{x}</div>;",
+    "export const a = <img children={<span classList={{ a: 1 }} />} />;",
+    "export const a = <input>{<span classList={{ a: 1 }} />}</input>;",
+    "export const a = <div innerHTML=\"x\" children={<span classList={{ a: 1 }} />} />;",
+    "export const a = <div {...p} children={<span classList={{ a: 1 }} />}>ok</div>;",
+    "export const a = <Comp children={<span classList={{ a: 1 }} />}>ok</Comp>;",
+    "export const a = <div ref={<span classList={{ a: 1 }} />} />;",
+    "export const a = <div onClick={<span classList={{ a: 1 }} />} />;",
+    "export const a = <div style={<span classList={{ a: 1 }} />} />;",
+    "export const a = <div class={<span classList={{ a: 1 }} />} />;",
+    "export const a = <script>{<span classList={{ a: 1 }} />}</script>;",
+    "export const a = <textarea>{<span classList={{ a: 1 }} />}</textarea>;",
+    // A `<noscript>`'s children: the DOM renders none and refuses their removed forms all the
+    // same (opus-pr32-r2 1), through native elements alone.
+    "export const a = <noscript><div classList={{ a: 1 }} /></noscript>;",
+    "export const a = <noscript><p><b on:click={f} /><i attr:x=\"1\" /></p></noscript>;",
+    "export const a = <div><noscript><img use:x /></noscript></div>;",
+    "export const a = <noscript><Comp><div classList={{ a: 1 }} /></Comp></noscript>;",
+    "export const a = <noscript>{<div classList={{ a: 1 }} />}</noscript>;",
+    "export const a = <noscript><><div classList={{ a: 1 }} /></></noscript>;",
+    "export const a = <noscript classList={{ a: 1 }}><div bool:x={y} /></noscript>;",
+    "export const a = <noscript><noscript><div classList={{ a: 1 }} /></noscript></noscript>;",
+    "export const a = <template><div classList={{ a: 1 }} /></template>;",
+    "export const a = <noscript><main><div classList={{ a: 1 }} /></main></noscript>;",
+    "export const a = <noscript><view><div classList={{ a: 1 }} /></view></noscript>;",
+];
+
+/// `source` with each removed form written as an attribute Solid 2 keeps (`classList` →
+/// `class`, `on:x` → `data-on-x`, ...): whether the module compiles but for those forms.
+fn without_removed_forms(source: &str) -> String {
+    let mut out = source.replace("classList=", "class=");
+    for prefix in ["oncapture:", "on:", "attr:", "bool:", "use:"] {
+        out = out.replace(
+            &format!(" {prefix}"),
+            &format!(" data-{}-", &prefix[..prefix.len() - 1]),
+        );
+    }
+    out
+}
+
+/// Where the compile refuses a removed form, `check()` reports it (with every other refusal of
+/// the module); where it compiles, `check()` reports nothing. A module the backend refuses for
+/// another reason once the forms are gone (`solid/internal` on the JSX of a `children` beside
+/// content on the DOM, of a spread element's `children` on the server, of a void element's
+/// children) is outside the verdicts' contract (`solid_plan::effective`: the compile succeeds in
+/// that mode): the rule may stay silent there, never report where the compile succeeds.
+#[test]
+fn check_reports_where_the_compile_refuses() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
+    let mut refused = 0;
+    let mut otherwise = 0;
+    let mut failures = Vec::new();
+    for shape in SHAPES {
+        let source = format!("// @ts-nocheck\n{shape}");
+        for (name, generate) in generates(&elements) {
+            let options = options(generate, &built_ins);
+            let found = reports(&source, &options);
+            match transform(&source, &options) {
+                Ok(_) => {
+                    if !found.is_empty() {
+                        failures.push(format!("{name}: compiles but reported\n{source}"));
+                    }
+                }
+                Err(error) if error.code == "solid/removed-attribute" => {
+                    refused += 1;
+                    let reported = found.iter().any(|diagnostic| {
+                        diagnostic.span == error.span
+                            && error.message.starts_with(&diagnostic.message)
+                    });
+                    if reported {
+                        continue;
+                    }
+                    if transform(&without_removed_forms(&source), &options).is_err() {
+                        otherwise += 1;
+                    } else {
+                        failures.push(format!(
+                            "{name}: refused at {:?} but not reported\n{source}",
+                            error.span
+                        ));
+                    }
+                }
+                // Another refusal first: what it reports is not checked here.
+                Err(_) => {}
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    assert!(refused >= 60, "{refused}");
+    // The DOM's dropped `children` JSX (5 shapes, with and without hydration), a void
+    // element's JSX children (DOM and SSR, × 2), the server's spread `children` (× 2).
+    assert_eq!(otherwise, 16, "{otherwise}");
+}
+
+/// A compile owns its refusal: with the rule on, at any level, the compile fails with its own
+/// `solid/removed-attribute` error; universal output compiles with no report of the rule.
+#[test]
+fn a_compile_reports_its_own_error() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
+    let source = "// @ts-nocheck\nexport const a = <view classList={{ on: true }} />;\nexport const b = <div classList={{ on: true }} />;\n";
+    for severity in [Severity::Warning, Severity::Error] {
+        for (name, generate) in generates(&elements) {
+            let options = options(generate, &built_ins);
+            match transform_with_checks(source, &options, None, &rules(severity)) {
+                Err(error) => assert_eq!(error.code, "solid/removed-attribute", "{name}"),
+                Ok(output) => {
+                    assert_eq!(name, "universal");
+                    assert!(output.diagnostics.iter().all(|d| d.code != RULE));
+                }
+            }
+        }
+    }
+}
+
+/// `check()` has no project host: TypeScript may check JavaScript with no pragma, and checks a
+/// TypeScript dialect (TS2322 on each form); only a file TypeScript does not check reports.
+#[test]
+fn check_leaves_checked_files_to_typescript() {
+    let built_ins = solid_compile::default_built_ins();
+    let source = "export const a = <div classList={{ a: true }} />;";
+    for filename in ["input.jsx", "input.tsx"] {
+        let options = TransformOptions {
+            filename: Some(filename),
+            ..options(Generate::Dom(dom(false)), &built_ins)
+        };
+        assert!(reports(source, &options).is_empty(), "{filename}");
+        assert!(
+            reports(&format!("// @ts-check\n{source}"), &options).is_empty(),
+            "{filename}"
+        );
+        assert_eq!(
+            reports(&format!("// @ts-nocheck\n{source}"), &options).len(),
+            1,
+            "{filename}"
+        );
+    }
+}

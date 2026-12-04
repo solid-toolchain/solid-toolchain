@@ -14,6 +14,7 @@ mod modes;
 mod origins;
 mod prototypes;
 mod render;
+mod retained;
 mod server;
 mod show;
 mod snapshots;
@@ -24,7 +25,8 @@ mod written;
 
 pub use depth::TooDeep;
 pub use prototypes::Extended;
-pub use render::{Render, Unrendered};
+pub use render::{Render, Unbuilt, Unrendered};
+pub use retained::Unused;
 pub use show::Unlowered;
 pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 
@@ -36,6 +38,7 @@ pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 #[derive(Default)]
 pub struct Shared {
     render: render::Cells,
+    retained: retained::Cells,
     imports: imports::Cells,
     modes: modes::Cells,
     origins: origins::Cells,

@@ -1,13 +1,30 @@
 //! The catalog itself: every shape is a module the compiler and the checker accept at every size
 //! the gate measures, 1, n, 2n and 4n (a shape that fails to parse would measure the error path
-//! only), and the check workload runs on it.
+//! only), and the check workload runs on it. The shapes of [`REFUSED_BY_WEB_COMPILES`] aside:
+//! what they measure is the check of a module the web compiles refuse.
 
 use solid_scaling::shapes;
 
-fn compile(source: &str) -> Result<(), String> {
-    for workload in solid_scaling::workloads::Workload::ALL {
-        if workload == solid_scaling::workloads::Workload::Check {
-            std::hint::black_box(workload.run(source));
+/// Shapes with a Solid 1.x attribute form on a native element: every web compile refuses them
+/// with `solid/removed-attribute` (the universal one compiles them as written), and the check
+/// workload reports each form from the render facts' verdicts, which is what they measure.
+const REFUSED_BY_WEB_COMPILES: [&str; 1] = ["siblings/removed-native-attributes@nocheck"];
+
+fn compile(source: &str, refused: bool) -> Result<(), String> {
+    use solid_scaling::workloads::Workload;
+    for workload in Workload::ALL {
+        if workload == Workload::Check {
+            let reports = workload.run(source);
+            if refused && reports == 0 {
+                return Err("check: nothing reported".to_owned());
+            }
+            std::hint::black_box(reports);
+        } else if refused && workload != Workload::Universal {
+            match workload.compile(source) {
+                Err(error) if error.contains("was removed in Solid 2.0") => {}
+                Err(error) => return Err(format!("{}: {error}", workload.name())),
+                Ok(_) => return Err(format!("{}: compiles", workload.name())),
+            }
         } else {
             workload
                 .compile(source)
@@ -30,9 +47,10 @@ fn every_shape_compiles() {
         let n = shape.pattern().n();
         for size in [1, n, 2 * n, 4 * n] {
             let source = shape.source(size);
+            let refused = REFUSED_BY_WEB_COMPILES.contains(&shape.name().as_str());
             let result = std::thread::Builder::new()
                 .stack_size(256 << 20)
-                .spawn(move || compile(&source))
+                .spawn(move || compile(&source, refused))
                 .unwrap()
                 .join()
                 .unwrap();

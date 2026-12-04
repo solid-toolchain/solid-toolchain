@@ -55,7 +55,7 @@ What the gate promises on every pull request that touches code, and what it does
   does not reach (a mode or an option the workloads do not set, a construct no sampled file
   writes);
 - loops inside the standard library (`slice::contains`, `str::find`, memcpy) outside the cover:
-  the counters do not see them, and the cover holds 185 of 802 shapes. The weekly full
+  the counters do not see them, and the cover holds 192 of 809 shapes. The weekly full
   instruction run (`scaling-instructions.yml`) is the backstop.
 
 ## The per-PR gate
@@ -118,7 +118,7 @@ and no pull request has a cover file to regenerate. `tests/cover.rs` checks what
 greedy set cover over the catalog in which every construct (165) and every pair of a pattern
 and a context (90) appears at least once. At each step the shape covering the most of what is
 still uncovered wins; among equals the one with the most instruction pins, then catalog order.
-185 of 802 shapes, under the 7 workloads: 1295 cases. It holds 17 of the 73 pinned cases and
+192 of 809 shapes, under the 7 workloads: 1344 cases. It holds 17 of the 73 pinned cases and
 all 17 pinned (workload, construct) families: a cost that needs one construct in one
 context outside it is seen per PR by the counters if it runs in code we build, and by the
 weekly whole-catalog run otherwise (the counts above as of this writing; `solid-scaling cover`'s
@@ -319,7 +319,7 @@ its own.
   attributes, a module TypeScript does not check, a module graph: the checked module and the
   files its imports lead through, each after a `shapes::FILE` line, which the check workload
   loads as one project so the cross-module export queries walk them), named
-  `pattern/construct@context` (unique): 802 shapes. Sizes: 64 items (siblings,
+  `pattern/construct@context` (unique): 809 shapes. Sizes: 64 items (siblings,
   references), 256 levels (nesting: past the facts' depth gate at every size, which bounds what
   they do below it and would otherwise make the growth jump), 8,192 characters (size).
 - `workloads::Workload`: `dom`, `dom-hydratable`, `dom-lower-show`, `ssr`, `ssr-hydratable`,

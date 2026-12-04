@@ -384,6 +384,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/prefer-for`
 - `solid/prefer-structured-class`
 - `solid/reactivity`
+- `solid/removed-api`
 - `solid/self-closing-comp`
 - `solid/style-prop`
 <!-- rule-list:compiler-rule-ids end -->

@@ -137,6 +137,13 @@ pub(crate) struct Programs {
     /// (normalized, with a trailing `/`): a file there is never known unchecked, its configs
     /// unread ([`Programs::in_cache`]).
     caches: Vec<String>,
+    /// Every `node_modules` directory of the searched roots (outside another `node_modules`,
+    /// `.git` and the cache directories), sorted: where any build rooted in the workspace can
+    /// look a package up, whatever directory it resolves from (a bundler's `root` and
+    /// `dedupe`, a linked workspace package kept by its link; sol-pr32 2). All of them only
+    /// under [`Programs::none_check`], whose proof walked everything; the runtime link fact
+    /// (`crate::runtime`) reads it only then.
+    pub modules: Arc<[PathBuf]>,
     /// Read with every file of the search ([`discover`]'s `everything`, the type layer's
     /// universe): every JSON file a config's chain may set `checkJs` from was read, whatever
     /// the others say. Otherwise the read stops once one sets it.
@@ -388,6 +395,9 @@ struct WalkedFiles {
     caches: Vec<PathBuf>,
     /// Whether a directory or entry could not be read (permissions): it may hold a config.
     unreadable: bool,
+    /// The `node_modules` directories met (never entered): with `everything`, every one under
+    /// the roots outside another `node_modules`, `.git` and the cache directories.
+    modules: Vec<PathBuf>,
 }
 
 /// Every `*.json` file under `roots` (less `skip`, `node_modules`, `.git` and cache
@@ -407,6 +417,8 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
     let unreadable = std::sync::atomic::AtomicBool::new(false);
     let caches = Arc::new(Mutex::new(Vec::new()));
     let skipped = Arc::clone(&caches);
+    let modules = Arc::new(Mutex::new(Vec::new()));
+    let met = Arc::clone(&modules);
     let skip = skip.map(Path::to_owned);
     builder
         .require_git(false)
@@ -414,10 +426,15 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
         .follow_links(false)
         .filter_entry(move |entry| {
             let name = entry.file_name();
-            if name == "node_modules"
-                || name == ".git"
-                || skip.as_deref().is_some_and(|skip| entry.path() == skip)
-            {
+            if name == "node_modules" {
+                // Where a loader looks packages up: kept for the runtime link fact
+                // ([`Programs::modules`]), a link to one included.
+                met.lock()
+                    .expect("not poisoned")
+                    .push(entry.path().to_owned());
+                return false;
+            }
+            if name == ".git" || skip.as_deref().is_some_and(|skip| entry.path() == skip) {
                 return false;
             }
             // The first walk reads a cache the ignore rules leave, as `solid-check`'s own walk
@@ -479,6 +496,7 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
         linked: linked.into_inner().expect("not poisoned"),
         caches: std::mem::take(&mut *caches.lock().expect("not poisoned")),
         unreadable: unreadable.into_inner(),
+        modules: std::mem::take(&mut *modules.lock().expect("not poisoned")),
     }
 }
 
@@ -1102,6 +1120,7 @@ pub(crate) fn discover(
     let mut read = Reading::default();
     let mut caches: Vec<PathBuf> = Vec::new();
     let mut linked: Vec<PathBuf> = Vec::new();
+    let mut modules: Vec<PathBuf> = Vec::new();
     complete &= read.follow(named);
     let no_check = read.any(|scan| scan.no_check);
     let mut checks = read.any(|scan| scan.checks);
@@ -1117,6 +1136,9 @@ pub(crate) fn discover(
             complete &= !escapes(&all.linked, &searched) && !all.unreadable;
             caches = all.caches;
             linked = all.linked;
+            modules = all.modules;
+            modules.sort();
+            modules.dedup();
             let rest: Vec<PathBuf> = all
                 .json
                 .into_iter()
@@ -1240,6 +1262,7 @@ pub(crate) fn discover(
             .iter()
             .map(|cache| format!("{}/", normalized(cache)))
             .collect(),
+        modules: modules.into(),
         active,
         searched: searched
             .iter()

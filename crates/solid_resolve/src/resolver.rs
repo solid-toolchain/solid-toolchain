@@ -10,8 +10,8 @@ use oxc_resolver::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_project::{
-    JsPrograms, Lookup, RelativeResolver, Resolution, Resolver, RuntimeExport, RuntimeUnknown,
-    normalize_path,
+    InferredProject, JsPrograms, Lookup, RelativeResolver, Resolution, Resolver, RuntimeExport,
+    RuntimeModule, RuntimeUnknown, normalize_path,
 };
 
 use solid_semantic::calls::{Redirected, SolidPackage};
@@ -220,6 +220,9 @@ pub struct NodeResolver {
     /// The workspace's roots ([`NodeResolver::set_workspace`]): empty when the host gave none,
     /// and then the configs of the workspace are not known.
     workspace: Mutex<Workspace>,
+    /// What the host attests of the editor's inferred project
+    /// ([`NodeResolver::with_inferred_project`]); absent by default.
+    inferred: Mutex<InferredProject>,
     /// Per JavaScript file: [`Resolver::js_programs`]'s answer, until the configs may change.
     coverage: Mutex<FxHashMap<String, JsPrograms>>,
     /// The configs (and the files they extend) the nearest-config answers of
@@ -351,6 +354,7 @@ impl NodeResolver {
             tsconfigs: Mutex::default(),
             configs: Mutex::default(),
             workspace: Mutex::default(),
+            inferred: Mutex::default(),
             coverage: Mutex::default(),
             coverage_inputs: Mutex::default(),
             roots: Mutex::default(),
@@ -387,6 +391,18 @@ impl NodeResolver {
     /// ([`Resolver::refresh_programs`]).
     pub fn with_observed_workspace(self, roots: Vec<PathBuf>, observed: Vec<PathBuf>) -> Self {
         self.set_observed_workspace(roots, Some(observed));
+        self
+    }
+
+    /// What the host attests of the editor's inferred project ([`InferredProject`]): a host
+    /// whose results an editor shows beside its own TypeScript diagnostics (the language
+    /// server) passes what the editor said, [`InferredProject::Unattested`] when it said
+    /// nothing. The coverage of a JavaScript file no config holds then follows it
+    /// ([`Resolver::js_programs`]), and so do the type layer's answers
+    /// ([`solid_project::ProgramConfigs::inferred`]).
+    pub fn with_inferred_project(self, inferred: InferredProject) -> Self {
+        *lock(&self.inferred) = inferred;
+        lock(&self.coverage).clear();
         self
     }
 
@@ -586,10 +602,12 @@ impl NodeResolver {
         let deep = Path::new(path)
             .parent()
             .is_some_and(|directory| self.too_deep(directory));
+        let mut configured = false;
         if !modules
             && !deep
             && let Some(config) = self.config_of_file(oxc, path)
         {
+            configured = true;
             // What the answer was read from: an edit of a file it extends under another name
             // (`base.json`) must reach [`NodeResolver::invalidate`] ([`Resolver::reads_config`]).
             let chain = self.chain(config.path());
@@ -628,8 +646,18 @@ impl NodeResolver {
         };
         if programs.none_check && !programs.in_cache(path) {
             // No config of a completely searched workspace sets `checkJs` (a cache directory's
-            // aside: its configs are not read, so its files are not answered here).
-            JsPrograms::Unchecked
+            // aside: its configs are not read, so its files are not answered here). An
+            // editor's inferred project is one more program, with options no file holds: it
+            // takes a file no config holds (the nearest config that includes it, read above,
+            // is the configured project an editor opens for it).
+            let inferred = *lock(&self.inferred);
+            if !inferred.may_check_js() || (!modules && !deep && configured) {
+                JsPrograms::Unchecked
+            } else if inferred == InferredProject::CheckJs(true) && !modules {
+                JsPrograms::Checked
+            } else {
+                JsPrograms::Unknown
+            }
         } else if modules || programs.no_check {
             JsPrograms::Unknown
         } else if programs.includes(Path::new(path)) {
@@ -726,11 +754,54 @@ impl NodeResolver {
         lock(&self.runtime).work()
     }
 
+    /// The importer of a runtime link question ([`Resolver::runtime_export`],
+    /// [`Resolver::runtime_module`]) as a path, or why its imports may not be the ones that run:
+    /// no packages read, a TypeScript dialect (compiled first: unused and type-only imports are
+    /// erased), a file a TypeScript program may emit, a specifier a path mapping may redirect.
+    fn runtime_importer<'p>(
+        &self,
+        importer: &'p str,
+        specifier: &str,
+    ) -> Result<(&'p Path, Arc<[PathBuf]>), RuntimeUnknown> {
+        let Some(oxc) = self.oxc.as_ref().filter(|_| self.options.packages) else {
+            return Err(RuntimeUnknown::NotAttested);
+        };
+        // A TypeScript dialect (`.ts`, `.tsx`, `.tsrx`, ...) is compiled before it runs, and
+        // every compiler erases the imports it finds unused or used as types only.
+        if !(importer.ends_with(".js") || importer.ends_with(".jsx")) || in_node_modules(importer) {
+            return Err(RuntimeUnknown::Transformed);
+        }
+        let Some(modules) = self.runs_as_written(oxc, importer) else {
+            return Err(RuntimeUnknown::TypeScriptEmit);
+        };
+        let path = Path::new(importer);
+        let directory = path.parent().ok_or(RuntimeUnknown::Specifier)?;
+        if self.path_mapped(oxc, directory, specifier) {
+            return Err(RuntimeUnknown::PathMapping);
+        }
+        // One view of where a Solid specifier goes from this file
+        // ([`Resolver::solid_redirects`]: a workspace package or a linked directory of that
+        // name, another package under it, a `browser` field): where this resolver does not
+        // send it to the package's installed copy, nothing is proven of what loads.
+        if let Some((package, _)) = crate::runtime::package_name(specifier)
+            && self.solid_redirects(importer).contains(package)
+        {
+            return Err(RuntimeUnknown::Redirected);
+        }
+        Ok((path, modules))
+    }
+
     /// Whether the JavaScript file at `importer` runs as written: no TypeScript program of the
     /// workspace can hold a JavaScript file (none sets `checkJs`, none names `allowJs` or turns
     /// `noEmit` off, and the search of the configs was complete), so none emits it as CommonJS
-    /// or with its imports erased (sol-pr34 4). Without a workspace nothing is known.
-    fn runs_as_written(&self, oxc: &ResolverGeneric<WorkspaceFs>, importer: &str) -> bool {
+    /// or with its imports erased (sol-pr34 4). Without a workspace nothing is known. With the
+    /// proof comes its walk of everything: every `node_modules` directory of the workspace
+    /// ([`Programs::modules`]), which the link fact reads.
+    fn runs_as_written(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        importer: &str,
+    ) -> Option<Arc<[PathBuf]>> {
         let programs = loop {
             match self.programs(oxc) {
                 Ok(programs) => break programs,
@@ -738,9 +809,11 @@ impl NodeResolver {
                 Err(()) => drop(lock(&self.reading)),
             }
         };
-        programs.is_some_and(|programs| {
-            programs.none_check && !programs.may_emit_js && !programs.in_cache(importer)
-        })
+        programs
+            .filter(|programs| {
+                programs.none_check && !programs.may_emit_js && !programs.in_cache(importer)
+            })
+            .map(|programs| Arc::clone(&programs.modules))
     }
 
     /// Whether a build that applies TypeScript's path mapping may load another module for
@@ -1406,6 +1479,7 @@ impl Resolver for NodeResolver {
     fn program_configs(&self) -> Option<Arc<solid_project::ProgramConfigs>> {
         let oxc = self.oxc.as_ref()?;
         let universe = self.universe(oxc)?;
+        let inferred = *lock(&self.inferred);
         let normalized = |path: &Path| normalize_path(&path.to_string_lossy());
         let mut configs: Vec<String> = universe
             .checking_configs
@@ -1435,7 +1509,9 @@ impl Resolver for NodeResolver {
             programs,
             programs_complete: complete && !universe.reporting_option,
             caches: universe.caches().to_vec(),
-            digest: universe.digest,
+            // The posture is part of what a membership answer was read from.
+            digest: universe.digest ^ inferred_salt(inferred),
+            inferred,
         }))
     }
 
@@ -1444,26 +1520,21 @@ impl Resolver for NodeResolver {
     /// ([`NodeResolver::path_mapped`]); read from the installed packages, whatever the
     /// conditions and the platform this resolver resolves the graph with.
     fn runtime_export(&self, importer: &str, specifier: &str, name: &str) -> RuntimeExport {
-        let unknown = RuntimeExport::Unknown;
-        let Some(oxc) = self.oxc.as_ref().filter(|_| self.options.packages) else {
-            return unknown(RuntimeUnknown::NotAttested);
-        };
-        // A TypeScript dialect (`.ts`, `.tsx`, `.tsrx`, ...) is compiled before it runs, and
-        // every compiler erases the imports it finds unused or used as types only.
-        if !(importer.ends_with(".js") || importer.ends_with(".jsx")) || in_node_modules(importer) {
-            return unknown(RuntimeUnknown::Transformed);
+        match self.runtime_importer(importer, specifier) {
+            Ok((importer, modules)) => {
+                lock(&self.runtime).export(importer, specifier, name, &modules)
+            }
+            Err(reason) => RuntimeExport::Unknown(reason),
         }
-        if !self.runs_as_written(oxc, importer) {
-            return unknown(RuntimeUnknown::TypeScriptEmit);
+    }
+
+    /// The module half of the runtime link fact ([`crate::runtime`]), under the same
+    /// conditions as [`NodeResolver::runtime_export`].
+    fn runtime_module(&self, importer: &str, specifier: &str) -> RuntimeModule {
+        match self.runtime_importer(importer, specifier) {
+            Ok((importer, modules)) => lock(&self.runtime).loads(importer, specifier, &modules),
+            Err(reason) => RuntimeModule::Unknown(reason),
         }
-        let importer = Path::new(importer);
-        let Some(directory) = importer.parent() else {
-            return unknown(RuntimeUnknown::Specifier);
-        };
-        if self.path_mapped(oxc, directory, specifier) {
-            return unknown(RuntimeUnknown::PathMapping);
-        }
-        lock(&self.runtime).export(importer, specifier, name)
     }
 
     /// Per Solid specifier written in `importer`: sent elsewhere when a path mapping may
@@ -1771,6 +1842,17 @@ impl FileSystem for WorkspaceFs {
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         solid_kernel::work::tick();
         self.os.canonicalize(path)
+    }
+}
+
+/// What [`InferredProject`] adds to a membership digest (`0` when absent: a batch host's digest
+/// is the search's own).
+fn inferred_salt(inferred: InferredProject) -> u128 {
+    match inferred {
+        InferredProject::Absent => 0,
+        InferredProject::Unattested => 0x9e37_79b9_7f4a_7c15,
+        InferredProject::CheckJs(true) => 0xc2b2_ae3d_27d4_eb4f,
+        InferredProject::CheckJs(false) => 0x1656_67b1_9e37_79f9,
     }
 }
 

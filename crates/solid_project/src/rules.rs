@@ -718,7 +718,10 @@ pub fn settle_imported<R: Resolver>(
     for case in cases {
         let result = case.settle(|question| {
             // imports:begin
-            if matches!(question.ask, Ask::MissingExport | Ask::ExportedBy(_)) {
+            if matches!(
+                question.ask,
+                Ask::MissingExport | Ask::ExportedBy(_) | Ask::MissingModule | Ask::Renamed(_)
+            ) {
                 return Some(
                     imported
                         .binary_search_by_key(&question.span, |token| token.token)
@@ -786,28 +789,46 @@ impl<'g, R: Resolver> ExportAnswers<'g, R> {
     }
 
     fn answer(&self, ask: Ask, token: &'g ImportedToken) -> Answer {
-        use crate::RuntimeExport;
+        use crate::{RuntimeExport, RuntimeModule};
         solid_kernel::work::tick();
-        let specifier = match ask {
-            Ask::ExportedBy(module) => module.as_str(),
-            _ => token.specifier.as_str(),
+        // removed-api:begin
+        if ask == Ask::MissingModule {
+            // Asked once per declaration: not memoized.
+            let link = match self.graph.path(self.file) {
+                Some(importer) => self
+                    .graph
+                    .resolver()
+                    .runtime_module(importer, &token.specifier),
+                None => RuntimeModule::Unknown(crate::RuntimeUnknown::NotAttested),
+            };
+            return match link {
+                RuntimeModule::NotExported => Answer::Yes,
+                RuntimeModule::Loads => Answer::No,
+                RuntimeModule::Unknown(_) => Answer::Unknown,
+            };
+        }
+        // removed-api:end
+        let (specifier, name) = match ask {
+            Ask::ExportedBy(module) => (module.as_str(), token.imported.as_str()),
+            // removed-api
+            Ask::Renamed(rename) => (token.specifier.as_str(), rename.as_str()),
+            _ => (token.specifier.as_str(), token.imported.as_str()),
         };
         let link = *self
             .answers
             .borrow_mut()
-            .entry((specifier, token.imported.as_str()))
+            .entry((specifier, name))
             .or_insert_with(|| match self.graph.path(self.file) {
-                Some(importer) => {
-                    self.graph
-                        .resolver()
-                        .runtime_export(importer, specifier, &token.imported)
-                }
+                Some(importer) => self
+                    .graph
+                    .resolver()
+                    .runtime_export(importer, specifier, name),
                 None => RuntimeExport::Unknown(crate::RuntimeUnknown::NotAttested),
             });
         match (ask, link) {
             (_, RuntimeExport::Unknown(_)) => Answer::Unknown,
             (Ask::MissingExport, RuntimeExport::Missing)
-            | (Ask::ExportedBy(_), RuntimeExport::Exported) => Answer::Yes,
+            | (Ask::ExportedBy(_) | Ask::Renamed(_), RuntimeExport::Exported) => Answer::Yes,
             _ => Answer::No,
         }
     }

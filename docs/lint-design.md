@@ -113,7 +113,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `prefer-show` | off | — | not planned |
 | `prefer-structured-class` | error | ✅ shipped (facts: the class's sole writer, a proven re-run, printed text and tokens; whole class names; report only) | done |
 | `reactivity` | warn | ✅ shipped (narrow subset) | widen within zero-false-positive bar |
-| `removed-api` | error | partly compiler (removed 1.x JSX forms, build only: solid-check and the LSP do not report them yet) | expose the compiler's part to the check paths; the API part is a future rule |
+| `removed-api` | error | ✅ shipped, narrowed (1.x imports proven not to link or resolve under every installed copy and `exports` condition set, only in JavaScript TypeScript neither checks nor can emit: TS2305/TS2307 otherwise; the removed 1.x JSX forms as the configured web compile's own verdict, in check-only hosts, where TypeScript reports no TS2322: the compile reports its own error) ([`docs/rules/removed-api.md`](rules/removed-api.md)) | — |
 | `require-async-server-function` | error | — | future rule (server functions) |
 | `self-closing-comp` | warn | ✅ shipped ("no children" is the compiler's; fix ` />`, the same output; the plugin's `component`/`html` options, read from `solid-check.json` and the LSP settings) | — |
 | `style-prop` | warn | ✅ shipped, narrowed (render facts' writers, the constants' keys, the style sink's printed declarations; a camelCase key whose lowercase spelling no CSS property is, unless TypeScript rejects it (TS2353/TS2561, asked); a string written in place; fixes held to Solid 2.0.4 by the fix check) | numbers on lengths (quirks mode), names the data does not know, `style={S}`: see [`docs/rules/style-prop.md`](rules/style-prop.md) |

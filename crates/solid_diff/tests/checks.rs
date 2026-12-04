@@ -301,3 +301,150 @@ fn no_invalid_server_capture_is_the_server_function_check() {
     assert!(rejected > 0 && accepted > 10, "{rejected} / {accepted}");
 }
 // no-invalid-server-capture: end
+
+// removed-api:begin
+/// `solid/removed-api`'s JSX part renames the compile's own verdict: on every input (with
+/// `// @ts-nocheck` in front, so TypeScript does not check it) and in every output mode (DOM,
+/// SSR, each hydratable or not, universal, dynamic with `div` and `span` as the DOM's),
+/// `check` reports nothing where the compile succeeds, and where it refuses a removed 1.x
+/// attribute form `check` reports that span with the compile's message, unless the module
+/// fails otherwise once the forms are gone (outside the verdicts' contract: then the rule may
+/// be silent, never report where the compile succeeds).
+#[test]
+fn removed_api_is_the_removed_attribute_error() {
+    use solidjs_compiler::{Generate, Renderer};
+    let rules = vec![CheckRule::new("solid/removed-api", Severity::Warning)];
+    let modes: Vec<(&str, CompileOptions)> = vec![
+        ("dom", CompileOptions::default()),
+        (
+            "dom-hydratable",
+            CompileOptions {
+                hydratable: true,
+                ..CompileOptions::default()
+            },
+        ),
+        (
+            "ssr",
+            CompileOptions {
+                generate: Generate::Ssr,
+                ..CompileOptions::default()
+            },
+        ),
+        (
+            "ssr-hydratable",
+            CompileOptions {
+                generate: Generate::Ssr,
+                hydratable: true,
+                ..CompileOptions::default()
+            },
+        ),
+        (
+            "universal",
+            CompileOptions {
+                generate: Generate::Universal,
+                module_name: "./renderer".to_owned(),
+                ..CompileOptions::default()
+            },
+        ),
+        (
+            "dynamic",
+            CompileOptions {
+                generate: Generate::Dynamic,
+                module_name: "./renderer".to_owned(),
+                renderers: vec![Renderer {
+                    name: "dom".to_owned(),
+                    module_name: Some("@solidjs/web".to_owned()),
+                    elements: vec!["div".to_owned(), "span".to_owned()],
+                }],
+                ..CompileOptions::default()
+            },
+        ),
+    ];
+    let without_forms = |source: &str| {
+        let mut out = source.replace("classList", "class");
+        for prefix in ["oncapture:", "on:", "attr:", "bool:", "use:"] {
+            out = out.replace(prefix, &format!("data-{}-", &prefix[..prefix.len() - 1]));
+        }
+        out
+    };
+    let (mut refused, mut reported, mut otherwise) = (0, 0, 0);
+    let mut failures = Vec::new();
+    for input in inputs() {
+        if input.kind == InputKind::Tsrx {
+            continue;
+        }
+        let source = format!("// @ts-nocheck\n{}", input.source);
+        let candidate = ["classList", "on:", "oncapture:", "attr:", "bool:", "use:"]
+            .iter()
+            .any(|form| source.contains(form));
+        for (mode, base) in &modes {
+            let options = CompileOptions {
+                filename: Some(input.filename.clone()),
+                ..base.clone()
+            };
+            let Ok(found) = check(
+                &source,
+                &CheckOptions {
+                    compile: options.clone(),
+                    rules: Some(rules.clone()),
+                },
+            ) else {
+                continue;
+            };
+            let found: Vec<_> = found
+                .into_iter()
+                .filter(|diagnostic| diagnostic.code == "solid/removed-api")
+                .collect();
+            if !candidate {
+                if !found.is_empty() {
+                    failures.push(format!("{} {mode}: reported with no form", input.key()));
+                }
+                continue;
+            }
+            reported += found.len();
+            match compile(&source, &options) {
+                Ok(_) => {
+                    if !found.is_empty() {
+                        failures.push(format!(
+                            "{} {mode}: compiles, reported at {:?}",
+                            input.key(),
+                            found.iter().map(|d| d.start).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let Some(diagnostic) = error
+                        .diagnostic()
+                        .filter(|diagnostic| diagnostic.code == "solid/removed-attribute")
+                    else {
+                        continue;
+                    };
+                    refused += 1;
+                    let agrees = found.iter().any(|ours| {
+                        ours.start == diagnostic.start
+                            && ours.end == diagnostic.end
+                            && diagnostic.message.starts_with(&ours.message)
+                    });
+                    if agrees {
+                        continue;
+                    }
+                    if compile(&without_forms(&source), &options).is_err() {
+                        otherwise += 1;
+                    } else {
+                        failures.push(format!(
+                            "{} {mode}: refused at {}, not reported",
+                            input.key(),
+                            diagnostic.start
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "removed-api: {refused} refusals, {reported} reports, {otherwise} refused otherwise too"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(refused > 0, "{refused}");
+}
+// removed-api:end

@@ -29,8 +29,8 @@ pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
 pub use project::{Contents, Demanded, Project, Reader, Update};
 pub use query::{Demand, Resolved, Summaries};
 pub use resolve::{
-    JsPrograms, Lookup, ProgramConfigs, RelativeResolver, Resolution, Resolver, RuntimeExport,
-    RuntimeUnknown, is_javascript, normalize_path,
+    InferredProject, JsPrograms, Lookup, ProgramConfigs, RelativeResolver, Resolution, Resolver,
+    RuntimeExport, RuntimeModule, RuntimeUnknown, is_javascript, normalize_path,
 };
 pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting, TypeScope};
 pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};

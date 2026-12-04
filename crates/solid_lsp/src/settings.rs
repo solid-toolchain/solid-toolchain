@@ -11,9 +11,18 @@
 //!   "diagnostics": { "workspace": false },
 //!   "inlayHints": { "reactivity": false },
 //!   "resolve": { "conditions": ["solid", "browser", "import", "default"] },
-//!   "types": false
+//!   "types": false,
+//!   "typescript": { "inferredCheckJs": false }
 //! }
 //! ```
+//!
+//! `typescript.inferredCheckJs` is what the editor's TypeScript does with a JavaScript file no
+//! `tsconfig.json` or `jsconfig.json` holds (its inferred project's `checkJs`: VS Code's
+//! `js/ts.implicitProjectConfig.checkJs`, which no file of the workspace holds). The server
+//! also reads it from a `js/ts` (or `javascript`) section sent beside `solid`
+//! (`implicitProjectConfig.checkJs`), as an editor that synchronizes those sections sends it.
+//! Not said: unknown, and the rules that report only where TypeScript does not check are
+//! silent in such a file ([`solid_project::InferredProject`]).
 //!
 //! `extends` and `rules` take `solid-check.json`'s forms (eslint-plugin-solid's presets and levels,
 //! `solid_project::config`): `extends`, when set, replaces the file's presets (the file's own
@@ -25,8 +34,8 @@
 use std::path::Path;
 
 use serde_json::Value;
-use solid_project::Checks;
 use solid_project::config::{Config, ResolveConfig};
+use solid_project::{Checks, InferredProject};
 use solid_resolve::ResolveOptions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +64,10 @@ pub struct Settings {
     /// second, debounced pass refines the diagnostics. On by default (`"types": false`, or
     /// `"types": { "enabled": false }`, turns it off).
     pub types: bool,
+    /// Whether the editor's inferred TypeScript project checks JavaScript
+    /// (`typescript.inferredCheckJs`, or the editor's own `js/ts.implicitProjectConfig.checkJs`
+    /// section); `None` when the client did not say.
+    pub inferred_check_js: Option<bool>,
 }
 
 impl Default for Settings {
@@ -68,6 +81,7 @@ impl Default for Settings {
             cache: true,
             tsrx_compile_errors: false,
             types: true,
+            inferred_check_js: None,
         }
     }
 }
@@ -107,6 +121,27 @@ impl Settings {
                 .get("types")
                 .and_then(|types| types.as_bool().or_else(|| types.get("enabled")?.as_bool()))
                 .unwrap_or(true),
+            // The server's own key, and the editor's sections as synchronized whole (VS Code
+            // reads both of its names): checked when any says so, unchecked when one says so
+            // and none says otherwise.
+            inferred_check_js: [
+                section.pointer("/typescript/inferredCheckJs"),
+                value.pointer("/js~1ts/implicitProjectConfig/checkJs"),
+                value.pointer("/javascript/implicitProjectConfig/checkJs"),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_bool)
+            .reduce(|checked, next| checked || next),
+        }
+    }
+
+    /// What the settings attest of the editor's inferred project (the coverage fact's input,
+    /// [`InferredProject`]): an editor reads this server's results, so never absent.
+    pub fn inferred_project(&self) -> InferredProject {
+        match self.inferred_check_js {
+            Some(checks) => InferredProject::CheckJs(checks),
+            None => InferredProject::Unattested,
         }
     }
 }

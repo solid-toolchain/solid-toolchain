@@ -3,6 +3,8 @@
 //! agreement with Solid 2.0.4's packages is `solid_project`'s (`tests/checks.rs`) and
 //! `solid_equiv`'s (`tests/imports.rs`, run in Node).
 
+mod support;
+
 use oxc_allocator::Allocator;
 use solid_check::types::{Answer, Ask, TypeScope};
 use solid_kernel::{Diagnostic, Severity, SourceType};
@@ -16,6 +18,8 @@ struct Run {
     /// The host's coverage for JavaScript with no pragma.
     programs: TypeScope,
     aliases: Known<Vec<Alias>>,
+    /// Leave the imports as the source uses them (by default each gets a use).
+    unused: bool,
 }
 
 impl Default for Run {
@@ -24,6 +28,7 @@ impl Default for Run {
             source_type: SourceType::jsx(),
             programs: TypeScope::Unchecked,
             aliases: Known::Unknown,
+            unused: false,
         }
     }
 }
@@ -41,8 +46,15 @@ impl Run {
         Vec<(Ask, String)>,
         Vec<(String, String, String)>,
     ) {
+        // Every imported binding is used (after the text, so no span moves): the rule reports
+        // only an import the module keeps a use of (`unused_imports_are_left_alone` aside).
+        let used = if self.unused {
+            source.to_owned()
+        } else {
+            support::with_uses(source, self.source_type)
+        };
         let allocator = Allocator::default();
-        let module = solid_syntax::parse_source(&allocator, source, self.source_type)
+        let module = solid_syntax::parse_source(&allocator, &used, self.source_type)
             .unwrap_or_else(|error| panic!("{}: {source}", error.message));
         let render = RenderConfig {
             aliases: self.aliases.clone(),
@@ -609,5 +621,52 @@ fn the_plugins_table() {
     }
     for name in ["JSX", "Component", "createResource", "useTransition", ""] {
         assert_eq!(solid_check::preferred_source(name), None);
+    }
+}
+
+/// sol-pr32 1: a build that leaves Solid external (Vite's server build, a library build) drops
+/// an import the module keeps no use of, and then nothing fails. Reported only where the
+/// module keeps a use that may run (`CheckCx::import_use`); the host is not even asked
+/// elsewhere.
+#[test]
+fn imports_the_module_does_not_keep_are_left_alone() {
+    let run = Run {
+        unused: true,
+        ..Run::default()
+    };
+    let import = "import { render } from \"solid-js\";\n";
+    for rest in [
+        // Unused.
+        "",
+        // Behind a condition a build folds.
+        "if (!import.meta.env.SSR) render(() => 1, document.body);\n",
+        "if (process.env.NODE_ENV !== \"production\") render(() => 1, document.body);\n",
+        // A type only.
+        "/** @type {typeof render} */\nexport const r = null;\n",
+        // In code the module shows unused.
+        "function never() { render(() => 1, document.body); }\n",
+        "const mount = () => render(() => 1, document.body);\n",
+        "const x = render;\n",
+        "render;\n",
+        "let y;\ny = render;\n",
+        "/*#__PURE__*/ render(() => 1, document.body);\n",
+    ] {
+        let source = format!("{import}{rest}");
+        let (diagnostics, asked, _) = run.go(&source, solid_2_0_4);
+        assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+        assert!(asked.is_empty(), "{source}");
+    }
+    for rest in [
+        "render(() => 1, document.body);\n",
+        "export function mount() { render(() => 1, document.body); }\n",
+        "export const mount = () => render(() => 1, document.body);\n",
+        "export { render };\n",
+        // Runtime data decides: no build folds it.
+        "export function mount(props) { if (props.ready) render(() => 1, props.root); }\n",
+        "function mount() { render(() => 1, document.body); }\nexport default mount;\n",
+    ] {
+        let source = format!("{import}{rest}");
+        let (diagnostics, _, _) = run.go(&source, solid_2_0_4);
+        assert_eq!(diagnostics.len(), 1, "{source}");
     }
 }

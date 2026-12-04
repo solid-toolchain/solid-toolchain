@@ -9,9 +9,12 @@ const Module = require("node:module");
 const path = require("node:path");
 
 const config = {};
+// The editor's own sections the extension reads (`implicitProjectConfig.checkJs`).
+const editor = { "js/ts": {}, javascript: {} };
 const stub = {
   workspace: {
     getConfiguration: section => {
+      if (section in editor) return { get: key => editor[section][key] };
       assert.equal(section, "solid");
       return { get: key => config[key] };
     },
@@ -57,8 +60,19 @@ const extension = require(path.join(__dirname, "..", "extension.cjs"));
     rules: { "solid/prefer-for": "off" },
     diagnostics: { workspace: false },
     inlayHints: { reactivity: true },
+    // The editor's inferred project: unset in both sections is VS Code's default, off.
+    typescript: { inferredCheckJs: false },
   });
-  assert.equal(client.options.synchronize.configurationSection, "solid");
+  assert.deepEqual(client.options.synchronize.configurationSection, ["solid", "js/ts", "javascript"]);
+  // Either of VS Code's names turns the inferred project's checkJs on (sol-pr32 3).
+  for (const section of ["js/ts", "javascript"]) {
+    editor[section]["implicitProjectConfig.checkJs"] = true;
+    clients = [];
+    await extension.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..") });
+    assert.deepEqual(clients[0].options.initializationOptions.typescript, { inferredCheckJs: true });
+    delete editor[section]["implicitProjectConfig.checkJs"];
+  }
+  clients = [client];
   assert.equal(errors.length, 0);
   // Rename: the server is asked for `.tsrx` documents only (TypeScript renames the rest).
   const { prepareRename, provideRenameEdits } = client.options.middleware;
@@ -82,6 +96,7 @@ const extension = require(path.join(__dirname, "..", "extension.cjs"));
     rules: { "solid/prefer-for": 0, "solid/reactivity": ["warn", {}] },
     diagnostics: { workspace: false },
     inlayHints: { reactivity: true },
+    typescript: { inferredCheckJs: false },
   });
   delete config["extends"];
 

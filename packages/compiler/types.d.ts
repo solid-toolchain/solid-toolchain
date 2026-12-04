@@ -293,6 +293,7 @@ export type CheckRuleId =
   | "solid/prefer-for"
   | "solid/prefer-structured-class"
   | "solid/reactivity"
+  | "solid/removed-api"
   | "solid/self-closing-comp"
   | "solid/style-prop"
   // rule-list:check-rule-ids end

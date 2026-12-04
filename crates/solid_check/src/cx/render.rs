@@ -5,7 +5,9 @@
 use std::cell::OnceCell;
 
 use solid_plan::Plans;
+use solid_plan::effective::Mode;
 use solid_semantic::Needs;
+use solid_semantic::host::{Known, OutputMode};
 
 use crate::{CheckCx, NEEDS, TooDeep};
 
@@ -31,6 +33,26 @@ pub enum Unrendered {
     /// refuses too).
     Refused,
 }
+
+/// Why [`CheckCx::host_modes`] names no output mode of the render facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unbuilt {
+    /// The host does not say what the project compiles to (`RenderConfig::generate` unknown).
+    Generate,
+    /// Dynamic output, but the module was not planned for it: the analysis options do not hold
+    /// the host's DOM element list (`AnalysisOptions::dom_elements`), so which renderer lays
+    /// out each element is not in the plans (a project host plans for the DOM).
+    DynamicUnplanned,
+}
+
+/// The modes [`CheckCx::host_modes`] answers with.
+const DOM: [Mode; 1] = [Mode::Dom];
+const DOM_HYDRATABLE: [Mode; 1] = [Mode::DomHydratable];
+const DOM_EITHER: [Mode; 2] = [Mode::Dom, Mode::DomHydratable];
+const SSR: [Mode; 1] = [Mode::Ssr];
+const SSR_HYDRATABLE: [Mode; 1] = [Mode::SsrHydratable];
+const SSR_EITHER: [Mode; 2] = [Mode::Ssr, Mode::SsrHydratable];
+const UNIVERSAL: [Mode; 1] = [Mode::Universal];
 
 /// The module's render facts ([`CheckCx::render`]): `solid_plan::effective::RenderFacts` over
 /// its plans, without the host's output options but its effect wrapper (what depends on the
@@ -79,6 +101,17 @@ impl<'c> Render<'c> {
         self.facts.verdicts(self.plans, node, mode)
     }
 
+    /// The compile's message for `verdict`, a removed attribute on the native element at
+    /// `node` in `mode` (`RenderFacts::removed_message`).
+    pub fn removed_message(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+        verdict: &solid_plan::effective::Verdict,
+    ) -> Option<String> {
+        self.facts.removed_message(self.plans, node, mode, verdict)
+    }
+
     /// The plans the facts are read from.
     pub fn plans(self) -> &'c Plans {
         self.plans
@@ -86,6 +119,43 @@ impl<'c> Render<'c> {
 }
 
 impl<'c> CheckCx<'c, '_> {
+    /// The output modes of the render facts ([`Mode`]) the host's build compiles the module in,
+    /// from its render configuration (`generate`, `hydratable`): one mode, or both of a web
+    /// output's when whether it hydrates is unknown (the build is one of them: a rule that
+    /// needs the build's answer reads it in each). `dom` and `ssr` are their modes; `universal`
+    /// is [`Mode::Universal`] (whose facts hold only over plans built universal); `dynamic` is
+    /// the DOM's modes over plans built for that same element list, where the planning marked
+    /// every other element universal (`Element::universal`: no DOM fact or verdict of it), and
+    /// [`Unbuilt::DynamicUnplanned`] over plans built otherwise. Read from the options, no
+    /// computation.
+    pub fn host_modes(&self) -> Result<&'static [Mode], Unbuilt> {
+        let config = self.render_config();
+        let hydratable = config.hydratable.known().copied();
+        let dom = match hydratable {
+            Some(false) => &DOM[..],
+            Some(true) => &DOM_HYDRATABLE[..],
+            None => &DOM_EITHER[..],
+        };
+        match &config.generate {
+            Known::Unknown => Err(Unbuilt::Generate),
+            Known::Known(OutputMode::Dom) => Ok(dom),
+            Known::Known(OutputMode::Ssr) => Ok(match hydratable {
+                Some(false) => &SSR[..],
+                Some(true) => &SSR_HYDRATABLE[..],
+                None => &SSR_EITHER[..],
+            }),
+            Known::Known(OutputMode::Universal) => Ok(&UNIVERSAL[..]),
+            Known::Known(OutputMode::Dynamic(elements)) => {
+                if self.options.universal && self.options.dom_elements == Some(elements.as_slice())
+                {
+                    Ok(dom)
+                } else {
+                    Err(Unbuilt::DynamicUnplanned)
+                }
+            }
+        }
+    }
+
     /// The render facts (`solid_plan::effective`): per native element and output mode, each
     /// attribute's planned writes and, in the narrowed confident core the module documents
     /// (`solid_plan::effective`, "The confident core"), its final static value or omission,

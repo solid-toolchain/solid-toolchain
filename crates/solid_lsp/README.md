@@ -65,9 +65,20 @@ an object holding it):
   "inlayHints": { "reactivity": false },
   "resolve": { "conditions": ["solid", "browser", "import", "module", "default"] },
   "cache": true,
-  "types": true
+  "types": true,
+  "typescript": { "inferredCheckJs": false }
 }
 ```
+
+`typescript.inferredCheckJs`: whether the editor's TypeScript checks a JavaScript file no
+`tsconfig.json` or `jsconfig.json` holds (its inferred project's `checkJs`, VS Code's
+`js/ts.implicitProjectConfig.checkJs`: an editor setting, in no file of the workspace). The
+server also reads it from a `js/ts` or `javascript` section sent beside `solid`
+(`implicitProjectConfig.checkJs`), which is how the VS Code extension sends it. It is part of
+the coverage fact (`solid_project::InferredProject`): with it on, TypeScript reports in such a
+file, so the rules that report only where TypeScript does not check are silent there; not
+said, the coverage of such a file is unknown and they are silent too (never the same error
+twice). A file a config holds is that config's project's whatever the editor infers.
 
 Rules: the first workspace folder's `solid-check.json` (read by `solid_project::config`, as
 `solid-check` reads it; watched and reread on change), then the settings: `extends`

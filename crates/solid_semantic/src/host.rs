@@ -549,6 +549,12 @@ pub struct Host<'h> {
     /// The module is a test runner's, not the project's build's ([`test_module`]): a project
     /// host says so from the file's path; a compile knows its own build.
     pub test_module: bool,
+    /// The host compiles the module after its checks run (a transform with checks,
+    /// `solid_compile::transform_with_checks`): the selected backend then reports its own
+    /// refusals (`solid/removed-attribute`, ...), and a rule that only renames a compiler verdict
+    /// leaves them to it (FACTS.md V: one owner per problem; in a check-only host, the rule).
+    /// `false` by default: a check-only host (`solid_compile::check`, the project store).
+    pub compiles: bool,
 }
 
 impl Host<'_> {
@@ -631,6 +637,7 @@ impl Default for Host<'_> {
             render: &UNKNOWN_RENDER,
             ask_redirects: None,
             test_module: false,
+            compiles: false,
         }
     }
 }

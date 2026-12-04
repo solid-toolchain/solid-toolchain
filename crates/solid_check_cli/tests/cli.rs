@@ -1719,3 +1719,136 @@ fn watch_follows_a_redirected_solid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 // no-single-arg-create-effect:end
+// removed-api:begin
+/// A project with Solid 2.0.4's package shape (`solid-js` exports `.` and `./internal`, no
+/// 1.x subpath; `@solidjs/web` re-exports `mergeProps`), a `jsconfig.json` that checks no
+/// JavaScript, and `solid-check.json`'s `render` section `render`.
+fn removed_project(name: &str, render: &str, files: &[(&str, &str)]) -> PathBuf {
+    let solid = r#"{ "name": "solid-js", "version": "2.0.4", "type": "module", "exports": { ".": { "browser": "./dist/solid.js", "default": "./dist/server.js" }, "./internal": "./dist/internal.js", "./package.json": "./package.json" } }"#;
+    let web = r#"{ "name": "@solidjs/web", "version": "2.0.4", "type": "module", "exports": { ".": "./dist/web.js" } }"#;
+    let entry = "export function createSignal() {}\nexport function isEqual(a, b) { return a === b; }\nexport function merge() {}\n";
+    let config = format!(r#"{{ "render": {render} }}"#);
+    let mut all: Vec<(&str, &str)> = vec![
+        GIT,
+        (
+            "jsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": false } }"#,
+        ),
+        ("solid-check.json", &config),
+        ("node_modules/solid-js/package.json", solid),
+        ("node_modules/solid-js/dist/solid.js", entry),
+        ("node_modules/solid-js/dist/server.js", entry),
+        (
+            "node_modules/solid-js/dist/internal.js",
+            "export const $DEVCOMP = 1;\n",
+        ),
+        ("node_modules/@solidjs/web/package.json", web),
+        (
+            "node_modules/@solidjs/web/dist/web.js",
+            "export function render() {}\nexport function mergeProps() {}\n",
+        ),
+    ];
+    all.extend_from_slice(files);
+    layout(name, &all)
+}
+
+/// `solid/removed-api`'s reports (`file:line:column`, with a fix or not).
+fn removed_reports(dir: &Path, args: &[&str]) -> Vec<(String, bool)> {
+    let (_, out, err) = run(
+        dir,
+        &[
+            &[
+                "--no-cache",
+                "--format",
+                "json",
+                "--rule",
+                "solid/removed-api=error",
+            ][..],
+            args,
+        ]
+        .concat(),
+    );
+    assert!(!err.contains("panicked"), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}\n{err}"));
+    let mut found = Vec::new();
+    for file in json["files"].as_array().unwrap() {
+        for diagnostic in file["diagnostics"].as_array().unwrap() {
+            if diagnostic["rule"] != "solid/removed-api" {
+                continue;
+            }
+            found.push((
+                format!(
+                    "{}:{}:{}",
+                    file["path"].as_str().unwrap(),
+                    diagnostic["line"],
+                    diagnostic["column"]
+                ),
+                !diagnostic["suggestions"].as_array().unwrap().is_empty(),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Both parts end to end: the 1.x imports the packages do not export (the fix only where
+/// `isEqual` links), a 1.x subpath once at its module, and the removed attribute forms where the
+/// configured web compile refuses them; silent in TypeScript (it reports each: TS2305, TS2307,
+/// TS2322) without a type layer, for universal output and an unknown one, and without the
+/// packages for the imports.
+#[test]
+fn removed_api_end_to_end() {
+    let files = [
+        (
+            "src/main.jsx",
+            "import { createResource, equalFn, createSignal } from 'solid-js';\nimport { mergeProps } from '@solidjs/web';\nimport { render, createDynamic } from 'solid-js/web';\nexport const App = () => <div classList={{ a: true }} on:click={() => 1}>{String([createResource, equalFn, createSignal, mergeProps, render, createDynamic])}</div>;\n",
+        ),
+        (
+            "src/typed.tsx",
+            "import { createResource } from 'solid-js';\nexport const App = () => <div classList={{ a: true }} />;\n",
+        ),
+        (
+            "src/view.jsx",
+            "export const V = () => <view classList={{ a: 1 }}><circle on:click={() => 1} /></view>;\n",
+        ),
+    ];
+    let imports = vec![
+        ("src/main.jsx:1:10".to_owned(), false),
+        ("src/main.jsx:1:26".to_owned(), true),
+        ("src/main.jsx:3:39".to_owned(), false),
+    ];
+    let jsx = vec![
+        ("src/main.jsx:4:31".to_owned(), false),
+        ("src/main.jsx:4:55".to_owned(), false),
+        ("src/view.jsx:1:30".to_owned(), false),
+        ("src/view.jsx:1:59".to_owned(), false),
+    ];
+    let all = |jsx: &[(String, bool)]| {
+        let mut all = [imports.clone(), jsx.to_vec()].concat();
+        all.sort();
+        all
+    };
+    for (render, expected) in [
+        (r#"{ "generate": "dom" }"#, all(&jsx)),
+        (r#"{ "generate": "ssr", "hydratable": true }"#, all(&jsx)),
+        (r#"{ "generate": "universal" }"#, all(&[])),
+        (r#"{ "dev": false }"#, all(&[])),
+    ] {
+        let dir = removed_project("removed-modes", render, &files);
+        assert_eq!(removed_reports(&dir, &["--no-types"]), expected, "{render}");
+        // Without the packages, the imports are not proven to fail.
+        let without: Vec<_> = expected
+            .iter()
+            .filter(|(at, _)| !imports.iter().any(|(import, _)| import == at))
+            .cloned()
+            .collect();
+        assert_eq!(
+            removed_reports(&dir, &["--no-types", "--no-packages"]),
+            without,
+            "{render}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+// removed-api:end

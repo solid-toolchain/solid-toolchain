@@ -10,7 +10,11 @@
 //!   from its resolver's runtime link fact): no file the module written can load for the
 //!   importer (every installed copy, every `exports` condition set) exports the name, and the
 //!   importer is JavaScript that runs as written. A module loader throws a `SyntaxError`, a
-//!   bundler fails the build (`render` from `solid-js`, the plugin's whole `v2` suite). A name
+//!   bundler fails the build (`render` from `solid-js`, the plugin's whole `v2` suite).
+//! - **The module keeps a use of the binding** that may run in the host's builds
+//!   ([`CheckCx::import_use`]): a build that leaves Solid external (Vite's server build, a
+//!   library build) drops an import it finds unused, guarded by a condition it folds, or
+//!   used as a type only, and then nothing fails (sol-pr32 1). A name
 //!   the module written re-exports (`@solidjs/web`'s `For`, `Show`, `untrack`, ... are
 //!   `solid-js`'s) is the same binding: it works, and is not reported (gate-pr34 A).
 //! - **TypeScript does not check the file** ([`CheckCx::type_scope`], known unchecked): elsewhere
@@ -167,9 +171,19 @@ impl Check for Imports {
         if !candidate {
             return;
         }
+        // Known checked, or maybe, by the module alone (its dialect or pragma): silent below
+        // (TypeScript reports the missing export), whatever the retention says. Asked before
+        // it: the retention walks the module and asks the mode reachability.
+        if cx
+            .file_type_scope()
+            .is_some_and(|scope| scope != TypeScope::Unchecked)
+        {
+            return;
+        }
         let declarations = cx.import_declarations();
         // The candidates first: the file's coverage (which may cost the host a search of the
         // workspace's configs) is asked only for a finding.
+        let shared: &CheckCx<'_, '_> = cx;
         let candidates: Vec<(&Declaration, &Named, SolidModule)> = declarations
             .iter()
             .filter(|declaration| !declaration.type_only)
@@ -181,8 +195,15 @@ impl Check for Imports {
                     .filter_map(move |named| {
                         let preferred = preferred(&named.imported)?;
                         // A generated specifier (a lowered TSRX module's) has no text to report at.
-                        (preferred != written && !named.type_only && !named.span.is_empty())
-                            .then_some((declaration, named, preferred))
+                        // One the module keeps no running use of is dropped by a build that
+                        // leaves Solid external: nothing fails.
+                        (preferred != written
+                            && !named.type_only
+                            && !named.span.is_empty()
+                            && named
+                                .local
+                                .is_some_and(|local| shared.import_use(local).is_ok()))
+                        .then_some((declaration, named, preferred))
                     })
             })
             .collect();
