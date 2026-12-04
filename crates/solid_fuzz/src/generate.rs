@@ -461,7 +461,11 @@ impl Gen<'_> {
                 self.node();
             }
             2 => {
-                self.out.push_str("props.list.map((item) => ");
+                // `Array.from`: a receiver the facts prove an array, so `solid/prefer-for`'s
+                // `<For>` fix is offered on generated modules too (the fix check runs it; over an
+                // unproven receiver the rule offers nothing). No extra draw: the rest of the
+                // module is what it was.
+                self.out.push_str("Array.from(props.list).map((item) => ");
                 self.node();
                 self.out.push(')');
             }
