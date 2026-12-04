@@ -40,6 +40,8 @@ pub use templates::{InvalidTemplate, Layout, LayoutRefused, Unlaid};
 /// module it was first asked about.
 #[derive(Default)]
 pub struct Shared {
+    /// The rules that read a fact resting on Solid's identity ([`CheckCx::reads_identity`]).
+    identity_rules: std::cell::RefCell<Vec<&'static str>>,
     render: render::Cells,
     retained: retained::Cells,
     imports: imports::Cells,

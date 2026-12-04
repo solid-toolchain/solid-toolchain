@@ -101,8 +101,9 @@ export interface TransformOptions {
    * off its source and flags). `{ opaque: true }`, or an entry with a `customResolver`, is one
    * the host cannot describe: no import is then proven Solid's. `{ opaque: true, solidAsk: true }`
    * is one the host can ask its own resolver about (the Vite plugin: another plugin's
-   * `resolveId`), read as keeping Solid's packages in place: when the checks read that, the
-   * result's `identityRead` (not enumerable) is `true`, their errors fail nothing, and the host
+   * `resolveId`), read as keeping Solid's packages in place: when a check whose outcome rests
+   * on that reports something, the result's `identityRead` (not enumerable) is `true`, those
+   * checks' errors fail nothing (other checks' errors fail as without the entry), and the host
    * keeps the result only if its resolver agrees (else it compiles again with `{ opaque: true }`).
    * Left out: no bundler is known,
    * and `solid-js`, `@solidjs/signals` and `@solidjs/web` are Solid 2's by premise.

@@ -179,10 +179,11 @@ pub struct TransformResult {
     /// `transform` failed with this message (the first diagnostic is the error): `index.js`
     /// throws it. Absent on success, and for the other exports, which throw.
     pub error: Option<String>,
-    /// The checks read Solid's identity where the host can still ask its resolver for it
-    /// (`render.aliases`' `solidAsk`, read as kept): `diagnostics` hold only if the resolver
-    /// keeps Solid's packages in place there, else the host checks again with the entry opaque.
-    /// Their errors did not fail the compile. Absent otherwise.
+    /// A check whose outcome rests on Solid's identity where the host can still ask its resolver
+    /// for it (`render.aliases`' `solidAsk`, read as kept) reported something: `diagnostics`
+    /// hold only if the resolver keeps Solid's packages in place there, else the host checks
+    /// again with the entry opaque. Those checks' errors failed nothing, through any pass; every
+    /// other check's fail the compile as without the entry. Absent otherwise.
     pub identity_read: Option<bool>,
 }
 

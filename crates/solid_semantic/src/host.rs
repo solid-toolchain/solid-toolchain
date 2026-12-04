@@ -154,20 +154,15 @@ pub enum Alias {
     /// An entry the host cannot describe (a `customResolver`, a `find` or a `replacement` of
     /// another kind): it may send any specifier anywhere.
     Opaque,
-    /// An entry the host cannot describe (another plugin's `resolveId` hook), of which the
-    /// host's own resolver, asked with that entry in place, showed that it keeps Solid's
-    /// packages where they are, for this module in the build that compiles it: each Solid
-    /// specifier the module may load resolves to that package's installed copy (Solid 2, by
-    /// its manifest), and so does every import inside Solid's packages, transitively. Solid's
-    /// identity stands; anything else may still go anywhere (a stylesheet import is not
-    /// closed data: [`crate::calls::Host::bundled`] stays off).
-    OpaqueSolidKept,
     /// An entry the host cannot describe (another plugin's `resolveId` hook) that its own
-    /// resolver can show, on request, keeps Solid's packages where they are. Read as
-    /// [`Alias::OpaqueSolidKept`] by a compile that then says whether its checks read Solid's
-    /// identity there (`solid_check::identity_read`): the host asks its resolver only for such
-    /// a module, and compiles it again with the entry [`Alias::Opaque`] when the answer is no
-    /// (the Vite plugin: `solid-identity.ts`, #86). Never kept in a project's configuration.
+    /// resolver can show, on request, keeps Solid's packages where they are. Read as keeping
+    /// them (Solid's identity stands; anything else may still go anywhere, so a stylesheet
+    /// import is not closed data: [`crate::calls::Host::bundled`] stays off) by a compile that
+    /// then says whether a check whose outcome rests on that reported something, and keeps
+    /// those checks' diagnostics apart (`solid_check::identity_rules`): the host asks its
+    /// resolver only for such a module, and compiles it again with the entry [`Alias::Opaque`]
+    /// when the answer is no (the Vite plugin: `solid-identity.ts`, #86). Only for a host that
+    /// decides so; never in a project's configuration.
     OpaqueSolidAsk,
 }
 
@@ -204,7 +199,7 @@ impl Alias {
         let (source, flags) = match self {
             Alias::Text { find, .. } => return Ok(vec![find.clone()]),
             Alias::Regex { source, flags } => (source, flags),
-            Alias::Opaque | Alias::OpaqueSolidKept | Alias::OpaqueSolidAsk => {
+            Alias::Opaque | Alias::OpaqueSolidAsk => {
                 return Err(Unbounded::NoLiteral);
             }
         };
@@ -286,8 +281,8 @@ pub struct RenderConfig {
     /// The bundler's import aliases, in order (the first that matches applies). Unknown when
     /// no bundler's configuration reached the checker (the command line): the host's premise
     /// then stands alone ([`crate::calls::Host::SOLID`]). A bundler host always knows them,
-    /// with [`Alias::Opaque`] for an entry it cannot describe ([`Alias::OpaqueSolidKept`] when
-    /// its own resolver showed the entry keeps Solid's packages where they are).
+    /// with [`Alias::Opaque`] for an entry it cannot describe ([`Alias::OpaqueSolidAsk`] when
+    /// it can ask its own resolver whether the entry keeps Solid's packages where they are).
     pub aliases: Known<Vec<Alias>>,
     /// A development build (`dev`), or production.
     pub dev: Known<bool>,

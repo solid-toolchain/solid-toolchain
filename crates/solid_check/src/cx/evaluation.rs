@@ -23,12 +23,14 @@ pub(crate) type Cells = OnceCell<Evaluation>;
 impl CheckCx<'_, '_> {
     /// The evaluation fact's answers, kept by node, built on first use.
     pub fn evaluation(&self) -> &Evaluation {
+        self.reads_identity();
         self.shared.evaluation.get_or_init(Evaluation::new)
     }
 
     /// Whether `expression`, in a tracked position, can make it run again
     /// ([`solid_semantic::evaluation::Reruns`]), kept by node.
     pub fn reruns(&self, expression: &Expression<'_>) -> Reruns {
+        self.reads_identity();
         let inputs = Inputs {
             scoping: &self.facts.scoping,
             calls: self.calls(),

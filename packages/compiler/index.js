@@ -37,9 +37,10 @@ function transformResult(result) {
   if (diagnostics != null) {
     output.diagnostics = diagnostics;
   }
-  // The checks read Solid's identity where the host can still ask (`render.aliases`'
-  // `solidAsk`, read as kept): the diagnostics hold only if its resolver keeps Solid's packages
-  // in place, else the host checks again with the entry opaque; their errors failed nothing.
+  // A check whose outcome rests on Solid's identity where the host can still ask
+  // (`render.aliases`' `solidAsk`, read as kept) reported something: the diagnostics hold only
+  // if its resolver keeps Solid's packages in place, else the host checks again with the entry
+  // opaque; those checks' errors failed nothing.
   if (identityRead) {
     Object.defineProperty(output, "identityRead", { value: true, enumerable: false });
   }
@@ -731,7 +732,7 @@ function validateRender(value) {
       // `customResolver`, is one the host cannot describe: it may send any import anywhere.
       // `{ opaque: true, solidAsk: true }` is one the host can ask its own resolver about
       // (a plugin's `resolveId`), read as keeping Solid's packages in place: the result's
-      // `identityRead` says whether the checks read that.
+      // `identityRead` says whether a check whose outcome rests on that reported something.
       if (
         !Array.isArray(field) ||
         !field.every(

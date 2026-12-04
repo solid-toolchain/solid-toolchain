@@ -3198,13 +3198,13 @@ fn bundler_aliases_decide_the_host() {
         regex(r"^~\/(.*)$", ""),
     ]);
     assert_eq!(Host::of_bundler(Some(&usual)), Host::SOLID.bundled(true));
-    // #86: a plugin's hook the host's resolver showed keeps Solid's packages in place: Solid's
-    // identity stands, but the bundler is no longer described (stylesheets are not closed);
-    // the same hook unasked proves nothing.
+    // #86: a plugin's hook the host can ask its resolver about reads as keeping Solid's
+    // packages in place: Solid's identity stands, but the bundler is no longer described
+    // (stylesheets are not closed); the same hook opaque proves nothing.
     let mut hooked = usual.clone();
-    hooked.push(Alias::OpaqueSolidKept);
+    hooked.push(Alias::OpaqueSolidAsk);
     assert_eq!(Host::of_bundler(Some(&hooked)), Host::SOLID);
-    assert_eq!(Alias::OpaqueSolidKept.prefixes(), Err(Unbounded::NoLiteral));
+    assert_eq!(Alias::OpaqueSolidAsk.prefixes(), Err(Unbounded::NoLiteral));
     hooked.push(Alias::Opaque);
     let opaque = Host::of_bundler(Some(&hooked));
     assert_eq!(opaque.unproven, Some(Unproven::OpaqueAlias));
@@ -3224,7 +3224,7 @@ fn bundler_aliases_decide_the_host() {
     );
     assert!(unasked.solid_unasked().is_none());
     // A Solid alias before it is not lifted by it.
-    let aliased = [text("solid-js"), Alias::OpaqueSolidKept];
+    let aliased = [text("solid-js"), Alias::OpaqueSolidAsk];
     assert_eq!(
         Host::of_bundler(Some(&aliased)).unproven,
         Some(Unproven::Alias)

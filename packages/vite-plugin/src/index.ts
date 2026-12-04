@@ -1913,16 +1913,20 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   /**
    * `compile` with the lint rules' view of the project: `lintRenderAsk` when another plugin's
    * `resolveId` entry can be asked about (#86), which the checks read as keeping Solid's
-   * packages in place. When they read it (`identityRead`) and reported something, Vite's own
-   * resolver is asked, from this module in `ctx`'s environment with the hook in place, whether
-   * it does (`solid-identity.ts`): yes, the result holds, and a check's error fails the
-   * transform as a compile error would (it did not fail the compile); no, the module is
-   * compiled again with the entry opaque (`lintRender`), whose result holds. A module whose
-   * checks did not read it, or reported nothing, asks nothing: what it skips is a report the
-   * opaque entry alone could make, never one that rests on an unproven identity.
+   * packages in place. When a check whose outcome rests on that reported something
+   * (`identityRead`; the compile failed on none of those checks' errors, through any pass),
+   * Vite's own resolver is asked, from this module in `ctx`'s environment with the hook in
+   * place, whether it does (`solid-identity.ts`): yes, the result holds, and such a check's
+   * error fails the transform as a compile error would; no, the module is compiled again with
+   * the entry opaque (`lintRender`), whose result holds. A module where no such check reported
+   * asks nothing: what it skips is a report the opaque entry alone could make, never one that
+   * rests on an unproven identity.
    */
   async function withSolidIdentity<T extends { diagnostics?: any[] }>(
-    ctx: { resolve: (source: string, importer?: string) => Promise<any>; environment?: any },
+    ctx: {
+      resolve: (source: string, importer?: string, options?: any) => Promise<any>;
+      environment?: any;
+    },
     id: string,
     source: string,
     compile: (render: ReturnType<typeof renderOption>) => Promise<T>,
@@ -1933,9 +1937,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     if (!read || !result.diagnostics?.length) return result;
     const file = cleanModuleId(id);
     const kept = await solidIdentity.kept(
-      (specifier, importer) => ctx.resolve(specifier, importer),
+      // As Vite resolves the module's own imports (`solid-identity.ts`): its full id (query
+      // included) as importer; no options in dev (import analysis passes none), an import's
+      // `kind` in a build (rolldown's).
+      (specifier, importer) =>
+        isBuild
+          ? ctx.resolve(specifier, importer, { kind: 'import-statement' })
+          : ctx.resolve(specifier, importer),
       ctx.environment,
-      file,
+      id,
       source,
       // Whether the module may hold JSX (the output then imports `@solidjs/web`): never a
       // TypeScript module (no JSX parses there), so asking cannot make Vite discover a
@@ -3681,7 +3691,7 @@ export default manifest;`;
         });
         const result = await nativeTransform(
           this,
-          withSolidIdentity(this, id, source, (render) =>
+          withSolidIdentity(this, moduleId, source, (render) =>
             storeCompiles
               ? store!.compile<Awaited<ReturnType<typeof compiler.transformAsync>>>(
                   code,
@@ -3784,7 +3794,7 @@ export default manifest;`;
 
         const result = await nativeTransform(
           this,
-          withSolidIdentity(this, id, source, (render) =>
+          withSolidIdentity(this, moduleId, source, (render) =>
             compiler.transformAsync(code, {
               ...solidOptions,
               filename: nativeFilename,

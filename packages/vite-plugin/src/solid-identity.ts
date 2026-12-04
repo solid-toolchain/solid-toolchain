@@ -10,21 +10,23 @@
 // A hook is code, but Vite can run it: `this.resolve` asks the whole pipeline (every plugin's
 // `resolveId`, `resolve.alias`, Vite's own resolver) what an import resolves to, with the hook
 // in place. The entry goes as `{ opaque: true, solidAsk: true }` (`Alias::OpaqueSolidAsk`): the
-// checks read it as keeping Solid's packages in place, in their one run, and the compile says
-// whether any of them read that (`identityRead`). Only for such a module, with a diagnostic,
-// does the plugin ask (`withSolidIdentity` in `index.ts`): `kept` answers for that module, in
-// the environment that compiles it, and a no compiles it again with the entry opaque. It is yes
-// when:
+// checks read it as keeping Solid's packages in place, in their one run, and the compile keeps
+// the diagnostics of the checks whose outcome rests on that apart (no error of theirs fails it)
+// and says whether there are any (`identityRead`). Only for such a module does the plugin ask
+// (`withSolidIdentity` in `index.ts`): `kept` answers for that module, in the environment that
+// compiles it, and a no compiles it again with the entry opaque. It is yes when:
 //
 // - Every Solid specifier the module may load (`solid-js`, `@solidjs/signals`,
 //   `@solidjs/web`), from this module as importer, resolves to that package's installed copy:
 //   a file under `node_modules/<name>/`, real path, whose manifest there names the package
-//   and a Solid 2 version. Per environment (`resolve.conditions` differ between client and
-//   server) and per importer directory: a hook is taken to answer by the importer's directory,
-//   not by its file name (`vite-tsconfig-paths` answers by the tsconfig that covers the
-//   directory), so sibling modules share one resolution. Vitest's per-file mocks are kept out
-//   below; a hook that sends Solid elsewhere for some file names alone is outside this premise.
-//   A specifier the module does not name is not asked, except `@solidjs/web`
+//   and a Solid 2 version. Asked as Vite resolves the module's own imports: from its full id,
+//   query included (`a.tsx?worker_file&type=module` is a module of its own, and a hook may
+//   answer by the query), in the environment compiling it (`resolve.conditions` and hooks
+//   keyed on `ssr` differ), with no options in dev (import analysis passes none) and
+//   `kind: 'import-statement'` in a build (rolldown's, for an `import`). One answer per
+//   (environment, specifier, module id), nothing shared between modules: a hook may answer
+//   per file (`vite-tsconfig-paths` picks a solution-style tsconfig's project by its
+//   `include`/`exclude`, per file). A specifier the module does not name is not asked, except `@solidjs/web`
 //   in a JSX module (the transform's output imports it). An optimized dependency (dev client:
 //   `node_modules/.vite/deps/…`) stands for its source entry only when the optimizer's own
 //   bundle can take no plugin of the project's: Vite bundles it with `resolve.alias` and its
@@ -47,7 +49,8 @@
 // stay silent, as before. Only the hook's entry is lifted: a `resolve.alias` entry that touches
 // Solid, or a `customResolver`, is read by the checker as before. What was asked is kept for the
 // plugin's life (a config change restarts it) until `forget`: a manifest, a tsconfig or a
-// lockfile changed.
+// lockfile changed. That includes a no from a resolve that failed (an optimizer re-run, a file
+// the hook reads appearing later): sticky until then, which only drops reports.
 
 import { readFile, stat } from 'fs/promises';
 import { realpathSync } from 'fs';
@@ -59,6 +62,8 @@ export const SOLID_PACKAGES = ['solid-js', '@solidjs/signals', '@solidjs/web'] a
 
 /** What `this.resolve` answers: Rollup's `ResolvedId`, or nothing. */
 type Resolved = { id: string; external?: boolean | 'absolute' | 'relative' } | null | undefined;
+/** `this.resolve` of the environment compiling the module, with the options Vite's own import
+ * resolution passes (see the module documentation). */
 type Resolve = (specifier: string, importer: string) => Promise<Resolved>;
 
 /** What the checks read of the environment that compiles the module. */
@@ -104,7 +109,7 @@ export function installedSolidPackage(file: string): { name: string; dir: string
 }
 
 export class SolidIdentity {
-  /** Where each Solid specifier resolves, by environment and importer directory. */
+  /** Where each Solid specifier resolves, by environment, specifier and module id. */
   private entries = new Map<string, Promise<string | boolean>>();
   /** The verdict of each walk, by environment and entry file. */
   private walks = new Map<string, Promise<boolean>>();
@@ -125,7 +130,8 @@ export class SolidIdentity {
   }
 
   /**
-   * Whether every Solid specifier `code` (the module `importer`) may load, and every import
+   * Whether every Solid specifier `code` (the module `importer`: its full id, query included)
+   * may load, and every import
    * inside Solid's packages from there, resolves through `resolve` (the pipeline of the
    * environment compiling it, hooks included) to Solid 2's installed packages. See the
    * module documentation for what is asked, and why each answer proves it.
@@ -142,10 +148,9 @@ export class SolidIdentity {
       (name) => code.includes(name) || (jsx && name === '@solidjs/web'),
     );
     try {
-      const directory = path.dirname(importer);
       const entries = await Promise.all(
         asked.map((name) => {
-          const key = `${environment?.name ?? ''}\0${name}\0${directory}`;
+          const key = `${environment?.name ?? ''}\0${name}\0${importer}`;
           let entry = this.entries.get(key);
           if (!entry) {
             entry = this.entry(resolve, environment, name, importer, name).catch(() => false);
@@ -182,10 +187,14 @@ export class SolidIdentity {
     const resolved = await resolve(specifier, importer);
     if (!resolved || resolved.id.startsWith('\0')) return false;
     if (resolved.external) {
-      // A server's external bare import is Node's to resolve from the output, by the
-      // installed packages' layout: no plugin's hook applies there. Anywhere else (an import
-      // map in the browser, a path) the runtime may load anything.
-      return environment?.config?.consumer === 'server' && resolved.id === specifier;
+      // A server's external bare import is Node's to resolve at run time, by the installed
+      // packages' layout: no plugin's hook applies there. The copy Node finds from the module's
+      // directory (the output's, in a project with one copy) must be Solid 2's, by its
+      // manifest. Anywhere else (an import map in the browser, a path) the runtime may load
+      // anything.
+      if (environment?.config?.consumer !== 'server' || resolved.id !== specifier) return false;
+      const installed = this.installedFrom(importer, name);
+      return installed !== undefined && (await this.manifest(installed));
     }
     let file = resolved.id.replace(/[?#].*$/, '');
     if (environment?.depsOptimizer?.isOptimizedDepFile(file)) {
@@ -206,6 +215,21 @@ export class SolidIdentity {
     const installed = installedSolidPackage(file);
     if (installed?.name !== name || !(await this.manifest(installed))) return false;
     return file;
+  }
+
+  /** The copy of the package `name` Node's lookup finds from the module `importer`. */
+  private installedFrom(importer: string, name: string): { name: string; dir: string } | undefined {
+    let directory = path.dirname(importer.replace(/[?#].*$/, ''));
+    for (;;) {
+      const candidate = path.join(directory, 'node_modules', name);
+      try {
+        const installed = installedSolidPackage(path.join(realpathSync(candidate), 'package.json'));
+        if (installed?.name === name) return installed;
+      } catch {}
+      const parent = path.dirname(directory);
+      if (parent === directory) return undefined;
+      directory = parent;
+    }
   }
 
   /** Whether the manifest at the package's root names it, at a Solid 2 version. */

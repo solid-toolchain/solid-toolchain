@@ -292,8 +292,17 @@ export default defineConfig({
 });
 
 describe('asked lazily (#86)', () => {
-  /** Transforms `files` in both environments, counting the modules the plugin asked about. */
-  async function asks(files: string[], checks: object | boolean = true) {
+  /**
+   * Transforms `files` in both environments, one after the other in order (or all at once,
+   * `concurrent`), counting the modules the plugin asked about.
+   */
+  async function asks(
+    files: string[],
+    checks: object | boolean = true,
+    plugins: Plugin[] = [tsconfigPaths({ root: project.root })],
+    root = project.root,
+    concurrent = false,
+  ) {
     const { logger, warnings } = capture();
     const kept = SolidIdentity.prototype.kept;
     const asked: string[] = [];
@@ -304,20 +313,28 @@ describe('asked lazily (#86)', () => {
     const server = await createServer({
       configFile: false,
       customLogger: logger,
-      root: project.root,
-      cacheDir: path.join(project.root, '.vite'),
+      root,
+      cacheDir: path.join(root, '.vite'),
       appType: 'custom',
       server: { middlewareMode: true, hmr: false, watch: null },
       optimizeDeps: { noDiscovery: true, include: [] },
-      plugins: [tsconfigPaths({ root: project.root }), solidPlugin({ ssr: true, checks } as any)],
+      plugins: [...plugins, solidPlugin({ ssr: true, checks } as any)],
     });
     const errors: string[] = [];
+    const transform = (environment: string, file: string) =>
+      server.environments[environment]
+        .transformRequest(file)
+        .catch((error: Error) => errors.push(`${environment} ${error.message}`));
     try {
-      for (const environment of ['client', 'ssr']) {
-        for (const file of files) {
-          await server.environments[environment]
-            .transformRequest(file)
-            .catch((error: Error) => errors.push(`${environment} ${error.message}`));
+      if (concurrent) {
+        await Promise.all(
+          ['client', 'ssr'].flatMap((environment) =>
+            files.map((file) => transform(environment, file)),
+          ),
+        );
+      } else {
+        for (const environment of ['client', 'ssr']) {
+          for (const file of files) await transform(environment, file);
         }
       }
     } finally {
@@ -336,11 +353,111 @@ describe('asked lazily (#86)', () => {
   });
 
   it('at "error", the transform fails only where the identity is proven', async () => {
-    const { errors } = await asks(['/src/counter.tsx'], {
-      'solid/no-restated-default-options': 'error',
-    });
+    const checks = { 'solid/no-restated-default-options': 'error' };
+    const { errors } = await asks(['/src/counter.tsx'], checks);
     expect(errors).toHaveLength(2);
     expect(errors.every((error) => error.includes('lazy'))).toBe(true);
+    // opus-pr120 B1: under a hook that sends `solid-js` to a wrapper, the dev passes
+    // (`sourceNames`, the client's `refresh`) used to fail on the error before the plugin
+    // could ask. Unproven: no failure, no report, in either environment.
+    const wrapped = await asks(['/src/counter.tsx', '/src/view.tsx'], checks, [
+      tsconfigPaths({ root: project.root }),
+      wrapper(),
+    ]);
+    expect(wrapped.errors).toEqual([]);
+    expect(wrapped.reported).toEqual([]);
+  });
+
+  // opus-pr120 B2a: with a solution-style tsconfig, `vite-tsconfig-paths` picks the project per
+  // file, so sibling modules resolve `solid-js` differently: `a.tsx` to Solid, `b.tsx` to a
+  // shim. No answer is shared between them, in any order.
+  it('asks per module: siblings that resolve Solid differently', async () => {
+    const options = (extra: object = {}) =>
+      JSON.stringify({
+        compilerOptions: {
+          composite: true,
+          jsx: 'preserve',
+          jsxImportSource: 'solid-js',
+          moduleResolution: 'bundler',
+          allowJs: true,
+          ...extra,
+        },
+      });
+    const source = `import { createMemo } from 'solid-js';
+export const View = () => {
+  const doubled = createMemo(() => 2, { lazy: false });
+  return <p>{doubled()}</p>;
+};
+`;
+    const solution = createProject('solid-identity-solution-', {
+      'tsconfig.json': JSON.stringify({
+        files: [],
+        references: [{ path: './tsconfig.app.json' }, { path: './tsconfig.legacy.json' }],
+      }),
+      'tsconfig.app.json': JSON.stringify({
+        ...JSON.parse(options()),
+        include: ['src'],
+        exclude: ['src/b.tsx'],
+      }),
+      'tsconfig.legacy.json': JSON.stringify({
+        ...JSON.parse(options({ baseUrl: '.', paths: { 'solid-js': ['./shim/solid.js'] } })),
+        include: ['src/b.tsx', 'shim'],
+      }),
+      'shim/solid.js': FILES['src/solid-wrapper.ts'].replace(
+        '(fn: () => unknown, _options?: object)',
+        '(fn, _options)',
+      ),
+      'src/a.tsx': source,
+      'src/b.tsx': source,
+    });
+    const plugins = () => [
+      tsconfigPaths({
+        root: solution.root,
+        projects: ['./tsconfig.app.json', './tsconfig.legacy.json'],
+      }),
+    ];
+    try {
+      for (const [files, concurrent] of [
+        [['/src/a.tsx', '/src/b.tsx'], false],
+        [['/src/b.tsx', '/src/a.tsx'], false],
+        [['/src/a.tsx', '/src/b.tsx'], true],
+      ] as const) {
+        const { reported, errors } = await asks(
+          [...files],
+          true,
+          plugins(),
+          solution.root,
+          concurrent,
+        );
+        expect(errors).toEqual([]);
+        expect(reported, files.join(' ')).toEqual(['a.tsx solid/no-restated-default-options']);
+      }
+    } finally {
+      solution.dispose();
+    }
+  }, 60_000);
+
+  // opus-pr120 B2b: Vite resolves a module's imports from its full id, query included; a hook
+  // may answer by it (a worker variant here). The ask does the same.
+  it('asks from the full module id, query included', async () => {
+    const byQuery: Plugin = {
+      name: 'worker-solid',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        if (source === 'solid-js' && importer?.includes('?worker_file')) {
+          return path.join(project.root, 'src/solid-wrapper.ts');
+        }
+        return null;
+      },
+    };
+    const plugins = () => [tsconfigPaths({ root: project.root }), byQuery];
+    expect(
+      (await asks(['/src/counter.tsx?worker_file&type=module'], true, plugins())).reported,
+    ).toEqual([]);
+    // The same module without the query is Solid's.
+    expect((await asks(['/src/counter.tsx'], true, plugins())).reported).toEqual([
+      'counter.tsx solid/no-restated-default-options',
+    ]);
   });
 });
 
@@ -393,7 +510,11 @@ describe('SolidIdentity', () => {
     expect(await new SolidIdentity(false).kept(external, client, importer, code, false)).toBe(
       false,
     );
-    // A server's external bare import is Node's: no hook of Vite's applies.
+    // A server's external bare import is Node's: no hook of Vite's applies, and the copy it
+    // finds from the module must be Solid 2's.
     expect(await new SolidIdentity(false).kept(external, server, importer, code, false)).toBe(true);
+    expect(
+      await new SolidIdentity(false).kept(external, server, '/nowhere/src/a.ts', code, false),
+    ).toBe(false);
   });
 });

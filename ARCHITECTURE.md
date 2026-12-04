@@ -2832,10 +2832,12 @@ compiles of a module still share an entry).
   hydration, `dev` and directive (`TransformOptions::render_config`) over what the host knows
   beyond it (the compiler's `render` option: the Vite plugin's `ssr`/`start`, `ssr.target`,
   string `resolve.alias`; another plugin's `resolveId` hook goes as `Alias::OpaqueSolidAsk`,
-  read as keeping Solid's packages in place in the one check run, the compile saying whether
-  a check read that (`solid_check::identity_read`, `Output::identity_read`); only for such a
-  module with a diagnostic does the plugin ask Vite's own resolver, from that module's directory
-  in its environment with the hook in place, whether Solid's imports and Solid's own imports
+  read as keeping Solid's packages in place in the one check run; the diagnostics of the
+  rules whose outcome rests on that (`solid_check::identity_rules`: those that read the host or
+  a fact built on it) are kept apart, so no pass stage or emit fails on their errors, and the
+  compile says whether there are any (`Output::identity_read`); only for such a module does
+  the plugin ask Vite's own resolver, from that module's full id (query included) in its
+  environment with the hook in place, whether Solid's imports and Solid's own imports
   transitively reach Solid 2's installed packages, and compiles it again with `Alias::Opaque`
   when they do not; never under Vitest, whose `vi.mock` replaces modules after resolution:
   `packages/vite-plugin/src/solid-identity.ts`, #86); `solid-check` and the language server read `solid-check.json`'s

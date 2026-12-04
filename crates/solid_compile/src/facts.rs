@@ -638,7 +638,7 @@ pub fn analyze_in(
         out.refresh = Some(mode);
         out.components = components;
     }
-    out.diagnostics = session.diagnostics().iter().cloned().collect();
+    out.diagnostics = session.all_diagnostics();
     Ok(out)
 }
 

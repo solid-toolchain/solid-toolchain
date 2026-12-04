@@ -621,12 +621,11 @@ impl Host {
                     described = false;
                     host = host.unproven(Unproven::OpaqueAlias);
                 }
-                // The host's resolver answered for Solid's packages with the entry in place
-                // (the premise the host attests), or answers before a report holds
-                // (`OpaqueSolidAsk`: the compile says whether its checks read it, and the host
-                // compiles again with the entry opaque when the answer is no); for anything
-                // else it may still apply.
-                Alias::OpaqueSolidKept | Alias::OpaqueSolidAsk => described = false,
+                // The host's resolver answers for Solid's packages before a report that rests
+                // on them holds (the compile keeps those apart, and the host compiles again
+                // with the entry opaque when the answer is no); for anything else it may still
+                // apply.
+                Alias::OpaqueSolidAsk => described = false,
             }
         }
         host.bundled(described)
