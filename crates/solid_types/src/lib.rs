@@ -52,6 +52,11 @@
 //!   included, since such an edit can make it hold one. A single run
 //!   (`ProgramConfigs::one_shot`) reads the module as it is, its answers kept out of the disk
 //!   cache all the same (`TypeReply::volatile`). The live host is told once (`Stats::unseen`).
+//!   A module is any source file but a declaration or JSON file, whatever its extension: those
+//!   two are in the disk cache's key (`ProgramConfigs::digest`) by their text, as are the paths
+//!   of every file under the searched roots (#158). An answer read through a program holding a
+//!   file outside them, or in a cache directory the search skipped, is kept out of the cache
+//!   too: the key does not hold it.
 //!
 //! - [`Ask::Checked`]: the batch carries the configs a program checking JavaScript can be
 //!   opened from (`TypeBatch::programs`, the resolver's search of the workspace); the snapshot
@@ -464,6 +469,7 @@ impl TsrsOracle {
             .iter()
             .map(|config| config_key(config))
             .collect();
+        let unkeyed = Unkeyed::of(programs);
         // The first program read through an untracked file, by id, with that file's key.
         let mut unseen: Option<(String, String)> = None;
         for config in &programs.configs {
@@ -495,6 +501,7 @@ impl TsrsOracle {
                                 unseen = Some((info.id.clone(), key.clone()));
                             }
                         }
+                        index.unkeyed |= unkeyed.holds(&key);
                         index.held.entry(key).or_default().push(at);
                     }
                     // A program reading a file the host does not track: a file may be held,
@@ -992,6 +999,7 @@ impl TsrsOracle {
         });
         let mut ids: Vec<String> = by_config.values().map(|id| (*id).to_owned()).collect();
         ids.sort_unstable();
+        let unkeyed = programs.map(Unkeyed::of);
         // The first program read through an untracked file, by id, with that file's key.
         let mut unseen: Option<(String, String)> = None;
         for id in ids {
@@ -1009,6 +1017,7 @@ impl TsrsOracle {
                                 unseen = Some((id.clone(), key.clone()));
                             }
                         }
+                        index.unkeyed |= unkeyed.as_ref().is_none_or(|unkeyed| unkeyed.holds(&key));
                         index.held.entry(key).or_default().push(id.clone());
                     }
                 }
@@ -1312,14 +1321,17 @@ impl TsrsOracle {
                     );
                 }
             }
-            // Read through a program holding an untracked file: not kept across runs.
+            // Read through a program holding an untracked file, or one the cache's key does not
+            // hold: not kept across runs.
             let volatile = request.questions.iter().any(|question| {
                 (question.ask == Ask::Checked
-                    && membership.as_ref().is_some_and(|index| index.untracked))
+                    && membership
+                        .as_ref()
+                        .is_some_and(|index| index.untracked || index.unkeyed))
                     || (question.ask.rejected_codes().is_some()
                         && holders
                             .as_ref()
-                            .is_some_and(|index| !index.untracked.is_empty()))
+                            .is_some_and(|index| !index.untracked.is_empty() || index.unkeyed))
             });
             if volatile {
                 reply.volatile.insert(reply.answers.len());
@@ -1409,6 +1421,8 @@ struct Membership {
     by_id: FxHashMap<String, usize>,
     /// Some of them reads a file the host does not track ([`untracked`]).
     untracked: bool,
+    /// Some of them reads a file the disk cache's key does not hold ([`Unkeyed`]).
+    unkeyed: bool,
     /// Whether the host may never hear an edit of such a file
     /// ([`solid_project::ProgramConfigs::one_shot`] not set): it is then a doubt.
     live: bool,
@@ -1433,6 +1447,8 @@ struct Holders {
     doubt: bool,
     /// The ids of the projects that read a file the host does not track ([`untracked`]).
     untracked: FxHashSet<String>,
+    /// Some project reads a file the disk cache's key does not hold ([`Unkeyed`]).
+    unkeyed: bool,
     /// Whether the host may never hear an edit of such a file
     /// ([`solid_project::ProgramConfigs::one_shot`] not set): they are then a doubt.
     live: bool,
@@ -1457,19 +1473,62 @@ impl Holders {
 }
 
 /// Whether a program's source file (`key`, [`config_key`]) is one the host does not track: a
-/// module (not a declaration file) outside `node_modules` and outside the host's files
-/// (`tracked`; none given: every one counts as untracked).
+/// module outside `node_modules` and outside the host's files (`tracked`; none given: every one
+/// counts as untracked). A module is any source file but a declaration file and a JSON one,
+/// whatever its extension (a `.mjs`, a `.tsrx` or another content mapper's file): those two
+/// are read whole into the disk cache's key ([`solid_project::ProgramConfigs::digest`]).
 fn untracked(key: &str, tracked: Option<&FxHashSet<String>>) -> bool {
-    const MODULES: [&str; 8] = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
-    let declaration = [".d.ts", ".d.mts", ".d.cts"]
-        .iter()
-        .any(|suffix| key.ends_with(suffix))
-        || key.contains(".d.") && key.ends_with(".ts");
-    MODULES.iter().any(|suffix| key.ends_with(suffix))
-        && !declaration
+    let name = key.rsplit('/').next().unwrap_or(key);
+    let declaration = name.ends_with(".ts") && name.contains(".d.");
+    !declaration
+        && !name.ends_with(".json")
         && !key.starts_with("bundled:")
         && !key.split('/').any(|segment| segment == "node_modules")
         && tracked.is_none_or(|tracked| !tracked.contains(key))
+}
+
+/// Where the disk cache's key ([`solid_project::ProgramConfigs::digest`]) holds no file: outside
+/// the searched roots, and in the cache directories the search skipped (#158). A program's
+/// file there (a declaration file a relative import reaches outside the repository, a module
+/// in a skipped cache) may change unseen, so an answer read through it is not kept.
+/// `node_modules` (the lockfile's) and the bundled libraries are keyed.
+struct Unkeyed {
+    /// The searched roots, as [`config_key`] spells paths.
+    searched: Vec<String>,
+    /// The cache directories, likewise.
+    caches: Vec<String>,
+}
+
+impl Unkeyed {
+    fn of(programs: &solid_project::ProgramConfigs) -> Unkeyed {
+        Unkeyed {
+            searched: programs
+                .searched
+                .iter()
+                .map(|root| config_key(root))
+                .collect(),
+            caches: programs
+                .caches
+                .iter()
+                .map(|cache| config_key(cache))
+                .collect(),
+        }
+    }
+
+    /// Whether the file `key` ([`config_key`]) lies where the key holds nothing.
+    fn holds(&self, key: &str) -> bool {
+        let within = |prefixes: &[String]| {
+            prefixes.iter().any(|prefix| {
+                key.starts_with(prefix.trim_end_matches('/')) && {
+                    let rest = &key[prefix.trim_end_matches('/').len()..];
+                    rest.is_empty() || rest.starts_with('/')
+                }
+            })
+        };
+        !key.starts_with("bundled:")
+            && !key.split('/').any(|segment| segment == "node_modules")
+            && (!within(&self.searched) || within(&self.caches))
+    }
 }
 
 /// Whether a request of `batch` asks [`Ask::Rejected`].

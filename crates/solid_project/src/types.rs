@@ -41,7 +41,17 @@
 //! `import(...)` type, a `/// <reference`), and when the configs may have changed (the coverage's
 //! own events, `rescope_js`). A reply planned before such an edit is provisional too. Across
 //! processes, the disk cache key of a file that asks it also holds the configs' digest and every
-//! project file's path and text: any edit anywhere, or any config change, asks it again.
+//! project file's path and text: any edit anywhere, or any config change, asks it again. The
+//! configs' digest ([`crate::ProgramConfigs::digest`]) also holds every other file a program
+//! may take from the search, by path, and a declaration file's text (#158): a module the host
+//! does not load (a `.mjs`, a gitignored importer) appearing or disappearing asks it again.
+//! Such a module's edit is not in the key: an answer read through a program holding one is
+//! never kept (`TypeReply::volatile`), so a kept answer was read with none. Nor is a file the
+//! walk did not see: an answer read through a program holding one outside the searched roots
+//! or in a cache directory is never kept either, and when a program may take files the walk
+//! did not list ([`crate::ProgramConfigs::listed`]) no such answer is kept at all. A live host
+//! (`--watch`, the language server) keeps none either: the walk is read once, and the modules
+//! it does not track come and go unheard.
 //!
 //! # Across processes
 //!
@@ -161,9 +171,11 @@ pub struct TypeReply {
     /// One per request, in order: the answers to its questions in order, or `None` when the
     /// request was skipped (every file of its `because` kept its signature).
     pub answers: Vec<Option<Vec<Answer>>>,
-    /// The requests (by index) whose answers read a program holding a file the host does not
-    /// track ([`TypeBatch::tracked`]): an edit of that file is never heard, so they are not
-    /// kept in the disk cache (sol-pr42 P1).
+    /// The requests (by index) whose answers read a program holding a file the disk cache's
+    /// key does not hold: one the host does not track ([`TypeBatch::tracked`]), whose edit is
+    /// never heard (sol-pr42 P1), or one outside the walk that keys it
+    /// ([`crate::ProgramConfigs::digest`]: outside the searched roots, or in a cache
+    /// directory). They are not kept in the disk cache.
     pub volatile: FxHashSet<usize>,
 }
 

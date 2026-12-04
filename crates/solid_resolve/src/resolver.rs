@@ -1785,6 +1785,8 @@ impl Resolver for NodeResolver {
             programs_complete: complete && !universe.reporting_option,
             run,
             caches: universe.caches().to_vec(),
+            searched: universe.searched().to_vec(),
+            listed: universe.everything && universe.listed,
             // The posture is part of what a membership answer was read from.
             digest: universe.digest ^ inferred_salt(inferred),
             inferred,

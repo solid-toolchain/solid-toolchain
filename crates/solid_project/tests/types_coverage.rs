@@ -11,7 +11,7 @@ mod scaling;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use solid_check::types::{Answer, Ask};
@@ -91,6 +91,10 @@ struct Universe {
     asked: AtomicU64,
     complete: Mutex<bool>,
     inferred: Mutex<solid_project::InferredProject>,
+    /// A live host's universe (not `one_shot`).
+    live: AtomicBool,
+    /// A universe whose digest may miss a file a program takes (not `listed`).
+    unlisted: AtomicBool,
 }
 
 impl Resolver for Universe {
@@ -109,9 +113,11 @@ impl Resolver for Universe {
             programs_complete: complete,
             run: None,
             caches: Vec::new(),
+            searched: vec!["/p/".to_owned()],
+            listed: !self.unlisted.load(Ordering::Relaxed),
             digest: u128::from(self.digest.load(Ordering::Relaxed)),
             inferred: *self.inferred.lock().unwrap(),
-            one_shot: false,
+            one_shot: !self.live.load(Ordering::Relaxed),
         }))
     }
 }
@@ -514,6 +520,44 @@ fn coverage_answers_persist_in_the_disk_cache() {
     let mut fourth = open(&files, 2);
     let batch = pass(&mut fourth, &mut rejecting());
     assert_eq!(paths(&batch), ["/p/a.js", "/p/t.ts"]);
+}
+
+/// #158: the configs' digest names every file a program may take only as the walk saw it, once.
+/// A live host (whose untracked modules come and go unheard) and a universe whose digest may
+/// miss a file (`ProgramConfigs::listed` not set: a program reaching outside the search) keep no
+/// membership or `Ask::Rejected` answer in the disk cache; the other answers are kept as ever.
+#[test]
+fn no_membership_answer_is_kept_unless_the_digest_lists_every_file() {
+    let files = [
+        ("/p/a.js", "export const a = 1;\n"),
+        ("/p/t.ts", "const v = /*R:2322*/x;\n"),
+    ];
+    for (live, unlisted) in [(true, false), (false, true), (false, false)] {
+        let store = Arc::new(MemoryStore::new());
+        let open = || {
+            let resolver = universe();
+            resolver.live.store(live, Ordering::Relaxed);
+            resolver.unlisted.store(unlisted, Ordering::Relaxed);
+            let mut p = Project::with_checks(resolver, checks());
+            p.set_store(Some(store.clone()));
+            p.update_many(files.iter().copied());
+            p.set_type_env(7);
+            p
+        };
+        let mut first = open();
+        let batch = pass(&mut first, &mut Fake::default());
+        assert_eq!(paths(&batch), ["/p/a.js", "/p/t.ts"]);
+        let mut second = open();
+        let batch = pass(&mut second, &mut Fake::default());
+        let kept = !live && !unlisted;
+        assert_eq!(
+            batch.from_cache,
+            if kept { 2 } else { 0 },
+            "{live} {unlisted}"
+        );
+        assert_eq!(batch.requests.is_empty(), kept, "{live} {unlisted}");
+        assert_eq!(shown(&second, "/p/a.js"), ["unchecked "]);
+    }
 }
 
 /// An incomplete universe still carries its configs (the oracle can prove a file checked), and

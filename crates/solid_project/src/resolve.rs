@@ -457,9 +457,27 @@ pub struct ProgramConfigs {
     /// The cache directories the search skipped, normalized with a trailing `/`: their
     /// configs were not read, so a file there is never proven unchecked.
     pub caches: Vec<String>,
+    /// The searched roots (normalized, with a trailing `/`): what the search's walk listed
+    /// ([`ProgramConfigs::listed`]). A program's file outside them, or in one of
+    /// [`ProgramConfigs::caches`], is not in [`ProgramConfigs::digest`].
+    pub searched: Vec<String>,
+    /// Whether [`ProgramConfigs::digest`] holds every file a program can read under the
+    /// searched roots but the host's own files and `node_modules` (#158): the search's walk saw
+    /// every file (no symbolic link out, every directory read), every program config lies in
+    /// it, and so does every directory a config's path options name (`include`, `files`,
+    /// `baseUrl`, `rootDir(s)`, `typeRoots`, `paths`), outside the cache directories. Without
+    /// it, a module appearing where the walk does not look could change an answer under the
+    /// same key: no membership answer is kept in the disk cache.
+    pub listed: bool,
     /// A hash of every file the search read, of its completeness and of
-    /// [`ProgramConfigs::inferred`]: part of the disk cache's key of an
-    /// [`solid_check::types::Ask::Checked`] answer.
+    /// [`ProgramConfigs::inferred`], and of every other file under the searched roots (outside
+    /// `node_modules`, `.git` and the cache directories): its path, and a declaration file's
+    /// bytes. Part of the disk cache's key of an [`solid_check::types::Ask::Checked`] or
+    /// [`solid_check::types::Ask::Rejected`] answer: a module appearing or disappearing
+    /// anywhere a program may take it (a gitignored importer, a `.mjs` the host does not load),
+    /// or a declaration file's edit, changes it. A module's edit does not: an answer read
+    /// through a program holding one the host does not track is never kept
+    /// (`TypeReply::volatile`).
     pub digest: u128,
     /// What the host attests of the editor's inferred project ([`InferredProject`]): where it
     /// may check JavaScript, a JavaScript file no listed program holds is not proven

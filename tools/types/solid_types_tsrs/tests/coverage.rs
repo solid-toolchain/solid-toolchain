@@ -763,3 +763,94 @@ fn an_untracked_module_elsewhere_leaves_rejected_proven_in_a_single_run() {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// One single run over `root` sharing the disk cache `store` (a fresh resolver, project and
+/// oracle, as `solid-check` without `--watch`), the host holding `tracked`: what the probe
+/// shows in `path`, and how many of the batch's questions came from the cache.
+fn cached_run(
+    root: &Path,
+    store: &std::sync::Arc<solid_project::cache::MemoryStore>,
+    tracked: &[&str],
+    path: &str,
+) -> (Vec<String>, usize) {
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.to_owned()]);
+    let mut project = Project::with_checks(resolver, checks());
+    project.set_store(Some(store.clone()));
+    project.update_many_owned(
+        tracked
+            .iter()
+            .map(|path| {
+                (
+                    full(root, path),
+                    std::fs::read_to_string(root.join(path)).unwrap(),
+                )
+            })
+            .collect::<Vec<(String, String)>>(),
+    );
+    project.set_type_env(1);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let batch = project.type_plan();
+    let from_cache = batch.from_cache;
+    let reply = if batch.requests.is_empty() {
+        Ok(solid_project::TypeReply::default())
+    } else {
+        oracle.answer(&batch)
+    };
+    assert!(reply.is_ok(), "{reply:?}");
+    project.apply_types(&batch, reply);
+    (shown(&project, root, path), from_cache)
+}
+
+/// #158: `Ask::Rejected` through the disk cache follows the declaration files the host does not
+/// load. A gitignored `globals.d.ts` declares `H`: `number` makes `tsc` accept `v` (the gate
+/// reports it), `string` makes it TS2322 at `v` (silent). Its text is in the membership key: each warm
+/// run answers as a cold one, and an unchanged one answers from the cache. A declaration file
+/// outside the repository (a relative import out of it) is in no key: an answer read through
+/// it is never kept, so its edit is seen too.
+#[test]
+fn rejected_through_the_cache_follows_unloaded_declarations() {
+    let root = scratch("cache-globals");
+    let config = r#"{ "compilerOptions": { "strict": true, "noEmit": true, "target": "esnext", "module": "esnext", "moduleResolution": "bundler" }, "include": ["src"] }"#;
+    write(&root, GIT.0, GIT.1);
+    write(&root, "tsconfig.json", config);
+    write(&root, ".gitignore", "src/globals.d.ts\n");
+    write(&root, "src/a.ts", "export const /*G:2322*/v: number = H;\n");
+    let global = |kind: &str| format!("declare var H: {kind};\n");
+    write(&root, "src/globals.d.ts", &global("number"));
+    let store = std::sync::Arc::new(solid_project::cache::MemoryStore::new());
+    let run = || cached_run(&root, &store, &["src/a.ts"], "src/a.ts");
+    assert_eq!(run(), (vec!["accepted v".to_owned()], 0));
+    assert_eq!(run(), (vec!["accepted v".to_owned()], 1));
+    write(&root, "src/globals.d.ts", &global("string"));
+    assert_eq!(run(), (Vec::<String>::new(), 0));
+    assert_eq!(run(), (Vec::<String>::new(), 1));
+    write(&root, "src/globals.d.ts", &global("number"));
+    assert_eq!(run().0, ["accepted v"]);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Outside the repository: `../ext/n.d.ts` from its root.
+    let root = scratch("cache-outside");
+    let outside = root.with_file_name(format!(
+        "{}-ext",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&outside);
+    let ext = outside.file_name().unwrap().to_string_lossy().into_owned();
+    write(&root, GIT.0, GIT.1);
+    write(&root, "tsconfig.json", config);
+    write(
+        &root,
+        "src/a.ts",
+        &format!("import type {{ N }} from '../../{ext}/n';\nexport const /*G:2322*/v: N = 1;\n"),
+    );
+    write(&outside, "n.d.ts", "export type N = number;\n");
+    let run = || cached_run(&root, &store, &["src/a.ts"], "src/a.ts");
+    assert_eq!(run(), (vec!["accepted v".to_owned()], 0));
+    // Not kept: asked again.
+    assert_eq!(run(), (vec!["accepted v".to_owned()], 0));
+    write(&outside, "n.d.ts", "export type N = string;\n");
+    assert_eq!(run(), (Vec::<String>::new(), 0));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+}
