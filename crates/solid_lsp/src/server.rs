@@ -1734,10 +1734,8 @@ impl Server {
         action
     }
 
-    /// One edit applying `suggestions` together, skipping any whose edits overlap an earlier
-    /// one's (each suggestion is applied whole or not at all), against the document's version.
-    /// An edit identical to one already taken (two fixes adding the same import) is shared:
-    /// written once, and no overlap.
+    /// One edit applying `suggestions` together ([`together`]), against the document's
+    /// version.
     fn workspace_edit<'s>(
         &self,
         path: &str,
@@ -1745,29 +1743,13 @@ impl Server {
         index: &LineIndex,
         suggestions: impl IntoIterator<Item = &'s Suggestion>,
     ) -> WorkspaceEdit {
-        let mut taken: Vec<&solid_kernel::Edit> = Vec::new();
-        let mut edits = Vec::new();
-        for suggestion in suggestions {
-            let clashes = suggestion.edits.iter().any(|edit| {
-                let (start, end) = (edit.span.start, edit.span.end);
-                taken.iter().any(|&taken| {
-                    taken != edit && clash((start, end), (taken.span.start, taken.span.end))
-                })
-            });
-            if clashes {
-                continue;
-            }
-            for edit in &suggestion.edits {
-                if taken.contains(&edit) {
-                    continue;
-                }
-                taken.push(edit);
-                edits.push(TextEdit {
-                    range: index.range(text, edit.span.start, edit.span.end),
-                    new_text: edit.replacement.clone(),
-                });
-            }
-        }
+        let mut edits: Vec<TextEdit> = together(path, text, suggestions)
+            .into_iter()
+            .map(|edit| TextEdit {
+                range: index.range(text, edit.span.start, edit.span.end),
+                new_text: edit.replacement.clone(),
+            })
+            .collect();
         edits.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
         let uri = self.uri(path);
         if self.client.document_changes {
@@ -1988,6 +1970,52 @@ fn convert(
 
 /// Whether two edits' byte ranges cannot be applied together: they overlap, or one inserts
 /// at a point the other touches (the order of the two would be ambiguous).
+/// The edits applying `suggestions` to `text` (the document at `path`) together, skipping any
+/// suggestion whose edits overlap an earlier one's (each is applied whole or not at all). An
+/// edit identical to one already taken (two fixes adding the same import) is shared: written
+/// once, and no overlap. Of the rest, a suggestion that would change, with the others, what the
+/// file says only at its start (a `// @ts-nocheck` brought before the first token by two
+/// removals, a string made a directive: `solid_syntax::head`, issue #57) is skipped too: the
+/// next pass offers it again, checked against the text this one leaves.
+fn together<'s>(
+    path: &str,
+    text: &str,
+    suggestions: impl IntoIterator<Item = &'s Suggestion>,
+) -> Vec<&'s solid_kernel::Edit> {
+    let mut taken: Vec<&solid_kernel::Edit> = Vec::new();
+    let mut chosen: Vec<&Suggestion> = Vec::new();
+    for suggestion in suggestions {
+        let clashes = suggestion.edits.iter().any(|edit| {
+            let (start, end) = (edit.span.start, edit.span.end);
+            taken.iter().any(|&taken| {
+                taken != edit && clash((start, end), (taken.span.start, taken.span.end))
+            })
+        });
+        if clashes {
+            continue;
+        }
+        taken.extend(&suggestion.edits);
+        chosen.push(suggestion);
+    }
+    // One fix keeps the head itself (`solid_check::fix`).
+    if chosen.len() > 1 {
+        let keep =
+            solid_syntax::head::keep_head(text, solid_syntax::lenient_source_type(path), &chosen);
+        chosen = chosen
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(suggestion, keep)| keep.then_some(suggestion))
+            .collect();
+    }
+    let mut edits: Vec<&solid_kernel::Edit> = Vec::new();
+    for edit in chosen.into_iter().flat_map(|suggestion| &suggestion.edits) {
+        if !edits.contains(&edit) {
+            edits.push(edit);
+        }
+    }
+    edits
+}
+
 fn clash((start, end): (u32, u32), (a, b): (u32, u32)) -> bool {
     if start == end || a == b {
         a <= end && start <= b
@@ -2046,5 +2074,64 @@ fn observed_roots(roots: &[String], watch_registration: bool) -> Vec<std::path::
         config_roots(roots)
     } else {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solid_kernel::{Edit, Span};
+
+    fn remove(source: &str, text: &str) -> Suggestion {
+        let start = source.find(text).expect("in the source") as u32;
+        Suggestion::new(
+            "Remove it",
+            vec![Edit::new(Span::new(start, start + text.len() as u32), "")],
+        )
+    }
+
+    fn fixed(path: &str, source: &str, suggestions: &[Suggestion]) -> String {
+        let edits = together(path, source, suggestions);
+        let mut out = String::new();
+        let mut at = 0;
+        for edit in edits {
+            out.push_str(&source[at..edit.span.start as usize]);
+            out.push_str(&edit.replacement);
+            at = edit.span.end as usize;
+        }
+        out + &source[at..]
+    }
+
+    /// Issue #57: "fix all" applies its fixes in one edit; two removals that together bring a
+    /// pragma before the first token (or make a string a directive) leave the second for the
+    /// next pass.
+    #[test]
+    fn fix_all_never_moves_a_positional_pragma_or_directive() {
+        for (path, pragma) in [
+            ("a.ts", "// @ts-nocheck"),
+            ("a.js", "// @ts-check"),
+            ("a.tsx", "/** @jsxImportSource preact */"),
+            ("a.ts", "/// <reference types=\"vite/client\" />"),
+            ("a.ts", "\"use client\";"),
+        ] {
+            let source = format!("foo(1);\nfoo(2);\n{pragma}\nbar(3);\nbaz(4);\n");
+            let fixes = [
+                remove(&source, "foo(1);\n"),
+                remove(&source, "foo(2);\n"),
+                remove(&source, "baz(4);\n"),
+            ];
+            assert_eq!(
+                fixed(path, &source, &fixes),
+                format!("foo(2);\n{pragma}\nbar(3);\n"),
+                "{path}: {pragma}"
+            );
+        }
+        // Where the result keeps the file's start, every fix at once.
+        let source = "foo(1);\nfoo(2);\nfoo(3);\n// @ts-nocheck\nbar();\n";
+        let fixes = [remove(source, "foo(1);\n"), remove(source, "foo(2);\n")];
+        assert_eq!(
+            fixed("a.ts", source, &fixes),
+            "foo(3);\n// @ts-nocheck\nbar();\n"
+        );
     }
 }

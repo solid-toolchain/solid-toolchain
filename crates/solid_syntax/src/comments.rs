@@ -538,7 +538,7 @@ fn is_tool_ignore(comment: &str, tool: &str) -> bool {
 
 /// `/// <reference .../>`, `/// <amd-module .../>`, `/// <amd-dependency .../>`: the body after
 /// `//` starts with the third `/`.
-fn is_triple_slash_directive(body: &str) -> bool {
+pub(crate) fn is_triple_slash_directive(body: &str) -> bool {
     body.strip_prefix('/').is_some_and(|rest| {
         let rest = rest.trim_start_matches(is_js_whitespace);
         rest.starts_with("<reference") || rest.starts_with("<amd-")

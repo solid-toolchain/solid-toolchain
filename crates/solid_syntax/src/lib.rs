@@ -8,6 +8,7 @@
 pub mod babel;
 pub mod comments;
 pub mod early_errors;
+pub mod head;
 pub mod origin;
 pub mod tokens;
 pub mod trivia;
