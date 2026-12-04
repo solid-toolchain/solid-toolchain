@@ -83,10 +83,10 @@ Analysis: above `solid_semantic`, below the emitters.
   `CUSTOM_ELEMENT`, `UNIVERSAL`, `ADOPTED`, `PLATFORM`, `SERVER_KEY`, `MARKUP`,
   `UNPLANNED`); `SinkWriters::decided`/`sole`. `effective::ComponentProps`
   (`RenderFacts::component_props(plans, node)`): per prop name the entries, the winner, and
-  the spreads and `__proto__` (`PROTO`) that may supply it. Narrower than `Fate::Final`: only
+  the spreads that may supply it (a `__proto__` prop is an own prop like any other). Narrower than `Fate::Final`: only
   the element's own attributes. Built on the first question of a mode from the planned fates
   the fact keeps (one pass over each element's attributes), a query is a hash lookup. `src/effective/writers.rs`; `tests/writers.rs` (reasons, n/2n/4n);
-  `solid_equiv/tests/render_facts.rs` (`writers_agree_with_the_runtime`: 1,314 generated
+  `solid_equiv/tests/render_facts.rs` (`writers_agree_with_the_runtime`: 1,651 generated
   elements and components with mixed writers, every decided winner held to Solid 2.0.4 in the
   DOM, SSR and hydration after an update, one witness per reason).
 <!-- writers:end -->

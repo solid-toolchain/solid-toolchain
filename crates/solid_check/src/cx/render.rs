@@ -251,8 +251,7 @@ impl<'c> Render<'c> {
     }
 
     /// The props of the component element at `node` (`solid_plan::effective::ComponentProps`):
-    /// per name, the entries that write it, the winner, and the spreads and `__proto__` that
-    /// may supply it.
+    /// per name, the entries that write it, the winner, and the spreads that may supply it.
     pub fn component_props(
         self,
         node: oxc_syntax::node::NodeId,

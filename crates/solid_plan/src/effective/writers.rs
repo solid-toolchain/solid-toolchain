@@ -121,9 +121,6 @@ impl Reasons {
     /// The plans hold no layout of the element in this mode: the planning refused it, or the
     /// universal mode over plans built for another renderer.
     pub const UNPLANNED: Reasons = Reasons(1 << 12);
-    /// A component given a `__proto__` prop: the props object's prototype, whose keys every
-    /// name may inherit.
-    pub const PROTO: Reasons = Reasons(1 << 13);
     /// A planned writer's spelling may or may not land in the sink: the sinks fold every
     /// spelling that may share one (another case, dashes or underscores, a `prop:` or
     /// namespace prefix, `className` beside `class`, `innerhtml` beside `innerHTML`), but only
@@ -133,7 +130,7 @@ impl Reasons {
     /// planned writer is written as.
     pub const ALIAS: Reasons = Reasons(1 << 14);
 
-    const NAMES: [(Reasons, &'static str); 15] = [
+    const NAMES: [(Reasons, &'static str); 14] = [
         (Reasons::SPREAD_BEFORE, "SPREAD_BEFORE"),
         (Reasons::SPREAD_AFTER, "SPREAD_AFTER"),
         (Reasons::REF_MAY_WRITE, "REF_MAY_WRITE"),
@@ -147,7 +144,6 @@ impl Reasons {
         (Reasons::SERVER_KEY, "SERVER_KEY"),
         (Reasons::MARKUP, "MARKUP"),
         (Reasons::UNPLANNED, "UNPLANNED"),
-        (Reasons::PROTO, "PROTO"),
         (Reasons::ALIAS, "ALIAS"),
     ];
 
@@ -892,19 +888,18 @@ fn refused_key(removed: &RemovedAttribute, tag: &str) -> Sink {
 }
 
 /// One component element's props ([`super::RenderFacts::component_props`]): per name, the
-/// entries that write it (indexes in [`Component::props`]), the spreads and the `__proto__`.
+/// entries that write it (indexes in [`Component::props`]) and the spreads.
 ///
 /// The props object is an object literal per run of entries, merged with the spreads in
 /// order: of one name, the last entry wins (a later definition replaces an earlier one), the
 /// JSX children are written last (`children`), a spread source after the winner may hold the
-/// name ([`Reasons::SPREAD_AFTER`]), and a `__proto__` entry sets the object's prototype, whose
-/// keys every name may inherit ([`Reasons::PROTO`]). What the component does with its props
-/// (its body, in this module or another) is outside the fact.
+/// name ([`Reasons::SPREAD_AFTER`]). A `__proto__` prop is a prop like any other: the emitters
+/// write it as `["__proto__"]: value`, an own property, never the object's prototype (#55). What the component does with its props (its
+/// body, in this module or another) is outside the fact.
 #[derive(Default)]
 pub struct ComponentProps {
     names: FxHashMap<String, Vec<usize>>,
     spreads: Vec<usize>,
-    proto: bool,
     children: bool,
 }
 
@@ -931,9 +926,6 @@ impl ComponentProps {
                     continue;
                 }
             };
-            if name == "__proto__" {
-                props.proto = true;
-            }
             props.names.entry(name.to_owned()).or_default().push(index);
         }
         props
@@ -946,9 +938,6 @@ impl ComponentProps {
         let children = self.children && name == "children";
         let winner = planned.last().copied().filter(|_| !children);
         let mut reasons = Reasons::NONE;
-        if self.proto {
-            reasons |= Reasons::PROTO;
-        }
         if let (Some(&first), Some(&last)) = (self.spreads.first(), self.spreads.last()) {
             match winner.or(planned.last().copied()) {
                 // The JSX children are written after every spread.
@@ -975,7 +964,7 @@ impl ComponentProps {
     }
 
     /// Whether one entry writes prop `name` and nothing else in the props may (FACTS2's
-    /// `ComponentProps::sole`): no spread, no `__proto__`, not `children` beside JSX children.
+    /// `ComponentProps::sole`): no spread, not `children` beside JSX children.
     pub fn sole(&self, name: &str) -> Sole {
         self.prop(name).sole()
     }

@@ -1010,6 +1010,7 @@ config/refresh-jsx	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 config/refresh-jsx	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-prop-dashed-names.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/dom-props-proto.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-ref-optional-kept.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2720,6 +2721,7 @@ jsx/dom	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e - - 
 jsx/dom	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -4059,6 +4061,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 jsx/dom-hydratable	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom-hydratable	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom-hydratable	crates/solid_diff/probes/dom-prop-dashed-names.tsx	7696fd2bfbfd56e9 - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/dom-props-proto.tsx	c5bc2bb954846d50 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-ref-optional-kept.tsx	a66304b6984ec0f2 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom-hydratable	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -5398,6 +5401,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-parse-error-types.jsx	af6472
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-prop-dashed-names.tsx	bbd3c11eb8e6e437 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-props-proto.tsx	8245b1a09da78be0 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-ref-optional-kept.tsx	a7fed506096052f1 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -6737,6 +6741,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c860
 jsx/dom/built-ins	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/built-ins	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/built-ins	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/built-ins	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -8076,6 +8081,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/dom-parse-error-types.jsx	af64
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -9415,6 +9421,7 @@ jsx/dom/dev	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e 
 jsx/dom/dev	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/dev	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/dev	crates/solid_diff/probes/dom-prop-dashed-names.tsx	d6d67e2bca1a1b36 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/dom-props-proto.tsx	af94eb29b4775089 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-ref-optional-kept.tsx	b6c71563bb316761 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/dev	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -10754,6 +10761,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-parse-error-types.jsx	
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-prop-dashed-names.tsx	985f112fe2e0be1a - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -12093,6 +12101,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	5490d29fc2aecdf8 - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -13432,6 +13441,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af647
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -14771,6 +14781,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-parse-error-types.jsx
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-prop-dashed-names.tsx	ee9db481aea9c4e3 - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-props-proto.tsx	76bed89a52cb2b73 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-ref-optional-kept.tsx	f373a8f99c4f18f4 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -16110,6 +16121,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af6472
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -17449,6 +17461,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-parse-error-types.jsx	af
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -18788,6 +18801,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af64
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -20127,6 +20141,7 @@ jsx/dom/module-name	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8
 jsx/dom/module-name	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/module-name	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/module-name	crates/solid_diff/probes/dom-prop-dashed-names.tsx	86a8cfd22865aeae - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/dom-props-proto.tsx	117f69d192ea86a1 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-ref-optional-kept.tsx	bcbea88b45cfdc2a - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/module-name	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -21466,6 +21481,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-parse-error-type
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-prop-dashed-names.tsx	2dd2f2141c423aac - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -22805,6 +22821,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-parse-error-types.jsx	af
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -24144,6 +24161,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-parse-error-types.jsx	af64
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -25483,6 +25501,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error-types.jsx	
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -26822,6 +26841,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-parse-error-type
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -28161,6 +28181,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-parse-error-types.
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -29500,6 +29521,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af647
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -30839,6 +30861,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/dom-parse-error-types.jsx
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -32178,6 +32201,7 @@ jsx/dom/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 jsx/dom/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e 83c9f50b78503d99 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 d36d262daacddff2 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 ab8908188f6dff79 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/source-map	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -33517,6 +33541,7 @@ jsx/dom/source-names	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c
 jsx/dom/source-names	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/source-names	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/source-names	crates/solid_diff/probes/dom-prop-dashed-names.tsx	d6d67e2bca1a1b36 - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/dom-props-proto.tsx	af94eb29b4775089 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-ref-optional-kept.tsx	b6c71563bb316761 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/source-names	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -34856,6 +34881,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724
 jsx/dom/static-marker	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/static-marker	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/static-marker	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/static-marker	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -36195,6 +36221,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -37534,6 +37561,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c
 jsx/dom/validate-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dom/validate-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dom/validate-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	3ec750be2ada4b6e - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/dom-props-proto.tsx	eb2e5840fab63371 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	23a22904a9eaaed2 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dom/validate-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -38873,6 +38901,7 @@ jsx/dynamic	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e 
 jsx/dynamic	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic	crates/solid_diff/probes/dom-prop-dashed-names.tsx	09d2df731a30f808 - - - - -
+jsx/dynamic	crates/solid_diff/probes/dom-props-proto.tsx	1dc071e3621df70d - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-ref-optional-kept.tsx	fe50b958262239b8 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dynamic	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -40212,6 +40241,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/dom-parse-error-types.jsx	af6472
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-prop-dashed-names.tsx	166c11b57a376802 - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/dom-props-proto.tsx	10debc7623326c34 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-ref-optional-kept.tsx	97992642bb70c5c0 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -41551,6 +41581,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-parse-error-types.jsx	af
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-prop-dashed-names.tsx	5034fd6711fb6dde - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-props-proto.tsx	f5f7778feda551e4 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-ref-optional-kept.tsx	fe002db5492d3a6f - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -42890,6 +42921,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602e
 jsx/dynamic/dev	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic/dev	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic/dev	crates/solid_diff/probes/dom-prop-dashed-names.tsx	30b4f4f326dab878 - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/dom-props-proto.tsx	1cbc0e2d6e586025 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-ref-optional-kept.tsx	ea6ebc4f1c6926c7 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dynamic/dev	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -44229,6 +44261,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-parse-error-types.jsx	a
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -45568,6 +45601,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-parse-error-typ
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-prop-dashed-names.tsx	a10e777611d5c0e9 - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-props-proto.tsx	028c0608d17f4ba0 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d92049afa23b14a2 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -46907,6 +46941,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	af6472
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	09d2df731a30f808 f089b2a6d2c31b94 - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/dom-props-proto.tsx	1dc071e3621df70d d36d262daacddff2 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	fe50b958262239b8 ab8908188f6dff79 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 80204ecdd559ff7e
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -48246,6 +48281,7 @@ jsx/ssr	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e - - 
 jsx/ssr	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 - - - - -
+jsx/ssr	crates/solid_diff/probes/dom-props-proto.tsx	45979740b3e364ab - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-ref-optional-kept.tsx	f05efed0c2d3addd - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -49585,6 +49621,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-prop-dashed-names.tsx	6cc4b0747d0afa02 - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/dom-props-proto.tsx	4640c52a2c462f61 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-ref-optional-kept.tsx	53d5930881de2d85 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -50924,6 +50961,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	6cc4b0747d0afa02 75be5fff3f47694c - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-props-proto.tsx	4640c52a2c462f61 18229a0dfbbf9a3a - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	53d5930881de2d85 40017b6fcb090ec6 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -52263,6 +52301,7 @@ jsx/ssr/dev	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e 
 jsx/ssr/dev	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/dev	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/dev	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/dom-props-proto.tsx	38a8a7691aeffbc1 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-ref-optional-kept.tsx	82c251314d769dc6 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/dev	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -53602,6 +53641,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-parse-error-types.jsx	af647
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-props-proto.tsx	45979740b3e364ab - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	f05efed0c2d3addd - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -54941,6 +54981,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-parse-error-type
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 1a191cdb4157673a - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-props-proto.tsx	45979740b3e364ab 7fb32791206abe20 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	f05efed0c2d3addd 4c96eb21ddcd09b9 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -56280,6 +56321,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-parse-error-ty
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-props-proto.tsx	38a8a7691aeffbc1 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-ref-optional-kept.tsx	82c251314d769dc6 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -57619,6 +57661,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error-types.jsx	
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-props-proto.tsx	45979740b3e364ab - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-ref-optional-kept.tsx	f05efed0c2d3addd - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -58958,6 +59001,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 jsx/ssr/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 1a191cdb4157673a - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/dom-props-proto.tsx	45979740b3e364ab 7fb32791206abe20 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	f05efed0c2d3addd 4c96eb21ddcd09b9 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/source-map	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -60297,6 +60341,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c
 jsx/ssr/source-names	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/ssr/source-names	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/ssr/source-names	crates/solid_diff/probes/dom-prop-dashed-names.tsx	cbca07e02a7a83e1 - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/dom-props-proto.tsx	38a8a7691aeffbc1 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-ref-optional-kept.tsx	82c251314d769dc6 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 9aa37c0d383b9b2c
 jsx/ssr/source-names	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - a52e58d32af51e38
@@ -61636,6 +61681,7 @@ jsx/universal	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6
 jsx/universal	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -62975,6 +63021,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/dom-parse-error-types.jsx	af647
 jsx/universal/built-ins	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/built-ins	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/built-ins	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -64314,6 +64361,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-parse-error-type
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-prop-dashed-names.tsx	ec6d9f05d5c79a79 - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -65653,6 +65701,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-parse-error-types.
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	0c5a2e41c651c064 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -66992,6 +67041,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/dom-parse-error-types.jsx	
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -68331,6 +68381,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-parse-error-types.
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -69670,6 +69721,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-parse-error-types.js
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -71009,6 +71061,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error-type
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -72348,6 +72401,7 @@ jsx/universal/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	af64
 jsx/universal/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	76d3c007279578c3 2545a64b502b9fd4 - - - -
+jsx/universal/source-map	crates/solid_diff/probes/dom-props-proto.tsx	73904f70ebd4d364 794ad4eed107008c - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	a3013f06f2f8c79a 6d783a0b8ee2bdb4 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	f86b31cf413489ba 81bde1aa181ad665 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-removed-children.tsx	570f62f1acfda7eb 2a7ed16d195107c7 - - - -
@@ -73687,6 +73741,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/dom-parse-error-types.jsx	a
 jsx/universal/static-marker	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/universal/static-marker	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/universal/static-marker	crates/solid_diff/probes/dom-prop-dashed-names.tsx	827aadbf27ad1efb - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/dom-props-proto.tsx	ecad354590f16d54 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-ref-optional-kept.tsx	d68ce1fc0a4369a2 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-removed-before-fragment.tsx	c5991c326d038ccb - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-removed-children.tsx	2149c55dc60f9e86 - - - - -
@@ -75026,6 +75081,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/dom-parse-error-types.jsx	af64
 jsx/unsupported-generate	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 jsx/unsupported-generate	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 jsx/unsupported-generate	crates/solid_diff/probes/dom-prop-dashed-names.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/dom-props-proto.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-ref-optional-kept.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -76417,6 +76473,7 @@ lazy	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e - - - -
 lazy	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 lazy	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 lazy	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+lazy	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 lazy	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 lazy	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 lazy	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -77912,6 +77969,7 @@ lazy/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602e
 lazy/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 lazy/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 lazy/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+lazy/source-map	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -79317,6 +79375,7 @@ refresh/esm	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e 
 refresh/esm	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-prop-dashed-names.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/dom-props-proto.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-ref-optional-kept.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -80575,6 +80634,7 @@ refresh/no-filename	crates/solid_diff/probes/dom-parse-error-types.jsx	fa2435a86
 refresh/no-filename	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 refresh/no-filename	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 refresh/no-filename	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+refresh/no-filename	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -81833,6 +81893,7 @@ refresh/no-fix-render	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724
 refresh/no-fix-render	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 refresh/no-fix-render	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 refresh/no-fix-render	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -83091,6 +83152,7 @@ refresh/not-granular	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c
 refresh/not-granular	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 refresh/not-granular	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 refresh/not-granular	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+refresh/not-granular	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -84349,6 +84411,7 @@ refresh/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c86
 refresh/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 refresh/source-map	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 refresh/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+refresh/source-map	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -85607,6 +85670,7 @@ refresh/standard	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602
 refresh/standard	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 refresh/standard	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 refresh/standard	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+refresh/standard	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 refresh/standard	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -86865,6 +86929,7 @@ refresh/vite	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e
 refresh/vite	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 618c60de66c9a460
 refresh/vite	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 640c54bdc892d3f4
 refresh/vite	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+refresh/vite	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 refresh/vite	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -88123,6 +88188,7 @@ refresh/webpack5	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602
 refresh/webpack5	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-prop-dashed-names.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/dom-props-proto.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-ref-optional-kept.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -90399,6 +90465,7 @@ source-names	crates/solid_diff/probes/dom-parse-error-types.jsx	fa2435a86f89862c
 source-names	crates/solid_diff/probes/dom-parse-error-unicode.tsx	6b782c41b2ce3b8b - - - - -
 source-names	crates/solid_diff/probes/dom-parse-error.tsx	795b225b9a7bcf87 - - - - -
 source-names	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+source-names	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 source-names	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 source-names	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 source-names	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -91813,6 +91880,7 @@ source-names/cwd-root	crates/solid_diff/probes/dom-parse-error-types.jsx	fa2435a
 source-names/cwd-root	crates/solid_diff/probes/dom-parse-error-unicode.tsx	6b782c41b2ce3b8b - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-parse-error.tsx	795b225b9a7bcf87 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+source-names/cwd-root	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -93227,6 +93295,7 @@ source-names/no-filename	crates/solid_diff/probes/dom-parse-error-types.jsx	fa24
 source-names/no-filename	crates/solid_diff/probes/dom-parse-error-unicode.tsx	6b782c41b2ce3b8b - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-parse-error.tsx	795b225b9a7bcf87 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+source-names/no-filename	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -94641,6 +94710,7 @@ source-names/no-locations	crates/solid_diff/probes/dom-parse-error-types.jsx	fa2
 source-names/no-locations	crates/solid_diff/probes/dom-parse-error-unicode.tsx	6b782c41b2ce3b8b - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-parse-error.tsx	795b225b9a7bcf87 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+source-names/no-locations	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -96055,6 +96125,7 @@ source-names/source-map	crates/solid_diff/probes/dom-parse-error-types.jsx	fa243
 source-names/source-map	crates/solid_diff/probes/dom-parse-error-unicode.tsx	6b782c41b2ce3b8b - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-parse-error.tsx	795b225b9a7bcf87 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-prop-dashed-names.tsx	de10ff1f04e6216f - - - - -
+source-names/source-map	crates/solid_diff/probes/dom-props-proto.tsx	0ff4944b998bbdd2 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-ref-optional-kept.tsx	dfa7b47e897a53fd - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-removed-before-fragment.tsx	2ff9f1117d069bf8 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-removed-children.tsx	43e55250959bbc6b - - - - -
@@ -97536,6 +97607,7 @@ vite/client-dev	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602e
 vite/client-dev	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 99265b5e2fbd0788
 vite/client-dev	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - dc69a3f76dad336c
 vite/client-dev	crates/solid_diff/probes/dom-prop-dashed-names.tsx	bbd3c11eb8e6e437 04a0d2f3daf818be - - - -
+vite/client-dev	crates/solid_diff/probes/dom-props-proto.tsx	8245b1a09da78be0 d2645919aef3f8a7 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-ref-optional-kept.tsx	a7fed506096052f1 032f46d0a77df788 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e 0853c907b50711c6 - - - 80204ecdd559ff7e
 vite/client-dev	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e 0853c907b50711c6 - - - a52e58d32af51e38
@@ -98875,6 +98947,7 @@ vite/ssr	crates/solid_diff/probes/dom-parse-error-types.jsx	af64724c8602eb6e - -
 vite/ssr	crates/solid_diff/probes/dom-parse-error-unicode.tsx	af64724c8602eb6e - - - - 99265b5e2fbd0788
 vite/ssr	crates/solid_diff/probes/dom-parse-error.tsx	af64724c8602eb6e - - - - dc69a3f76dad336c
 vite/ssr	crates/solid_diff/probes/dom-prop-dashed-names.tsx	6cc4b0747d0afa02 08066842c3e5b184 - - - -
+vite/ssr	crates/solid_diff/probes/dom-props-proto.tsx	4640c52a2c462f61 2b9240d8d89f1332 - - - -
 vite/ssr	crates/solid_diff/probes/dom-ref-optional-kept.tsx	53d5930881de2d85 b5fcaf65ff24250e - - - -
 vite/ssr	crates/solid_diff/probes/dom-removed-before-fragment.tsx	af64724c8602eb6e af64724c8602eb6e - - - 9aa37c0d383b9b2c
 vite/ssr	crates/solid_diff/probes/dom-removed-children.tsx	af64724c8602eb6e af64724c8602eb6e - - - a52e58d32af51e38

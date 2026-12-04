@@ -11,9 +11,10 @@
 //!   the option or prop restated Solid 2.0.4's default (`solid_semantic::defaults`).
 //! - **Silent, and the removal would change something**: the source and the same source with the
 //!   option or prop removed by hand differ: `<Match>`'s props are handed out, a lowerable
-//!   `<Show>` lowers once `keyed` is gone (sol-pr28 P1, with `lowerShow` on only), an own
-//!   `__proto__` exposes an inherited `keyed` (sol-facts-pr28 #2), a spread supplies the option,
-//!   a value that is not the default.
+//!   `<Show>` lowers once `keyed` is gone (sol-pr28 P1, with `lowerShow` on only), a spread
+//!   supplies the option, a value that is not the default. (A `__proto__` prop is an own prop
+//!   since #55, not the props' prototype: it exposes no inherited `keyed`, and the rule stays
+//!   silent on it only because the module names a prototype, `CheckCx::standard_prototypes`.)
 //!
 //! The probes log through the harness's `log()` (the `order` category), so a memo computed at
 //! another time, an effect run at another time or a write refused shows. The production builds
@@ -249,20 +250,6 @@ export const App = () => (
             to: ">",
             lowered_only: true,
         },
-    ),
-    // sol-facts-pr28 #2: an own `__proto__` prop: without the own `keyed`, the inherited one.
-    (
-        "show-proto",
-        r#"import { Show } from "solid-js";
-export const App = () => (
-  <div>
-    <Show when={true} __proto__={{ keyed: true }} keyed={false}>
-      {function (v: any) { return <b>{typeof v === "function" ? "accessor" : "value"}</b>; }}
-    </Show>
-  </div>
-);
-"#,
-        differs(" keyed={false}>", ">"),
     ),
     // An earlier spread's `keyed` shows once the own one is gone.
     (

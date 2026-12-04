@@ -947,7 +947,8 @@ const STYLE_WRITERS: &[Generated] = &[
 ];
 
 /// The writers of a component's `k` prop (`Echo` writes `String(props.k)` as its `<i>`'s
-/// title): static, dynamic, a spread, a `__proto__`.
+/// title): static, dynamic, a spread, and a `__proto__`, which writes no `k`: it is an own prop
+/// (`["__proto__"]: proto`), not the props' prototype (#55), so `k` is not inherited from it.
 const PROP_WRITERS: &[Generated] = &[
     Generated {
         jsx: r#"k="a""#,
@@ -963,7 +964,7 @@ const PROP_WRITERS: &[Generated] = &[
     },
     Generated {
         jsx: r#"__proto__={proto}"#,
-        held: |_, _| text("p"),
+        held: |_, _| unreachable!("`__proto__` is not a writer of `k`"),
     },
 ];
 
@@ -1106,12 +1107,8 @@ fn writers_agree_with_the_runtime() {
         Subject::Style,
         Subject::Prop,
     ] {
+        // Two `__proto__` props included: each an own `["__proto__"]` key (#55).
         for sequence in sequences(subject.pool()) {
-            // Two `__proto__` props are two in one object literal: a syntax error.
-            let proto = |index: &&usize| subject.pool()[**index].jsx.starts_with("__proto__");
-            if sequence.iter().filter(proto).count() > 1 {
-                continue;
-            }
             generated.push((subject, sequence));
         }
     }
@@ -1386,7 +1383,6 @@ fn writers_agree_with_the_runtime() {
         "DIRECTIVE",
         "REPEATED",
         "ALIAS",
-        "PROTO",
     ] {
         assert!(witnesses.0.contains_key(reason), "no witness of {reason}");
     }

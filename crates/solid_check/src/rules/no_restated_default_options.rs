@@ -26,7 +26,8 @@
 //!   sol-facts-pr28 #1).
 //! - **Who else supplies it, and who can tell**: for a prop, the component's props
 //!   (`Render::component_props`: it is the one entry of its name, with no spread before or
-//!   after it and no `__proto__` entry, sol-facts-pr28 #2, gate-pr28); for an option, the
+//!   after it, gate-pr28; a `__proto__` prop is an own prop since #55, and a module naming it
+//!   names a prototype, below, sol-facts-pr28 #2); for an option, the
 //!   options fact (`defaults::restated` over `CheckCx::keys`): the object literal is the
 //!   options argument itself, with no spread, no `__proto__`, every key's name known, the
 //!   option defined once as `name: value`, and no other property that could observe the

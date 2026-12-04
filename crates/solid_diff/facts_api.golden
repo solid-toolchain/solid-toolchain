@@ -89,6 +89,7 @@ dom-parse-error-types.jsx	facts-api	e6af9c8658e5d114
 dom-parse-error-unicode.tsx	facts-api	13dd0683c78705ee
 dom-parse-error.tsx	facts-api	20dfc6462d8fff36
 dom-prop-dashed-names.tsx	facts-api	d8fcc04cd87855ad
+dom-props-proto.tsx	facts-api	d42ae9242ba0bc43
 dom-ref-optional-kept.tsx	facts-api	d3b32aa13a6a8cf7
 dom-removed-before-fragment.tsx	facts-api	d78a2f40d4d8088e
 dom-removed-children.tsx	facts-api	e86513eaa8aea302
