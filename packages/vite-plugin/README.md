@@ -372,6 +372,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/event-handlers`
 - `solid/imports`
 - `solid/jsx-no-script-url`
+- `solid/no-boolean-enumerated-attribute`
 - `solid/no-destructure`
 - `solid/no-innerhtml`
 - `solid/no-invalid-server-capture`

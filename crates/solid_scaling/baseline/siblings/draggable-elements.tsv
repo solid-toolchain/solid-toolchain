@@ -1,0 +1,8 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/draggable-elements@element	-95 1487067 -12 5893	-83 1487209 -12 5896	-95 1538323 -12 5898	-148 1137412 -11 4014	-144 1139002 -11 4028	58 1776110 -6 5664	-228 2886385 -27 39897
+siblings/draggable-elements@component-children	-110 1598976 -12 5944	-125 1599117 -12 5947	-110 1651381 -12 5949	-179 1249693 -11 4066	-183 1251304 -11 4080	-9 1886415 -6 5714	-228 3030405 -27 39929
+siblings/draggable-elements@show	-174 1448239 -10 7394	-188 1484915 -10 7399	-182 1507435 -11 7402	-216 1419514 -13 6871	-189 1675734 -11 9445	-121 1651973 -6 5815	-153 1890921 -11 9082
+siblings/draggable-elements@for	-124 1615925 -13 5954	-123 1616076 -13 5959	-124 1668589 -13 5960	-185 1264406 -12 4072	-185 1266174 -12 4086	-3 1904965 -7 5726	-153 1909328 -11 9091
+siblings/draggable-elements@fragment	-129 1392113 -9 7399	-147 1434415 -9 7402	-129 1442535 -9 7404	-177 1349956 -12 6817	-142 1637160 -10 9393	-138 1666817 -7 5883	-244 2896221 -31 39912

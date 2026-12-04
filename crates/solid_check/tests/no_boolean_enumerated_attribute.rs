@@ -1,0 +1,427 @@
+//! `solid/no-boolean-enumerated-attribute`: a boolean on `draggable` where what Solid 2.0.4
+//! prints leaves the element in the other state, decided from the constants, the render facts'
+//! writers, the printed text (`effective::print`), the mode facts and TypeScript's verdict on
+//! the attribute (`Ask::Rejected`). The runtime premises (Solid 2.0.4 in the DOM, SSR and
+//! hydration, `el.draggable` read in jsdom) are `solid_equiv/tests/no_boolean_enumerated_attribute.rs`.
+
+mod support;
+
+use oxc_allocator::Allocator;
+use solid_check::types::{Answer, Ask, TypeScope};
+use solid_kernel::{Diagnostic, Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
+use support::scaling::assert_linear;
+use support::{BUILT_INS, dom_render, spans};
+
+const RULE: &str = "solid/no-boolean-enumerated-attribute";
+
+#[derive(Clone)]
+struct Setup {
+    dialect: SourceType,
+    programs: TypeScope,
+    generate: Option<OutputMode>,
+    /// The type layer's answer to "does TypeScript accept the attribute" (`None`: no layer).
+    accepted: Option<Answer>,
+    /// The host's `hydratable`.
+    hydratable: Known<bool>,
+}
+
+const JSX: Setup = Setup {
+    dialect: SourceType::jsx(),
+    programs: TypeScope::Unchecked,
+    generate: Some(OutputMode::Dom),
+    accepted: None,
+    hydratable: Known::Known(false),
+};
+
+const TSX: Setup = Setup {
+    dialect: SourceType::tsx(),
+    programs: TypeScope::Unknown,
+    generate: Some(OutputMode::Dom),
+    accepted: None,
+    hydratable: Known::Known(false),
+};
+
+/// What the rule asks TypeScript about the attribute (sol-pr22-r2 B3).
+const REJECTED: [u32; 8] = [2322, 2352, 2365, 2367, 2839, 2845, 2872, 2873];
+
+fn run(setup: &Setup, source: &str) -> (Vec<Diagnostic>, usize) {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, setup.dialect)
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = match setup.generate.clone() {
+        Some(mode) => RenderConfig {
+            generate: Known::Known(mode),
+            hydratable: setup.hydratable.clone(),
+            ..dom_render()
+        },
+        None => RenderConfig::UNKNOWN,
+    };
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        universal: setup.generate == Some(OutputMode::Universal),
+        host: Host {
+            programs: setup.programs,
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("the rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Error)],
+        &solid_check::Shared::default(),
+    );
+    let mut diagnostics = checked.diagnostics;
+    let asked = checked.pending.len();
+    for case in &checked.pending {
+        let resolved = case.resolve(|question| {
+            let text = &source[question.span.start as usize..question.span.end as usize];
+            assert!(text.starts_with("draggable"), "asked at {text:?}");
+            match question.ask {
+                Ask::Rejected(codes) => {
+                    assert_eq!(codes.as_slice(), REJECTED);
+                    match setup.accepted {
+                        Some(Answer::Yes) => Answer::No,
+                        Some(Answer::No) => Answer::Yes,
+                        _ => Answer::Unknown,
+                    }
+                }
+                other => panic!("asked {other:?}"),
+            }
+        });
+        if let Some(diagnostic) = resolved {
+            diagnostics.push(diagnostic.clone());
+        }
+    }
+    diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    (diagnostics, asked)
+}
+
+const PRELUDE: &str = r#"import { createSignal } from "solid-js";
+import { isServer } from "@solidjs/web";
+const [c] = createSignal(false);
+const YES = true;
+const NO = false;
+"#;
+
+fn module(jsx: &str) -> String {
+    format!("{PRELUDE}export const App = (props) => {jsx};\n")
+}
+
+fn reported_in(setup: &Setup, jsx: &str) -> Vec<String> {
+    let source = module(jsx);
+    let (diagnostics, _) = run(setup, &source);
+    for diagnostic in &diagnostics {
+        assert!(diagnostic.suggestions.is_empty(), "no fix: {jsx}");
+    }
+    spans(&source, &diagnostics)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn reported(jsx: &str, expected: &[&str]) {
+    assert_eq!(reported_in(&JSX, jsx), expected, "{jsx}");
+}
+
+fn silent(jsx: &str) {
+    reported(jsx, &[]);
+}
+
+#[test]
+fn true_on_elements_not_draggable_by_default() {
+    for (jsx, span) in [
+        ("<div draggable />", "draggable"),
+        ("<div draggable={true} />", "draggable={true}"),
+        ("<li draggable={YES}>x</li>", "draggable={YES}"),
+        ("<span draggable={!0}>x</span>", "draggable={!0}"),
+        ("<p draggable={1 < 2}>x</p>", "draggable={1 < 2}"),
+        ("<ul><li draggable>a</li></ul>", "draggable"),
+        ("<div><div><b draggable>a</b></div></div>", "draggable"),
+    ] {
+        reported(jsx, &[span]);
+    }
+}
+
+#[test]
+fn false_on_img() {
+    reported("<img draggable={false} />", &["draggable={false}"]);
+    reported("<img src=\"a.png\" draggable={NO} />", &["draggable={NO}"]);
+}
+
+#[test]
+fn states_that_agree_are_silent() {
+    for jsx in [
+        // `auto` is not draggable: the same as `false`.
+        "<div draggable={false} />",
+        "<div draggable={NO} />",
+        // `auto` on an `<img>` is draggable: the same as `true`.
+        "<img draggable />",
+        "<img draggable={true} />",
+        "<embed draggable />",
+        // Keywords.
+        "<div draggable=\"true\" />",
+        "<img draggable=\"false\" />",
+        "<div draggable={\"true\"} />",
+    ] {
+        silent(jsx);
+    }
+}
+
+#[test]
+fn values_not_proven_silent() {
+    for jsx in [
+        "<div draggable={c()} />",
+        "<div draggable={props.d} />",
+        "<div draggable={c() ? true : \"true\"} />",
+        "<div draggable={isServer && !isServer ? true : \"true\"} />",
+        "<div draggable={isServer} />",
+        "<img draggable={c() && false} />",
+        // A fold through a built-in a program may replace.
+        "<div draggable={Boolean(1)} />",
+        "<div draggable={String(true) === \"true\"} />",
+    ] {
+        silent(jsx);
+    }
+}
+
+#[test]
+fn types_prove_nothing() {
+    // A type proves nothing of the value, even where TypeScript accepts the attribute.
+    let accepted = Setup {
+        accepted: Some(Answer::Yes),
+        ..TSX
+    };
+    for jsx in [
+        "<div draggable={props.d as true} />",
+        "<div draggable={(props.d as any) satisfies boolean} />",
+        "<div draggable={props.d!} />",
+    ] {
+        assert!(reported_in(&accepted, jsx).is_empty(), "{jsx}");
+    }
+}
+
+#[test]
+fn elements_not_checked() {
+    for jsx in [
+        // Not breakout tags: their namespace or `auto` state depends on where they are.
+        "<a href=\"/\" draggable />",
+        "<a HREF=\"/\" draggable />",
+        "<button draggable />",
+        "<svg><g draggable /></svg>",
+        "<svg><path draggable /></svg>",
+        "<math><mi draggable /></math>",
+        // An HTML element in foreign content: the parser may rebuild the family.
+        "<svg><div draggable /></svg>",
+        // Custom elements and components.
+        "<my-el draggable />",
+        "<div is=\"my-el\" draggable />",
+        "<Box draggable />",
+        // Something else may write the attribute.
+        "<div {...props} draggable />",
+        "<div draggable {...props} />",
+        "<div ref={props.r} draggable />",
+        "<div draggable prop:draggable={true} />",
+        "<div Draggable draggable />",
+        // Not built as written: dropped in a `<textarea>` (which the compile refuses) or after
+        // its `value`, in a `<select>`'s `<option>`, replaced by `innerHTML`, inert in a
+        // `<template>`, text in a `<noscript>`.
+        "<textarea><div draggable /></textarea>",
+        "<textarea value=\"ok\"><div draggable /></textarea>",
+        "<select><option><b draggable /></option></select>",
+        "<div innerHTML={props.h}><b draggable /></div>",
+        "<template><b draggable /></template>",
+        "<noscript><b draggable /></noscript>",
+        // A ref anywhere in the module: its code may move the element (tree membership is
+        // unanswered).
+        "<div><i ref={props.r} /><b draggable /></div>",
+        // Another spelling.
+        "<div Draggable />",
+        "<div attr:draggable />",
+    ] {
+        silent(jsx);
+    }
+}
+
+#[test]
+fn builds_that_never_render_it() {
+    let source = format!(
+        "{PRELUDE}export const App = () => {{ if (true) return null; return <div draggable />; }};\n"
+    );
+    assert!(run(&JSX, &source).0.is_empty());
+    let source = format!(
+        "{PRELUDE}function unused() {{ return <div draggable />; }}\nexport const App = () => null;\n"
+    );
+    assert!(run(&JSX, &source).0.is_empty());
+}
+
+#[test]
+fn universal_renderers_silent() {
+    let setup = Setup {
+        generate: Some(OutputMode::Universal),
+        ..JSX
+    };
+    assert!(reported_in(&setup, "<div draggable />").is_empty());
+}
+
+#[test]
+fn typescript() {
+    // `true` is TS2322 under Solid 2.0.4's types: never reported without the layer's answer.
+    assert!(reported_in(&TSX, "<div draggable />").is_empty());
+    let accepted = Setup {
+        accepted: Some(Answer::Yes),
+        ..TSX
+    };
+    let rejected = Setup {
+        accepted: Some(Answer::No),
+        ..TSX
+    };
+    assert_eq!(reported_in(&accepted, "<div draggable />"), ["draggable"]);
+    assert!(reported_in(&rejected, "<div draggable />").is_empty());
+    // `false` written in place goes through the gate too: a project's JSX types may reject it
+    // (sol-pr22-r2 B3, `draggable?: "true" | "false"`), and nothing is reported without the
+    // layer's answer.
+    assert!(reported_in(&TSX, "<img draggable={false} />").is_empty());
+    assert!(reported_in(&rejected, "<img draggable={false} />").is_empty());
+    assert_eq!(
+        reported_in(&accepted, "<img draggable={false} />"),
+        ["draggable={false}"]
+    );
+    // sol-pr22-r2 B3: TS2367 (`1 === 2`) and TS2352 (`false as "false"`) in the attribute are
+    // among the codes asked (`REJECTED`, asserted in `run`): a rejected answer is silent.
+    for jsx in [
+        "<img draggable={1 === 2 ? \"true\" : false} />",
+        "<img draggable={(false as \"false\")} />",
+    ] {
+        assert!(reported_in(&TSX, jsx).is_empty(), "{jsx}");
+        assert!(reported_in(&rejected, jsx).is_empty(), "{jsx}");
+    }
+    // A `false` through a binding goes through the gate.
+    assert!(reported_in(&TSX, "<img draggable={NO} />").is_empty());
+    assert_eq!(
+        reported_in(&accepted, "<img draggable={NO} />"),
+        ["draggable={NO}"]
+    );
+    // Pragmas: the last leading directive is TypeScript's (the coverage fact).
+    let source = format!(
+        "// @ts-nocheck\n// @ts-check\n{PRELUDE}export const App = () => <div draggable />;\n"
+    );
+    let js = Setup {
+        programs: TypeScope::Unknown,
+        ..JSX
+    };
+    assert!(run(&js, &source).0.is_empty());
+    // sol-pr22 P1: TypeScript reads the last leading directive, its name in any case, and
+    // only a `//` comment; a directive after a statement is none.
+    for (pragmas, reported) in [
+        ("// @ts-nocheck\n", 1),
+        ("// @TS-NOCHECK\n", 1),
+        ("// @ts-nocheck\n// @ts-check\n", 0),
+        ("/* @ts-nocheck */\n", 0),
+        ("// @ts-nocheck-typo\n", 0),
+        ("\"use strict\";\n// @ts-nocheck\n", 0),
+    ] {
+        let source = format!("{pragmas}{PRELUDE}export const App = () => <div draggable />;\n");
+        assert_eq!(run(&TSX, &source).0.len(), reported, "{pragmas}");
+    }
+}
+
+#[test]
+fn hydration() {
+    // sol-pr22-r2 B1: a hydrating client adopts the server's element, which another branch may
+    // have printed with the keyword: silent unless the host says nothing hydrates.
+    let source = "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <div id=\"t\" draggable>Drag target</div>\n  : <div id=\"t\" draggable=\"true\">Drag target</div>;\n";
+    let inverse = "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <img draggable={false} />\n  : <img draggable=\"false\" />;\n";
+    for hydratable in [Known::Known(true), Known::Unknown] {
+        let setup = Setup {
+            dialect: SourceType::tsx(),
+            hydratable,
+            ..JSX
+        };
+        assert!(run(&setup, source).0.is_empty());
+        assert!(run(&setup, inverse).0.is_empty());
+        assert!(reported_in(&setup, "<div draggable />").is_empty());
+    }
+    let off = Setup {
+        dialect: SourceType::tsx(),
+        ..JSX
+    };
+    assert_eq!(run(&off, source).0.len(), 1);
+    assert_eq!(run(&off, inverse).0.len(), 1);
+}
+
+#[test]
+fn messages_state_the_printed_value() {
+    // sol-pr22-r2 B2: CSS (`-webkit-user-drag`) may decide the drag either way; the report says
+    // only what Solid prints.
+    for (jsx, keyword) in [
+        (
+            "<div draggable style=\"-webkit-user-drag: element\" />",
+            "\"true\"",
+        ),
+        (
+            "<img draggable={false} style=\"-webkit-user-drag: none\" />",
+            "\"false\"",
+        ),
+    ] {
+        let source = module(jsx);
+        let (diagnostics, _) = run(&JSX, &source);
+        assert_eq!(diagnostics.len(), 1, "{jsx}");
+        let message = &diagnostics[0].message;
+        assert!(
+            message.contains("not a `draggable` keyword")
+                || message.contains("no `draggable` keyword"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("write `draggable={keyword}`")),
+            "{message}"
+        );
+        assert!(
+            !message.contains("drag ")
+                && !message.contains("draggable.")
+                && !message.contains("auto"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn eslint_plugin_cases() {
+    // eslint-plugin-solid 0.20.1's cases for the rule: what it reports by name, and what the
+    // state makes of it here.
+    reported("<div draggable={true} />", &["draggable={true}"]);
+    reported("<div draggable />", &["draggable"]);
+    silent("<div draggable={false} />");
+    silent("<div spellcheck={false} />");
+    silent("<div aria-hidden={true} />");
+    silent("<div contenteditable={true} />");
+    silent("<input spellcheck={false} />");
+}
+
+#[test]
+fn linear() {
+    assert_linear(
+        "no-boolean-enumerated-attribute: draggable elements",
+        1_000,
+        |n| {
+            let elements: String = (0..n)
+                .map(|i| match i % 3 {
+                    0 => "<li draggable>x</li>".to_owned(),
+                    1 => "<img draggable={false} />".to_owned(),
+                    _ => format!("<li draggable={{props.d{i}}}>x</li>"),
+                })
+                .collect();
+            module(&format!("<ul>{elements}</ul>"))
+        },
+        |source| run(&JSX, source).0.len(),
+    );
+}

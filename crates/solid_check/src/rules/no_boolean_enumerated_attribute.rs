@@ -1,0 +1,260 @@
+//! `solid/no-boolean-enumerated-attribute`: a boolean written to `draggable`, an enumerated
+//! attribute whose keywords are `"true"` and `"false"`, where what Solid 2.0.4 prints for the
+//! boolean is not the keyword it names (eslint-plugin-solid's rule of the same name, narrowed
+//! to what the facts prove).
+//!
+//! Solid writes a boolean to an attribute as `setAttribute` does on the client and
+//! `ssrAttribute` on the server (`effective::print`: `true` prints `""`, `false` removes the
+//! attribute). Neither is a keyword of `draggable`: the attribute is then in its `auto` state,
+//! where the element's own default decides (HTML, "The `draggable` attribute"). The report
+//! states only that (the printed value is no keyword), nothing of the drag behaviour, which
+//! CSS (`-webkit-user-drag`) may decide either way (sol-pr22-r2 B2). Two cases are reported,
+//! the ones where the element's default is the other state than the boolean names:
+//!
+//! - **`true`** (bare, or a value the constants fold to `true`) on an HTML element whose
+//!   `auto` state is not draggable: every element checked but `img` and `embed` (an `a`/`area`
+//!   with an `href` is draggable too, and is no breakout tag: never checked).
+//! - **`false`** on an `<img>`, whose `auto` state is draggable.
+//!
+//! # What the facts decide
+//!
+//! - **The element is an HTML element** in every parse: its tag leaves foreign content for
+//!   HTML wherever it is written (`solid_plan::breaks_out`, the tree builder's list). Not an
+//!   SVG or MathML element (which has no `draggable`), a custom element, a component, nor a
+//!   universal renderer's tag (`universal_tag`, `RenderConfig::dom_tag`).
+//! - **The value is the boolean**: the constants (`CheckCx::attribute_value`) know it as one
+//!   value, `Value::Known(Const::Bool(..))`, or the attribute is bare. A choice of values
+//!   (`Value::OneOf`) is not proof that the boolean is ever written, nor a fold that holds only
+//!   while the realm's built-ins are intact (`Values::relies_on_builtins`: `String(x)`,
+//!   `.join()`, ...), which a program may replace.
+//! - **The element is built**: it is in its root's tree on a fresh client
+//!   (`Render::in_root_tree`: not where the parser drops or replaces it, `<select>`, `<option>`,
+//!   an ancestor's `innerHTML`, `<template>`, `<noscript>`; unanswered, and silent, in a module
+//!   with a `ref`, a spread or a custom element anywhere, whose code may move it).
+//! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
+//!   hydratable SSR): the mode emits the element (`Render::emitted`), and the `draggable`
+//!   sink's writers (`Render::writers`) decide this attribute with no reason that anything else
+//!   on the element writes it (a spread, a ref, another spelling, a custom element, markup the
+//!   parser may rebuild; a hydrating client that adopts the server's markup writes nothing of
+//!   its own, and that markup is the hydratable server's).
+//! - **Nothing hydrates**: the host says `hydratable: false` or `serverRender: false`. A
+//!   hydrating client adopts whatever element the server printed at that place, which another
+//!   JSX branch (`isServer`, a prop) may have printed with the keyword: the writers of this
+//!   node do not decide it (sol-pr22-r2 B1). Silent where the project may hydrate.
+//! - **What it prints**: `effective::print`'s attribute row, in that mode: `""` for `true`,
+//!   absent for `false`.
+//! - **A build may render it**: the mode facts (`CheckCx::reach`, `Run::possible`) do not rule
+//!   out both builds.
+//! - **TypeScript**: Solid 2.0.4's JSX types declare `draggable?: "true" | "false" | undefined
+//!   | false`; a project's own JSX types may reject `false` too. Every value goes through the
+//!   gate (`report_where_accepted`): reported in a file TypeScript does not check, and in a
+//!   checked one only where the type layer says TypeScript reports none of [`REJECTED`] in the
+//!   attribute (TS2322, and the value diagnostics a folding expression may raise there, as
+//!   TS2367 or TS2352: sol-pr22-r2 B3).
+//!
+//! No fix: the keyword is not what Solid prints for the boolean, so not an equivalent
+//! rewrite.
+//!
+//! # Not reported
+//!
+//! Every other attribute the plugin names (`spellcheck`, `contenteditable`, `translate`,
+//! `autocorrect`, `writingsuggestions`, `aria-*`): their state without a keyword depends on
+//! the ancestors, the input type or the role, which no fact here decides (sol-pr22 P2). An
+//! `<a>`/`<area>` (whether it has an `href`), an element in an SVG or MathML parent, a value
+//! the constants do not know.
+//!
+//! # Cost
+//!
+//! One pass over the element's attributes; for a `draggable` with a known boolean, the mode
+//! facts' lookup and, per mode, a hash lookup for the sink's writers. Linear in the element.
+
+use oxc_ast::ast::{
+    JSXAttribute, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXElement, JSXElementName,
+};
+use solid_plan::effective::print::{Printed, print};
+use solid_plan::effective::{Mode, Reasons, Sink};
+use solid_semantic::Needs;
+use solid_semantic::values::{Const, Value};
+
+use crate::{Check, CheckCx, Visits};
+
+pub struct NoBooleanEnumeratedAttribute;
+
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoBooleanEnumeratedAttribute, crate::Presets::v2(2, 2));
+
+/// What TypeScript reports in a JSX attribute value it does not accept: the assignment
+/// (TS2322), and the diagnostics of an expression that still folds to a boolean (a conversion,
+/// TS2352; an operator, TS2365; a comparison, TS2367, TS2839, TS2845; an always truthy or
+/// nullish operand, TS2872, TS2873).
+const REJECTED: [u32; 8] = [2322, 2352, 2365, 2367, 2839, 2845, 2872, 2873];
+
+/// Breakout tags whose `auto` state may be draggable (`img`), or whose element embeds content
+/// that may decide it (`embed`): `true` is not reported on them. (`a`, `area`, `object` and
+/// `iframe` are no breakout tags: never checked.)
+const DRAGGABLE_BY_DEFAULT: [&str; 2] = ["img", "embed"];
+
+/// The web modes a build may render the element in.
+const MODES: [Mode; 4] = [
+    Mode::Dom,
+    Mode::DomHydratable,
+    Mode::Ssr,
+    Mode::SsrHydratable,
+];
+
+impl Check for NoBooleanEnumeratedAttribute {
+    fn rule(&self) -> &'static str {
+        "solid/no-boolean-enumerated-attribute"
+    }
+
+    fn description(&self) -> &'static str {
+        "a boolean written to `draggable`, which Solid prints as `\"\"` or nothing: no `draggable` keyword"
+    }
+
+    fn needs(&self) -> Needs {
+        // `CheckCx::render` plans the module on first use, for a candidate only.
+        Needs::JSX | Needs::TYPES
+    }
+
+    fn visits(&self) -> Visits {
+        Visits {
+            jsx_whole_elements: true,
+            ..Visits::default()
+        }
+    }
+
+    fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
+        let opening = &element.opening_element;
+        let JSXElementName::Identifier(tag) = &opening.name else {
+            return;
+        };
+        let tag = tag.name.as_str();
+        if !solid_plan::breaks_out(tag) {
+            return;
+        }
+        for item in &opening.attributes {
+            solid_kernel::work::tick();
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                continue;
+            };
+            let JSXAttributeName::Identifier(name) = &attribute.name else {
+                continue;
+            };
+            if name.name == "draggable" {
+                check(cx, element, tag, attribute);
+            }
+        }
+    }
+}
+
+fn check(
+    cx: &mut CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    attribute: &JSXAttribute<'_>,
+) {
+    let value = match attribute.value.as_ref() {
+        None => true,
+        Some(value) => match cx.attribute_value(value) {
+            Value::Known(Const::Bool(known)) => {
+                // Not a fold that holds only while the realm's built-ins are intact
+                // (`String(true) === "true"`): a program may replace them.
+                if let JSXAttributeValue::ExpressionContainer(container) = value
+                    && let Some(expression) = container.expression.as_expression()
+                    && cx.values().relies_on_builtins(expression)
+                {
+                    return;
+                }
+                known
+            }
+            _ => return,
+        },
+    };
+    // `true` on an element whose `auto` state is not draggable; `false` on an `<img>`.
+    let reported = if value {
+        !DRAGGABLE_BY_DEFAULT.contains(&tag)
+    } else {
+        tag == "img"
+    };
+    if !reported {
+        return;
+    }
+    if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
+        return;
+    }
+    // A hydrating client adopts the server's element, which another branch may have printed
+    // with the keyword: only where the host says nothing hydrates.
+    let config = cx.render_config();
+    if config.hydratable.known() != Some(&false) && config.server_render.known() != Some(&false) {
+        return;
+    }
+    let reach = cx.reach(attribute.span);
+    if reach.client.possible() != Some(true) && reach.server.possible() != Some(true) {
+        return;
+    }
+    if !kept_everywhere(cx, element, attribute, value) {
+        return;
+    }
+    let message = if value {
+        "`true` on `draggable` renders `draggable=\"\"`, which is not a `draggable` keyword; write `draggable=\"true\"`."
+    } else {
+        "`false` on `draggable` renders no `draggable` attribute, so no `draggable` keyword; write `draggable=\"false\"`."
+    };
+    let diagnostic = cx.diagnostic(attribute.span, message.to_owned(), Vec::new());
+    cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+}
+
+/// Whether, in every web mode, the mode emits the element, the attribute is what the element
+/// leaves in its `draggable` sink with nothing else on it that may write there, and it prints
+/// the boolean's text (`""` for `true`, nothing for `false`).
+fn kept_everywhere(
+    cx: &CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    attribute: &JSXAttribute<'_>,
+    value: bool,
+) -> bool {
+    let Some(render) = cx.render() else {
+        return false;
+    };
+    let node = element.node_id();
+    // The parser makes an element of it where it is written: not dropped in a `<select>` or an
+    // `<option>`, replaced by an ancestor's `innerHTML`, inert in a `<template>`, text in a
+    // `<noscript>` (the render facts' tree membership, answered on a fresh client; the
+    // server's markup is the same layout, parsed by the same rules).
+    if render.in_root_tree(node, Mode::Dom) != Some(true) {
+        return false;
+    }
+    let sink = Sink::Attribute("draggable".to_owned());
+    let expected = if value {
+        Printed::Text("".into())
+    } else {
+        Printed::Absent
+    };
+    let constant = Value::Known(Const::Bool(value));
+    MODES.into_iter().all(|mode| {
+        // A hydrating client adopts the server's markup, whose emission the hydratable
+        // server's answer decides.
+        if mode != Mode::DomHydratable && render.emitted(node, mode) != Some(true) {
+            return false;
+        }
+        let (Some(effective), Some(writers)) =
+            (render.effective(node, mode), render.writers(node, mode))
+        else {
+            return false;
+        };
+        let writers = writers.of(&sink);
+        let reasons = if mode == Mode::DomHydratable {
+            writers.reasons.without(Reasons::ADOPTED)
+        } else {
+            writers.reasons
+        };
+        let kept = reasons.is_empty()
+            && writers.winner.is_some_and(|index| {
+                effective
+                    .attributes
+                    .get(index)
+                    .is_some_and(|written| written.span == attribute.span)
+            });
+        kept && print(&sink, mode, &constant) == expected
+    })
+}

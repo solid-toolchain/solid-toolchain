@@ -65,6 +65,13 @@ const BREAKOUT_TAGS: &[&str] = &[
     "var",
 ];
 
+/// Whether the start tag `tag` (as written, lowercase) leaves foreign content for HTML wherever
+/// it is written: the tree builder's breakout list, so the parser makes an HTML element of it
+/// in every context (not `font`, which its attributes decide).
+pub fn breaks_out(tag: &str) -> bool {
+    BREAKOUT_TAGS.contains(&tag)
+}
+
 /// SVG's HTML integration points and MathML's text integration points.
 const HTML_INTEGRATION_POINTS: &[&str] = &[
     "foreignObject",
