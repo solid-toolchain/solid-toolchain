@@ -182,8 +182,23 @@ fn with_constants(
     if summary.server() {
         return summary;
     }
-    // The constants may build the scopes (setting the tree's cells); the in-place walk then
-    // builds its own, as it would alone.
+    // One scope build for both, when the caller has none and either reads them (it sets the
+    // tree's scope cells, as either would alone).
+    let built;
+    let scoping = match scoping {
+        Some(scoping) => Some(scoping),
+        None if crate::constants::wants_scopes(program, path)
+            || crate::in_place::wants_scopes(program, path) =>
+        {
+            built = oxc_semantic::SemanticBuilder::new()
+                .with_build_nodes(false)
+                .build(program)
+                .semantic
+                .into_scoping();
+            Some(&built)
+        }
+        None => None,
+    };
     let summary = summary.with_constants(exported_constants(program, path, scoping));
     summary.with_in_place(exported_in_place(program, path, scoping))
 }

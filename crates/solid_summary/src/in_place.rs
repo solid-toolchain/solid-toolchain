@@ -63,18 +63,9 @@ pub(crate) fn exported_in_place(
     path: &str,
     scoping: Option<&Scoping>,
 ) -> Vec<(String, Vec<String>)> {
-    if is_declaration_file(path)
-        || program.source_type.is_typescript_definition()
-        || !program.source_type.is_module()
-        || !program.source_type.is_jsx()
-        || !program.source_text.contains('<')
-    {
+    let Some(exported) = candidates(program, path) else {
         return Vec::new();
-    }
-    let exported = exported_functions(program);
-    if exported.is_empty() || jsx_pragma(program) {
-        return Vec::new();
-    }
+    };
     if !solid_semantic::depth::within(program, MAX_DEPTH) {
         return Vec::new();
     }
@@ -105,7 +96,7 @@ pub(crate) fn exported_in_place(
         .into_iter()
         .filter_map(|(name, function)| {
             let span = match function {
-                Exported::Function(span) => span,
+                Exported::Function(span, _) => span,
                 Exported::Binding(local) => {
                     let symbol = scoping.get_root_binding(Ident::from(local))?;
                     tags.local(symbol)?
@@ -139,6 +130,109 @@ pub(crate) fn exported_in_place(
     found
 }
 
+/// Whether [`exported_in_place`] reads this module's scopes: it exports a candidate.
+pub(crate) fn wants_scopes(program: &Program<'_>, path: &str) -> bool {
+    candidates(program, path).is_some()
+}
+
+/// The exports that may be listed, when any may: syntax and text only (no scopes).
+fn candidates<'p>(program: &'p Program<'_>, path: &str) -> Option<Vec<(&'p str, Exported<'p>)>> {
+    if is_declaration_file(path)
+        || program.source_type.is_typescript_definition()
+        || !program.source_type.is_module()
+        || !program.source_type.is_jsx()
+        || !program.source_text.contains('<')
+    {
+        return None;
+    }
+    let exported = exported_functions(program);
+    (!exported.is_empty() && reads_in_place(program, &exported) && !jsx_pragma(program))
+        .then_some(exported)
+}
+
+/// Whether some export's function writes, in its own text, what an in-place read needs: a JSX
+/// expression container that opens on its parameter's member, `{props.` (spaces and opening
+/// parentheses between). A proof of a key needs one in the export's own code (a read in place
+/// is the whole expression of a child, `{props.children}`, parentheses and type syntax aside),
+/// so a module where none does lists nothing: no depth gate, scopes or walk. Syntax and text
+/// only: the exports' own spans, each read once.
+fn reads_in_place(program: &Program<'_>, exported: &[(&str, Exported<'_>)]) -> bool {
+    let mut by_name: Option<FxHashMap<&str, (oxc_span::Span, &str)>> = None;
+    exported.iter().any(|(_, function)| {
+        let found = match function {
+            Exported::Function(span, param) => Some((*span, *param)),
+            Exported::Binding(local) => by_name
+                .get_or_insert_with(|| top_level_by_name(program))
+                .get(local)
+                .copied(),
+        };
+        found.is_some_and(|(span, param)| {
+            let text = program
+                .source_text
+                .get(span.start as usize..span.end as usize)
+                .unwrap_or_default();
+            opens_on_member(text, param)
+        })
+    })
+}
+
+/// Whether `text` holds `{`, then spaces and `(`s, then `param.`.
+fn opens_on_member(text: &str, param: &str) -> bool {
+    text.match_indices('{').any(|(at, _)| {
+        let rest = text[at + 1..].trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        rest.strip_prefix(param)
+            .is_some_and(|after| after.starts_with('.'))
+    })
+}
+
+/// The module's top-level functions with one plain parameter, by name, syntax only: each
+/// one's span and its parameter's name ([`top_level_functions`]' shapes; which of them a tag
+/// may bind is that function's question).
+fn top_level_by_name<'p>(
+    program: &'p Program<'_>,
+) -> FxHashMap<&'p str, (oxc_span::Span, &'p str)> {
+    let mut found = FxHashMap::default();
+    let declaration = |found: &mut FxHashMap<&'p str, (oxc_span::Span, &'p str)>,
+                       declaration: &'p Declaration<'_>| match declaration {
+        Declaration::FunctionDeclaration(function) => {
+            if let (Some(id), Some(param)) = (&function.id, parameter(&function.params)) {
+                found.insert(id.name.as_str(), (function.span, param));
+            }
+        }
+        Declaration::VariableDeclaration(variables)
+            if variables.kind == VariableDeclarationKind::Const =>
+        {
+            for declarator in &variables.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                    && let Some((span, param)) = declarator.init.as_ref().and_then(function_of)
+                {
+                    found.insert(id.name.as_str(), (span, param));
+                }
+            }
+        }
+        _ => {}
+    };
+    for statement in &program.body {
+        match statement {
+            Statement::ExportDeclaration(export) => declaration(&mut found, &export.declaration),
+            Statement::ExportDefaultDeclaration(export) => {
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                    &export.declaration
+                    && let (Some(id), Some(param)) = (&function.id, parameter(&function.params))
+                {
+                    found.insert(id.name.as_str(), (function.span, param));
+                }
+            }
+            statement => {
+                if let Some(declared) = statement.as_declaration() {
+                    declaration(&mut found, declared);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Whether a comment names another JSX transform (`@jsx`, `@jsxImportSource`, ...): Solid's
 /// does not compile the module's JSX then.
 fn jsx_pragma(program: &Program<'_>) -> bool {
@@ -152,8 +246,9 @@ fn jsx_pragma(program: &Program<'_>) -> bool {
 
 /// How an export names its function.
 enum Exported<'p> {
-    /// A function written in the export (`export function C`, `export default (props) => …`).
-    Function(oxc_span::Span),
+    /// A function written in the export (`export default (props) => …`, an anonymous
+    /// `export default function`), and its parameter's name.
+    Function(oxc_span::Span, &'p str),
     /// A local binding (`export const C = …`, `export { C }`, `export default C`).
     Binding(&'p str),
 }
@@ -178,7 +273,7 @@ fn exported_functions<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Exported<'p
             Statement::ExportDeclaration(export) => match &export.declaration {
                 Declaration::FunctionDeclaration(function) => {
                     if let Some(id) = &function.id
-                        && one_parameter(&function.params)
+                        && parameter(&function.params).is_some()
                     {
                         found.push((id.name.as_str(), Exported::Binding(id.name.as_str())));
                     }
@@ -199,7 +294,9 @@ fn exported_functions<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Exported<'p
             },
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
-                    if function.body.is_some() && one_parameter(&function.params) {
+                    if function.body.is_some()
+                        && let Some(param) = parameter(&function.params)
+                    {
                         // A named one exports its binding, which the module may write
                         // (`Box = …`): through the binding's rule ([`top_level_functions`]:
                         // never written nor redeclared). An anonymous one nothing can rebind.
@@ -207,7 +304,7 @@ fn exported_functions<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Exported<'p
                             "default",
                             match &function.id {
                                 Some(id) => Exported::Binding(id.name.as_str()),
-                                None => Exported::Function(function.span),
+                                None => Exported::Function(function.span, param),
                             },
                         ));
                     }
@@ -220,8 +317,8 @@ fn exported_functions<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Exported<'p
                                     .push(("default", Exported::Binding(identifier.name.as_str())));
                             }
                             expression => {
-                                if let Some(span) = function_of(expression) {
-                                    found.push(("default", Exported::Function(span)));
+                                if let Some((span, param)) = function_of(expression) {
+                                    found.push(("default", Exported::Function(span, param)));
                                 }
                             }
                         }
@@ -234,26 +331,25 @@ fn exported_functions<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Exported<'p
     found
 }
 
-/// Whether `params` is one plain parameter (no pattern, default or rest).
-fn one_parameter(params: &FormalParameters<'_>) -> bool {
-    params.rest.is_none()
-        && matches!(params.items.as_slice(), [param]
-            if param.initializer.is_none()
-                && matches!(param.pattern, BindingPattern::BindingIdentifier(_)))
+/// The name of `params`' one plain parameter (no pattern, default or rest).
+fn parameter<'p>(params: &'p FormalParameters<'_>) -> Option<&'p str> {
+    match (params.items.as_slice(), &params.rest) {
+        ([param], None) if param.initializer.is_none() => match &param.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
-/// The span of the function `expression` is (through parentheses and type syntax), when it
-/// has one plain parameter and a body.
-fn function_of(expression: &Expression<'_>) -> Option<oxc_span::Span> {
+/// The span of the function `expression` is (through parentheses and type syntax), and its
+/// parameter's name, when it has one plain parameter and a body.
+fn function_of<'p>(expression: &'p Expression<'_>) -> Option<(oxc_span::Span, &'p str)> {
     match unwrap(expression) {
-        Expression::FunctionExpression(function)
-            if function.body.is_some() && one_parameter(&function.params) =>
-        {
-            Some(function.span)
+        Expression::FunctionExpression(function) if function.body.is_some() => {
+            Some((function.span, parameter(&function.params)?))
         }
-        Expression::ArrowFunctionExpression(arrow) if one_parameter(&arrow.params) => {
-            Some(arrow.span)
-        }
+        Expression::ArrowFunctionExpression(arrow) => Some((arrow.span, parameter(&arrow.params)?)),
         _ => None,
     }
 }
@@ -309,7 +405,7 @@ fn top_level_functions(
                 {
                     for declarator in &variables.declarations {
                         if let BindingPattern::BindingIdentifier(id) = &declarator.id
-                            && let Some(span) = declarator.init.as_ref().and_then(function_of)
+                            && let Some((span, _)) = declarator.init.as_ref().and_then(function_of)
                         {
                             function(id, span);
                         }
