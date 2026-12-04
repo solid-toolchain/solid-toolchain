@@ -204,6 +204,14 @@ pub trait Resolver: Sync {
         None
     }
 
+    /// What the scripts of the `package.json` in `directory` (normalized) say of the runs of
+    /// Vite ([`ViteRuns`]), for the build fact's app roots (`crate::builds`): Vite's root is the
+    /// directory it runs in. [`ViteRuns::Unknown`] by default (a resolver that reads no script).
+    fn vite_runs(&self, directory: &str) -> ViteRuns {
+        let _ = directory;
+        ViteRuns::Unknown
+    }
+
     /// For a specifier that is not relative (`#c`, `@/c`), written in the file at `importer`:
     /// where every host that may build the importer looks for it, when that is proven, as the
     /// paths it names before any extension is tried (normalized, absolute, sorted, without
@@ -216,6 +224,20 @@ pub trait Resolver: Sync {
         let _ = (importer, specifier);
         None
     }
+}
+
+/// What a package's scripts say of the runs of Vite ([`Resolver::vite_runs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViteRuns {
+    /// Some script runs `vite`, and every script that does runs it in the package's directory
+    /// with Vite's own root and config (no `cd` before it, no runner option that moves it, no
+    /// positional root, `--root` or `--config`). `ssr`: some such command passes `--ssr`, which
+    /// replaces the config's `build.ssr`.
+    Here { ssr: bool },
+    /// No script runs `vite`, or one may run it elsewhere, with another root or config, or in a
+    /// way the reader cannot tell (a word that may expand, a quoted command line it does not
+    /// read); or there is no `package.json` to read.
+    Unknown,
 }
 
 /// Whether a specifier loads a module at run time ([`Resolver::runtime_module`]), read from the

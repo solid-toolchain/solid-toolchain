@@ -31,9 +31,14 @@
 //!
 //! - with no `sideEffects` field other than `true` (a production bundle may drop a module whose
 //!   exports are unused);
-//! - whose scripts run `vite` and give it no other root (a positional directory, `--root`) or
-//!   config (`--config`, `-c`): Vite's root defaults to the directory it runs in, which a
-//!   package script's is (a command run from elsewhere is not read).
+//! - whose scripts run `vite` here: [`crate::Resolver::vite_runs`] (`solid_resolve`'s reading
+//!   of the scripts as a shell splits them) finds a command running `vite`, and none that may
+//!   run it elsewhere (a `cd` before it, a runner option that moves it, `--dir`, `-C`,
+//!   `--prefix`, `--cwd`, `--filter`, a runner word not known to run it as it is) or with
+//!   another root (a positional directory, `--root`) or config (`--config`, `-c`), nor a quoted
+//!   command line naming it that it does not read. Vite's root defaults to the directory it
+//!   runs in, which a package script's is. A command-line `--ssr` (with an entry or not)
+//!   replaces the config's `build.ssr`: the config's SSR entries are then not read.
 //!
 //! Its config is read as written, never run: its default export must be an object literal,
 //! alone or as the one argument of `defineConfig` imported from `vite`, and every property read
@@ -41,9 +46,13 @@
 //! config, a variable, a spread, a computed key) proves no entry. Nothing is proven either when
 //! the config names `root`, a `resolve` other than `dedupe` and an `alias` whose keys (or
 //! `find` strings) match no Solid specifier (`solid-js`, `@solidjs/web`, `@solidjs/signals`:
-//! both builds read it), or a plugin other than Solid's (they only add scripts to the page),
-//! `vite-tsconfig-paths` and Tailwind's (any other may rewrite the page, add entries or
-//! redirect imports).
+//! both builds read it), or a plugin other than Solid's, `vite-tsconfig-paths` and Tailwind's
+//! (any other may rewrite the page, add entries or redirect imports). The known plugins count
+//! only called with no argument, or Solid's with one object literal of plain data whose keys
+//! all leave the page and the entries as they are (Solid's `transformIndexHtml` only injects
+//! scripts; its `start` mode replaces `index.html` with its own client entry, so `start`, any
+//! key not on the list, and any argument a spread or a variable could hide one in prove
+//! nothing).
 //!
 //! - **The client build**: each `<script type="module" src="…">` of the app's `index.html` as
 //!   Vite reads it (`solid_html::page::module_script_sources`: the HTML parser with scripting
@@ -60,7 +69,8 @@
 //!   same under `environments.ssr.build` (Vite 6 and later). An entry counts only when it calls
 //!   `renderToString` or `renderToStream` imported from `@solidjs/web` where its evaluation
 //!   runs the call, or in the own body of a function it exports (the server calls it per
-//!   request: the premise); a call in any other function proves nothing. Unknown when the
+//!   request: the premise, which also takes a call anywhere in that body, a branch included,
+//!   for one the requests run); a call in any other function proves nothing. Unknown when the
 //!   config moves Solid's resolution on the server (`ssr.resolve`, `environments.ssr.resolve`).
 //!   An SSR entry given only on the command line (`vite build --ssr <entry>`) or by a custom
 //!   server (`ssrLoadModule`) is not read.
@@ -68,6 +78,13 @@
 //! Test files (`solid_semantic::host::test_module`) never ask (`Unbuilt::TestRunner`). The Vite
 //! plugin needs none of this: its compiles know their environment (a `dom` compile is the
 //! client build, an `ssr` compile the server build), and both rules run there.
+//!
+//! What the answers were read from beyond the project's modules (each app directory's config
+//! names, `package.json` and `index.html`, its public directory) is kept ([`Builds::reads`]):
+//! a host passes a file created, edited or removed there to `crate::Project::disk_changed`,
+//! which computes the fact again and settles its readers again (the command line's `--watch`
+//! and the language server pass every path outside the modules they hold; the server watches
+//! `*.html` for it).
 //!
 //! # Propagation
 //!
@@ -137,9 +154,24 @@ pub(crate) struct FileFacts<'f> {
 pub struct Builds {
     client: FxHashSet<FileId>,
     server: FxHashSet<FileId>,
+    /// The paths outside the project's modules the answers were read from (each app's config
+    /// names, `package.json`, `index.html`), and the public directories whose files shadow a
+    /// page's scripts: a change there may move an answer ([`Builds::reads`]).
+    inputs: FxHashSet<String>,
+    public: Vec<String>,
 }
 
 impl Builds {
+    /// Whether a file created, edited or removed at `path` (normalized) may move an answer: one
+    /// the answers were read from, or one in an app's public directory.
+    pub fn reads(&self, path: &str) -> bool {
+        self.inputs.contains(path)
+            || self.public.iter().any(|directory| {
+                path.strip_prefix(directory.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+    }
+
     /// [`Answer::Yes`] when `build` is proven to load `file` (for the server build, one that
     /// renders on the server), [`Answer::Unknown`] otherwise (never no: see the module
     /// documentation).
@@ -174,7 +206,7 @@ pub(crate) fn compute<'f, R: Resolver>(
         facts: &facts,
         one_files: FxHashMap::default(),
     };
-    for app in apps(graph, &facts) {
+    for app in apps(graph, &facts, &mut builds) {
         walk.closure(&app.client, Build::Client, &mut builds.client);
         walk.closure(&app.server, Build::Server, &mut builds.server);
     }
@@ -290,6 +322,7 @@ const VITE_CONFIG_NAMES: [&str; 6] = [
 fn apps<'f, R: Resolver>(
     graph: &ModuleGraph<R>,
     facts: &impl Fn(FileId) -> FileFacts<'f>,
+    builds: &mut Builds,
 ) -> Vec<Entries> {
     let mut directories: Vec<String> = Vec::new();
     for file in graph.files() {
@@ -307,6 +340,16 @@ fn apps<'f, R: Resolver>(
     directories
         .iter()
         .filter_map(|directory| {
+            // What the answers read here, whatever they are (a file created there may move
+            // them).
+            builds.inputs.extend(
+                VITE_CONFIG_NAMES
+                    .iter()
+                    .map(|name| format!("{directory}/{name}"))
+                    .chain(
+                        ["package.json", "index.html"].map(|name| format!("{directory}/{name}")),
+                    ),
+            );
             let mut configs = VITE_CONFIG_NAMES.iter().filter_map(|name| {
                 let path = format!("{directory}/{name}");
                 (graph.file(&path).is_some() || graph.resolver().exists_beyond_project(&path))
@@ -316,7 +359,7 @@ fn apps<'f, R: Resolver>(
             if configs.next().is_some() {
                 return None;
             }
-            vite_app(graph, facts, directory, &config)
+            vite_app(graph, facts, directory, &config, &mut builds.public)
         })
         .collect()
 }
@@ -360,14 +403,23 @@ fn vite_app<'f, R: Resolver>(
     facts: &impl Fn(FileId) -> FileFacts<'f>,
     directory: &str,
     config: &str,
+    public_dirs: &mut Vec<String>,
 ) -> Option<Entries> {
     let text = read(graph, facts, config)?;
+    manifest(graph, facts, directory)?;
     // Vite's root is the directory it runs in: proven this one when the package's scripts run
-    // it here, with no other root or config.
-    if !runs_here(&manifest(graph, facts, directory)?) {
+    // it here, with no other root or config (`Resolver::vite_runs`, read as a shell splits
+    // them). A command-line `--ssr` replaces the config's `build.ssr`.
+    let crate::resolve::ViteRuns::Here {
+        ssr: ssr_on_command_line,
+    } = graph.resolver().vite_runs(directory)
+    else {
         return None;
+    };
+    let mut proven = vite_config(config, &text)?;
+    if ssr_on_command_line {
+        proven.ssr = None;
     }
-    let proven = vite_config(config, &text)?;
     let in_app = |source: &str| {
         let mut path = String::new();
         crate::resolve::normalize_into(&mut path, &[directory, source.trim_start_matches('/')]);
@@ -375,6 +427,9 @@ fn vite_app<'f, R: Resolver>(
     };
     let mut entries = Entries::default();
     if let Some(public) = proven.page {
+        if let Some(public) = &public {
+            public_dirs.push(in_app(public).trim_end_matches('/').to_owned());
+        }
         let html = read(graph, facts, &format!("{directory}/index.html"));
         let sources = html
             .as_deref()
@@ -411,98 +466,6 @@ fn vite_app<'f, R: Resolver>(
         }
     }
     (!entries.client.is_empty() || !entries.server.is_empty()).then_some(entries)
-}
-
-/// Whether the package's scripts run Vite in the package's directory with its own config and
-/// root: at least one script invokes `vite`, and none gives it another root (a positional
-/// directory, `--root`) or config (`--config`, `-c`). Vite's root defaults to the directory it
-/// runs in, which a package script's is; a command run from elsewhere is not read.
-fn runs_here(manifest: &serde_json::Value) -> bool {
-    /// The flags of Vite's command line that take a value.
-    const VALUED: [&str; 11] = [
-        "--mode",
-        "-m",
-        "--base",
-        "--outDir",
-        "--assetsDir",
-        "--ssr",
-        "--port",
-        "--host",
-        "--logLevel",
-        "-l",
-        "--target",
-    ];
-    let Some(scripts) = manifest
-        .get("scripts")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return false;
-    };
-    let mut invoked = false;
-    for script in scripts.values() {
-        let Some(script) = script.as_str() else {
-            return false;
-        };
-        // The words, with a command separator (`&&`, `||`, `;`, `|`, `&`, a parenthesis) as a
-        // token of its own (`None`): it ends Vite's arguments.
-        let mut words: Vec<Option<&str>> = Vec::new();
-        let mut start = None;
-        for (index, c) in script.char_indices() {
-            let separator = matches!(c, '&' | '|' | ';' | '(' | ')');
-            if c.is_whitespace() || separator {
-                if let Some(begin) = start.take() {
-                    words.push(Some(&script[begin..index]));
-                }
-                if separator && words.last() != Some(&None) {
-                    words.push(None);
-                }
-            } else if start.is_none() {
-                start = Some(index);
-            }
-        }
-        if let Some(begin) = start {
-            words.push(Some(&script[begin..]));
-        }
-        let mut tokens = words.into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            solid_kernel::work::tick();
-            let Some(token) = token else {
-                continue;
-            };
-            if token != "vite" && !token.ends_with("/vite") {
-                continue;
-            }
-            invoked = true;
-            // Its arguments, to the end of the command.
-            let mut first = true;
-            while let Some(Some(argument)) = tokens.peek().copied() {
-                tokens.next();
-                let subcommand =
-                    first && matches!(argument, "dev" | "serve" | "build" | "preview" | "optimize");
-                first = false;
-                if subcommand {
-                    continue;
-                }
-                if let Some(flag) = argument.strip_prefix('-') {
-                    let name = argument.split('=').next().unwrap_or(argument);
-                    if matches!(name, "--root" | "--config" | "-c") {
-                        return false;
-                    }
-                    // A flag's value: only the flags that take one.
-                    if !flag.contains('=')
-                        && VALUED.contains(&name)
-                        && matches!(tokens.peek(), Some(Some(_)))
-                    {
-                        tokens.next();
-                    }
-                    continue;
-                }
-                // A positional argument is Vite's root.
-                return false;
-            }
-        }
-    }
-    invoked
 }
 
 /// What a Vite config proves ([`vite_config`]).
@@ -656,6 +619,88 @@ const KNOWN_PLUGINS: [&str; 5] = [
     "@tailwindcss/vite",
 ];
 
+/// Solid's plugins (their `transformIndexHtml` only injects scripts: the diagnostics bridge,
+/// the performance tracks), whose options may move the page (`start` replaces `index.html` with
+/// its own client entry and sets `appType: "custom"`), add entries (`serverFunctions`, `env`,
+/// `frontends`) or be start mode's (`css`).
+const SOLID_PLUGINS: [&str; 3] = [
+    "@solidjs/vite-plugin",
+    "vite-plugin-solid",
+    "@yumemi-thomas/solid-toolchain-vite-plugin",
+];
+
+/// The options of Solid's plugins known to leave the page and the entries as they are: how it
+/// compiles (`ssr` without `start` keeps `index.html` the client's input), filters, checks.
+const SOLID_PLUGIN_OPTIONS: [&str; 15] = [
+    "include",
+    "exclude",
+    "dev",
+    "hot",
+    "ssr",
+    "observe",
+    "diagnostics",
+    "performanceTracks",
+    "compiler",
+    "extensions",
+    "babel",
+    "solid",
+    "refresh",
+    "checks",
+    "hmrFacts",
+];
+
+/// Whether `expression` is plain data written in place: a literal, or an array or object
+/// literal of plain data with static keys (no spread, no computed key, no method, no call).
+fn plain_data(expression: &Expression<'_>) -> bool {
+    solid_kernel::work::tick();
+    match expression.without_parentheses() {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::RegExpLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_) => false,
+            element => plain_data(element.to_expression()),
+        }),
+        Expression::ObjectExpression(object) => object.properties.iter().all(|item| match item {
+            ObjectPropertyKind::ObjectProperty(item) => {
+                key_name(&item.key).is_ok() && plain_data(&item.value)
+            }
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a plugin call (its factory imported from `source`, called with `arguments`) leaves
+/// the page and the builds' entries as written: a known plugin called with no argument, or
+/// Solid's with one object literal of plain data whose keys are all
+/// [`SOLID_PLUGIN_OPTIONS`] (so no `start`, whatever its value: a spread or a variable could
+/// hide one). Any other argument, of any plugin, may say anything.
+fn known_plugin(source: &str, arguments: &[oxc_ast::ast::Argument<'_>]) -> bool {
+    if !KNOWN_PLUGINS.contains(&source) {
+        return false;
+    }
+    match arguments {
+        [] => true,
+        [options] if SOLID_PLUGINS.contains(&source) => match options.as_expression() {
+            Some(Expression::ObjectExpression(options)) => {
+                options.properties.iter().all(|item| match item {
+                    ObjectPropertyKind::ObjectProperty(item) => {
+                        matches!(key_name(&item.key), Ok(Some(key)) if SOLID_PLUGIN_OPTIONS.contains(&key))
+                            && plain_data(&item.value)
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Whether `specifier` is one an alias keyed `find` (Vite's string match: the whole specifier,
 /// or a prefix followed by `/`) redirects.
 fn alias_matches(find: &str, specifier: &str) -> bool {
@@ -779,13 +824,15 @@ fn vite_config(path: &str, text: &str) -> Option<ViteConfig> {
         Property::Absent => true,
         Property::Value(Expression::ArrayExpression(plugins)) => {
             plugins.elements.iter().all(|plugin| match plugin {
-                ArrayExpressionElement::CallExpression(call) => matches!(
-                    &call.callee,
-                    Expression::Identifier(callee)
-                        if imported
-                            .get(callee.name.as_str())
-                            .is_some_and(|(source, _)| KNOWN_PLUGINS.contains(source))
-                ),
+                ArrayExpressionElement::CallExpression(call) => {
+                    let Expression::Identifier(callee) = &call.callee else {
+                        return false;
+                    };
+                    let Some((source, _)) = imported.get(callee.name.as_str()) else {
+                        return false;
+                    };
+                    known_plugin(source, &call.arguments)
+                }
                 _ => false,
             })
         }
@@ -1150,32 +1197,6 @@ mod tests {
         ] {
             assert_eq!(config(text).unwrap().page, None, "{text}");
         }
-    }
-
-    #[test]
-    fn vite_runs_in_the_package_s_directory() {
-        let scripts = |scripts: &str| {
-            runs_here(&serde_json::from_str(&format!("{{ \"scripts\": {scripts} }}")).unwrap())
-        };
-        assert!(scripts(
-            r#"{ "dev": "vite", "build": "vite build", "preview": "vite preview --port 4000" }"#
-        ));
-        assert!(scripts(
-            r#"{ "build": "vite build && vite build --ssr src/entry-server.tsx --outDir dist/server" }"#
-        ));
-        assert!(scripts(
-            r#"{ "dev": "node_modules/.bin/vite --mode staging --open" }"#
-        ));
-        // No Vite run from here; another root or config.
-        assert!(!scripts(r#"{ "dev": "node server.js" }"#));
-        assert!(!runs_here(&serde_json::json!({})));
-        assert!(!scripts(r#"{ "dev": "vite web" }"#));
-        assert!(!scripts(r#"{ "dev": "vite --root web" }"#));
-        assert!(!scripts(r#"{ "dev": "vite --root=web" }"#));
-        assert!(!scripts(
-            r#"{ "dev": "vite", "e2e": "vite -c vite.config.e2e.ts" }"#
-        ));
-        assert!(!scripts(r#"{ "dev": "vite --config other.ts" }"#));
     }
 
     #[test]

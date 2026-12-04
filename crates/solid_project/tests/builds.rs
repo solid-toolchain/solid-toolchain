@@ -37,6 +37,36 @@ impl solid_project::Resolver for Disk {
     fn read_beyond_project(&self, path: &str) -> Option<String> {
         self.0.get(path).cloned()
     }
+
+    /// A minimal reading of the scripts (the real one is `solid_resolve`'s, tested there and
+    /// through the command line): Vite runs here when some script's words hold `vite` and none
+    /// moves it (`cd`, `--root`, `--config`).
+    fn vite_runs(&self, directory: &str) -> solid_project::ViteRuns {
+        let Some(manifest) = self.0.get(&format!("{directory}/package.json")) else {
+            return solid_project::ViteRuns::Unknown;
+        };
+        let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        let scripts: Vec<&str> = manifest["scripts"]
+            .as_object()
+            .map(|scripts| {
+                scripts
+                    .values()
+                    .filter_map(|script| script.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if scripts.iter().any(|script| {
+            script.contains("cd ") || script.contains("--root") || script.contains("--config")
+        }) || !scripts
+            .iter()
+            .any(|script| script.split_whitespace().any(|word| word == "vite"))
+        {
+            return solid_project::ViteRuns::Unknown;
+        }
+        solid_project::ViteRuns::Here {
+            ssr: scripts.iter().any(|script| script.contains("--ssr")),
+        }
+    }
 }
 
 fn load(files: &[(&str, &str)], disk: &[(&str, &str)]) -> Project<Disk> {
@@ -84,7 +114,7 @@ fn loaded(project: &Project<Disk>, path: &str) -> (bool, bool) {
     )
 }
 
-const SSR_PACKAGE: &str = r#"{ "type": "module", "scripts": { "dev": "node server.js", "build": "vite build && vite build --ssr" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#;
+const SSR_PACKAGE: &str = r#"{ "type": "module", "scripts": { "dev": "node server.js", "build": "vite build" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#;
 const SSR_CONFIG: &str = "import { defineConfig } from 'vite';
 import solid from 'vite-plugin-solid';
 export default defineConfig({ plugins: [solid({ ssr: true })], build: { ssr: 'src/entry-server.jsx' } });";
@@ -886,5 +916,166 @@ export const page = App;",
     assert_eq!(
         reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
         Vec::<String>::new()
+    );
+}
+
+// ---- the fix round's review (opus-pr139-fix) ----------------------------------------------
+
+/// C1 (`r-start`): Solid's plugin in start mode replaces `index.html` with its own client entry;
+/// any option not known to leave the page (or written as other than plain data) proves nothing.
+#[test]
+fn solid_s_plugin_only_with_options_that_leave_the_page() {
+    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nglobalThis.__legacy = 1;\ncreateEffect(() => 0);\n";
+    let disk = [
+        (
+            "/st/package.json",
+            r#"{ "type": "module", "scripts": { "dev": "vite", "build": "vite build" } }"#,
+        ),
+        (
+            "/st/index.html",
+            r#"<div id="app"></div><script type="module" src="/src/legacy.js"></script>"#,
+        ),
+    ];
+    let config = |plugin: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from 'vite-plugin-solid';\nimport tailwind from '@tailwindcss/vite';\nconst options = {{}};\nexport default defineConfig({{ plugins: [{plugin}] }});\n"
+        )
+    };
+    for (plugin, proven) in [
+        ("solid()", true),
+        (
+            "solid({ ssr: true, dev: false, include: ['src/**'], solid: { hydratable: true } })",
+            true,
+        ),
+        ("solid({ start: true })", false),
+        ("solid({ start: false })", false),
+        ("solid({ start: { ssr: false } })", false),
+        ("solid({ serverFunctions: true })", false),
+        ("solid(options)", false),
+        ("solid({ ...options })", false),
+        ("solid({ ssr: options.ssr })", false),
+        ("solid({}, {})", false),
+        ("tailwind()", true),
+        ("tailwind({ optimize: true })", false),
+    ] {
+        let text = config(plugin);
+        let files = [
+            ("/st/vite.config.js", text.as_str()),
+            (
+                "/st/src/App.jsx",
+                "export default function App() { return <main>hi</main>; }\n",
+            ),
+            ("/st/src/legacy.js", legacy),
+        ];
+        let project = load(&files, &disk);
+        assert_eq!(
+            loaded(&project, "/st/src/legacy.js"),
+            (proven, false),
+            "{plugin}"
+        );
+        let reports = reported(&project, "/st/src/legacy.js", EFFECT);
+        assert_eq!(reports.len(), usize::from(proven), "{plugin}: {reports:?}");
+    }
+}
+
+/// C2 (`r-ssr`): a command-line `--ssr` replaces the config's `build.ssr`: its entry proves
+/// nothing.
+#[test]
+fn a_command_line_ssr_entry_replaces_the_config_s() {
+    let mut disk = ssr_disk();
+    disk[0] = (
+        "/ssr/package.json",
+        r#"{ "type": "module", "scripts": { "build": "vite build --ssr src/other.js" } }"#,
+    );
+    let project = load(&ssr_files(), &disk);
+    assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, false));
+    assert_eq!(
+        reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
+        Vec::<String>::new()
+    );
+}
+
+/// C3 (`r-watch`): an `index.html` edited on disk, or a public file created that shadows a page's
+/// script, moves the answers: `Project::disk_changed` computes the fact again, settles its
+/// readers again and puts those whose results moved in the update. A change elsewhere does not.
+#[test]
+fn a_page_or_public_file_change_moves_the_answers() {
+    use std::sync::{Arc, Mutex};
+    /// The `Disk` resolver over a map the test edits.
+    struct Live(Arc<Mutex<BTreeMap<String, String>>>);
+    impl solid_project::Resolver for Live {
+        fn resolve(
+            &self,
+            importer: &str,
+            specifier: &str,
+            files: &solid_project::Lookup<'_>,
+        ) -> solid_project::Resolution {
+            RelativeResolver::default().resolve(importer, specifier, files)
+        }
+        fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+            solid_project::JsPrograms::Unchecked
+        }
+        fn exists_beyond_project(&self, path: &str) -> bool {
+            self.0.lock().unwrap().contains_key(path)
+        }
+        fn read_beyond_project(&self, path: &str) -> Option<String> {
+            self.0.lock().unwrap().get(path).cloned()
+        }
+        fn vite_runs(&self, _: &str) -> solid_project::ViteRuns {
+            solid_project::ViteRuns::Here { ssr: false }
+        }
+    }
+    let probe =
+        "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n";
+    let disk = Arc::new(Mutex::new(BTreeMap::from([
+        (
+            "/w/package.json".to_owned(),
+            r#"{ "scripts": { "dev": "vite" } }"#.to_owned(),
+        ),
+        (
+            "/w/index.html".to_owned(),
+            r#"<script type="module" src="/src/main.js"></script>"#.to_owned(),
+        ),
+    ])));
+    let mut project = Project::with_checks(Live(Arc::clone(&disk)), Checks::default());
+    project.update_many([
+        ("/w/vite.config.js", "export default {};\n"),
+        ("/w/src/main.js", probe),
+        ("/w/src/other.js", probe),
+    ]);
+    let (main, other) = (
+        project.graph().file("/w/src/main.js").unwrap(),
+        project.graph().file("/w/src/other.js").unwrap(),
+    );
+    let effects = |project: &Project<Live>, file| {
+        project
+            .diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == EFFECT)
+            .count()
+    };
+    assert_eq!((effects(&project, main), effects(&project, other)), (1, 0));
+    // An unrelated file: nothing moves, nothing is in the update.
+    let update = project.disk_changed(&["/w/README.md"]);
+    assert!(update.dirty.files.is_empty(), "{:?}", update.dirty.files);
+    // The page now loads `other.js`.
+    disk.lock().unwrap().insert(
+        "/w/index.html".to_owned(),
+        r#"<script type="module" src="/src/other.js"></script>"#.to_owned(),
+    );
+    let update = project.disk_changed(&["/w/index.html"]);
+    assert_eq!((effects(&project, main), effects(&project, other)), (0, 1));
+    assert!(update.dirty.files.contains(&main) && update.dirty.files.contains(&other));
+    // A public file now shadows `/src/other.js`: Vite serves it, unbundled.
+    disk.lock().unwrap().insert(
+        "/w/public/src/other.js".to_owned(),
+        "console.log(1);".to_owned(),
+    );
+    let update = project.disk_changed(&["/w/public/src/other.js"]);
+    assert_eq!(effects(&project, other), 0);
+    assert!(
+        update.dirty.files.contains(&other),
+        "{:?}",
+        update.dirty.files
     );
 }

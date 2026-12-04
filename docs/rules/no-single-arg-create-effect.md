@@ -105,9 +105,9 @@ through `RenderConfig::module_build` / `CheckCx::module_build`, unknown with its
   (`solid_project::builds`, `Ask::Loaded`) proves which builds load the module, from the
   builds' entries over the imports every bundler keeps, read from a Vite app's own
   configuration: the one default-named `vite.config.*` of a directory whose `package.json`
-  scripts run `vite` there, its default export an object literal (alone or in `defineConfig`
+  scripts run `vite` there (read as a shell splits them: no `cd`, `--dir`, `--filter`, `-C` before it, no other root or config; a command-line `--ssr` replaces the config's SSR entry), its default export an object literal (alone or in `defineConfig`
   from `vite`), read as written, never run, with no `root`, no `resolve` touching a Solid
-  specifier, and no plugin but Solid's, `vite-tsconfig-paths` and Tailwind's. The client build
+  specifier, and no plugin but Solid's (not in `start` mode, its options plain data), `vite-tsconfig-paths` and Tailwind's (with no argument). The client build
   loads each `<script type="module" src>` of the `index.html` beside the config as Vite parses
   it (raw-text and RCDATA content is no markup; a public file of that path wins), unless the
   config moves the app type or the client inputs, and what it imports; the server build, the

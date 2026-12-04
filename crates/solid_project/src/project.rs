@@ -893,16 +893,24 @@ impl<R: Resolver> Project<R> {
         let readers = self.readers(&FxHashSet::default(), &stems);
         let mut files = self.reconstant(&readers);
         self.recheck_cross(&files);
-        // A `package.json`, an `index.html` or a config the build fact reads its entries from
-        // (or a file beside an import it follows): the files asking it are settled again.
-        if self.builds.take().is_some() {
+        // A `package.json`, an `index.html`, a config the build fact reads its entries from, or a
+        // file of an app's public directory (one may now shadow a page's script): the fact is
+        // computed again and the files asking it are settled again.
+        let normalized: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
+        if self
+            .builds
+            .get()
+            .is_some_and(|builds| normalized.iter().any(|path| builds.reads(path)))
+        {
+            self.builds = OnceLock::new();
             let readers: Vec<FileId> = self
                 .build_readers()
                 .into_iter()
                 .filter(|file| !files.contains(file))
                 .collect();
-            self.recheck_cross(&readers);
-            files.extend(readers);
+            // Those whose results moved are in the update, for the hosts to publish.
+            let moved = self.recheck_cross(&readers);
+            files.extend(moved);
         }
         let mut update = Update {
             change: Change::default(),

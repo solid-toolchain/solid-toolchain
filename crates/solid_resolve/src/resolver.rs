@@ -1539,6 +1539,41 @@ impl Resolver for NodeResolver {
         Path::new(path).is_file()
     }
 
+    /// Read from the `package.json`'s scripts as a shell splits them
+    /// ([`crate::scripts::vite`]: unsure is never narrower).
+    fn vite_runs(&self, directory: &str) -> solid_project::ViteRuns {
+        let Some(text) = self.read_beyond_project(&format!("{directory}/package.json")) else {
+            return solid_project::ViteRuns::Unknown;
+        };
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return solid_project::ViteRuns::Unknown;
+        };
+        let Some(scripts) = manifest
+            .get("scripts")
+            .and_then(serde_json::Value::as_object)
+        else {
+            return solid_project::ViteRuns::Unknown;
+        };
+        let mut runs = false;
+        let mut ssr = false;
+        for script in scripts.values() {
+            let Some(script) = script.as_str() else {
+                return solid_project::ViteRuns::Unknown;
+            };
+            let read = crate::scripts::vite(script);
+            if read.unsure {
+                return solid_project::ViteRuns::Unknown;
+            }
+            runs |= read.runs;
+            ssr |= read.ssr;
+        }
+        if runs {
+            solid_project::ViteRuns::Here { ssr }
+        } else {
+            solid_project::ViteRuns::Unknown
+        }
+    }
+
     /// Read from disk, up to 1 MiB (a config or an HTML page; anything larger is not read).
     fn read_beyond_project(&self, path: &str) -> Option<String> {
         const LIMIT: u64 = 1 << 20;

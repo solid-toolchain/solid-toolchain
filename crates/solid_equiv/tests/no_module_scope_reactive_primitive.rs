@@ -377,7 +377,7 @@ fn ssr_reports(tag: &str, source: &str, server: &str) -> usize {
     let files: [(&str, String); 5] = [
         (
             "package.json",
-            r#"{ "type": "module", "scripts": { "build": "vite build && vite build --ssr" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#
+            r#"{ "type": "module", "scripts": { "build": "vite build" }, "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" } }"#
                 .to_owned(),
         ),
         (

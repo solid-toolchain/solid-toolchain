@@ -2246,6 +2246,146 @@ fn watch_republishes_a_file_whose_build_moved() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The build fact's app roots through the command line's resolver (opus-pr139-fix C2): a script
+/// that may run Vite elsewhere (`cd`, a runner option that moves it, a runner word, another
+/// root) proves nothing of the package's own `index.html`; one that runs it here does. And a
+/// command-line `--ssr` replaces the config's `build.ssr` (`r-ssr`).
+#[test]
+fn vite_s_root_from_the_scripts() {
+    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nglobalThis.__legacy = 1;\ncreateEffect(() => 0);\n";
+    for (dev, reported) in [
+        ("vite", true),
+        ("vite --port 3000", true),
+        ("cd web && vite", false),
+        ("pnpm --dir web exec vite", false),
+        ("npm --prefix web exec vite", false),
+        ("yarn --cwd web vite", false),
+        ("pnpm --filter web exec vite", false),
+        ("pnpm -C web vite", false),
+        ("yarn workspace web vite", false),
+        ("vite web", false),
+        ("concurrently \"vite --root web\"", false),
+    ] {
+        let manifest = serde_json::json!({
+            "type": "module",
+            "scripts": { "dev": dev, "build": format!("{dev} build").replace("vite --port 3000 build", "vite build") },
+        })
+        .to_string();
+        let dir = layout(
+            "vite-root",
+            &[
+                GIT,
+                ("package.json", manifest.as_str()),
+                ("vite.config.js", "export default {};\n"),
+                (
+                    "index.html",
+                    r#"<script type="module" src="/src/legacy.js"></script>"#,
+                ),
+                ("src/legacy.js", legacy),
+                ("web/vite.config.js", "export default {};\n"),
+                (
+                    "web/index.html",
+                    r#"<script type="module" src="/src/main.js"></script>"#,
+                ),
+                ("web/src/main.js", "console.log('web');\n"),
+            ],
+        );
+        let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+        assert_eq!(
+            out.contains("legacy.js") && out.contains(EFFECT_RULE),
+            reported,
+            "{dev}: {out}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // `r-ssr`: the config's server entry renders and imports module-scope state; the only
+    // build is `vite build --ssr src/other.js`.
+    let state = "// @ts-nocheck\nimport { createSignal } from 'solid-js';\nconst [name, setName] = createSignal('');\nfunction Greeting(props) { setName(props.who); return <p>{name()}</p>; }\nexport function App(props) { return <Greeting who={props.who} />; }\n";
+    let server = "// @ts-nocheck\nimport { renderToString } from '@solidjs/web';\nimport { App } from './state.jsx';\nexport function render(url) { return renderToString(() => <App who={url} />); }\n";
+    for (build, reported) in [
+        ("vite build", true),
+        ("vite build --ssr src/other.js", false),
+    ] {
+        let manifest =
+            serde_json::json!({ "type": "module", "scripts": { "build": build } }).to_string();
+        let dir = layout(
+            "vite-ssr-flag",
+            &[
+                GIT,
+                ("package.json", manifest.as_str()),
+                (
+                    "vite.config.js",
+                    "export default { build: { ssr: 'src/entry-server.jsx' } };\n",
+                ),
+                ("src/entry-server.jsx", server),
+                ("src/state.jsx", state),
+                ("src/other.js", "export const other = 1;\n"),
+            ],
+        );
+        let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+        assert_eq!(
+            out.contains("no-module-scope-reactive-primitive"),
+            reported,
+            "{build}: {out}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The build fact in `--watch` (opus-pr139-fix C3, `r-watch`): an `index.html` edited on disk,
+/// and a public file created that shadows the page's script, are printed again.
+#[test]
+fn watch_follows_the_page_and_the_public_directory() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let probe =
+        "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n";
+    let dir = layout(
+        "watch-page",
+        &[
+            GIT,
+            (
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            ("vite.config.js", "export default {};\n"),
+            (
+                "index.html",
+                r#"<script type="module" src="/src/main.js"></script>"#,
+            ),
+            ("src/main.js", probe),
+            ("src/other.js", probe),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started(EFFECT_RULE);
+    assert!(
+        seen.iter()
+            .any(|line| line.contains("main.js") && line.contains(EFFECT_RULE)),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(
+        dir.join("index.html"),
+        r#"<script type="module" src="/src/other.js"></script>"#,
+    )
+    .unwrap();
+    // Both files are printed again, in either order: `main.js` without its report, `other.js`
+    // with one.
+    let seen = watch.until("other.js");
+    if !seen
+        .iter()
+        .any(|line| line.contains("main.js: no problems"))
+    {
+        watch.until("main.js: no problems");
+    }
+    pause();
+    std::fs::create_dir_all(dir.join("public/src")).unwrap();
+    std::fs::write(dir.join("public/src/other.js"), "console.log(1);\n").unwrap();
+    watch.until("other.js: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // no-single-arg-create-effect:end
 // removed-api:begin
 /// A project with Solid 2.0.4's package shape (`solid-js` exports `.` and `./internal`, no

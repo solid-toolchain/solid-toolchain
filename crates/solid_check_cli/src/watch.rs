@@ -178,9 +178,11 @@ pub fn run(
         while let Ok(event) = receiver.recv_timeout(Duration::from_millis(30)) {
             take(event);
         }
-        // Module files outside what the project holds (a `.mjs`, a gitignored emit): one beside
-        // a file a constant is read through can make its specifier name one file or two
-        // (`Project::disk_changed`).
+        // Files outside what the project holds (`Project::disk_changed`, which reads each for
+        // what it may move): a module file (a `.mjs`, a gitignored emit) beside one a constant
+        // is read through can make its specifier name one file or two; an `index.html`, a
+        // `package.json` or a file of an app's public directory may move which builds load a
+        // module (the build fact).
         let beside: Vec<String> = paths
             .iter()
             .filter(|path| {
@@ -188,18 +190,6 @@ pub fn run(
                     && !path.components().any(|part| {
                         part.as_os_str() == "node_modules" || part.as_os_str() == ".git"
                     })
-                    && path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            name == "package.json"
-                                || [
-                                    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
-                                    ".tsrx",
-                                ]
-                                .iter()
-                                .any(|extension| name.ends_with(extension))
-                        })
             })
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
