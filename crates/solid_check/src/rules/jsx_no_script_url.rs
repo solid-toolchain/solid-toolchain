@@ -1,0 +1,543 @@
+//! `solid/jsx-no-script-url`: a `javascript:` URL in an attribute that holds a URL, on a native
+//! element (eslint-plugin-solid's rule of the same name, after eslint-plugin-react's; MIT),
+//! decided from facts. No fix: replacing the URL changes what the element does.
+//!
+//! A `javascript:` URL runs as script when a browser follows it (a link clicked, a form
+//! submitted, a frame loaded): the code is a string, outside every handler and every content
+//! security policy that forbids inline script.
+//!
+//! # What is reported (security parity, premises)
+//!
+//! An attribute of a native element, in a build that may render it, whose value the element's
+//! own attributes leave in a URL sink as a `javascript:` URL. Each part is a fact:
+//!
+//! - **In some build** (FACTS M, [`CheckCx::reach`]): the client's (the DOM output, or the
+//!   hydrating client's when the host says the project hydrates) or the server's (unless the host
+//!   says no server render exists), where the mode facts do not rule the element out:
+//!   [`Run::possible`](solid_semantic::modes::Run::possible) (`Runs`, or a condition on runtime data). An `isServer` branch the other
+//!   build takes, code after an early exit, an unreferenced function: not reported in that
+//!   build; a condition the facts leave to the environment (`import.meta.env`): silent.
+//! - **Emitted** in that mode (the render facts' `emitted`): not a value the mode drops.
+//! - **A URL sink** in the element's namespace in that mode (the render facts' namespace,
+//!   `RenderFacts::namespace`; the sink catalog `solid_html::url`): HTML's attributes reflected
+//!   as a URL (`<a href>`, `<form action>`, `<button formaction>`, `<iframe src>`, `<object
+//!   data>`, ...), their `prop:` IDL names (`prop:href`, `prop:formAction`), SVG's `href`. A DOM
+//!   template's namespace is its root's wrapper's, down through each parent; the server's
+//!   markup is parsed where a caller writes it, so only an element under a root whose own tag
+//!   decides it (a breakout tag such as `div`) has one there. Where the parser makes no element
+//!   (inside a `textarea`, a `select`, a nested `form`), nothing.
+//! - **The final writer** (the writers fact, FACTS2 W, [`Render::writers`]): the attribute is the
+//!   sink's winner in that mode, and nothing else on the element may write the sink: no spread,
+//!   no other spelling or property of it, nothing the platform rewrites, a markup the parser
+//!   builds as written. A `ref` (or a directive) is allowed: it runs after the attributes are
+//!   written, so the element has held the URL (code outside the element is outside the facts).
+//!   An alias reason is allowed only where the spelling is known to land in the sink: a `prop:`
+//!   IDL name the catalog says reflects it, a case variant on an HTML element (which lowercases
+//!   names) in a file TypeScript does not check.
+//! - **The printed text** (FACTS2 P): a value the compiler folds into the template (the render
+//!   facts' `Text`/`Folded` write) is parsed as markup, where U+0000 becomes U+FFFD
+//!   (`solid_html::url::markup_value`); a value written at run time is each result leaf of the
+//!   expression ([`solid_semantic::values::Values::each_leaf`]): a value the constants know is
+//!   printed by Solid 2.0.4's table (`solid_plan::effective::print`: the client's `setAttribute`
+//!   or property keeps the string as it is, the server's markup is parsed, and a NUL or a
+//!   carriage return there is unknown), and a value whose start the constants know
+//!   ([`Values::prefix`]: `` `javascript:${code}` ``, `"javascript:" + code`, through `const`s)
+//!   is reported when that start alone decides the scheme. A leaf the constants know nothing of
+//!   (a prop, a call, an import, a `let`) is silent.
+//! - **A `javascript:` URL** as the WHATWG URL parser reads it
+//!   (`solid_html::url::{is_javascript_url, scheme_prefix}`: leading C0 controls and spaces
+//!   stripped, tabs and newlines removed anywhere, the scheme ASCII case-insensitive). JSX
+//!   string entities are decoded as the compiler decodes them (the render facts' text and
+//!   [`Values::of_attribute`]): `&#x09;` is a tab, `&Tab;` is not decoded.
+//!
+//! A leaf any of whose values is such a URL is reported (`c ? "javascript:a()" : "/"`): the
+//! program writes it. The message says the browser runs the URL where following it does (a
+//! hyperlink, a form's submission, a frame: `solid_html::url::runs_url`), and that the attribute
+//! holds a URL elsewhere (`cite`, `longdesc`, media sources).
+//!
+//! # TypeScript (D12)
+//!
+//! Reported only as TypeScript accepts it. In a file TypeScript may check, only the spellings
+//! Solid's JSX types declare as a string (`solid_html::url::typed_url_attribute`: `HREF`,
+//! `formAction`, `xlink:href`, SVG `href` on an element whose type lacks it are TypeScript's
+//! own TS2322), only an attribute written once (a name written twice is TS17001), and through
+//! the type gate (`Ask::Rejected` on TS2322 at the attribute): a value written in place (a
+//! string, a template, a `+` from a string, a conditional of those: TypeScript types it
+//! `string`, which every one of these attributes accepts) is reported unless TypeScript is
+//! known to reject the attribute; any other value only where it is known to accept it
+//! ([`CheckCx::report_where_accepted`]). A file TypeScript does not check
+//! (`// @ts-nocheck`, JavaScript without `checkJs`) is reported whatever the spelling, where
+//! the spelling lands in the sink.
+//!
+//! # Not reported (false negatives)
+//!
+//! - A component's prop, even one a component of this module passes unchanged to a URL
+//!   attribute: whether the props object stays unwritten (`arguments`, a method's `this`, an
+//!   alias) is not a fact yet (issue).
+//! - An imported constant: the module summaries carry no constant (`values::Outside`; issue).
+//! - A spread on the element, two writers of the sink (`href` beside `prop:href`, in either
+//!   order: the DOM and the server keep different ones), a name written twice.
+//! - The server's markup of an element under a root whose tag does not decide its namespace
+//!   (a component returning `<a href>`): the DOM's template is reported, not the markup.
+//! - A value only a dynamic part decides; a start longer than the constants' bound.
+//!
+//! # Cost
+//!
+//! One pass over each element's attributes against the catalog (no allocation, no fact asked
+//! for an element with no candidate). For a candidate, the gates first: a string written in
+//! place is judged with no fact, any other value through the constants alone (its result
+//! leaves and starts, kept by node: [`may_be_script`]); only a value that may be a script URL
+//! asks for the call graph's identity, the render facts (planned once per module, on first
+//! use), a hash lookup per mode for the sink's writers and the mode facts' binary search. Linear
+//! in the module; the corpus gate's total moves by +0.043% (the same machine, against main).
+
+use oxc_ast::ast::{
+    BinaryOperator, Expression, JSXAttribute, JSXAttributeItem, JSXAttributeName,
+    JSXAttributeValue, JSXElement, JSXElementName, JSXExpression,
+};
+use solid_html::namespace::Namespace;
+use solid_html::url::{
+    Prefix, is_javascript_url, markup_value, runs_url, scheme_prefix, typed_url_attribute,
+    url_attribute, url_property,
+};
+use solid_plan::Confident;
+use solid_plan::effective::print::{Printed, print};
+use solid_plan::effective::{Mode, Reasons, Sink, WritePath, WriteValue};
+use solid_semantic::Needs;
+use solid_semantic::modes;
+use solid_semantic::values::Values;
+
+use crate::types::TypeScope;
+use crate::{Check, CheckCx, Render, Visits};
+
+pub struct JsxNoScriptUrl;
+
+/// Where following the URL runs it.
+const RUNS: &str = "the browser runs it as script. For security, don't use `javascript:` URLs: use an event handler instead";
+
+/// Where the attribute holds the URL without a browser running it from there (`cite`,
+/// `longdesc`, a media source).
+const STORES: &str = "the attribute holds a URL, and this one is script. Don't use `javascript:` URLs: use a real URL";
+
+/// What TypeScript reports for a JSX attribute it does not accept.
+const REJECTED: [u32; 1] = [2322];
+
+/// The last word of every attribute name the catalog accepts, lowercase: the gate that keeps an
+/// element with no candidate free.
+const URL_WORDS: [&str; 8] = [
+    "href",
+    "src",
+    "action",
+    "formaction",
+    "data",
+    "poster",
+    "cite",
+    "longdesc",
+];
+
+impl Check for JsxNoScriptUrl {
+    fn rule(&self) -> &'static str {
+        "solid/jsx-no-script-url"
+    }
+
+    fn description(&self) -> &'static str {
+        "A `javascript:` URL in an attribute that holds a URL, on a native element: the browser runs it as script"
+    }
+
+    fn needs(&self) -> Needs {
+        // `CheckCx::render` plans the module on first use, for a candidate only.
+        Needs::JSX | Needs::TYPES
+    }
+
+    fn visits(&self) -> Visits {
+        Visits {
+            jsx_whole_elements: true,
+            ..Visits::default()
+        }
+    }
+
+    fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
+        let JSXElementName::Identifier(tag) = &element.opening_element.name else {
+            return;
+        };
+        let tag = tag.name.as_str();
+        for item in &element.opening_element.attributes {
+            solid_kernel::work::tick();
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                continue;
+            };
+            let Some(name) = candidate_name(attribute) else {
+                continue;
+            };
+            if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
+                return;
+            }
+            check(cx, element, tag, attribute, &name);
+        }
+    }
+}
+
+/// The attribute's name as written (`href`, `prop:href`, `xlink:href`) when its last word is one
+/// the catalog holds (any case).
+fn candidate_name(attribute: &JSXAttribute<'_>) -> Option<String> {
+    let word = match &attribute.name {
+        JSXAttributeName::Identifier(name) => name.name.as_str(),
+        JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+    };
+    // The word first: nothing is allocated for an attribute that is no candidate.
+    if !URL_WORDS
+        .iter()
+        .any(|candidate| word.eq_ignore_ascii_case(candidate))
+    {
+        return None;
+    }
+    Some(match &attribute.name {
+        JSXAttributeName::Identifier(name) => name.name.to_string(),
+        JSXAttributeName::NamespacedName(name) => {
+            format!("{}:{}", name.namespace.name, name.name.name)
+        }
+    })
+}
+
+/// The builds the project has, each with the output mode its markup is read in: the client's
+/// (the DOM, or a hydrating client), and the server's unless the host says none renders.
+fn builds(cx: &CheckCx<'_, '_>) -> Vec<(modes::Mode, Mode)> {
+    let config = cx.render_config();
+    let hydratable = config.hydratable.known().copied() == Some(true);
+    let mut builds = vec![(
+        modes::Mode::Client,
+        if hydratable {
+            Mode::DomHydratable
+        } else {
+            Mode::Dom
+        },
+    )];
+    if config.server_render.known().copied() != Some(false) {
+        builds.push((
+            modes::Mode::Server,
+            if hydratable {
+                Mode::SsrHydratable
+            } else {
+                Mode::Ssr
+            },
+        ));
+    }
+    builds
+}
+
+/// The content attribute `name` (as written) lands in on `tag` in `namespace`, when that is a
+/// URL sink: a `prop:` IDL name the catalog says reflects one, or the attribute itself (its
+/// lowercase name on an HTML element, which lowercases names).
+fn url_sink(namespace: Namespace, tag: &str, name: &str) -> Option<String> {
+    if let Some(property) = name.strip_prefix("prop:") {
+        return url_property(namespace, tag, property).map(str::to_owned);
+    }
+    if !url_attribute(namespace, tag, name) {
+        return None;
+    }
+    Some(match namespace {
+        Namespace::Html => name.to_ascii_lowercase(),
+        _ => name.to_owned(),
+    })
+}
+
+/// A `javascript:` URL the element's attribute leaves in its sink, in some build: the place
+/// for the message, and whether following it runs it.
+struct Found {
+    sink: String,
+    runs: bool,
+}
+
+fn check(
+    cx: &mut CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    attribute: &JSXAttribute<'_>,
+    name: &str,
+) {
+    // The cheap gates first: the value (a string written in place decides alone, with no fact;
+    // any other value through the constants only), then the module's identity, the coverage,
+    // and only then the render facts and the modes.
+    if !may_be_script(cx, attribute) {
+        return;
+    }
+    // Identity: Solid's transform compiles the module's JSX (no `@jsx…` pragma, no
+    // redirected `@solidjs/web`: `Calls::solid_jsx`, from the host the facts are built with).
+    if !cx.calls().solid_jsx() {
+        return;
+    }
+    let typed = typed_url_attribute(tag, name);
+    // A spelling TypeScript rejects is its own error, unless it does not check the file.
+    let unchecked = cx.type_scope() == TypeScope::Unchecked;
+    if !typed && !unchecked {
+        return;
+    }
+    let Some(render) = cx.render() else {
+        return;
+    };
+    let node = element.node_id();
+    let reach = cx.reach(element.span);
+    let mut found: Option<Found> = None;
+    for (build, mode) in builds(cx) {
+        if !matches!(reach.of(build).possible(), Some(true)) || found.is_some() {
+            continue;
+        }
+        if render.emitted(node, mode) != Some(true) {
+            continue;
+        }
+        let Some(namespace) = render.namespace(node, mode) else {
+            continue;
+        };
+        let Some(sink) = url_sink(namespace, tag, name) else {
+            continue;
+        };
+        if writes_script_url(
+            cx, render, element, tag, attribute, name, namespace, mode, unchecked,
+        ) {
+            found = Some(Found {
+                runs: runs_url(namespace, tag, &sink),
+                sink,
+            });
+        }
+    }
+    let Some(found) = found else {
+        return;
+    };
+    let message = format!(
+        "A `javascript:` URL in `<{tag} {}>`: {}.",
+        found.sink,
+        if found.runs { RUNS } else { STORES }
+    );
+    let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
+    if in_place(attribute) {
+        cx.report_unless_rejected(&REJECTED, attribute.span, diagnostic);
+    } else {
+        cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+    }
+}
+
+/// Whether `attribute`, the URL sink's final writer in `mode` (see the module documentation),
+/// writes a `javascript:` URL there.
+#[allow(clippy::too_many_arguments)]
+fn writes_script_url(
+    cx: &CheckCx<'_, '_>,
+    render: Render<'_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    attribute: &JSXAttribute<'_>,
+    name: &str,
+    namespace: Namespace,
+    mode: Mode,
+    unchecked: bool,
+) -> bool {
+    let node = element.node_id();
+    let (Some(writers), Some(effective)) =
+        (render.writers(node, mode), render.effective(node, mode))
+    else {
+        return false;
+    };
+    let sink = Sink::attribute(name, tag);
+    let writers = writers.of(&sink);
+    let Some(winner) = writers.winner else {
+        return false;
+    };
+    let Some(written) = effective.attributes.get(winner) else {
+        return false;
+    };
+    if written.span != attribute.span {
+        return false;
+    }
+    // A name written twice is TypeScript's TS17001 where it checks the file.
+    if writers.planned.len() > 1 && !unchecked {
+        return false;
+    }
+    // A spelling that lands in the sink: a `prop:` IDL name the catalog knows (checked by the
+    // caller), or a case variant on an HTML element in a file TypeScript does not check.
+    let lands = name.starts_with("prop:")
+        || (namespace == Namespace::Html && !name.contains(':') && unchecked);
+    let mut allowed = Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE;
+    if lands {
+        allowed |= Reasons::ALIAS;
+    }
+    if !writers.reasons.without(allowed).is_empty() {
+        return false;
+    }
+    // Markup: what the HTML parser reads (the server's, a hydrating client's adopted element).
+    let markup = mode.server() || mode == Mode::DomHydratable;
+    written.writes.iter().any(|write| match &write.value {
+        WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => {
+            if write.path == WritePath::Template || markup {
+                is_javascript_url(&markup_value(text))
+            } else {
+                is_javascript_url(text)
+            }
+        }
+        WriteValue::Dynamic { .. } => dynamic_script_url(cx, attribute, &sink, mode),
+        WriteValue::Folded(_) | WriteValue::Bare | WriteValue::Nullish => false,
+    })
+}
+
+/// Whether a value written at run time may be a `javascript:` URL in `mode`: one of its result
+/// leaves is, as printed (a value the constants know) or by its known start alone.
+fn dynamic_script_url(
+    cx: &CheckCx<'_, '_>,
+    attribute: &JSXAttribute<'_>,
+    sink: &Sink,
+    mode: Mode,
+) -> bool {
+    let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
+        return false;
+    };
+    let Some(expression) = container.expression.as_expression() else {
+        return false;
+    };
+    let values: &Values = cx.values();
+    let scoping = &cx.facts.scoping;
+    let mut found = false;
+    values.each_leaf(scoping, expression, |leaf_expression, leaf| {
+        if found {
+            return;
+        }
+        // A fold that rests on a built-in a program may replace (`String(x)`, `.join()`) is
+        // no proof (the compiler's own folding is the render facts' write, not this).
+        if values.relies_on_builtins(leaf_expression) {
+            return;
+        }
+        if leaf.value.candidates().is_some() {
+            found = match print(sink, mode, &leaf.value) {
+                Printed::Text(text) => is_javascript_url(&text),
+                Printed::OneOf(texts) => texts.iter().flatten().any(|text| is_javascript_url(text)),
+                Printed::Absent | Printed::Unknown(_) => false,
+            };
+            return;
+        }
+        let Some(start) = values.prefix(scoping, leaf_expression) else {
+            return;
+        };
+        if values.relies_on_builtins(leaf_expression) {
+            return;
+        }
+        // The client writes the string as it is; the server's markup is parsed (a hydrating
+        // client keeps it: both must decide).
+        let raw = scheme_prefix(&start) == Prefix::JavaScript;
+        let parsed = scheme_prefix(&markup_value(&start)) == Prefix::JavaScript;
+        found = match mode {
+            Mode::Dom => raw,
+            Mode::Ssr | Mode::SsrHydratable => parsed,
+            Mode::DomHydratable => raw && parsed,
+            Mode::Universal => false,
+        };
+    });
+    found
+}
+
+/// Whether the attribute's value may be a `javascript:` URL, before any planning: a string
+/// written in place that is one (as written, or as markup makes it); else a result leaf the
+/// constants know to be one, whose known start decides it, or that the compiler may fold where
+/// the constants do not (a `let` or `var` nothing writes, `Source::Binding`; an answer they do
+/// not give). A leaf the constants know is something else (a member read, a call, a prop) is
+/// not. Only a gate: what is reported is decided from the render facts' writes.
+fn may_be_script(cx: &CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) -> bool {
+    use solid_semantic::values::{Const, Source, Value};
+    let script = |text: &str| is_javascript_url(text) || is_javascript_url(&markup_value(text));
+    if let Some(text) = literal_text(attribute) {
+        return script(&text);
+    }
+    let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
+        return false;
+    };
+    let Some(expression) = container.expression.as_expression() else {
+        return false;
+    };
+    let values = cx.values();
+    let scoping = &cx.facts.scoping;
+    let mut may = false;
+    values.each_leaf(scoping, expression, |leaf_expression, leaf| {
+        if may {
+            return;
+        }
+        may = match &leaf.value {
+            Value::Known(_) | Value::OneOf(_) => leaf.value.candidates().is_some_and(|values| {
+                values
+                    .iter()
+                    .any(|value| matches!(value, Const::String(text) if script(text)))
+            }),
+            Value::Dynamic(Source::Binding | Source::Mixed) | Value::Unknown => true,
+            Value::Dynamic(_) => values
+                .prefix(scoping, leaf_expression)
+                .is_some_and(|start| {
+                    scheme_prefix(&start) == Prefix::JavaScript
+                        || scheme_prefix(&markup_value(&start)) == Prefix::JavaScript
+                }),
+        };
+    });
+    may
+}
+
+/// The text of a value written in place as a string, when that is its whole value: a string
+/// attribute's, its character references decoded by the transform's own decoder (the one the
+/// constants and the render facts read: `solid_semantic::entities`; only when it holds an `&`),
+/// or a string literal's in braces. No fact is built for it: the gate runs on every candidate.
+fn literal_text<'a>(attribute: &'a JSXAttribute<'_>) -> Option<std::borrow::Cow<'a, str>> {
+    match attribute.value.as_ref()? {
+        JSXAttributeValue::StringLiteral(literal) => {
+            let text = literal.value.as_str()?;
+            Some(if text.contains('&') {
+                std::borrow::Cow::Owned(solid_semantic::entities::decode_jsx_attribute_entities(
+                    text,
+                ))
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            })
+        }
+        JSXAttributeValue::ExpressionContainer(container) => match &container.expression {
+            JSXExpression::StringLiteral(literal) => {
+                Some(std::borrow::Cow::Borrowed(literal.value.as_str()?))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the attribute's value is one TypeScript types `string` by construction: a string
+/// attribute, or in braces a string, a template, a `+` whose leftmost operand is a string or a
+/// template, or a conditional whose branches are all such (parentheses and `as` aside: `as`
+/// may claim another type, so it is not one).
+fn in_place(attribute: &JSXAttribute<'_>) -> bool {
+    let expression = match &attribute.value {
+        Some(JSXAttributeValue::StringLiteral(_)) => return true,
+        Some(JSXAttributeValue::ExpressionContainer(container)) => match &container.expression {
+            JSXExpression::EmptyExpression(_) => return false,
+            expression => match expression.as_expression() {
+                Some(expression) => expression,
+                None => return false,
+            },
+        },
+        _ => return false,
+    };
+    let mut pending: Vec<&Expression<'_>> = vec![expression];
+    while let Some(mut expression) = pending.pop() {
+        solid_kernel::work::tick();
+        loop {
+            match expression {
+                Expression::ParenthesizedExpression(inner) => expression = &inner.expression,
+                Expression::BinaryExpression(binary)
+                    if binary.operator == BinaryOperator::Addition =>
+                {
+                    expression = &binary.left;
+                }
+                _ => break,
+            }
+        }
+        match expression {
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => {}
+            Expression::ConditionalExpression(conditional) => {
+                pending.push(&conditional.consequent);
+                pending.push(&conditional.alternate);
+            }
+            _ => return false,
+        }
+    }
+    true
+}

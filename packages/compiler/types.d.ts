@@ -281,6 +281,7 @@ export type CheckRuleId =
   // imports:begin
   | "solid/imports"
   // imports:end
+  | "solid/jsx-no-script-url"
   | "solid/no-destructure"
   | "solid/no-innerhtml" // rule: no-innerhtml
   | "solid/no-invalid-server-capture"

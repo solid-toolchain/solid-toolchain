@@ -6,6 +6,7 @@ mod event_handlers; // rule: event-handlers
 // imports:begin
 mod imports;
 // imports:end
+mod jsx_no_script_url;
 mod no_destructure;
 // no-invalid-server-capture: begin
 mod no_invalid_server_capture;
@@ -47,6 +48,7 @@ pub use event_handlers::EventHandlers; // rule: event-handlers
 // imports:begin
 pub use imports::{Imports, preferred_source};
 // imports:end
+pub use jsx_no_script_url::JsxNoScriptUrl;
 pub use no_destructure::NoDestructure;
 // no-invalid-server-capture: begin
 pub use no_invalid_server_capture::NoInvalidServerCapture;

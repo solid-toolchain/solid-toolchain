@@ -707,6 +707,24 @@ static CONSTRUCTS: &[Construct] = &[
             _ => format!("<p dangerouslySetInnerHTML={{{{ __html: \"<b>{i:03}</b>\" }}}} />"),
         }
     )),
+    // `solid/jsx-no-script-url`: every value form side by side (a URL attribute written in
+    // place, a known start before a dynamic part, a safe URL, SVG's `href`), names of one width;
+    // one URL attribute whose template holds many substitutions after its scheme (the known
+    // start, once per node).
+    construct!("script-url-elements", Siblings, Children, |n| items(
+        n,
+        "",
+        |i| match i % 4 {
+            0 => format!("<a href=\"javascript:go({i:03})\" />"),
+            1 => format!("<a href={{`javascript:${{s()}}{i:03}`}} />"),
+            2 => format!("<form action=\"/x{i:03}\" />"),
+            _ => format!("<svg><use href=\"javascript:u{i:03}\" /></svg>"),
+        }
+    )),
+    construct!("script-url-template", Siblings, Children, |n| format!(
+        "<a href={{`javascript:{}`}} />",
+        items(n, "", |_| "${s()}x".to_owned())
+    )),
     construct!("innerhtml-children", Siblings, Children, |n| format!(
         "<div innerHTML={{props.h}}>{}</div>",
         items(n, "", |i| format!("<b>{i:03}</b>{{s()}}"))
@@ -791,6 +809,12 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         " ",
         |i| format!("{{...p{i}}}")
+    )),
+    // `solid/jsx-no-script-url`: one URL attribute written n times (an `<input>`'s
+    // `formaction`; elsewhere no URL), then another: one writers question each.
+    construct!("script-url-attributes", Siblings, Attributes, |n| format!(
+        "{} src={{`javascript:${{s()}}`}}",
+        items(n, " ", |i| format!("formaction=\"javascript:{i:03}\""))
     )),
     // `solid/no-innerhtml`: spreads before a content writer (the writers' reasons, once).
     construct!("innerhtml-spreads", Siblings, Attributes, |n| format!(
@@ -1141,6 +1165,29 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "\n",
         |i| format!("import {{ a{i} }} from \"./m{i}\";")
+    )),
+    // `solid/jsx-no-script-url`: a chain of `const`s each reading the one before (the
+    // constants' known starts, once per `const`) into one URL attribute; components forwarding
+    // a URL prop through n of them (out of the rule: it must stay cheap there); n imported
+    // values in URL attributes.
+    construct!("script-url-consts", Siblings, Module, |n| format!(
+        "const u0 = `javascript:${{s()}}`;\n{}\nexport const App = () => <a href={{u{}}} />;",
+        items(n, "\n", |i| format!("const u{} = u{i} + s();", i + 1)),
+        n
+    )),
+    construct!("script-url-forwarding", Siblings, Module, |n| format!(
+        "function L0(p) {{ return <a href={{p.to}} />; }}\n{}\nexport const App = () => <L{n} to=\"javascript:x\" />;",
+        items(n, "\n", |i| format!(
+            "function L{}(p) {{ return <L{i} to={{p.to}} />; }}",
+            i + 1
+        ))
+    )),
+    construct!("script-url-imports", Siblings, Module, |n| format!(
+        "{}\nexport const App = () => <div>{}</div>;",
+        items(n, "\n", |i| format!(
+            "import {{ u{i:03} }} from \"./urls\";"
+        )),
+        items(n, "", |i| format!("<a href={{u{i:03}}} />"))
     )),
     construct!("imports-one-module", Siblings, Module, |n| items(
         n,
