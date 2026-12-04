@@ -54,6 +54,10 @@ use crate::{Check, CheckCx, Needs};
 
 pub struct NoUnusedSignal;
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoUnusedSignal, crate::Presets::v2(1, 2));
+
 impl Check for NoUnusedSignal {
     fn rule(&self) -> &'static str {
         "solid/no-unused-signal"

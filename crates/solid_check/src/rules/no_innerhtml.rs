@@ -158,6 +158,9 @@ struct Found<'e, 'a> {
     children_attribute: bool,
 }
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&NoInnerhtml, crate::Presets::all(2));
+
 impl Check for NoInnerhtml {
     fn rule(&self) -> &'static str {
         "solid/no-innerhtml"

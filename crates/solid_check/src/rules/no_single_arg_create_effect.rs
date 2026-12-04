@@ -60,6 +60,10 @@ pub struct NoSingleArgCreateEffect;
 const EFFECT: &str = "In Solid 2, `createEffect` takes a compute function and an effect function: `createEffect(() => signal(), value => doWork(value))`; called with one it throws. For a derived value use `createMemo`; for a one-time side effect, call the function directly";
 const RENDER_EFFECT: &str = "In Solid 2, `createRenderEffect` takes a compute function and an effect function: `createRenderEffect(() => signal(), value => doWork(value))`; called with one it throws";
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoSingleArgCreateEffect, crate::Presets::v2(2, 2));
+
 impl Check for NoSingleArgCreateEffect {
     fn rule(&self) -> &'static str {
         "solid/no-single-arg-create-effect"

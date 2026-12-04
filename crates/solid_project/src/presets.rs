@@ -1,12 +1,15 @@
 //! eslint-plugin-solid's presets (0.20.1, `configs`), level for level, and every rule id the
 //! plugin defines (docs/lint-design.md, "Rule map").
 //!
-//! The table names every plugin rule, shipped here or not: a rule's level comes from its id, and
-//! whether solid-check runs it is decided by whether the rule is registered
-//! ([`crate::config::rule_ids`]). A rule added later under a plugin id picks up the presets'
-//! levels with no change here; [`NotShipped`] says why a rule is not run until then.
+//! A registered rule declares its own levels (`solid_check::RuleMeta::presets` in its module,
+//! [`ProjectRule::presets`] for a cross-module rule), and the presets read them from there: a
+//! new rule edits nothing here. [`PLUGIN_RULES`] is the plugin's own table, every plugin rule
+//! shipped here or not: the levels of a rule not registered, the option names its schema
+//! accepts, and [`NotShipped`] (why it is not run). A registered plugin rule's levels must equal
+//! the plugin's (`registered_levels_match_the_plugin`).
 
 use crate::config::Level;
+use crate::rules::ProjectRule;
 
 /// A preset: `"extends": "solid/v2-strict"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,14 +58,24 @@ impl Preset {
             })
     }
 
-    /// The preset's level for a rule; `None` when the preset does not name it (off).
+    /// The preset's level for a rule; `None` when the preset does not name it (off). A
+    /// registered rule's levels are its own metadata ([`registered_presets`]); a plugin rule
+    /// not registered here keeps the plugin's ([`PLUGIN_RULES`]).
     pub fn level(self, rule: &str) -> Option<Level> {
-        let entry = plugin_rule(rule)?;
+        let presets = registered_presets(rule).or_else(|| {
+            let entry = plugin_rule(rule)?;
+            Some(solid_check::Presets {
+                recommended: entry.recommended,
+                typescript: entry.typescript,
+                v2: entry.v2,
+                v2_strict: entry.v2_strict,
+            })
+        })?;
         let level = match self {
-            Preset::Recommended => entry.recommended,
-            Preset::Typescript => entry.typescript,
-            Preset::V2 => entry.v2,
-            Preset::V2Strict => entry.v2_strict,
+            Preset::Recommended => presets.recommended,
+            Preset::Typescript => presets.typescript,
+            Preset::V2 => presets.v2,
+            Preset::V2Strict => presets.v2_strict,
         };
         level.map(|level| match level {
             0 => Level::Off,
@@ -70,6 +83,14 @@ impl Preset {
             _ => Level::Error,
         })
     }
+}
+
+/// A registered rule's own preset levels: a check's [`solid_check::RuleMeta`], or a
+/// cross-module rule's [`ProjectRule::presets`].
+pub fn registered_presets(rule: &str) -> Option<solid_check::Presets> {
+    solid_check::registered(rule)
+        .map(|meta| meta.presets)
+        .or_else(|| ProjectRule::from_id(rule).map(ProjectRule::presets))
 }
 
 /// Why a plugin rule is not run (when no rule is registered under its id).
@@ -371,15 +392,11 @@ pub fn plugin_rule(id: &str) -> Option<&'static PluginRule> {
     PLUGIN_RULES.iter().find(|rule| rule.id == id)
 }
 
-/// The option names solid-check's rule `id` reads (a subset of the plugin's). No shipped rule
-/// reads one yet: the plugin's options are accepted and reported as unsupported.
+/// The option names solid-check's rule `id` reads (a subset of the plugin's), from its
+/// registration ([`solid_check::RuleMeta::options`]); the plugin's other options are accepted
+/// and reported as unsupported.
 pub fn supported_options(id: &str) -> &'static [&'static str] {
-    match id {
-        // self-closing-comp:begin
-        "solid/self-closing-comp" => &["component", "html"],
-        // self-closing-comp:end
-        _ => &[],
-    }
+    solid_check::registered(id).map_or(&[], |meta| meta.options)
 }
 
 #[cfg(test)]
@@ -478,6 +495,26 @@ mod tests {
                 })
                 .collect();
             assert_eq!(table, levels, "{}", preset.name());
+        }
+    }
+
+    /// A registered plugin rule declares the plugin's own levels (its metadata is what runs).
+    #[test]
+    fn registered_levels_match_the_plugin() {
+        for (id, _) in crate::config::rule_ids() {
+            let (Some(own), Some(plugin)) = (registered_presets(id), plugin_rule(id)) else {
+                continue;
+            };
+            assert_eq!(
+                [own.recommended, own.typescript, own.v2, own.v2_strict],
+                [
+                    plugin.recommended,
+                    plugin.typescript,
+                    plugin.v2,
+                    plugin.v2_strict
+                ],
+                "`{id}`: its RuleMeta's presets differ from eslint-plugin-solid 0.20.1's"
+            );
         }
     }
 

@@ -1921,6 +1921,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "solid_kernel",
  "solid_project",
  "solid_semantic",
  "solid_summary",

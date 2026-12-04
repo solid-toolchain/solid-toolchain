@@ -1,0 +1,42 @@
+<!-- solid/no-destructure: its entries in the generated rule lists (docs/rules/README.md, "Rule lists"). -->
+
+## check-readme
+
+| `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
+
+## check-readme-decisions
+
+| `no-destructure` | the props objects (`merge`, `omit`, `splitProps` of the parameter) | a source-text search for the helpers' names, then imports by symbol | the import table alone (`Imports::imports_solid`) |
+| `no-destructure`, `reactivity` | a tracked JSX position | containers, `/*@static*/` from the JSX facts; `on*`/`ref` by name | the JSX facts for the marker; `on*`/`ref` kept (eslint's handler convention: on a component the compiler passes `onX` as a prop) |
+| `no-destructure`, `reactivity` | a fix reads the same binding at each use | scoping (`find_binding`, references, writes) | unchanged: scoping is the fact |
+
+## check-readme-facts
+
+- `no-destructure`: components, imports, scoping, the JSX facts (tracked uses, marker).
+
+## compiler-readme
+
+| `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
+
+## architecture
+
+- `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
+  `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
+  `props` is neither bound nor read in the function but by a local the fix removes) or in its
+  body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/
+  `omit`/`splitProps` of it), unless no local is read anywhere but where Solid binds a value
+  once by design (a native element's handler or `ref` given the local, a component's tag,
+  `/*@static*/`): there it holds what `props.key` would; and a prop's value destructured in the body (`const { a } =
+  props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
+  included: `a()`), fixed by reading each member at its uses and removing the declaration. No
+  fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
+  (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
+  and the signal and store reads.
+
+## lint-design-status
+
+✅ shipped (also covers destructured prop members)
+
+## lint-design-plan
+
+—

@@ -67,6 +67,10 @@ use crate::{Check, CheckCx};
 
 pub struct NoUnassignedVars;
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoUnassignedVars, crate::Presets::all(2));
+
 impl Check for NoUnassignedVars {
     fn rule(&self) -> &'static str {
         "solid/no-unassigned-vars"

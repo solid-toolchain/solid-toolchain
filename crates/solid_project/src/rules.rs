@@ -72,6 +72,13 @@ impl ProjectRule {
         }
     }
 
+    /// Its levels in eslint-plugin-solid's presets.
+    pub fn presets(self) -> solid_check::Presets {
+        match self {
+            ProjectRule::NoAccessorAsProp => solid_check::Presets::v2(2, 2),
+        }
+    }
+
     pub fn from_id(id: &str) -> Option<ProjectRule> {
         ProjectRule::ALL.into_iter().find(|rule| rule.id() == id)
     }

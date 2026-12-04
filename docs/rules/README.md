@@ -7,20 +7,60 @@ fuzzer, the cost, or why it is not shipped. What the rules share (the setup, the
 totals, the method) stays in [`../real-apps/lint-comparison.md`](../real-apps/lint-comparison.md)
 and [`../lint-design.md`](../lint-design.md).
 
-**A rule PR adds `docs/rules/<id>.md` and one sorted row in each table**, so two rule PRs touch
-different files, or different lines of the shared ones:
+## Adding a rule
 
-- its page, `docs/rules/<id>.md` (a new file);
-- one line, sorted by id, in each shared list:
-  - the index in `docs/real-apps/lint-comparison.md` ("Per rule");
-  - the rule map in `docs/lint-design.md` (the rule's row is already there: change it in place);
-  - the rule tables in `crates/solid_check/README.md` and `packages/compiler/README.md`;
-  - the rule lists in `packages/vite-plugin/README.md` and `packages/vscode-solid/README.md`;
-- its bullet, at its sorted place, in ARCHITECTURE.md D6's rule list (and D12's per-rule list
-  when it asks the type layer).
+**A rule PR adds files and edits none that another rule PR edits.** Nothing lists the rules by
+hand: two rule PRs merge without a conflict, in either order.
 
-Sorted means by id, case-insensitive (`prefer-onSettled-…` between `prefer-for` and
-`prefer-show`).
+- **The rule:** `crates/solid_check/src/rules/<id with _>.rs` (or `<id with _>/mod.rs`), with its
+  registration on a line of its own:
+
+  ```rust
+  pub(crate) const RULE: crate::RuleMeta =
+      crate::RuleMeta::new(&MyRule, crate::Presets::v2(2, 2)); // eslint-plugin-solid's levels
+  ```
+
+  `build.rs` declares the module and adds it to `solid_check::REGISTRY`/`RULES` (module name
+  order, which `tests/registry.rs` holds to be id order). The presets (`solid_project::presets`)
+  read the levels from there, and the options it reads (`.with_options(&["..."])`); a plugin
+  rule's levels must be the plugin's (`PLUGIN_RULES`, already there for every plugin rule).
+  `cargo fmt` does not reach the rule modules: `SOLID_FORMAT_RULES=1 cargo test -p solid_check
+  --test registry` formats them (CI checks it).
+- **Its tests:** `crates/solid_check/tests/<id with _>.rs`; JavaScript tests in
+  `packages/compiler/__tests__/checks/<id>.test.js` (not in the shared `checks.test.js`, which
+  reads the rule list from `checkRules()`); scaling constructs in
+  `crates/solid_scaling/src/shapes/<name>.rs` (see the README there).
+- **Its page:** `docs/rules/<id>.md`, what is the rule's alone (results, fuzzing, cost, a
+  comparison section).
+- **Its listing:** `docs/rules/listing/<id>.md` (already there for every plugin rule: change it
+  in place), the rule's rows in the generated rule lists, one `## <section>` each:
+
+  | Section | Where it goes |
+  | --- | --- |
+  | `check-readme` | `crates/solid_check/README.md`'s rule table (one row) |
+  | `check-readme-decisions` | its audit table ("What the rules decide from"; rows) |
+  | `check-readme-facts` | its "Facts the rules read, per rule" (one bullet) |
+  | `compiler-readme` | `packages/compiler/README.md`'s rule table (one row) |
+  | `architecture` | ARCHITECTURE.md D6's rule bullets (one bullet) |
+  | `lint-design-status`, `lint-design-plan` (`lint-design-level` to override the level the presets give) | `docs/lint-design.md`'s rule map |
+  | `lint-comparison` | the index of `docs/real-apps/lint-comparison.md` (one bullet) |
+
+  The id-only lists (`packages/vite-plugin/README.md`, `packages/vscode-solid/README.md`,
+  `CheckRuleId` in `packages/compiler/types.d.ts`) come from the registry itself.
+
+### Rule lists
+
+Every list above is generated between `rule-list:<name> begin` and `rule-list:<name> end`,
+sorted by id (case-insensitive: `prefer-onSettled-…` between `prefer-for` and `prefer-show`),
+and committed. One command regenerates them all:
+
+```sh
+SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists
+```
+
+Without the variable the test fails on a stale list. Two rules whose ids are neighbours add
+rows to the same place of a generated list, which git can report as a conflict there: the same
+command resolves it (it rewrites everything between the markers, conflict markers included).
 
 **A rule with a fix passes the fix check** (`crates/solid_fuzz/tests/fixes.rs`, FACTS.md X): it
 runs every rule on its own tests' sources, the in-repo inputs and a fixed fuzz run, applies each

@@ -37,6 +37,9 @@ use oxc_syntax::scope::ScopeId;
 
 pub struct PreferFor;
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&PreferFor, crate::Presets::all(2));
+
 impl Check for PreferFor {
     fn rule(&self) -> &'static str {
         "solid/prefer-for"

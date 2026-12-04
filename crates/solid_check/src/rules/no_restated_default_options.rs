@@ -84,6 +84,10 @@ pub struct NoRestatedDefaultOptions;
 /// prop or property).
 const REJECTED: [u32; 3] = [2322, 2353, 2769];
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoRestatedDefaultOptions, crate::Presets::strict(2));
+
 impl Check for NoRestatedDefaultOptions {
     fn rule(&self) -> &'static str {
         "solid/no-restated-default-options"

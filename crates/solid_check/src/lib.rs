@@ -47,31 +47,8 @@ pub use model::{
     primitive,
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
-pub use rules::EventHandlers; // rule: event-handlers
-// imports:begin
 pub use rules::preferred_source;
-// imports:end
-pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
-// no-unassigned-vars:begin
-pub use rules::NoUnassignedVars;
-// no-unassigned-vars:end
-// self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
-// self-closing-comp:end
-pub use rules::JsxNoScriptUrl;
-pub use rules::NoInnerhtml;
-pub use rules::NoRestatedDefaultOptions; // rule: no-restated-default-options
-pub use rules::NoSingleArgCreateEffect; // rule: no-single-arg-create-effect
-pub use rules::StyleProp; // rule: style-prop // rule: no-innerhtml
-// no-invalid-server-capture: begin
-pub use rules::NoInvalidServerCapture;
-// no-invalid-server-capture: end
-// no-unused-signal: begin
-pub use rules::NoUnusedSignal;
-// no-unused-signal: end
-// no-write-in-pure-computation: begin
-pub use rules::NoWriteInPureComputation;
-// no-write-in-pure-computation: end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -155,41 +132,99 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
         .any(|setting| setting.check.needs().contains(Needs::TYPES))
 }
 
-/// Every rule, in id order.
-pub static RULES: [&dyn Check; 18] = [
-    &ComponentsReturnOnce,
-    &EventHandlers, // rule: event-handlers
-    // imports:begin
-    &rules::Imports,
-    // imports:end
-    &JsxNoScriptUrl,
-    &NoDestructure,
-    &NoInnerhtml, // rule: no-innerhtml
-    // no-invalid-server-capture: begin
-    &NoInvalidServerCapture,
-    // no-invalid-server-capture: end
-    &NoReactSpecificProps,
-    &NoRestatedDefaultOptions, // rule: no-restated-default-options
-    &NoSingleArgCreateEffect,  // rule: no-single-arg-create-effect
-    // no-unassigned-vars:begin
-    &NoUnassignedVars,
-    // no-unassigned-vars:end
-    // no-unused-signal: begin
-    &NoUnusedSignal,
-    // no-unused-signal: end
-    // no-write-in-pure-computation: begin
-    &NoWriteInPureComputation,
-    // no-write-in-pure-computation: end
-    &PreferFor,
-    // prefer-structured-class:begin
-    &rules::PreferStructuredClass,
-    // prefer-structured-class:end
-    &Reactivity,
-    // self-closing-comp:begin
-    &SelfClosingComp::DEFAULT,
-    // self-closing-comp:end
-    &StyleProp, // rule: style-prop
-];
+/// Every rule, in id order: each rule module's [`RuleMeta`] (`src/rules/<rule>.rs`, a
+/// `pub(crate) const RULE`), collected by `build.rs`. A new rule is a new file: no list here.
+pub static REGISTRY: &[RuleMeta] = rules::REGISTRY;
+
+/// Every rule's check, in [`REGISTRY`]'s order.
+pub static RULES: &[&dyn Check] = rules::RULES;
+
+/// What a rule declares besides its [`Check`]: its levels in eslint-plugin-solid's presets and
+/// the options it reads. `solid_project` builds the presets and the option checks from it.
+#[derive(Clone, Copy)]
+pub struct RuleMeta {
+    pub check: &'static dyn Check,
+    pub presets: Presets,
+    /// The option names it reads (a subset of the plugin's schema); the others are accepted
+    /// and reported as unsupported.
+    pub options: &'static [&'static str],
+}
+
+impl RuleMeta {
+    /// A rule with no options.
+    pub const fn new(check: &'static dyn Check, presets: Presets) -> Self {
+        Self {
+            check,
+            presets,
+            options: &[],
+        }
+    }
+
+    pub const fn with_options(self, options: &'static [&'static str]) -> Self {
+        Self { options, ..self }
+    }
+}
+
+impl std::fmt::Debug for RuleMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuleMeta")
+            .field("rule", &self.check.rule())
+            .field("presets", &self.presets)
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
+/// A rule's level in each of eslint-plugin-solid's presets (`solid/recommended`,
+/// `solid/typescript`, `solid/v2`, `solid/v2-strict`): `None` when the preset does not name
+/// it, else `0` (off), `1` (warn) or `2` (error), as the plugin's `configs` write them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Presets {
+    pub recommended: Option<u8>,
+    pub typescript: Option<u8>,
+    pub v2: Option<u8>,
+    pub v2_strict: Option<u8>,
+}
+
+impl Presets {
+    /// `[recommended, typescript, v2, v2-strict]`.
+    pub const fn levels(levels: [Option<u8>; 4]) -> Self {
+        Self {
+            recommended: levels[0],
+            typescript: levels[1],
+            v2: levels[2],
+            v2_strict: levels[3],
+        }
+    }
+
+    /// In every preset at one level.
+    pub const fn all(level: u8) -> Self {
+        Self::levels([Some(level); 4])
+    }
+
+    /// Only in `v2` and `v2-strict`.
+    pub const fn v2(v2: u8, strict: u8) -> Self {
+        Self::levels([None, None, Some(v2), Some(strict)])
+    }
+
+    /// Only in `v2-strict`.
+    pub const fn strict(level: u8) -> Self {
+        Self::levels([None, None, None, Some(level)])
+    }
+
+    /// In `recommended` and `typescript` at one level, in `v2`/`v2-strict` at another.
+    pub const fn split(v1: u8, v2: u8) -> Self {
+        Self::levels([Some(v1), Some(v1), Some(v2), Some(v2)])
+    }
+
+    /// In no preset.
+    pub const NONE: Self = Self::levels([None; 4]);
+}
+
+/// The registered rule with id `id`.
+pub fn registered(id: &str) -> Option<&'static RuleMeta> {
+    REGISTRY.iter().find(|meta| meta.check.rule() == id)
+}
 
 /// The rule with id `id` (`solid/prefer-for`).
 pub fn rule(id: &str) -> Option<&'static dyn Check> {

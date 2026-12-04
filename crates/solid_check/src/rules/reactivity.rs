@@ -80,6 +80,9 @@ use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
 
 pub struct Reactivity;
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&Reactivity, crate::Presets::all(1));
+
 impl Check for Reactivity {
     fn rule(&self) -> &'static str {
         "solid/reactivity"

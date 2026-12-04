@@ -58,6 +58,10 @@ pub struct NoDestructure;
 
 const PARAMETER: &str = "Destructuring a component's props reads each prop once, when the component runs, which breaks Solid's reactivity: use property access instead (`props.name`)";
 
+/// The rule's registration (`build.rs` collects it): its presets' levels and options.
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&NoDestructure, crate::Presets::all(2));
+
 impl Check for NoDestructure {
     fn rule(&self) -> &'static str {
         "solid/no-destructure"
