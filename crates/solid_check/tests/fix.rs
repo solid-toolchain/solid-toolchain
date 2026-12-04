@@ -511,6 +511,11 @@ fn removals_applied_together_never_make_a_positional_pragma() {
         "// @ts-check",
         "/** @jsxImportSource preact */",
         "/// <reference types=\"vite/client\" />",
+        // #60: Deno, dprint and Biome read their whole-file directives only at the top.
+        "// deno-fmt-ignore-file",
+        "// deno-lint-ignore-file",
+        "// dprint-ignore-file",
+        "// biome-ignore-all lint: generated",
     ] {
         let source = format!("foo(1);\nfoo(2);\n{pragma}\nbar(3);\n");
         // Each alone is safe: the first leaves `foo(2)` before the pragma, the second is not
@@ -624,6 +629,55 @@ fn a_next_node_directive_before_the_node_refuses() {
             0,
             Kinds::LINT_DIRECTIVE,
         ),
+        // #60: the formatters' and the other tools' next-node directives.
+        (
+            "// deno-fmt-ignore\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// dprint-ignore\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// prettier-ignore\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// biome-ignore lint: x\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// rome-ignore lint: x\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// oxlint-disable-next-line\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// stylelint-disable-next-line\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        (
+            "// noinspection X\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        ("// $FlowFixMe\nfoo();\nbar();\n", 0, Kinds::LINT_DIRECTIVE),
+        (
+            "// deno-coverage-ignore\nfoo();\nbar();\n",
+            0,
+            Kinds::COVERAGE,
+        ),
+        ("/* c8 ignore next */\nfoo();\nbar();\n", 0, Kinds::COVERAGE),
+        ("// v8 ignore next\nfoo();\nbar();\n", 0, Kinds::COVERAGE),
         ("/** @type {number} */\nfoo();\nbar();\n", 0, Kinds::JSDOC),
         ("/* @refresh skip */\nfoo();\nbar();\n", 0, Kinds::REFRESH),
         ("/* @custom */ foo();\nbar();\n", 0, Kinds::ANNOTATION),

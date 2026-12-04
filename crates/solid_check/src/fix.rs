@@ -545,24 +545,12 @@ impl<'m, 'a> Text<'m, 'a> {
 }
 
 /// Whether `comment` (of `kinds`) means something for the node after it rather than for the
-/// file: a TypeScript directive other than a `// @ts-check` / `// @ts-nocheck` pragma, a
-/// minifier, coverage, lint or refresh annotation, a JSDoc type, an unknown tool's annotation.
+/// file ([`comments::applies_to_next`], which the fix check reads too).
 fn applies_to_next(kinds: Kinds, comment: &Entry, source: &str) -> bool {
-    let next = Kinds::PURE
-        | Kinds::COVERAGE
-        | Kinds::JSDOC
-        | Kinds::LINT_DIRECTIVE
-        | Kinds::REFRESH
-        | Kinds::ANNOTATION;
-    if kinds.intersects(next) {
-        return true;
-    }
-    kinds.contains(Kinds::TS_DIRECTIVE)
-        && !(comment.line
-            && source
-                .get(comment.span.start as usize..comment.span.end as usize)
-                .and_then(|text| comments::ts_check_pragma(comments::body(text, true)))
-                .is_some())
+    let text = source
+        .get(comment.span.start as usize..comment.span.end as usize)
+        .unwrap_or("");
+    comments::applies_to_next(text, comment.line, kinds)
 }
 
 /// Whether `before` then `after`, with nothing between, could lex differently than with a space

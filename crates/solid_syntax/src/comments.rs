@@ -55,7 +55,8 @@ impl Kinds {
     /// A JSDoc comment (`/** ... */`) holding a tag (`@type`, `@param`, `@typedef`,
     /// `@deprecated`, ...): `checkJs` types from it.
     pub const JSDOC: Kinds = Kinds(1 << 5);
-    /// A coverage annotation: `istanbul`/`c8`/`v8 ignore ...` or `node:coverage`.
+    /// A coverage annotation: `istanbul`/`c8`/`v8 ignore ...`, `node:coverage` or
+    /// `deno-coverage-ignore`.
     pub const COVERAGE: Kinds = Kinds(1 << 6);
     /// A minifier annotation: `@__PURE__`/`#__PURE__`, `__NO_SIDE_EFFECTS__`, `__KEY__`.
     pub const PURE: Kinds = Kinds(1 << 7);
@@ -65,7 +66,9 @@ impl Kinds {
     /// A legal comment minifiers keep: `/*!`, `//!`, `@license`, `@preserve`.
     pub const LEGAL: Kinds = Kinds(1 << 9);
     /// A linter or formatter directive: `eslint-*`, `eslint ...` configuration, `global(s)`,
-    /// `exported`, `jshint`, `prettier-ignore`, `biome-ignore`, `oxlint-*`, `deno-lint-ignore`.
+    /// `exported`, `jshint`, `tslint:`, `prettier-ignore`, `biome-ignore` (and Rome's
+    /// `rome-ignore`), `oxlint-*`, `deno-lint-ignore`, `deno-fmt-ignore`, `dprint-ignore`,
+    /// `stylelint-*`, JetBrains' `noinspection`, Flow's `$FlowFixMe` family.
     pub const LINT_DIRECTIVE: Kinds = Kinds(1 << 10);
     /// No known reader, but the text opens with `@` or `#`: an annotation of a tool not listed
     /// here.
@@ -404,6 +407,7 @@ pub fn classify(text: &str, line: bool, content: CommentContent) -> Kinds {
     if is_coverage_ignore(trimmed)
         || is_tool_ignore(trimmed, "v8")
         || body.contains("node:coverage")
+        || trimmed.starts_with("deno-coverage-ignore")
         || matches!(
             content,
             CommentContent::CoverageIgnore | CommentContent::CoverageIgnoreFile
@@ -591,7 +595,50 @@ fn is_lint_directive(trimmed: &str) -> bool {
         || word.starts_with("oxlint-")
         || word == "oxlint"
         || word.starts_with("deno-lint-ignore")
+        || word.starts_with("deno-fmt-ignore")
+        || word.starts_with("dprint-ignore")
+        || word.starts_with("rome-ignore")
+        || word.starts_with("stylelint-")
+        || word == "noinspection"
         || word.starts_with("tslint:")
+        || trimmed.starts_with("$Flow")
+}
+
+/// Whether the comment spelled `text` (delimiters included), of `kinds` ([`classify`]), means
+/// something for the node after it rather than for the file: a TypeScript directive other than
+/// a `// @ts-check` / `// @ts-nocheck` pragma (`@ts-ignore`, `@ts-expect-error`), a minifier,
+/// coverage, lint, formatter or refresh annotation, a JSDoc type, an unknown tool's
+/// annotation. An edit that removes the node after one moves it onto the next node: the
+/// removals refuse (`solid_check::fix`), and the fix check fails such a fix by the tools' own
+/// spellings (`solid_fuzz::fixes::moved_directive`).
+pub fn applies_to_next(text: &str, line: bool, kinds: Kinds) -> bool {
+    let next = Kinds::PURE
+        | Kinds::COVERAGE
+        | Kinds::JSDOC
+        | Kinds::LINT_DIRECTIVE
+        | Kinds::REFRESH
+        | Kinds::ANNOTATION;
+    if kinds.intersects(next) {
+        return true;
+    }
+    kinds.contains(Kinds::TS_DIRECTIVE) && !(line && ts_check_pragma(body(text, true)).is_some())
+}
+
+/// A linter or formatter directive about the whole file that its tool reads only before the
+/// file's first statement (`solid_syntax::head`): `deno-lint-ignore-file`,
+/// `deno-fmt-ignore-file`, `dprint-ignore-file`, `biome-ignore-all`, `rome-ignore-all`. A
+/// superset: any comment opening with one of them.
+pub fn is_file_directive(body: &str) -> bool {
+    let trimmed = body.trim_start_matches(is_js_whitespace);
+    [
+        "deno-lint-ignore-file",
+        "deno-fmt-ignore-file",
+        "dprint-ignore-file",
+        "biome-ignore-all",
+        "rome-ignore-all",
+    ]
+    .iter()
+    .any(|directive| trimmed.starts_with(directive))
 }
 
 fn is_js_whitespace(c: char) -> bool {

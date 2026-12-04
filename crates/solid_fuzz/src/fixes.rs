@@ -557,6 +557,12 @@ pub enum Failure {
     Breaks { task: String, error: String },
     /// The rule reports as much after the fix as before (under the task it offered it).
     StillReported { before: usize, after: usize },
+    /// A comment that applies to the node after it (`@ts-expect-error`,
+    /// `eslint-disable-next-line`, `deno-fmt-ignore`, `@__PURE__`, ...:
+    /// [`NEXT_NODE_DIRECTIVES`]) precedes another node after the fix: the
+    /// node it preceded was removed, or text was written before it (#60). Under any contract: no
+    /// compiler output shows what a linter or formatter reads.
+    Directive { comment: String },
     /// [`Contract::SameCode`]: `task` compiles the two to different code.
     Code {
         task: String,
@@ -592,6 +598,7 @@ impl Failure {
             Failure::Behaviour { all, .. } => format!("behaviour {}", all.join(", ")),
             Failure::NeverFinishes => "never finishes".to_owned(),
             Failure::Types { .. } => "types".to_owned(),
+            Failure::Directive { .. } => "directive".to_owned(),
         }
     }
 
@@ -606,6 +613,9 @@ impl Failure {
             }
             Failure::Types { error } => {
                 format!("TypeScript accepts the original, not the fixed source: {error}")
+            }
+            Failure::Directive { comment } => {
+                format!("`{comment}` applies to another node after the fix")
             }
             Failure::Code {
                 task,
@@ -785,6 +795,9 @@ pub fn check_offer(case: &Case, offer: &Offer, before: &Before<'_>) -> Verdict {
         source: offer.apply(&case.input.source),
         ..case.input.clone()
     };
+    if let Some(comment) = moved_directive(&case.input, &offer.edits) {
+        return Verdict::Fail(Failure::Directive { comment });
+    }
     let contract = offer.contract();
     let mut differs = false;
     for (task, original) in before.tasks.iter().zip(&before.outcomes) {
@@ -851,6 +864,164 @@ pub fn check_offer(case: &Case, offer: &Offer, before: &Before<'_>) -> Verdict {
         });
     }
     if differs { Verdict::Run } else { Verdict::Pass }
+}
+
+/// The next-node directives as their tools spell them (the comment's text without delimiters,
+/// leading `*` and whitespace, runs of whitespace as one space): the fix check's own list, a
+/// witness independent of the classifier it checks (`solid_syntax::comments`), so a directive
+/// the classifier misses fails the check (#60).
+const NEXT_NODE_DIRECTIVES: &[&str] = &[
+    // TypeScript.
+    "@ts-ignore",
+    "@ts-expect-error",
+    // Linters.
+    "eslint-disable-next-line",
+    "oxlint-disable-next-line",
+    "biome-ignore",
+    "rome-ignore",
+    "deno-lint-ignore",
+    "stylelint-disable-next-line",
+    "noinspection",
+    "$FlowFixMe",
+    "$FlowIgnore",
+    "$FlowIssue",
+    "$FlowExpectedError",
+    // Formatters.
+    "prettier-ignore",
+    "deno-fmt-ignore",
+    "dprint-ignore",
+    // Coverage.
+    "istanbul ignore",
+    "c8 ignore",
+    "v8 ignore",
+    "deno-coverage-ignore",
+    // Minifiers.
+    "@__PURE__",
+    "#__PURE__",
+    "@__NO_SIDE_EFFECTS__",
+    "#__NO_SIDE_EFFECTS__",
+];
+
+/// Whether the comment spelled `text` is one of [`NEXT_NODE_DIRECTIVES`].
+fn spelled_as_directive(text: &str, line: bool) -> bool {
+    let body = if line {
+        &text[2..]
+    } else {
+        &text[2..text.len() - 2]
+    };
+    let words: Vec<&str> = body
+        .trim_start_matches(|c: char| c == '*' || c.is_whitespace())
+        .split_whitespace()
+        .collect();
+    let normalized = words.join(" ");
+    NEXT_NODE_DIRECTIVES
+        .iter()
+        .any(|directive| normalized.starts_with(directive))
+}
+
+/// The first comment of `input` that applies to the node after it (one of
+/// [`NEXT_NODE_DIRECTIVES`]: not the classifier `solid_check::fix` refuses removals by, which
+/// this checks) and, once `edits` are applied, no longer precedes the token it preceded: that
+/// token was deleted (a removal of the node right after `// deno-fmt-ignore`), or text was
+/// written between them. A token an edit rewrites in place (`className` → `class`) still
+/// counts as the same node. The comment itself edited or removed is not this check's (the
+/// removal refuses a meaningful comment inside what it deletes). `None` for a TSRX input or
+/// one that does not parse.
+pub fn moved_directive(input: &Input, edits: &[Edit]) -> Option<String> {
+    if input.filename.ends_with(".tsrx") {
+        return None;
+    }
+    let source = input.source.as_str();
+    let allocator = oxc_allocator::Allocator::default();
+    let document = solid_kernel::Document::new(source, &input.filename);
+    let module = solid_syntax::parse(&allocator, &document).ok()?;
+    let comments = module.comment_table();
+    let directives: Vec<&solid_syntax::comments::Entry> = comments
+        .entries()
+        .iter()
+        .filter(|entry| {
+            let text = &source[entry.span.start as usize..entry.span.end as usize];
+            spelled_as_directive(text, entry.line)
+        })
+        .collect();
+    if directives.is_empty() {
+        return None;
+    }
+    let mut edits: Vec<&Edit> = edits.iter().collect();
+    edits.sort_by_key(|edit| (edit.start, edit.end));
+    let fixed = {
+        let mut out = String::with_capacity(source.len());
+        let mut at = 0;
+        for edit in &edits {
+            out.push_str(&source[at..edit.start.max(at)]);
+            out.push_str(&edit.replacement);
+            at = at.max(edit.end);
+        }
+        out.push_str(&source[at..]);
+        out
+    };
+    let fixed_allocator = oxc_allocator::Allocator::default();
+    let fixed_document = solid_kernel::Document::new(&fixed, &input.filename);
+    let fixed_module = solid_syntax::parse(&fixed_allocator, &fixed_document).ok()?;
+    let fixed_comments = fixed_module.comment_table();
+    // `at` in the fixed source: after every edit ending at or before it (an insertion at `at`
+    // included: it is written before the text there).
+    let shift = |at: usize| -> usize {
+        edits
+            .iter()
+            .filter(|edit| edit.end <= at)
+            .fold(at as isize, |at, edit| {
+                at + edit.replacement.len() as isize - (edit.end - edit.start) as isize
+            }) as usize
+    };
+    for directive in directives {
+        let (start, end) = (directive.span.start as usize, directive.span.end as usize);
+        if edits
+            .iter()
+            .any(|edit| edit.start < end && edit.end > start)
+        {
+            continue;
+        }
+        let token = next_token(source, comments, end);
+        // Where the token is after the fix, `None` when an edit deletes it.
+        let expected = match edits
+            .iter()
+            .find(|edit| edit.start <= token && token < edit.end)
+        {
+            None => Some(shift(token)),
+            Some(edit) => {
+                let written = edit.replacement.trim_start();
+                (!written.is_empty())
+                    .then(|| shift(edit.start) + edit.replacement.len() - written.len())
+            }
+        };
+        if expected != Some(next_token(&fixed, fixed_comments, shift(end))) {
+            return Some(source[start..end].to_owned());
+        }
+    }
+    None
+}
+
+/// The first offset from `at` that is neither whitespace nor inside a comment.
+fn next_token(
+    source: &str,
+    comments: solid_syntax::comments::Comments<'_>,
+    mut at: usize,
+) -> usize {
+    loop {
+        let rest = &source[at..];
+        at += rest.len()
+            - rest
+                .trim_start_matches(|c| {
+                    oxc_syntax::identifier::is_white_space(c)
+                        || oxc_syntax::line_terminator::is_line_terminator(c)
+                })
+                .len();
+        match comments.starting_at(at as u32) {
+            Some(comment) => at = comment.span.end as usize,
+            None => return at,
+        }
+    }
 }
 
 /// A fix to run under `solid_equiv`.
