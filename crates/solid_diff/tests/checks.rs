@@ -29,8 +29,8 @@ fn inputs() -> Vec<Input> {
 }
 
 /// A compile of `input` as the Vite plugin makes one: its coverage asked of the workspace's
-/// configs (the repository's; `checksJs`), so a JavaScript file no checking config can hold is
-/// known unchecked.
+/// configs (the repository's, standing alone; `checksJs`), so a JavaScript file no checking
+/// config can hold is known unchecked.
 fn compile_options(input: &Input) -> CompileOptions {
     static ROOTS: std::sync::Once = std::sync::Once::new();
     ROOTS.call_once(|| {
@@ -49,7 +49,11 @@ fn compile_options(input: &Input) -> CompileOptions {
             )
             .expect("tag the corpus cache");
         }
-        solidjs_compiler::set_config_roots(vec![root.to_string_lossy().into_owned()], None);
+        // Pinned to the repository (#98): a checkout nested in another one (a worktree under
+        // the main checkout, a pnpm workspace) would leave the search incomplete, as `tsc` reads
+        // the enclosing directory's configs too, and every JavaScript input of unknown coverage.
+        // The golden is the repository's own answer, wherever it is checked out.
+        solidjs_compiler::set_standalone_config_roots(vec![root.to_string_lossy().into_owned()]);
     });
     let path = std::fs::canonicalize(&input.path).unwrap_or_else(|_| input.path.clone());
     CompileOptions {
