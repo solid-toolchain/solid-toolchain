@@ -91,6 +91,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use oxc_resolver::{ExtendsField, ResolverGeneric, TsConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
+use solid_project::cache::{Digest, OnDisk, Store};
 
 use crate::js_config;
 use crate::resolver::WorkspaceFs;
@@ -555,30 +556,39 @@ impl Drop for SourceSum {
     }
 }
 
-/// Whether a file of this name is a declaration file (`.d.ts`, `.d.mts`, `.d.cts`, an
-/// arbitrary extension's `.d.<ext>.ts`), whatever its case: what a program reads of it is its
-/// text, which no host holds.
-pub(crate) fn is_declaration_name(name: &[u8]) -> bool {
-    ends_with_ignoring_case(name, b".ts")
-        && name
-            .windows(3)
-            .any(|window| window.eq_ignore_ascii_case(b".d."))
-}
-
-/// One file's share of [`WalkedFiles::sources`]: its path, and a declaration file's bytes; `None`
-/// when a declaration file cannot be read.
-fn source_hash(path: &Path) -> Option<u128> {
+/// One file's share of [`WalkedFiles::sources`]: its path, and a declaration file's bytes
+/// ([`solid_project::is_declaration_name`], the rule the type layer reads them by); `None`
+/// when a declaration file cannot be read. The bytes' digest comes from `store` when it can
+/// tell the file unchanged since it last read it (`solid_cache`: its metadata, #164 S2), so a
+/// warm walk stats a built tree's declaration files instead of reading them.
+fn source_hash(path: &Path, store: Option<&dyn Store>) -> Option<u128> {
     let bytes = path.as_os_str().as_encoded_bytes();
     if !path
         .file_name()
-        .is_some_and(|name| is_declaration_name(name.as_encoded_bytes()))
+        .is_some_and(|name| solid_project::is_declaration_name(&name.to_string_lossy()))
     {
         return Some(xxhash_rust::xxh3::xxh3_128(bytes));
     }
-    let text = std::fs::read(path).ok()?;
+    let known = path
+        .to_str()
+        .and_then(|path| store?.disk(path, None))
+        .and_then(|state| match state {
+            OnDisk::File(digest) => Some(digest),
+            _ => None,
+        });
+    let digest = match known {
+        Some(digest) => digest,
+        None => {
+            let text = std::fs::read(path).ok()?;
+            Digest {
+                len: text.len() as u64,
+                hash: xxhash_rust::xxh3::xxh3_128(&text),
+            }
+        }
+    };
     Some(xxhash_rust::xxh3::xxh3_128_with_seed(
         bytes,
-        xxhash_rust::xxh3::xxh3_64(&text),
+        (digest.hash as u64) ^ ((digest.hash >> 64) as u64) ^ digest.len,
     ))
 }
 
@@ -586,7 +596,12 @@ fn source_hash(path: &Path) -> Option<u128> {
 /// directories): with `everything`, in ignored and hidden directories too, else as the ignore
 /// rules (`.gitignore`, `.ignore`, hidden names) leave them; with the symbolic links to
 /// directories and the cache directories met ([`WalkedFiles`]).
-fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> WalkedFiles {
+fn walk_json(
+    roots: &[PathBuf],
+    skip: Option<&Path>,
+    everything: bool,
+    store: Option<&dyn Store>,
+) -> WalkedFiles {
     let Some((first, rest)) = roots.split_first() else {
         return WalkedFiles::default();
     };
@@ -667,7 +682,7 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
                     && !json
                     && (kind.is_file() || (kind.is_symlink() && entry.path().is_file()));
                 if source {
-                    match source_hash(entry.path()) {
+                    match source_hash(entry.path(), store) {
                         Some(hash) => sum.add(hash),
                         None => unreadable.store(true, std::sync::atomic::Ordering::Relaxed),
                     }
@@ -1414,6 +1429,7 @@ pub(crate) fn discover(
     walked: Option<&WalkedJson>,
     everything: bool,
     standalone: bool,
+    store: Option<&dyn Store>,
 ) -> Programs {
     // A live host's stamps are compared from a refresh window after the read's start.
     let started = Instant::now();
@@ -1446,8 +1462,8 @@ pub(crate) fn discover(
     let walked = walked.filter(|walked| searched.len() == 1 && roots == [walked.root.clone()]);
     let mut found = match walked {
         Some(walked) if searched[0] == walked.root => Vec::new(),
-        Some(walked) => walk_json(&searched, Some(&walked.root), false).json,
-        None => walk_json(&searched, None, false).json,
+        Some(walked) => walk_json(&searched, Some(&walked.root), false, None).json,
+        None => walk_json(&searched, None, false, None).json,
     };
     if let Some(walked) = walked {
         found.extend(walked.json.iter().cloned());
@@ -1511,7 +1527,7 @@ pub(crate) fn discover(
         if !checks || everything {
             // Everything else: ignored and hidden directories (`invisible/tsconfig.json`), and
             // the symbolic links that lead out of the search.
-            let all = walk_json(&searched, None, true);
+            let all = walk_json(&searched, None, true, store);
             walked_all = !escapes(&all.linked, &searched) && !all.unreadable;
             complete &= walked_all;
             sources = all.sources;
@@ -2592,7 +2608,8 @@ fn under(path: &Path, roots: &[PathBuf]) -> bool {
 
 /// [`Programs::listed`]'s check of the configs read: every program config lies under the
 /// searched roots, and every directory a file read names in a path option ([`Reach`]) lies
-/// there or under `node_modules` (the lockfile's), outside the cache directories the walk
+/// there or under `node_modules` (what a program reads there is keyed apart, by its state on
+/// disk: `solid_project::types`, *Outside inputs*), outside the cache directories the walk
 /// skipped.
 ///
 /// A `paths` target is relative to a `baseUrl` of its chain, or to its file's directory, which
@@ -2692,8 +2709,10 @@ fn configs_listed(
 /// base changes them), so a host hashes them into the environment (`solid_types::environment`)
 /// and hears their edits. Read as [`discover`] follows them: a path specifier both as written
 /// and with `.json` added; a package's specifier by every JSON file of the package, for a
-/// package whose real directory is outside `node_modules` (a workspace package: the lockfile
-/// stands for an installed one). Walked iteratively, up to [`MAX_FOLLOWED`] files; sorted.
+/// package whose real directory is outside `node_modules` (a workspace package). An installed
+/// one is not read here: the lockfile in the environment stands for its installs, the
+/// membership key's universe reads it, but a hand edit of it is not seen by the other answers
+/// (#164). Walked iteratively, up to [`MAX_FOLLOWED`] files; sorted.
 pub fn extended_configs(configs: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen: FxHashSet<PathBuf> = configs.iter().cloned().collect();
     let mut found: Vec<PathBuf> = Vec::new();

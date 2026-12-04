@@ -328,6 +328,7 @@ impl<R: Resolver> Project<R> {
     /// an unchanged project. A single [`Project::update`] (an editor's keystroke) neither reads
     /// nor writes it. `None` turns it off. Results are the same either way.
     pub fn set_store(&mut self, store: Option<Arc<dyn Store>>) {
+        self.graph.resolver().set_store(store.clone());
         self.cache = store.map(|store| Cache {
             store,
             context: cache::context(self.checks.as_ref()),
@@ -2684,6 +2685,11 @@ impl<R: Resolver> Project<R> {
         // The files the disk cache's answers changed while planning, then the oracle's.
         let mut changed = batch.cached_changed.clone();
         let reply = reply.ok();
+        // What the answers read outside the project, recorded before any is kept under it.
+        let outside = match &reply {
+            Some(reply) if reply.answers.iter().any(Option::is_some) => self.record_outside(reply),
+            _ => None,
+        };
         for (index, request) in batch.requests.iter().enumerate() {
             let answered: Option<Option<&Vec<Answer>>> = match &reply {
                 Some(reply) => match reply.answers.get(index) {
@@ -2763,12 +2769,127 @@ impl<R: Resolver> Project<R> {
                     None => Some(0),
                     Some((_, key)) => key,
                 };
-                if let Some(membership) = membership {
-                    self.store_types(request.file, &request.path, &request.questions, membership);
+                if let (Some(outside), Some(membership)) = (outside, membership) {
+                    self.store_types(
+                        request.file,
+                        &request.path,
+                        &request.questions,
+                        outside,
+                        membership,
+                    );
                 }
             }
         }
         changed
+    }
+
+    /// The generations of the outside inputs' manifest (see `crate::types`, *Outside inputs*)
+    /// the disk cache's answers are taken under, the latest last: the cache's manifest for the
+    /// environment, read and checked once (each input's state on disk, [`Store::disk`]), while
+    /// each of its inputs is as it recorded. Empty: no such manifest (none kept, or an input
+    /// changed since).
+    fn outside_generations(&mut self) -> &[u128] {
+        let env = self.types.env;
+        if self.types.outside.env != Some(env) {
+            self.types.outside = type_layer::Outside {
+                env: Some(env),
+                ..type_layer::Outside::default()
+            };
+            if let Some((generations, entries)) = self.read_manifest(env) {
+                let outside = &mut self.types.outside;
+                outside.recorded = entries.iter().map(|(path, _)| path.clone()).collect();
+                outside.entries = entries;
+                outside.generations = generations;
+            }
+        }
+        &self.types.outside.generations
+    }
+
+    /// The cache's manifest for `env` when every entry is as it recorded.
+    #[allow(clippy::type_complexity)]
+    fn read_manifest(&self, env: u128) -> Option<(Vec<u128>, Vec<(String, cache::OnDisk)>)> {
+        let store = &self.cache.as_ref()?.store;
+        let (generations, entries) =
+            crate::outside::decode_manifest(&store.get(crate::outside::manifest_key(env))?)?;
+        for (path, state) in &entries {
+            solid_kernel::work::tick();
+            if store.disk(path, None).as_ref() != Some(state) {
+                return None;
+            }
+        }
+        Some((generations, entries))
+    }
+
+    /// Records in the manifest what `reply`'s answers read outside the project
+    /// ([`crate::outside::outside_paths`]) that it does not hold yet, each as it is on disk
+    /// (settled before the oracle may have read it: [`TypeReply::read_since`]), after checking
+    /// that every entry it holds still is what it recorded, settled the same way; the
+    /// generation to keep them under (grown when something was added). `None`: none is kept
+    /// (no cache, an input changed while the oracle may have been reading it, or could not be
+    /// read).
+    fn record_outside(&mut self, reply: &TypeReply) -> Option<u128> {
+        let store = self.cache.as_ref()?.store.clone();
+        let current = self.outside_generations().last().copied();
+        let env = self.types.env;
+        let paths = crate::outside::outside_paths(&reply.inputs, |path| {
+            self.graph
+                .file(path)
+                .is_some_and(|file| self.digest(file).is_some())
+        });
+        let outside = &self.types.outside;
+        let added: Vec<String> = paths
+            .into_iter()
+            .filter(|path| !outside.recorded.contains(path))
+            .collect();
+        // Every entry already recorded is still what it was when the oracle began (one changed
+        // since may have been read either way, in a long session): else nothing is kept.
+        let since = if added.is_empty() && outside.entries.is_empty() {
+            None
+        } else {
+            Some(reply.read_since?)
+        };
+        for (path, state) in &outside.entries {
+            solid_kernel::work::tick();
+            if store.disk(path, since).as_ref() != Some(state) {
+                return None;
+            }
+        }
+        if added.is_empty()
+            && let Some(current) = current
+        {
+            return Some(current);
+        }
+        let inputs: FxHashSet<&str> = reply.inputs.iter().map(String::as_str).collect();
+        let mut states = Vec::with_capacity(added.len());
+        for path in added {
+            solid_kernel::work::tick();
+            let state = store.disk(&path, since)?;
+            // A file the programs read, gone since. (Nothing at a directory to record is a
+            // state: a `node_modules` directory a program took a package from holds an input.)
+            if state == crate::cache::OnDisk::Absent && inputs.contains(path.as_str()) {
+                return None;
+            }
+            states.push((path, state));
+        }
+        let generation = crate::outside::generation(env, current, &states);
+        let outside = &mut self.types.outside;
+        outside
+            .recorded
+            .extend(states.iter().map(|(path, _)| path.clone()));
+        outside.entries.extend(states);
+        outside.entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        // The earlier generations stay: their answers read a part of these entries.
+        outside.generations.push(generation);
+        let excess = outside
+            .generations
+            .len()
+            .saturating_sub(crate::outside::GENERATIONS);
+        outside.generations.drain(..excess);
+        store.put(
+            crate::outside::manifest_key(env),
+            crate::outside::encode_manifest(&outside.generations, &outside.entries),
+        );
+        Some(generation)
     }
 
     /// Takes `file`'s answers from the disk cache when it holds them for its text and
@@ -2780,6 +2901,14 @@ impl<R: Resolver> Project<R> {
         by_path: &mut Option<FxHashMap<u64, FileId>>,
         checked_key: &mut Option<Option<u128>>,
     ) -> bool {
+        if self.cache.is_none() {
+            return false;
+        }
+        // No manifest whose every input is as it recorded: nothing is taken.
+        let generations = self.outside_generations().to_vec();
+        if generations.is_empty() {
+            return false;
+        }
         let (Some(cache), Some(path)) = (&self.cache, self.graph.path(file)) else {
             return false;
         };
@@ -2807,14 +2936,17 @@ impl<R: Resolver> Project<R> {
         } else {
             0
         };
-        let Some(bytes) =
-            cache
-                .store
-                .get(type_layer::key(self.types.env, path, digest, membership))
-        else {
-            return false;
-        };
-        let Some((answers, recorded, digest)) = type_layer::decode(&bytes, &questions) else {
+        // The latest generation first; an earlier one's answers read a part of its entries.
+        let Some((answers, recorded, digest)) = generations.iter().rev().find_map(|&outside| {
+            let bytes = cache.store.get(type_layer::key(
+                self.types.env,
+                outside,
+                path,
+                digest,
+                membership,
+            ))?;
+            type_layer::decode(&bytes, &questions)
+        }) else {
             return false;
         };
         let by_path = by_path.get_or_insert_with(|| {
@@ -2871,7 +3003,14 @@ impl<R: Resolver> Project<R> {
     }
 
     /// Keeps `file`'s current answers to `questions` in the disk cache, with their closure.
-    fn store_types(&self, file: FileId, path: &str, questions: &[Question], membership: u128) {
+    fn store_types(
+        &self,
+        file: FileId,
+        path: &str,
+        questions: &[Question],
+        outside: u128,
+        membership: u128,
+    ) {
         let (Some(cache), Some(state)) = (&self.cache, self.state(file)) else {
             return;
         };
@@ -2894,7 +3033,7 @@ impl<R: Resolver> Project<R> {
             return;
         };
         cache.store.put(
-            type_layer::key(self.types.env, path, digest, membership),
+            type_layer::key(self.types.env, outside, path, digest, membership),
             type_layer::encode(questions, &state.types.answers, &closure),
         );
     }

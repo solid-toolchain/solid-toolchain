@@ -20,7 +20,9 @@
 //! - the environment ([`crate::Project::set_type_env`]: the host's hash of the configuration
 //!   files, the lockfile, the `.d.ts` files, the set of project file paths, and the oracle's
 //!   identity) is unchanged; an edited script (a file with no import or export: its
-//!   declarations are global) makes every answer stale.
+//!   declarations are global) makes every answer stale;
+//! - across processes, what the programs read outside the project is as it was (*Outside
+//!   inputs*).
 //!
 //! Each answer set records its file's closure as it was answered: the project files of the
 //! transitive import closure (before a file's questions are first asked, the imports its
@@ -53,10 +55,54 @@
 //! (`--watch`, the language server) keeps none either: the walk is read once, and the modules
 //! it does not track come and go unheard.
 //!
+//! # Outside inputs
+//!
+//! An answer also depends on what its programs read that the project does not hold: the
+//! packages under `node_modules` (their declaration files, their JSON read with
+//! `resolveJsonModule`, the `package.json` that says which file a specifier means), a
+//! `node_modules` directory in the sources reached by a relative import, a gitignored module.
+//! No lockfile stands in for them (#164): the checked directory may not hold the workspace's,
+//! it may be gitignored or missing, and patch-package, `npm link` or a hand edit change
+//! `node_modules` without it. So the disk cache keeps, per environment, a *manifest*
+//! (`crate::outside`) of what each such input was on disk, and every answer's key holds the
+//! manifest's *generation*, a hash of its entries:
+//!
+//! - after a batch, before an answer is kept, the oracle's [`TypeReply::inputs`] (every source
+//!   file of the programs that answered) give the paths to record
+//!   ([`crate::outside::outside_paths`]): each input the project does not hold, the
+//!   directories holding it (in a package, down from its root: a file added beside one read),
+//!   and the `node_modules` directory beside every directory above an input, where a bare
+//!   specifier is looked up. TypeScript's API does not say where resolution looked and found
+//!   nothing (its failed-lookup locations), so a `node_modules` directory's state covers every
+//!   package in it, read or not: the names and link targets (a package added, removed or
+//!   relinked), each package root's listing and `package.json` (an untyped package that gains
+//!   `index.d.ts`, a `types` or `exports` edit), scopes (`@types/`) alike. Each is recorded as the
+//!   host's store sees it ([`crate::cache::Store::disk`]: a file's text digest, a directory's
+//!   listing, or nothing), only once it settled before the oracle's session began
+//!   ([`TypeReply::read_since`]): an input that changed since, or a file the programs read that
+//!   is gone, keeps nothing of the batch. Recording new paths grows the generation; the
+//!   earlier ones stay (up to `crate::outside::GENERATIONS`), since what was kept under them
+//!   read a part of the entries, so a run that reads a new package does not lose the others;
+//!   A batch is kept only while every entry already recorded is still settled the same way;
+//! - a later process reads the manifest once and checks every entry (a stat, and a read only
+//!   when the metadata changed, or on a file system whose stamps are not trusted:
+//!   `solid_cache`); any entry that differs (an edit, an install, a removal) takes nothing
+//!   from the cache, and that run records a new manifest.
+//!
+//! The same inputs in the same states give the same generation, so switching back to an
+//! earlier state finds its answers again. Not seen:
+//! - a file appearing in a subdirectory of an installed package that holds none of the files
+//!   read (`tp/sub/x.d.ts`, where `import('tp/sub/x')` failed), with the package's root and
+//!   `package.json` unchanged;
+//! - for the answers that do not read programs (not [`Ask::Checked`] nor [`Ask::Rejected`]),
+//!   a hand edit of an installed package's config a `tsconfig` extends (the membership key's
+//!   universe reads it, the lockfile in the environment stands for its installs).
+//!
 //! # Across processes
 //!
 //! Answers are kept in the disk cache (the project's [`crate::cache::Store`]) under the key of
-//! the environment and the file's path and text, with the recorded closure: a hit counts only
+//! the environment, the outside inputs' generation and the file's path and text, with the
+//! recorded closure: a hit counts only
 //! if every file of the closure is in the project with the recorded text. What the closure is
 //! depends only on those texts, the resolver's configuration and the set of files (all in the
 //! environment), so a warm run checks it without resolving anything, and a warm run whose
@@ -177,6 +223,15 @@ pub struct TypeReply {
     /// ([`crate::ProgramConfigs::digest`]: outside the searched roots, or in a cache
     /// directory). They are not kept in the disk cache.
     pub volatile: FxHashSet<usize>,
+    /// Every source file of the programs that answered (their default projects, and those the
+    /// membership and holders indexes read), as the programs name them, the bundled libraries
+    /// aside: what the disk cache records the state of before it keeps an answer (*Outside
+    /// inputs*). An oracle that cannot list them marks its answers `volatile`.
+    pub inputs: Vec<String>,
+    /// When the oracle may first have read them (its session's start): an input changed
+    /// since is not recorded, and nothing of the batch is kept. `None` with `inputs`: nothing
+    /// is kept.
+    pub read_since: Option<std::time::SystemTime>,
 }
 
 /// A file's type answers and whether they are current.
@@ -298,6 +353,24 @@ pub(crate) struct TypeState {
     pub unseen_references: bool,
     /// The graph's count of specifier edits when last propagated.
     pub specifier_edits: u64,
+    /// The outside inputs' manifest (*Outside inputs*), as read for [`TypeState::env`].
+    pub outside: Outside,
+}
+
+/// The outside inputs' manifest of the disk cache (*Outside inputs*), as this process knows it.
+#[derive(Default)]
+pub(crate) struct Outside {
+    /// The environment it was read for (`None`: not read yet).
+    pub env: Option<u128>,
+    /// The generations answers are taken under, the latest (what they are kept under) last:
+    /// the cache's manifest's while every entry still holds what it recorded, then grown with
+    /// what this process records. Empty: no manifest held (none kept, or an input changed):
+    /// nothing is taken.
+    pub generations: Vec<u128>,
+    /// Its entries, sorted by path.
+    pub entries: Vec<(String, crate::cache::OnDisk)>,
+    /// Their paths.
+    pub recorded: FxHashSet<String>,
 }
 
 /// Whether `text` may refer to another file in a way the import graph does not record: a
@@ -340,7 +413,13 @@ pub(crate) fn reads_programs(ask: Ask) -> bool {
 }
 
 /// The disk-cache key of a file's answers: see the module documentation.
-pub(crate) fn key(env: u128, path: &str, text: crate::cache::Digest, membership: u128) -> u128 {
+pub(crate) fn key(
+    env: u128,
+    outside: u128,
+    path: &str,
+    text: crate::cache::Digest,
+    membership: u128,
+) -> u128 {
     let mut hasher = Xxh3::new();
     let field = |hasher: &mut Xxh3, bytes: &[u8]| {
         hasher.update(&(bytes.len() as u64).to_le_bytes());
@@ -350,6 +429,8 @@ pub(crate) fn key(env: u128, path: &str, text: crate::cache::Digest, membership:
     field(&mut hasher, &crate::cache::FORMAT.to_le_bytes());
     field(&mut hasher, crate::cache::BUILD_ID.as_bytes());
     field(&mut hasher, &env.to_le_bytes());
+    // The generation of the outside inputs' manifest (*Outside inputs*).
+    field(&mut hasher, &outside.to_le_bytes());
     field(&mut hasher, path.as_bytes());
     field(&mut hasher, &text.len.to_le_bytes());
     field(&mut hasher, &text.hash.to_le_bytes());

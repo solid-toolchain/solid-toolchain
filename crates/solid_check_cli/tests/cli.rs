@@ -47,6 +47,10 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
         .arg(dir)
         .args(args)
         .env("SOLID_CHECK_CACHE_DIR", cache_dir())
+        // What a test wrote is settled once 50 ms old (not 5 s): a file's stamp is then trusted,
+        // and a type answer read through a file outside the project is kept (#164). Every test
+        // that asserts a warm run's hits runs once cold first.
+        .env("SOLID_CHECK_CACHE_RACY_MS", "50")
         .output()
         .unwrap();
     (
@@ -385,10 +389,11 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     let (warm, err) = with(&["--timings"]);
     assert_eq!(warm, cold);
     // Each file's results and its stamp; no file read. With the type layer (D12), the type
-    // answers of the two files that ask something too: a warm run takes them from the cache
-    // and never starts it.
+    // answers of the two files that ask something too, and the manifest of what their programs
+    // read outside the project (#164): a warm run takes them from the cache and never starts
+    // it.
     if cfg!(feature = "types") {
-        assert!(err.contains("cache unchanged (10 entries)"), "{err}");
+        assert!(err.contains("cache unchanged (11 entries)"), "{err}");
         assert!(
             err.contains("2 from cache") && err.contains("session not started"),
             "{err}"
@@ -1804,6 +1809,260 @@ fn single_arg_create_effect_cache_follows_untracked_importers() {
     .unwrap();
     step("a config taking the script in", &silent, false);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #164: the persistent cache's "TypeScript accepts this" answer follows what the programs read
+/// under `node_modules`, whatever the lockfile says. `solid/jsx-no-script-url` reports
+/// `href="javascript:..."` only where TypeScript accepts it (`Ask::Rejected([2322])`); here
+/// `href`'s type comes from a file under `node_modules`, so an edit there turns TS2322 on. Each
+/// warm run prints what a cold one (`--no-cache`) prints, and once the new state is recorded
+/// the next warm run is answered from the cache again. The review's cases (opus-pr163 B1): a
+/// monorepo checked from a package (the workspace root's lockfile and `node_modules`), no
+/// lockfile, an unchanged lockfile, a gitignored one, a package's JSON read with
+/// `resolveJsonModule`, a `node_modules` directory in the sources reached by a relative import;
+/// and a package added with no lockfile, a `package.json` whose `types` moves; then where
+/// resolution found nothing (opus-pr165 B1): an untyped package gaining its types, a file
+/// beside one the program read, a file in a package nothing was read from. Then S1: a program
+/// holding a `.d.mts` is answered from the cache.
+#[cfg(feature = "types")]
+#[test]
+fn script_url_cache_follows_node_modules() {
+    const RULE: &str = "solid/jsx-no-script-url";
+    let reports = |dir: &Path, args: &[&str]| -> Vec<String> {
+        let (_, out, err) = run(dir, &[&["--format", "json"][..], args].concat());
+        assert!(!err.contains("panicked"), "{err}");
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}\n{err}"));
+        let mut found = Vec::new();
+        for file in json["files"].as_array().unwrap() {
+            for diagnostic in file["diagnostics"].as_array().unwrap() {
+                if diagnostic["rule"] == RULE {
+                    found.push(format!(
+                        "{}:{}",
+                        file["path"].as_str().unwrap(),
+                        diagnostic["line"]
+                    ));
+                }
+            }
+        }
+        found
+    };
+    let all_cached = |dir: &Path| {
+        let (_, _, err) = run(dir, &["--timings"]);
+        err.contains(" 0 questions asked")
+    };
+    let reported = vec!["src/view.tsx:1".to_owned()];
+    let silent = Vec::<String>::new();
+    // The app: `href` typed by `jsx.d.ts` as `ty`.
+    let app = |ty: &str| -> Vec<(String, String)> {
+        vec![
+            ("package.json".into(), r#"{ "name": "app" }"#.into()),
+            (
+                "solid-check.json".into(),
+                format!(r#"{{ "rules": {{ "{RULE}": "warn" }} }}"#),
+            ),
+            (
+                "tsconfig.json".into(),
+                r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "resolveJsonModule": true }, "include": ["src"] }"#.into(),
+            ),
+            (
+                "src/jsx.d.ts".into(),
+                format!(
+                    "declare global {{ namespace JSX {{ interface Element {{}} interface IntrinsicElements {{ a: {{ href?: {ty} }} }} }} }}\nexport {{}};\n"
+                ),
+            ),
+            (
+                "src/view.tsx".into(),
+                "export const A = () => <a href=\"javascript:void(0)\" />;\n".into(),
+            ),
+        ]
+    };
+    let write = |dir: &Path, path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // `files` (the app under `app_at`), checked from `app_at`: reported (TypeScript accepts the
+    // `href`); then `change` turns TS2322 on, and the rule must go silent, warm as cold.
+    let case =
+        |name: &str, app_at: &str, ty: &str, files: &[(&str, &str)], change: &[(&str, &str)]| {
+            let root = std::env::temp_dir()
+                .join(format!("solid-check-cli-{}-nm-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            write(&root, GIT.0, GIT.1);
+            let dir = root.join(app_at);
+            for (path, text) in app(ty) {
+                write(&dir, &path, &text);
+            }
+            for (path, text) in files {
+                write(&root, path, text);
+            }
+            assert_eq!(
+                reports(&dir, &["--no-cache"]),
+                reported,
+                "{name}: cold before"
+            );
+            assert_eq!(reports(&dir, &[]), reported, "{name}: warm before");
+            assert!(all_cached(&dir), "{name}: kept before");
+            for (path, text) in change {
+                write(&root, path, text);
+            }
+            assert_eq!(reports(&dir, &["--no-cache"]), silent, "{name}: cold after");
+            assert_eq!(reports(&dir, &[]), silent, "{name}: warm after");
+            assert_eq!(reports(&dir, &[]), silent, "{name}: warm again");
+            assert!(all_cached(&dir), "{name}: kept after");
+            let _ = std::fs::remove_dir_all(&root);
+        };
+    let tp = "node_modules/@types/tp/index.d.ts";
+    let string = "export type H = string;\n";
+    let number = "export type H = number;\n";
+    case(
+        "monorepo",
+        "packages/app",
+        "import('tp').H",
+        &[
+            ("pnpm-workspace.yaml", "packages: [packages/*]\n"),
+            ("pnpm-lock.yaml", "lock: v1\n"),
+            (tp, string),
+        ],
+        &[(tp, number), ("pnpm-lock.yaml", "lock: v2\n")],
+    );
+    case(
+        "no-lockfile",
+        "",
+        "import('tp').H",
+        &[(tp, string)],
+        &[(tp, number)],
+    );
+    case(
+        "same-lockfile",
+        "",
+        "import('tp').H",
+        &[("pnpm-lock.yaml", "lock: v1\n"), (tp, string)],
+        &[(tp, number)],
+    );
+    case(
+        "ignored-lockfile",
+        "",
+        "import('tp').H",
+        &[
+            (".gitignore", "pnpm-lock.yaml\nnode_modules\n"),
+            ("pnpm-lock.yaml", "lock: v1\n"),
+            (tp, string),
+        ],
+        &[(tp, number), ("pnpm-lock.yaml", "lock: v2\n")],
+    );
+    case(
+        "package-json-module",
+        "",
+        "typeof import('pkg/cfg.json')['h']",
+        &[
+            (
+                "node_modules/pkg/package.json",
+                r#"{ "name": "pkg", "version": "1.0.0" }"#,
+            ),
+            ("node_modules/pkg/cfg.json", r#"{ "h": "x" }"#),
+        ],
+        &[("node_modules/pkg/cfg.json", r#"{ "h": 1 }"#)],
+    );
+    case(
+        "relative-node-modules",
+        "",
+        "import('./node_modules/h').H",
+        &[("src/node_modules/h/index.d.ts", string)],
+        &[("src/node_modules/h/index.d.ts", number)],
+    );
+    case(
+        "package-added",
+        "",
+        "import('tp').H",
+        &[("node_modules/.keep", "")],
+        &[(tp, number)],
+    );
+    case(
+        "types-moved",
+        "",
+        "import('tp').H",
+        &[
+            (
+                "node_modules/tp/package.json",
+                r#"{ "name": "tp", "types": "a.d.ts" }"#,
+            ),
+            ("node_modules/tp/a.d.ts", string),
+            ("node_modules/tp/b.d.ts", number),
+        ],
+        &[(
+            "node_modules/tp/package.json",
+            r#"{ "name": "tp", "types": "b.d.ts" }"#,
+        )],
+    );
+    // #165 B1: where resolution looked and found nothing, or took an untyped `.js`. An
+    // untyped package gains its types (patch-package's "add types"); a file appears beside one
+    // the program read (`import('tp/extra')` failed, `tp/index.d.ts` an input); the same with
+    // nothing of the package read.
+    let untyped = [
+        (
+            "node_modules/tp/package.json",
+            r#"{ "name": "tp", "version": "1.0.0", "main": "index.js" }"#,
+        ),
+        ("node_modules/tp/index.js", "exports.kind = 'x';\n"),
+    ];
+    case(
+        "untyped-gains-types",
+        "",
+        "import('tp').Href",
+        &untyped,
+        &[("node_modules/tp/index.d.ts", "export type Href = number;\n")],
+    );
+    case(
+        "beside-an-input",
+        "",
+        "import('tp').H & import('tp/extra').H",
+        &[
+            ("node_modules/tp/package.json", r#"{ "name": "tp" }"#),
+            ("node_modules/tp/index.d.ts", string),
+        ],
+        &[("node_modules/tp/extra.d.ts", number)],
+    );
+    case(
+        "nothing-of-it-read",
+        "",
+        "import('tp/extra').H",
+        &untyped,
+        &[("node_modules/tp/extra.d.ts", number)],
+    );
+    // S1: a `.d.mts` (and a `.d.cts`) in the program is keyed by its text, so the answer is
+    // kept; an edit is asked again.
+    for extension in ["mts", "cts"] {
+        let root = std::env::temp_dir().join(format!(
+            "solid-check-cli-{}-nm-d{extension}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        write(&root, GIT.0, GIT.1);
+        let module = if extension == "mts" { "mjs" } else { "cjs" };
+        for (path, text) in app(&format!("import('./h.{module}').H")) {
+            write(&root, &path, &text);
+        }
+        let declaration = format!("src/h.d.{extension}");
+        write(&root, &declaration, string);
+        assert_eq!(
+            reports(&root, &["--no-cache"]),
+            reported,
+            "d.{extension}: cold"
+        );
+        assert_eq!(reports(&root, &[]), reported, "d.{extension}: warm");
+        assert!(all_cached(&root), "d.{extension}: kept");
+        write(&root, &declaration, number);
+        assert_eq!(
+            reports(&root, &["--no-cache"]),
+            silent,
+            "d.{extension}: cold after"
+        );
+        assert_eq!(reports(&root, &[]), silent, "d.{extension}: warm after");
+        assert!(all_cached(&root), "d.{extension}: kept after");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// opus-pr23-r2 B2 and its siblings: the build `solid-js`'s entry is picked by, from

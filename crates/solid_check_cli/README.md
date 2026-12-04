@@ -148,7 +148,10 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   never heard: one note says so (a run without `--watch` reads that file as it is). The cache
   keeps no answer read through such a program, and an answer it keeps is asked again when such
   a module appears or disappears, or a declaration file changes (#158); `--watch` keeps no
-  answer of what TypeScript checks or accepts in it.
+  answer of what TypeScript checks or accepts in it. What the programs read outside the
+  project (under `node_modules`, the workspace root's included; a gitignored file) is recorded
+  as it was, and a warm run takes no type answer once any of it changed: an edit, a package
+  added, removed or relinked, a `package.json` edit, whatever the lockfile says (#164).
 - `--timings` (stderr): the type pass (questions asked and in how many files, answers by
   outcome, from the cache, skipped by the declaration cutoff, whether the session started and
   its time), the walk, read, load and packages times, the cache's write, and how

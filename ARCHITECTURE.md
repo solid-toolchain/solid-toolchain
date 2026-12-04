@@ -2425,6 +2425,30 @@ answered by tsrs linked into the binary.
   are asked is read (`Project::text`). Each file's entry also holds its pending cases and the
   uses' tokens, and with `no-accessor-as-prop`'s attribute gates and the file's coverage in
   its key; with the cases whose questions name an import and those tokens: `cache::FORMAT` 6.
+- **Outside inputs** (#164). What the programs read that the project does not hold (the
+  packages under `node_modules`, the workspace root's included; a `node_modules` directory in
+  the sources; a gitignored module) is in no key above, and no lockfile stands in for it (one
+  outside the checked directory, gitignored or missing; patch-package, `npm link`, a hand
+  edit). The oracle's reply lists every source file of the programs that answered
+  (`TypeReply::inputs`); before keeping an answer the project records, per environment, a
+  manifest (`solid_project::outside`) of what each input it does not hold was on disk, the
+  directories holding it (down from its package's root), and the `node_modules` directory
+  beside every directory above an input. TypeScript's API does not tell where resolution
+  looked and found nothing, so that directory's state covers every package in it, read or
+  not: names, link targets, each package root's listing and `package.json`, scopes alike (an
+  untyped package gaining `index.d.ts`, a file beside one read). Each is settled before the
+  oracle's session began (by its status-change time: a future modification time does not
+  block it). Stamps are never trusted on a file system without a real status-change time
+  (FAT, exFAT, FUSE, network shares: `statfs` once per device); there every entry is read. Every answer's key holds the manifest's generation, a
+  hash of its entries (a run that records more grows it, the earlier generations' answers
+  still taken); a warm run checks each entry once (a stat, a read only when the
+  metadata changed: `DiskCache::disk`, with the stamps of `DiskCache::contents`) and takes
+  nothing once one differs. On u1 and solid-primitives the warm run is unchanged; a project
+  reading ~130 installed declaration files pays about 1 ms; reading them through a whole
+  pnpm tree (583 hoisted packages, each covered) about 5 ms, the price of covering lookups the
+  API does not name. The membership key's universe
+  takes a declaration file's digest the same way (a built tree's 3,000 gitignored `.d.ts`: a
+  warm run from 32 ms to 12 ms).
 - **Fallback.** A build without the type layer, a session that fails, or a batch that does
   not answer in time (`SOLID_CHECK_TYPES_TIMEOUT_MS`, 120 s by default; the CLI runs the
   batch on a thread and gives it up) gives the fast-facts results and one notice (stderr in the

@@ -56,7 +56,10 @@
 //!   two are in the disk cache's key (`ProgramConfigs::digest`) by their text, as are the paths
 //!   of every file under the searched roots (#158). An answer read through a program holding a
 //!   file outside them, or in a cache directory the search skipped, is kept out of the cache
-//!   too: the key does not hold it.
+//!   too: the key does not hold it. What a program reads under `node_modules` is held by its
+//!   state on disk instead: every reply lists the source files of the programs that answered
+//!   (`TypeReply::inputs`, with the session's start, `TypeReply::read_since`), and the host
+//!   records them before keeping an answer (`solid_project::types`, *Outside inputs*, #164).
 //!
 //! - [`Ask::Checked`]: the batch carries the configs a program checking JavaScript can be
 //!   opened from (`TypeBatch::programs`, the resolver's search of the workspace); the snapshot
@@ -183,6 +186,13 @@ pub struct TsrsOracle {
     /// file whatever the number of batches (the rsvelte rule: one computation per file per run,
     /// read by every consumer). Invisible to the answers: dropped by any change.
     memo: Memo,
+    /// The projects read since the memo was last dropped (a file's default project, those the
+    /// membership and holders indexes list), whatever batch read them: an answer the memo
+    /// serves was read from them. Their source files are each batch's [`TypeReply::inputs`].
+    consulted: FxHashSet<String>,
+    /// When the session was created: the earliest any input may have been read
+    /// ([`TypeReply::read_since`]).
+    since: Option<std::time::SystemTime>,
     pub stats: Stats,
 }
 
@@ -224,6 +234,8 @@ impl TsrsOracle {
             projects: FxHashMap::default(),
             open_failed: false,
             memo: Memo::default(),
+            consulted: FxHashSet::default(),
+            since: None,
             stats: Stats::default(),
         }
     }
@@ -245,6 +257,8 @@ impl TsrsOracle {
         }
         if self.client.is_none() {
             let started = Instant::now();
+            // Before anything is read.
+            self.since = Some(std::time::SystemTime::now());
             let mut client = (self.connect)(&self.cwd)?;
             client.request("initialize", &Value::Null)?;
             self.client = Some(client);
@@ -267,7 +281,11 @@ impl TsrsOracle {
                 json!({ "snapshot": snapshot, "file": path }),
             )
             .ok()?;
-        project.get("id").cloned().filter(|id| !id.is_null())
+        let id = project.get("id").cloned().filter(|id| !id.is_null())?;
+        if let Some(id) = id.as_str() {
+            self.consulted.insert(id.to_owned());
+        }
+        Some(id)
     }
 
     /// A hash of `path`'s declaration emit in the current snapshot (`None`: no emit).
@@ -501,7 +519,7 @@ impl TsrsOracle {
                                 unseen = Some((info.id.clone(), key.clone()));
                             }
                         }
-                        index.unkeyed |= unkeyed.holds(&key);
+                        index.unkeyed |= unkeyed.misses(&key);
                         index.held.entry(key).or_default().push(at);
                     }
                     // A program reading a file the host does not track: a file may be held,
@@ -937,8 +955,17 @@ impl TsrsOracle {
     /// while nothing changed and shared by the membership and holders indices. `None`: the
     /// request failed.
     fn source_files(&mut self, snapshot: u64, id: &str) -> Option<std::sync::Arc<Vec<String>>> {
-        if let Some(names) = self.memo.listings.get(id) {
-            return Some(std::sync::Arc::clone(names));
+        self.listing(snapshot, id)
+            .map(|listing| std::sync::Arc::clone(&listing.keys))
+    }
+
+    /// The project `id`'s source files (`getSourceFileNames`, once per project while the memo
+    /// lasts), as keys and as the program names them; a project listed is an input of the
+    /// batch's answers ([`TsrsOracle::consulted`]).
+    fn listing(&mut self, snapshot: u64, id: &str) -> Option<std::sync::Arc<Listing>> {
+        self.consulted.insert(id.to_owned());
+        if let Some(listing) = self.memo.listings.get(id) {
+            return Some(std::sync::Arc::clone(listing));
         }
         let Ok(Value::Array(names)) = self.call(
             "getSourceFileNames",
@@ -946,17 +973,41 @@ impl TsrsOracle {
         ) else {
             return None;
         };
-        let names = std::sync::Arc::new(
-            names
-                .iter()
-                .filter_map(Value::as_str)
-                .map(config_key)
-                .collect::<Vec<_>>(),
-        );
+        let names: Vec<String> = names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let listing = std::sync::Arc::new(Listing {
+            keys: std::sync::Arc::new(names.iter().map(|name| config_key(name)).collect()),
+            names,
+        });
         self.memo
             .listings
-            .insert(id.to_owned(), std::sync::Arc::clone(&names));
-        Some(names)
+            .insert(id.to_owned(), std::sync::Arc::clone(&listing));
+        Some(listing)
+    }
+
+    /// The source files of every program the batch's answers read
+    /// ([`TsrsOracle::consulted`]), as they name them, the bundled libraries aside: what
+    /// [`TypeReply::inputs`] holds. `None` when a listing failed.
+    fn inputs(&mut self, snapshot: u64) -> Option<Vec<String>> {
+        let mut ids: Vec<String> = self.consulted.iter().cloned().collect();
+        ids.sort_unstable();
+        let mut inputs: FxHashSet<String> = FxHashSet::default();
+        for id in ids {
+            solid_kernel::work::tick();
+            let listing = self.listing(snapshot, &id)?;
+            for name in &listing.names {
+                solid_kernel::work::tick();
+                if !name.starts_with("bundled:") && !inputs.contains(name) {
+                    inputs.insert(name.clone());
+                }
+            }
+        }
+        let mut inputs: Vec<String> = inputs.into_iter().collect();
+        inputs.sort_unstable();
+        Some(inputs)
     }
 
     /// The holders index of a batch that asks [`Ask::Rejected`]: every configured project of the
@@ -1017,7 +1068,8 @@ impl TsrsOracle {
                                 unseen = Some((id.clone(), key.clone()));
                             }
                         }
-                        index.unkeyed |= unkeyed.as_ref().is_none_or(|unkeyed| unkeyed.holds(&key));
+                        index.unkeyed |=
+                            unkeyed.as_ref().is_none_or(|unkeyed| unkeyed.misses(&key));
                         index.held.entry(key).or_default().push(id.clone());
                     }
                 }
@@ -1228,6 +1280,8 @@ impl TsrsOracle {
                 && self.memo.digest != digest)
         {
             self.memo = Memo::default();
+            // An answer the memo serves was read from a project consulted since it was made.
+            self.consulted.clear();
         }
         self.memo.digest = digest;
         let mut changed: FxHashSet<String> = FxHashSet::default();
@@ -1339,6 +1393,19 @@ impl TsrsOracle {
             reply.answers.push(Some(answers));
         }
         reply.signatures_changed = changed;
+        // What the answers read: the disk cache records its state before keeping any. A
+        // listing that failed keeps none.
+        match self.snapshot.and_then(|snapshot| self.inputs(snapshot)) {
+            Some(inputs) => reply.inputs = inputs,
+            None => {
+                for (index, answers) in reply.answers.iter().enumerate() {
+                    if answers.is_some() {
+                        reply.volatile.insert(index);
+                    }
+                }
+            }
+        }
+        reply.read_since = self.since;
         Ok(reply)
     }
 }
@@ -1403,10 +1470,18 @@ struct Memo {
     membership: Option<std::sync::Arc<Membership>>,
     holders: Option<std::sync::Arc<Holders>>,
     /// Each configured project's source files, by id ([`TsrsOracle::source_files`]).
-    listings: FxHashMap<String, std::sync::Arc<Vec<String>>>,
+    listings: FxHashMap<String, std::sync::Arc<Listing>>,
     checked: FxHashMap<String, Answer>,
     /// By (file, configured project id): each code's diagnostics' starts, sorted.
     diagnostics: FxHashMap<(String, String), Reported>,
+}
+
+/// A project's source files ([`TsrsOracle::listing`]).
+struct Listing {
+    /// As [`config_key`] spells them.
+    keys: std::sync::Arc<Vec<String>>,
+    /// As the program names them.
+    names: Vec<String>,
 }
 
 /// A file's semantic diagnostics, indexed once: each code's starts (UTF-16), sorted.
@@ -1474,14 +1549,16 @@ impl Holders {
 
 /// Whether a program's source file (`key`, [`config_key`]) is one the host does not track: a
 /// module outside `node_modules` and outside the host's files (`tracked`; none given: every one
-/// counts as untracked). A module is any source file but a declaration file and a JSON one,
-/// whatever its extension (a `.mjs`, a `.tsrx` or another content mapper's file): those two
-/// are read whole into the disk cache's key ([`solid_project::ProgramConfigs::digest`]).
+/// counts as untracked). A module is any source file but a declaration file
+/// ([`solid_project::is_declaration_name`], the rule the universe's walk reads them by) and a
+/// JSON one, whatever its extension (a `.mjs`, a `.tsrx` or another content mapper's file):
+/// those two are read whole into the disk cache's key
+/// ([`solid_project::ProgramConfigs::digest`]). A file under `node_modules` is in the key by
+/// its state on disk (the outside inputs' manifest, `solid_project::types`).
 fn untracked(key: &str, tracked: Option<&FxHashSet<String>>) -> bool {
     let name = key.rsplit('/').next().unwrap_or(key);
-    let declaration = name.ends_with(".ts") && name.contains(".d.");
-    !declaration
-        && !name.ends_with(".json")
+    !solid_project::is_declaration_name(name)
+        && !ends_with_ignoring_case(name, ".json")
         && !key.starts_with("bundled:")
         && !key.split('/').any(|segment| segment == "node_modules")
         && tracked.is_none_or(|tracked| !tracked.contains(key))
@@ -1490,8 +1567,12 @@ fn untracked(key: &str, tracked: Option<&FxHashSet<String>>) -> bool {
 /// Where the disk cache's key ([`solid_project::ProgramConfigs::digest`]) holds no file: outside
 /// the searched roots, and in the cache directories the search skipped (#158). A program's
 /// file there (a declaration file a relative import reaches outside the repository, a module
-/// in a skipped cache) may change unseen, so an answer read through it is not kept.
-/// `node_modules` (the lockfile's) and the bundled libraries are keyed.
+/// in a skipped cache) may appear or change unseen, so an answer read through it is not kept.
+/// A file under any `node_modules` directory (an installed package's, or one a relative import
+/// reaches in the sources) is held otherwise, by the outside inputs' manifest
+/// (`solid_project::types`, *Outside inputs*: its contents, its package's `package.json`, and
+/// the `node_modules` listings above every program file, checked before an answer is taken);
+/// the bundled libraries by the oracle's identity. No lockfile stands in for them (#164).
 struct Unkeyed {
     /// The searched roots, as [`config_key`] spells paths.
     searched: Vec<String>,
@@ -1515,8 +1596,9 @@ impl Unkeyed {
         }
     }
 
-    /// Whether the file `key` ([`config_key`]) lies where the key holds nothing.
-    fn holds(&self, key: &str) -> bool {
+    /// Whether the disk cache's key misses the file `key` ([`config_key`]): it lies where the
+    /// key holds nothing.
+    fn misses(&self, key: &str) -> bool {
         let within = |prefixes: &[String]| {
             prefixes.iter().any(|prefix| {
                 key.starts_with(prefix.trim_end_matches('/')) && {
@@ -1611,6 +1693,12 @@ fn config_key(path: &str) -> String {
     }
 }
 
+/// Whether `name` ends with `suffix`, ASCII case aside.
+fn ends_with_ignoring_case(name: &str, suffix: &str) -> bool {
+    name.len() >= suffix.len()
+        && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 /// The UTF-16 code-unit offsets of the UTF-8 byte offsets `bytes` in `text` (each clamped to
 /// its length), in one pass over the text: sorted once, then swept (O(text + n log n), not a
 /// prefix scan per offset).
@@ -1671,7 +1759,7 @@ pub fn environment(identity: &str, paths: &[std::path::PathBuf], files: &[&str])
 }
 
 /// Whether `name` (a file name) is one [`environment`] reads: a TypeScript or JavaScript
-/// configuration, a lockfile, a declaration file.
+/// configuration, a lockfile, a declaration file ([`solid_project::is_declaration_name`]).
 pub fn is_environment_file(name: &str) -> bool {
     (name.starts_with("tsconfig") && name.ends_with(".json"))
         || name == "jsconfig.json"
@@ -1684,7 +1772,7 @@ pub fn is_environment_file(name: &str) -> bool {
                 | "bun.lock"
                 | "bun.lockb"
         )
-        || name.ends_with(".d.ts")
+        || solid_project::is_declaration_name(name)
 }
 
 /// [`Ask::Any`] of a type response: `any` yes, another type no, no type unknown.

@@ -53,7 +53,21 @@ pub trait Store: Send + Sync {
     fn get(&self, key: u128) -> Option<Vec<u8>>;
     /// Stores `value` under `key` (it may be dropped: a cache is never required to keep it).
     fn put(&self, key: u128, value: Vec<u8>);
+
+    /// What `path` holds on disk now ([`OnDisk`]): an input of the type answers that the
+    /// project does not hold (`crate::types`, *Outside inputs*). With `since`: `None` unless
+    /// what it holds was there before `since` by more than this store's margin
+    /// ([`crate::outside::read_disk`]), so a reader that started at `since` read the same
+    /// (nothing there is returned as it is: it has no time of its own, the caller judges).
+    /// `None` too when it cannot be read, or when this store cannot tell (the default): the
+    /// type answers that read it are then neither kept nor taken.
+    fn disk(&self, path: &str, since: Option<std::time::SystemTime>) -> Option<OnDisk> {
+        let _ = (path, since);
+        None
+    }
 }
+
+pub use crate::outside::{OnDisk, read_disk};
 
 /// A [`Store`] in memory (tests, and a host that wants reuse within one process only).
 #[derive(Default)]
@@ -84,6 +98,11 @@ impl Store for MemoryStore {
         if let Ok(mut entries) = self.entries.lock() {
             entries.insert(key, value);
         }
+    }
+
+    /// Read every time, with no margin: a store in memory keeps no file's metadata.
+    fn disk(&self, path: &str, since: Option<std::time::SystemTime>) -> Option<OnDisk> {
+        read_disk(path, since, std::time::Duration::ZERO)
     }
 }
 

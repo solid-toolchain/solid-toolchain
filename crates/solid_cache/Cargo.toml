@@ -11,3 +11,7 @@ description = "The project host's persistent cache (ARCHITECTURE.md D10): each f
 rustc-hash.workspace = true
 solid_project.workspace = true
 xxhash-rust.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# `statfs`: whether a file system keeps a status-change time only the kernel sets (`files`).
+libc = "0.2"
