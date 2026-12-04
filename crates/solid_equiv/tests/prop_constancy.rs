@@ -16,9 +16,9 @@
 //!   getter reads it, a site's value under `merge` reads it, children are an expression of it.
 //!   The sides differ: side A keeps `"OLD"` (or the branch taken first).
 //!
-//! `solid/no-module-scope-reactive-primitive`'s constant prop (every request writes the same
-//! value) is the rule's own server probe's shape (`no_module_scope_reactive_primitive.rs`);
-//! here the client sees no difference either.
+//! `solid/no-module-scope-reactive-primitive` does not ask the fact: a constant prop written
+//! into module-scope state still leaks between requests (`no_module_scope_reactive_primitive.rs`,
+//! its constant-prop probes).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]

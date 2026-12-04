@@ -80,15 +80,9 @@ fn a_signal_a_rendered_component_writes() {
     assert_eq!(reported(&source), ["createSignal(null)"]);
     let source = leak(
         "const [user, setUser] = createSignal({ name: \"\" });",
-        "setUser(props.v);",
+        "setUser(props.user);",
     );
     assert_eq!(reported(&source), ["createSignal({ name: \"\" })"]);
-    // A prop no tag passes is `undefined` in every request: the same value, written by each
-    // (the per-prop constancy fact).
-    silent(&leak(
-        "const [user, setUser] = createSignal({ name: \"\" });",
-        "setUser(props.user);",
-    ));
     // An exported setter: another module may write it back (sol-pr11 2).
     silent(&leak(
         "export const [user, setUser] = createSignal(null);",
