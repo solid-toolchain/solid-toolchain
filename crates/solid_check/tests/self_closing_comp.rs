@@ -4,6 +4,8 @@ use oxc_allocator::Allocator;
 use solid_check::{Check, SelfClosingComp};
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
+use support::Analyzed;
+use support::scaling::assert_linear;
 
 const RULE: &str = "solid/self-closing-comp";
 
@@ -354,17 +356,25 @@ fn moved_line_comments_keep_the_line_break() {
 }
 
 /// Review fix round 2 (#30): the comments in each removed closing tag are found by binary
-/// search, not by a scan of the file's comments per report. Quadratic, 40,000 elements with a
-/// comment each took 5 s in a debug build.
+/// search, not by a scan of the file's comments per report (quadratic, 40,000 elements with a
+/// comment each took 5 s in a debug build). Counted work (`solid_kernel::work`: the walk and
+/// each comment a report looks at), never timed.
 #[test]
 fn comment_lookup_scales() {
-    let source: String = (0..40_000)
-        .map(|i| format!("const a{i} = <i></i>; /* c{i} */\n"))
-        .collect();
-    let start = std::time::Instant::now();
-    assert_eq!(run(&SelfClosingComp::DEFAULT, &source).len(), 40_000);
-    let elapsed = start.elapsed();
-    assert!(elapsed.as_secs_f64() < 2.0, "{elapsed:?}");
+    assert_linear(
+        "removed closing tags among many comments",
+        2_000,
+        |n| {
+            let source: String = (0..n)
+                .map(|i| format!("const a{i} = <i></i>; /* c{i} */\n"))
+                .collect();
+            (
+                Analyzed::new(source, SourceType::tsx(), AnalysisOptions::default()),
+                n,
+            )
+        },
+        |(analyzed, n)| assert_eq!(analyzed.run(RULE).len(), *n),
+    );
 }
 
 /// Review fix round 3 (#30): a line comment right before the `/` keeps its line break, so

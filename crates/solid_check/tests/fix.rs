@@ -3,6 +3,9 @@
 //! is parsed again; the compile-level property (each removal compiles like the source written
 //! without the node) is `solid_compile/tests/removal.rs`.
 
+#[path = "support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Argument, JSXOpeningElement, Statement};
 use oxc_ast_visit::{Visit, walk};
@@ -574,22 +577,15 @@ fn a_next_node_directive_before_the_node_refuses() {
 /// One removal per attribute of an element with n, 2n and 4n attributes (each after a comment),
 /// and one per statement of a body with n, 2n and 4n statements: each answer is local (the
 /// whitespace around the node and O(log n) lookups), so asking for all of them is linear.
+/// Counted work (`solid_kernel::work`: the whitespace and the comments each removal looks at),
+/// never timed.
 #[test]
 fn removals_are_linear() {
-    fn timed(
-        source: &str,
-        run: impl Fn(&solid_syntax::Module<'_>) -> usize,
-    ) -> std::time::Duration {
-        let allocator = Allocator::default();
-        let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                assert!(run(&module) > 0);
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
+    /// `source` parsed once, for the life of the test (its allocator leaked).
+    fn parsed(source: String) -> solid_syntax::Module<'static> {
+        let allocator: &'static Allocator = Box::leak(Box::default());
+        let source: &'static str = Box::leak(source.into_boxed_str());
+        solid_syntax::parse_source(allocator, source, SourceType::tsx()).unwrap()
     }
     let attributes = |n: usize| {
         let mut source = String::from("<div\n");
@@ -597,7 +593,7 @@ fn removals_are_linear() {
             source.push_str(&format!("  // c{i}\n  a{i}={{/* v */ {i}}}\n"));
         }
         source.push_str("/>;\n");
-        source
+        parsed(source)
     };
     let statements = |n: usize| {
         let mut source = String::from("function f() {\n");
@@ -605,7 +601,7 @@ fn removals_are_linear() {
             source.push_str(&format!("  let a{i} = g() // c\n  /* @__PURE__ */ h();\n"));
         }
         source.push_str("}\n");
-        source
+        parsed(source)
     };
     let remove_attributes = |module: &solid_syntax::Module<'_>| {
         let Statement::ExpressionStatement(statement) = &module.program.body[0] else {
@@ -615,20 +611,21 @@ fn removals_are_linear() {
             unreachable!()
         };
         let attributes = &element.opening_element.attributes;
-        (0..attributes.len())
+        let removed = (0..attributes.len())
             .filter(|&i| {
                 fix::remove_attribute(module, attributes, i, PlainComments::Drop)
                     .edits()
                     .is_some()
             })
-            .count()
+            .count();
+        assert!(removed > 0);
     };
     let remove_statements = |module: &solid_syntax::Module<'_>| {
         let Statement::FunctionDeclaration(function) = &module.program.body[0] else {
             unreachable!()
         };
         let body = function.body.as_ref().unwrap();
-        (0..body.statements.len())
+        let removed = (0..body.statements.len())
             .filter(|&i| {
                 fix::remove_statement(
                     module,
@@ -640,28 +637,11 @@ fn removals_are_linear() {
                 .edits()
                 .is_some()
             })
-            .count()
+            .count();
+        assert!(removed > 0);
     };
-    let n = 10_000;
-    let shapes: [(&str, Vec<std::time::Duration>); 2] = [
-        (
-            "attributes",
-            [n, 2 * n, 4 * n]
-                .map(|size| timed(&attributes(size), remove_attributes))
-                .to_vec(),
-        ),
-        (
-            "statements",
-            [n, 2 * n, 4 * n]
-                .map(|size| timed(&statements(size), remove_statements))
-                .to_vec(),
-        ),
-    ];
-    for (shape, times) in shapes {
-        let ratio = times[2].as_secs_f64() / times[0].as_secs_f64().max(1e-6);
-        eprintln!("{shape}: {times:?} (4n/n = {ratio:.2})");
-        assert!(ratio < 8.0, "{shape} grows super-linearly: {times:?}");
-    }
+    scaling::assert_linear("removals, attributes", 1_000, attributes, remove_attributes);
+    scaling::assert_linear("removals, statements", 1_000, statements, remove_statements);
 }
 
 // imports:begin

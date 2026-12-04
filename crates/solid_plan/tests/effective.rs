@@ -1,6 +1,9 @@
 //! The render facts (`solid_plan::effective`): what each native element writes per mode, read
 //! from the attribute planning the emitters lay it out with.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use oxc_syntax::node::NodeId;
 use solid_kernel::Document;
@@ -1805,19 +1808,8 @@ fn dynamic_values_and_refs_are_outside_the_confident_core() {
     );
 }
 
-fn timed(mut f: impl FnMut()) -> std::time::Duration {
-    (0..3)
-        .map(|_| {
-            let start = std::time::Instant::now();
-            f();
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
-}
-
-/// Large inputs stay linear: eight times the input takes well under sixty-four times as long
-/// (twice the linear factor at most).
+/// Large inputs stay linear: the facts' work (`solid_kernel::work`, counted, never timed) at n,
+/// 2n and 4n.
 #[test]
 fn render_facts_stay_linear_on_large_inputs() {
     let pairs = |n: usize| {
@@ -1873,18 +1865,14 @@ fn render_facts_stay_linear_on_large_inputs() {
         ("class object static and toggles", class_object, Mode::Dom),
     ];
     for (name, build, mode) in cases {
-        let (small, large) = (build(2_000), build(16_000));
-        let time = |planned: &Planned| {
-            timed(|| {
+        scaling::assert_linear(
+            &format!("RenderFacts::new, {name}"),
+            2_000,
+            build,
+            |planned| {
                 let facts = RenderFacts::new(&planned.plans, ModeOptions::default());
                 assert!(facts.all(&planned.plans, mode).count() > 0);
-            })
-        };
-        let (small, large) = (time(&small), time(&large));
-        eprintln!("{name}: {small:?} for 2,000, {large:?} for 16,000");
-        assert!(
-            large < small * 16,
-            "{name}: {small:?} for 2,000, {large:?} for 16,000"
+            },
         );
     }
 }

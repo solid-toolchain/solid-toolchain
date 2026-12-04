@@ -1,5 +1,8 @@
 //! `comments::ending_at`: the comment a backward scan over trimmed source meets.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -242,30 +245,18 @@ fn the_first_file_refresh_pragma_wins() {
 }
 
 /// Building the table and asking it are linear: n, 2n and 4n comments (each asked about by
-/// span), and one comment n, 2n and 4n bytes long full of triggers.
+/// span), and one comment n, 2n and 4n bytes long full of triggers. Counted work
+/// (`solid_kernel::work`: each comment, each question, each byte classified and each trigger
+/// looked at), never timed.
 #[test]
 fn the_table_is_linear() {
-    fn per_size(build: impl Fn(usize) -> String, run: impl Fn(&str)) -> Vec<std::time::Duration> {
-        [1, 2, 4]
-            .into_iter()
-            .map(|factor| {
-                let source = build(20_000 * factor);
-                (0..3)
-                    .map(|_| {
-                        let start = std::time::Instant::now();
-                        run(&source);
-                        start.elapsed()
-                    })
-                    .min()
-                    .unwrap()
-            })
-            .collect()
-    }
-    let many = per_size(
+    scaling::assert_linear(
+        "comment table, many comments",
+        2_000,
         |n| {
             (0..n)
                 .map(|i| format!("f(/* c{i} */ a, /* @refresh skip */ b, // l\n c);\n"))
-                .collect()
+                .collect::<String>()
         },
         |source| {
             let table = table(source);
@@ -278,7 +269,9 @@ fn the_table_is_linear() {
             assert!(total > 0);
         },
     );
-    let long = per_size(
+    scaling::assert_linear(
+        "comment table, one long comment",
+        2_000,
         |n| {
             format!(
                 "/* {} */ x;",
@@ -290,9 +283,4 @@ fn the_table_is_linear() {
             assert!(!table.with(source).all().is_plain());
         },
     );
-    for (shape, times) in [("many comments", many), ("one long comment", long)] {
-        let ratio = times[2].as_secs_f64() / times[0].as_secs_f64().max(1e-6);
-        eprintln!("{shape}: {times:?} (4n/n = {ratio:.2})");
-        assert!(ratio < 8.0, "{shape} grows super-linearly: {times:?}");
-    }
 }

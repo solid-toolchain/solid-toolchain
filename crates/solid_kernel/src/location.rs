@@ -89,6 +89,7 @@ impl Lines {
         }
         let line_start = line_start as usize;
         let column = if at - line_start <= SHORT {
+            crate::work::add(at - line_start);
             source[line_start..at].encode_utf16().count()
         } else {
             let units = self.units.get_or_init(|| Utf16::new(source));
@@ -112,6 +113,7 @@ impl Utf16 {
         if source.is_ascii() {
             return Self::default();
         }
+        crate::work::add(source.len());
         let mut wide = Vec::new();
         let mut saved = 0;
         for (at, ch) in source.char_indices() {
@@ -132,6 +134,7 @@ impl Utf16 {
             offset -= 1;
         }
         let offset = offset as u32;
+        crate::work::tick();
         let saved = match self.wide.partition_point(|&(end, _)| end <= offset) {
             0 => 0,
             index => self.wide[index - 1].1,
@@ -288,19 +291,27 @@ mod tests {
                 "offset {offset}"
             );
         }
-        // 200k endpoints on one 6 MB line: a rescan per endpoint is ~10^12 steps.
-        let line = "<div classList={{a:true}} />é".repeat(200_000);
-        let lines = Lines::new(&line);
-        let started = std::time::Instant::now();
-        let mut total = 0;
-        for (offset, _) in line.match_indices("<div") {
-            total += lines.line_column(&line, offset as u32).1;
-        }
-        assert!(total > 0);
+        // n endpoints on one line of n units: a rescan per endpoint is n² bytes. Counted work
+        // (`crate::work`: the bytes counted and each lookup), never timed.
+        let work = |units: usize| {
+            let line = "<div classList={{a:true}} />é".repeat(units);
+            let lines = Lines::new(&line);
+            crate::work::counted(|| {
+                let mut total = 0;
+                for (offset, _) in line.match_indices("<div") {
+                    total += lines.line_column(&line, offset as u32).1;
+                }
+                assert!(total > 0);
+            })
+            .0
+        };
+        let [small, double, large] = [2_000, 4_000, 8_000].map(work);
+        eprintln!(
+            "scaling: Lines::line_column, one long line | 2000 | {small} | {double} | {large}"
+        );
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
+            double as f64 <= 2.2 * small as f64 && large as f64 <= 2.2 * double as f64,
+            "super-linear: {small} / {double} / {large} at n / 2n / 4n"
         );
     }
 

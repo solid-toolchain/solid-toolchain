@@ -263,6 +263,7 @@ impl TsrsOracle {
         self.stats.signatures += 1;
         let mut text = String::new();
         for output in emitted.get("outputFiles")?.as_array()? {
+            solid_kernel::work::tick();
             text.push_str(output.get("text")?.as_str()?);
             text.push('\0');
         }
@@ -304,6 +305,7 @@ impl TsrsOracle {
             match self.update_files(batch, &open_projects, &close_projects) {
                 Ok(()) => {
                     for config in close_projects {
+                        solid_kernel::work::tick();
                         self.opened.remove(&config);
                     }
                     self.opened.extend(open_projects);
@@ -333,6 +335,7 @@ impl TsrsOracle {
         open.sort_unstable();
         open.dedup();
         loop {
+            solid_kernel::work::tick();
             match self.update_with(batch, &open, open_projects, close_projects) {
                 Err(error) => {
                     let refused = error
@@ -408,6 +411,7 @@ impl TsrsOracle {
         }
         if let Some(Value::Array(projects)) = next.get("projects") {
             for project in projects {
+                solid_kernel::work::tick();
                 if let Some(config) = project.get("configFileName").and_then(Value::as_str) {
                     self.projects.insert(config_key(config), project.clone());
                 }
@@ -445,6 +449,7 @@ impl TsrsOracle {
             .map(|config| config_key(config))
             .collect();
         for config in &programs.configs {
+            solid_kernel::work::tick();
             let key = config_key(config);
             let Some(project) = self.projects.get(&key) else {
                 // Listed, not opened (it may not be a config tsrs reads): a program that may
@@ -464,6 +469,7 @@ impl TsrsOracle {
                 Some(names) => {
                     let at = index.projects.len();
                     for key in names.iter() {
+                        solid_kernel::work::tick();
                         let key = key.clone();
                         info.untracked |= untracked(&key, tracked);
                         index.held.entry(key).or_default().push(at);
@@ -524,6 +530,7 @@ impl TsrsOracle {
             .map(|&at| (&index.projects[at], true))
             .chain(extra.as_ref().map(|info| (info, false)));
         for (info, known_held) in candidates {
+            solid_kernel::work::tick();
             if javascript && !info.checks_js {
                 continue;
             }
@@ -605,6 +612,7 @@ impl TsrsOracle {
                 }
             };
             for (question, slot) in questions.iter().zip(&mut unknown) {
+                solid_kernel::work::tick();
                 if question.ask == Ask::Checked {
                     *slot = answer;
                 }
@@ -679,6 +687,7 @@ impl TsrsOracle {
             &mut answers,
         );
         for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction, Ask::Any] {
+            solid_kernel::work::tick();
             let indices: Vec<usize> = (0..questions.len())
                 .filter(|&index| questions[index].ask == ask && positions[index].is_some())
                 .collect();
@@ -700,6 +709,7 @@ impl TsrsOracle {
                 continue;
             };
             for (&index, found) in indices.iter().zip(&found) {
+                solid_kernel::work::tick();
                 answers[index] = match ask {
                     Ask::ArrayMap => self.array_map(snapshot, &project, found),
                     Ask::AcceptsFunction => {
@@ -747,6 +757,7 @@ impl TsrsOracle {
         let mut projects: Vec<Value> = vec![project.clone()];
         if let Some(holders) = holders {
             for id in holders.held.get(&config_key(path)).into_iter().flatten() {
+                solid_kernel::work::tick();
                 let id = Value::String(id.clone());
                 if !projects.contains(&id) {
                     projects.push(id);
@@ -766,11 +777,13 @@ impl TsrsOracle {
         let mut failed = false;
         let mut found = vec![false; asked.len()];
         for project in &projects {
+            solid_kernel::work::tick();
             let Some(reported) = self.diagnostics(snapshot, project, path) else {
                 failed = true;
                 continue;
             };
             for ((_, codes, (start, end)), found) in asked.iter().zip(&mut found) {
+                solid_kernel::work::tick();
                 // At the start, for an empty span.
                 let (start, end) = (u64::from(*start), u64::from((*end).max(*start + 1)));
                 *found |= codes.iter().any(|code| {
@@ -782,6 +795,7 @@ impl TsrsOracle {
             }
         }
         for ((index, ..), found) in asked.iter().zip(found) {
+            solid_kernel::work::tick();
             answers[*index] = if found {
                 Answer::Yes
             } else if all && !failed {
@@ -813,6 +827,7 @@ impl TsrsOracle {
         };
         let mut reported: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
         for diagnostic in &diagnostics {
+            solid_kernel::work::tick();
             if let (Some(code), Some(pos)) = (
                 diagnostic.get("code").and_then(Value::as_u64),
                 diagnostic.get("pos").and_then(Value::as_u64),
@@ -821,6 +836,7 @@ impl TsrsOracle {
             }
         }
         for starts in reported.values_mut() {
+            solid_kernel::work::tick();
             starts.sort_unstable();
         }
         let reported = std::sync::Arc::new(reported);
@@ -879,6 +895,7 @@ impl TsrsOracle {
         // Every listed program config must have been opened.
         if let Some(programs) = programs {
             for config in &programs.programs {
+                solid_kernel::work::tick();
                 if !by_config.contains_key(config_key(config).as_str()) {
                     index.doubt = true;
                 }
@@ -887,9 +904,11 @@ impl TsrsOracle {
         let mut ids: Vec<String> = by_config.values().map(|id| (*id).to_owned()).collect();
         ids.sort_unstable();
         for id in ids {
+            solid_kernel::work::tick();
             match self.source_files(snapshot, &id) {
                 Some(names) => {
                     for key in names.iter() {
+                        solid_kernel::work::tick();
                         let key = key.clone();
                         // A program reading a file the host does not track may hold a file
                         // through it unseen: no span is proven unreported.
@@ -1003,6 +1022,7 @@ impl TsrsOracle {
                 .collect();
         }
         for ty in types {
+            solid_kernel::work::tick();
             match self.call(
                 "getSignaturesOfType",
                 json!({ "snapshot": snapshot, "project": project, "type": ty, "kind": 0 }),
@@ -1084,6 +1104,7 @@ impl TsrsOracle {
         // previous snapshot), then after: a stale request asks again only if one changed.
         let mut before: FxHashMap<String, Option<u64>> = FxHashMap::default();
         for path in &batch.signatures {
+            solid_kernel::work::tick();
             let old = match self.signatures.get(path) {
                 Some(old) => *old,
                 None => self.signature(path),
@@ -1103,6 +1124,7 @@ impl TsrsOracle {
         self.memo.digest = digest;
         let mut changed: FxHashSet<String> = FxHashSet::default();
         for path in &batch.signatures {
+            solid_kernel::work::tick();
             let new = self.signature(path);
             self.signatures.insert(path.clone(), new);
             if new.is_none() || before.get(path).copied().flatten() != new {
@@ -1111,6 +1133,7 @@ impl TsrsOracle {
         }
         // Every changed file's last signature is now unknown, unless just computed.
         for path in &batch.changed {
+            solid_kernel::work::tick();
             if !batch.signatures.contains(path) {
                 self.signatures.remove(path);
             }
@@ -1155,6 +1178,7 @@ impl TsrsOracle {
             _ => None,
         };
         for request in &batch.requests {
+            solid_kernel::work::tick();
             if !request.because.is_empty()
                 && !request.because.iter().any(|path| changed.contains(path))
             {
@@ -1173,6 +1197,7 @@ impl TsrsOracle {
                 holders.as_deref(),
             );
             for (question, answer) in request.questions.iter().zip(&answers) {
+                solid_kernel::work::tick();
                 match answer {
                     Answer::Yes => self.stats.yes += 1,
                     Answer::No => self.stats.no += 1,
@@ -1418,8 +1443,10 @@ fn utf16_offsets(text: &str, bytes: &[u32]) -> Vec<u32> {
     let mut chars = text.char_indices().peekable();
     let mut units = 0u32;
     for at in order {
+        solid_kernel::work::tick();
         let target = (bytes[at] as usize).min(text.len());
         while let Some(&(byte, c)) = chars.peek() {
+            solid_kernel::work::tick();
             if byte >= target {
                 break;
             }
@@ -1442,12 +1469,14 @@ pub fn environment(identity: &str, paths: &[std::path::PathBuf], files: &[&str])
     let mut files = files.to_vec();
     files.sort_unstable();
     for file in files {
+        solid_kernel::work::tick();
         hasher.update(file.as_bytes());
         hasher.update(&[0]);
     }
     let mut paths: Vec<&std::path::PathBuf> = paths.iter().collect();
     paths.sort();
     for path in paths {
+        solid_kernel::work::tick();
         hasher.update(path.to_string_lossy().as_bytes());
         hasher.update(&[0]);
         if let Ok(bytes) = std::fs::read(path) {

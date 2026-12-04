@@ -1487,6 +1487,8 @@ impl Resolver for NodeResolver {
         let at = Path::new(directory);
         let mut redirected = self.solid_elsewhere(oxc, at);
         for package in SolidPackage::ALL {
+            // A resolution asked (the cost tests count them, with the probes).
+            solid_kernel::work::tick();
             if self.path_mapped(oxc, at, package.specifier()) {
                 redirected = redirected.with(package);
             }
@@ -1736,11 +1738,14 @@ impl FileSystem for WorkspaceFs {
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        // A probe of the file system: what the resolver's cost tests count.
+        solid_kernel::work::tick();
         let bytes = self.os.read(path)?;
         Ok(self.manifest(path, &bytes).unwrap_or(bytes))
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        solid_kernel::work::tick();
         let text = self.os.read_to_string(path)?;
         Ok(self
             .manifest(path, text.as_bytes())
@@ -1749,18 +1754,22 @@ impl FileSystem for WorkspaceFs {
     }
 
     fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        solid_kernel::work::tick();
         self.os.metadata(path)
     }
 
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        solid_kernel::work::tick();
         self.os.symlink_metadata(path)
     }
 
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
+        solid_kernel::work::tick();
         self.os.read_link(path)
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        solid_kernel::work::tick();
         self.os.canonicalize(path)
     }
 }

@@ -3,6 +3,7 @@ use oxc_allocator::Allocator;
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::{Alias, Host, Known, RenderConfig};
+use support::scaling::assert_linear;
 use support::*;
 
 const RULE: &str = "solid/no-restated-default-options";
@@ -607,31 +608,38 @@ fn edit_keeps_line_comments_closed() {
     );
 }
 
-/// gate-pr28: one lowering analysis per module, however many `<Show>`s.
+/// gate-pr28: one lowering analysis per module, however many `<Show>`s (an analysis per
+/// `<Show>` was quadratic: ~370 ms optimized at 3,200). Counted work (`solid_kernel::work`),
+/// never timed.
 #[test]
 fn many_shows_in_one_module() {
-    let mut source = String::from(SHOW);
-    source.push_str("export const all = [\n");
-    for _ in 0..3200 {
-        source.push_str(
-            "  <Show when={ready()} keyed={false}>{function () { return <b />; }}</Show>,\n",
-        );
+    fn shows(count: usize) -> String {
+        let mut source = String::from(SHOW);
+        source.push_str("export const all = [\n");
+        for _ in 0..count {
+            source.push_str(
+                "  <Show when={ready()} keyed={false}>{function () { return <b />; }}</Show>,\n",
+            );
+        }
+        source.push_str("];\n");
+        source
     }
-    source.push_str("];\n");
-    let start = std::time::Instant::now();
-    let diagnostics = check(RULE, &source);
-    let elapsed = start.elapsed();
-    assert_eq!(diagnostics.len(), 3200);
-    // Quadratic took ~370 ms optimized at this size (gate-pr28); linear is a few ms. A debug
-    // build is slower: a generous bound that a quadratic walk would still blow.
-    assert!(elapsed.as_secs_f64() < 5.0, "{elapsed:?}");
+    assert_linear(
+        "one lowering analysis, many <Show>s",
+        400,
+        shows,
+        |source| {
+            let diagnostics = check(RULE, source);
+            assert_eq!(diagnostics.len(), source.matches("<Show").count());
+        },
+    );
 }
 
 /// sol-pr28 (round 3) 4: with no lowering facts from the host, the rule asks
 /// `ShowFacts::as_if_lowered`, which decided each `<Show>` callback by walking its subtree:
 /// callbacks nested in callbacks were walked once per enclosing one (quadratic in depth: 238 ms
-/// at depth 2,400). The analysis walks each callback once; its cost grows linearly in depth and
-/// in breadth.
+/// at depth 2,400). The analysis walks each callback once; its counted work
+/// (`solid_kernel::work`) grows linearly in depth and in breadth.
 #[test]
 fn show_analysis_scales_linearly() {
     fn nested(depth: usize) -> String {
@@ -660,31 +668,29 @@ fn show_analysis_scales_linearly() {
         source.push_str("];\n");
         source
     }
-    /// The fastest of three `as_if_lowered` runs on `source`, and how many `<Show>`s it lowers.
-    fn time(source: &str) -> (f64, usize) {
-        let allocator = Allocator::default();
-        let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
+    /// A module parsed and analyzed outside the count (its allocator leaked for the test).
+    struct Analyzed {
+        module: solid_syntax::Module<'static>,
+        facts: solid_semantic::Facts,
+        built_ins: Vec<String>,
+        callbacks: usize,
+    }
+    fn analyzed(source: String, callbacks: usize) -> Analyzed {
+        let allocator: &'static Allocator = Box::leak(Box::default());
+        let source: &'static str = Box::leak(source.into_boxed_str());
+        let module = solid_syntax::parse_source(allocator, source, SourceType::tsx()).unwrap();
         let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
         let options = AnalysisOptions {
             built_ins: &built_ins,
             ..AnalysisOptions::default()
         };
         let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-        let mut best = f64::MAX;
-        let mut lowered = 0;
-        for _ in 0..3 {
-            let start = std::time::Instant::now();
-            let show = solid_semantic::ShowFacts::as_if_lowered(
-                &module,
-                &facts.scoping,
-                "solid-js",
-                &built_ins,
-                "@static",
-            );
-            best = best.min(start.elapsed().as_secs_f64());
-            lowered = show.len();
+        Analyzed {
+            module,
+            facts,
+            built_ins,
+            callbacks,
         }
-        (best, lowered)
     }
     // Deep JSX needs a deep stack (the parser's and the walks' recursion).
     std::thread::Builder::new()
@@ -694,13 +700,22 @@ fn show_analysis_scales_linearly() {
                 ("nested", nested as fn(usize) -> String),
                 ("flat", flat as fn(usize) -> String),
             ] {
-                let (small, lowered_small) = time(&make(400));
-                let (large, lowered_large) = time(&make(1600));
-                // Every callback lowers: the walk decided each one.
-                assert_eq!((lowered_small, lowered_large), (400, 1600), "{shape}");
-                // Linear is 4x; walking each callback once per enclosing one was 16x.
-                let ratio = large / small;
-                assert!(ratio < 9.0, "{shape}: 400 -> 1600 took {ratio:.1}x");
+                assert_linear(
+                    &format!("ShowFacts::as_if_lowered, {shape}"),
+                    400,
+                    |n| analyzed(make(n), n),
+                    |input| {
+                        let show = solid_semantic::ShowFacts::as_if_lowered(
+                            &input.module,
+                            &input.facts.scoping,
+                            "solid-js",
+                            &input.built_ins,
+                            "@static",
+                        );
+                        // Every callback lowers: the walk decided each one.
+                        assert_eq!(show.len(), input.callbacks, "{shape}");
+                    },
+                );
             }
         })
         .unwrap()
@@ -932,7 +947,8 @@ fn options_under_aliases() {
 
 /// sol-pr28-r2 P2: the host's aliases are read once per run, not once per candidate: n
 /// candidates under n aliases cost what n candidates and n aliases cost (the review measured
-/// 16x from n to 4n: 1.39 ms at 500, 121 ms at 8,000).
+/// 16x from n to 4n: 1.39 ms at 500, 121 ms at 8,000). Counted work (`solid_kernel::work`:
+/// `Host::of_bundler` charges each alias it reads), never timed.
 #[test]
 fn aliases_are_read_once() {
     fn calls(count: usize) -> String {
@@ -950,30 +966,25 @@ fn aliases_are_read_once() {
         source.push_str("];\n");
         source
     }
-    /// The fastest of three runs of the rule on `count` candidates under `count` aliases.
-    fn time(make: fn(usize) -> String, count: usize) -> f64 {
-        let source = make(count);
-        let aliases: Vec<Alias> = (0..count)
-            .map(|index| text(&format!("unrelated-package-{index}"), "/review"))
-            .chain(vite())
-            .collect();
-        let mut best = f64::MAX;
-        for _ in 0..3 {
-            let start = std::time::Instant::now();
-            let found = check_host(&source, None, Known::Known(aliases.clone()));
-            best = best.min(start.elapsed().as_secs_f64());
-            assert_eq!(found.len(), count);
-        }
-        best
-    }
     for (shape, make) in [
         ("calls", calls as fn(usize) -> String),
         ("elements", elements as fn(usize) -> String),
     ] {
-        let (small, large) = (time(make, 1000), time(make, 4000));
-        // Linear is 4x; an alias scan per candidate was 16x.
-        let ratio = large / small;
-        assert!(ratio < 9.0, "{shape}: 1000 -> 4000 took {ratio:.1}x");
+        assert_linear(
+            &format!("n candidates under n aliases, {shape}"),
+            250,
+            |count| {
+                let aliases: Vec<Alias> = (0..count)
+                    .map(|index| text(&format!("unrelated-package-{index}"), "/review"))
+                    .chain(vite())
+                    .collect();
+                (make(count), aliases, count)
+            },
+            |(source, aliases, count)| {
+                let found = check_host(source, None, Known::Known(aliases.clone()));
+                assert_eq!(found.len(), *count);
+            },
+        );
     }
 }
 

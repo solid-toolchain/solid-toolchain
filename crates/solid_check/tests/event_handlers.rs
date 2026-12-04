@@ -3,6 +3,7 @@ use oxc_allocator::Allocator;
 use solid_check::types::{Answer, Ask};
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
+use support::scaling::assert_linear;
 use support::*;
 
 const RULE: &str = "solid/event-handlers";
@@ -600,22 +601,22 @@ fn no_fix_when_two_renames_meet() {
 }
 
 /// Merge gate B1: the clash check and the later-spread check are hash lookups, built once per
-/// element, not scans per finding. N attributes on one element (one per line, so no column
-/// cost), generous bound: quadratic took ~2 s for 32k in a release build.
+/// element, not scans per finding (quadratic took ~2 s for 32k in a release build). N
+/// attributes on one element, one per line. Counted work (`solid_kernel::work`: the walk and
+/// each attribute the rule looks at), never timed.
 #[test]
 fn many_attributes_on_one_element_stay_linear() {
-    const N: usize = 32_768;
-    let renames = {
+    let renames = |n: usize| {
         let mut source = String::from("const h = () => {};\nconst a = <div\n");
-        for index in 0..N {
+        for index in 0..n {
             source.push_str(&format!("  onclick{index}={{h}}\n  onmousedown={{h}}\n"));
         }
         source.push_str("/>;\n");
         unchecked(&source)
     };
-    let spreads = {
+    let spreads = |n: usize| {
         let mut source = String::from("const a = <div\n  {...p}\n");
-        for index in 0..N {
+        for index in 0..n {
             source.push_str(&format!(
                 "  onClick=\"x{index}\"\n  {{...{{ a{index}: 1 }}}}\n"
             ));
@@ -623,14 +624,15 @@ fn many_attributes_on_one_element_stay_linear() {
         source.push_str("/>;\n");
         unchecked(&source)
     };
-    for (what, source, reports) in [("renames", &renames, N), ("spreads", &spreads, N)] {
-        let started = std::time::Instant::now();
-        let diagnostics = check(RULE, source);
-        let elapsed = started.elapsed();
-        assert_eq!(diagnostics.len(), reports, "{what}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(10),
-            "{what}: {N} attributes on one element took {elapsed:?}"
+    for (what, make) in [
+        ("renames", &renames as &dyn Fn(usize) -> String),
+        ("spreads", &spreads),
+    ] {
+        assert_linear(
+            &format!("attributes on one element, {what}"),
+            2_048,
+            |n| (Analyzed::new(make(n), SourceType::tsx(), dom_options()), n),
+            |(analyzed, n)| assert_eq!(analyzed.run(RULE).len(), *n, "{what}"),
         );
     }
 }

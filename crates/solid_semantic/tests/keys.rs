@@ -4,6 +4,9 @@
 
 use std::fmt::Write as _;
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, JSXAttribute, ObjectExpression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
@@ -282,31 +285,34 @@ fn attribute_values() {
     );
 }
 
-/// One pass over the properties, one question per computed key (kept by node): 100,000 keys,
-/// half computed, in a debug build stay well under seconds.
+/// One pass over the properties, one question per computed key (kept by node): n keys, half
+/// computed, cost linear work (`solid_kernel::work`), never timed.
 #[test]
 fn many_keys_stay_linear() {
-    let mut source = String::from("export {};\nconst K = \"k\";\nconst q0 = {");
-    for index in 0..100_000 {
-        if index % 2 == 0 {
-            write!(source, " a{index}: 1,").unwrap();
-        } else {
-            write!(source, " [K + {index}]: 1,").unwrap();
-        }
-    }
-    source.push_str(" };\n");
-    let started = std::time::Instant::now();
-    let (keys, _) = answers(&source);
-    assert_eq!(keys[0].list.len(), 100_000);
-    assert!(
-        keys[0]
-            .list
-            .iter()
-            .all(|key| matches!(key.name, KeyName::Known(_)))
-    );
-    assert!(
-        started.elapsed().as_secs_f64() < 20.0,
-        "{:?}",
-        started.elapsed()
+    scaling::assert_linear(
+        "Values::keys, many keys of one object",
+        5_000,
+        |n| {
+            let mut source = String::from("export {};\nconst K = \"k\";\nconst q0 = {");
+            for index in 0..n {
+                if index % 2 == 0 {
+                    write!(source, " a{index}: 1,").unwrap();
+                } else {
+                    write!(source, " [K + {index}]: 1,").unwrap();
+                }
+            }
+            source.push_str(" };\n");
+            (source, n)
+        },
+        |(source, n)| {
+            let (keys, _) = answers(source);
+            assert_eq!(keys[0].list.len(), *n);
+            assert!(
+                keys[0]
+                    .list
+                    .iter()
+                    .all(|key| matches!(key.name, KeyName::Known(_)))
+            );
+        },
     );
 }

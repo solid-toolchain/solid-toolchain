@@ -5,6 +5,9 @@
 //! (an import added or removed in another file, a reference the graph does not see, a config
 //! event, a reply planned before such an edit), and the disk cache.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -524,15 +527,20 @@ fn an_incomplete_universe_is_carried_as_such() {
 
 /// Membership's invalidation grows linearly in the files holding an answer: an import edit
 /// makes them provisional (one pass over them) and the next plan asks them again, keyed once
-/// (every project file's path and text, sorted: n log n). A measurement: run with `--ignored
-/// --nocapture` for the table (the PR's); asserts 4n under 8× n.
+/// (every project file's path and text, sorted: n log n). Counted work (`solid_kernel::work`),
+/// never timed: the edit and the next pass at n, 2n and 4n files.
 #[test]
-#[ignore = "a measurement"]
 fn membership_invalidation_scales_linearly() {
-    let measure = |count: usize| -> (f64, usize) {
-        let mut best = f64::MAX;
-        let mut asked = 0;
-        for _ in 0..3 {
+    /// A project of `count` files with every membership answer held (built outside the count).
+    struct Answered {
+        project: RefCell<Project<Universe>>,
+        oracle: RefCell<Fake>,
+        count: usize,
+    }
+    scaling::assert_linear(
+        "membership answers made provisional by an import edit, asked again",
+        250,
+        |count| {
             let files: Vec<(String, String)> = (0..count)
                 .map(|at| {
                     (
@@ -546,30 +554,20 @@ fn membership_invalidation_scales_linearly() {
             p.update_many(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
             let mut oracle = Fake::default();
             pass(&mut p, &mut oracle);
-            let started = std::time::Instant::now();
+            Answered {
+                project: RefCell::new(p),
+                oracle: RefCell::new(oracle),
+                count,
+            }
+        },
+        |answered| {
+            let mut p = answered.project.borrow_mut();
             p.update("/p/f0.js", "import './f1.js';\nexport const v0 = 0;\n");
-            let batch = pass(&mut p, &mut oracle);
-            best = best.min(started.elapsed().as_secs_f64() * 1e3);
-            asked = batch.requests.len();
-        }
-        (best, asked)
-    };
-    let n = 1_000;
-    let runs = [n, 2 * n, 4 * n].map(measure);
-    println!(
-        "| membership answers made provisional by an import edit, asked again | {n} / {} / {} | {:.1} / {:.1} / {:.1} ms | {:.2}× / {:.2}× | {} / {} / {} |",
-        2 * n,
-        4 * n,
-        runs[0].0,
-        runs[1].0,
-        runs[2].0,
-        runs[1].0 / runs[0].0,
-        runs[2].0 / runs[0].0,
-        runs[0].1,
-        runs[1].1,
-        runs[2].1,
+            let batch = pass(&mut p, &mut answered.oracle.borrow_mut());
+            // Every file asks again.
+            assert_eq!(batch.requests.len(), answered.count);
+        },
     );
-    assert!(runs[2].0 / runs[0].0 < 8.0);
 }
 
 /// The gate form (`CheckCx::report_where_accepted`, FACTS2 T2 point 1): reported only where

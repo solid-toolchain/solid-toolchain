@@ -175,6 +175,7 @@ impl Check for NoWriteInPureComputation {
         let mut created: FxHashMap<FnId, bool> = FxHashMap::default();
         let mut reports = Vec::new();
         for write in writes {
+            solid_kernel::work::tick();
             let Some(&primitive) = setters.get(&write.setter) else {
                 continue;
             };
@@ -283,15 +284,15 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
 ///
 /// [`Site::props`]: solid_semantic::calls::Site::props
 fn created_here(calls: &Calls, scope: FnId) -> bool {
-    if calls
-        .sites(scope)
-        .iter()
-        .any(|site| site.props || calls.runs(site.from).outside)
-    {
+    if calls.sites(scope).iter().any(|site| {
+        solid_kernel::work::tick();
+        site.props || calls.runs(site.from).outside
+    }) {
         return false;
     }
     let mut parent = calls.get(scope).parent;
     while let Some(id) = parent {
+        solid_kernel::work::tick();
         if calls.runs(id).outside {
             return false;
         }

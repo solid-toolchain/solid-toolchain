@@ -201,3 +201,57 @@ pub fn imported_tokens(rule: &str, source: &str) -> Vec<(String, String, String)
         })
         .collect()
 }
+
+/// A module parsed and analyzed once (its allocator and source leaked for the life of the
+/// test), so that a scaling test counts one rule's own work ([`Analyzed::run`]) and not the
+/// parse or the facts (`scaling::assert_linear`'s `prepare`).
+pub struct Analyzed {
+    pub source: &'static str,
+    pub module: solid_syntax::Module<'static>,
+    pub facts: solid_semantic::Facts,
+    pub options: AnalysisOptions<'static>,
+}
+
+impl Analyzed {
+    pub fn new(source: String, source_type: SourceType, options: AnalysisOptions<'static>) -> Self {
+        let allocator: &'static Allocator = Box::leak(Box::default());
+        let source: &'static str = Box::leak(source.into_boxed_str());
+        let module = solid_syntax::parse_source(allocator, source, source_type)
+            .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        Self {
+            source,
+            module,
+            facts,
+            options,
+        }
+    }
+
+    /// `rule` alone, as a warning.
+    pub fn run(&self, rule: &str) -> Vec<Diagnostic> {
+        let check = solid_check::rule(rule).expect("a rule");
+        solid_check::run(
+            &self.module,
+            &self.facts,
+            None,
+            &self.options,
+            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        )
+    }
+}
+
+/// The options [`check`] analyzes with (a DOM compile's host, the default built-ins), leaked
+/// for [`Analyzed`].
+pub fn dom_options() -> AnalysisOptions<'static> {
+    let built_ins: &'static [String] =
+        Box::leak(BUILT_INS.iter().map(|name| (*name).to_owned()).collect());
+    let render: &'static RenderConfig = Box::leak(Box::new(dom_render()));
+    AnalysisOptions {
+        built_ins,
+        host: Host {
+            render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    }
+}

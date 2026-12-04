@@ -79,6 +79,7 @@ pub fn plan<'e>(element: &'e Element, bound: &[usize]) -> SsrPlanned<'e> {
     let mut bound = bound.iter().peekable();
     let mut attributes = Vec::with_capacity(element.attrs.len());
     for (index, slot) in element.attrs.iter().enumerate() {
+        solid_kernel::work::tick();
         let (key, span, value) = match slot {
             AttrSlot::Inline {
                 name, value, span, ..
@@ -388,6 +389,7 @@ pub fn spread_tail(element: &Element, spread: &crate::Spread) -> Vec<bool> {
         .rposition(|entry| matches!(entry, crate::SpreadEntry::Source { .. }))
         .unwrap_or(0);
     for (index, entry) in spread.entries.iter().enumerate().skip(last + 1) {
+        solid_kernel::work::tick();
         let (key, value) = match entry {
             crate::SpreadEntry::Source { .. } => continue,
             crate::SpreadEntry::Prop { name, value, .. } => {
@@ -450,6 +452,7 @@ fn link_static<'v>(value: &Value<'v>) -> Option<LinkStatic<'v>> {
 fn is_link_claim_candidate(attributes: &[Planned<'_>]) -> bool {
     let mut href = false;
     for attribute in attributes {
+        solid_kernel::work::tick();
         let key = attribute.key.as_str();
         if !is_link_attribute(key) {
             continue;

@@ -563,6 +563,7 @@ impl RenderFacts {
         // modes).
         let mut in_attribute: rustc_hash::FxHashSet<RootKey> = Default::default();
         for &key in &plans.order {
+            solid_kernel::work::tick();
             let root = plans.root(key);
             // A lowered `<Show>`'s branch mounts only when its condition says so.
             let branch = matches!(
@@ -631,6 +632,7 @@ impl RenderFacts {
         // (and a hydrating client's refs see the adopted element's ancestors).
         let module_mounted = !mode.server() && scans.iter().any(|scan| scan.mounted);
         for scan in &mut scans {
+            solid_kernel::work::tick();
             scan.mounted |= module_mounted;
         }
         // The server's markup is parsed where it is written (no tree is answered there: the
@@ -646,6 +648,7 @@ impl RenderFacts {
                 .any(|scan| scan.mounted || scan.broken || scan.tree)
         {
             for element in facts.elements.values_mut() {
+                solid_kernel::work::tick();
                 let scan = &scans[element.family];
                 if scan.mounted || scan.broken || scan.tree {
                     element.rendered = element.rendered.filter(|rendered| !rendered);
@@ -781,6 +784,7 @@ impl RenderFacts {
                 let (public_emitted, public_rendered) = public;
                 if !incompatible {
                     for attribute in &effective.attributes {
+                        solid_kernel::work::tick();
                         if !attribute.emitted {
                             dropped.push(attribute.span);
                         }
@@ -797,11 +801,13 @@ impl RenderFacts {
                             scan.nested.sort_unstable_by_key(|(span, _)| span.start);
                         }
                         for attribute in &effective.attributes {
+                            solid_kernel::work::tick();
                             let span = attribute.span;
                             let from = scan
                                 .nested
                                 .partition_point(|(nested, _)| nested.start < span.start);
                             for &(nested, key) in &scan.nested[from..] {
+                                solid_kernel::work::tick();
                                 if nested.start >= span.end {
                                     break;
                                 }
@@ -843,6 +849,7 @@ impl RenderFacts {
                 };
                 let mut emits = effective.content.children.iter().peekable();
                 for (index, child) in element.children.iter().enumerate() {
+                    solid_kernel::work::tick();
                     let child_emitted = if incompatible {
                         None
                     } else if emits.next_if_eq(&&index).is_some() {
@@ -927,6 +934,7 @@ impl RenderFacts {
                     ..context
                 };
                 for child in &component.children {
+                    solid_kernel::work::tick();
                     if let crate::ComponentChild::Node(node) = child {
                         self.walk(node, mode, context, facts, dropped, scan);
                     }
@@ -940,6 +948,7 @@ impl RenderFacts {
                     ..context
                 };
                 for child in &fragment.children {
+                    solid_kernel::work::tick();
                     if let crate::FragmentChild::Node(node) = child {
                         self.walk(node, mode, context, facts, dropped, scan);
                     }
@@ -1118,6 +1127,7 @@ fn planned_elements(plans: &Plans) -> FxHashMap<NodeId, &Element> {
         .map(|key| &plans.root(*key).node)
         .collect();
     while let Some(node) = stack.pop() {
+        solid_kernel::work::tick();
         match node {
             PlanNode::Element(element) => {
                 found.insert(element.node, element);
@@ -1151,6 +1161,7 @@ fn component_props(plans: &Plans) -> FxHashMap<NodeId, ComponentProps> {
         .map(|key| &plans.root(*key).node)
         .collect();
     while let Some(node) = stack.pop() {
+        solid_kernel::work::tick();
         match node {
             PlanNode::Element(element) => stack.extend(element.children.iter()),
             PlanNode::Component(component) => {

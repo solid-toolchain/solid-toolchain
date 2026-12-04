@@ -585,45 +585,23 @@ fn merge_gate_component_parameter_defaults_never_run() {
     );
 }
 
-/// The rule's own time on `IMPORTS` + `body`, with its report count (the analysis outside the
-/// timer).
-fn rule_time(body: &str) -> (std::time::Duration, usize) {
-    use oxc_allocator::Allocator;
-    use solid_kernel::Severity;
-    use solid_semantic::AnalysisOptions;
-    let source = format!("{IMPORTS}{body}");
-    let allocator = Allocator::default();
-    let module =
-        solid_syntax::parse_source(&allocator, &source, solid_kernel::SourceType::jsx()).unwrap();
-    let options = AnalysisOptions::default();
-    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-    let check = solid_check::rule(RULE).unwrap();
-    let started = std::time::Instant::now();
-    let found = solid_check::run(
-        &module,
-        &facts,
-        None,
-        &options,
-        &[solid_check::RuleSetting::new(check, Severity::Warning)],
-    );
-    (started.elapsed(), found.len())
-}
-
-/// Four times the input costs about four times as much when linear, sixteen when quadratic.
-fn assert_linear(input: impl Fn(usize) -> String, small: usize) {
-    let time = |count: usize| {
-        let (elapsed, found) = rule_time(&input(count));
-        assert_eq!(found, count);
-        elapsed
-    };
-    time(small / 8);
-    let first = time(small);
-    let _ = time(small * 2);
-    let large = time(small * 4);
-    assert!(
-        large < first * 9 + std::time::Duration::from_millis(30),
-        "{small}: {first:?}, {}: {large:?}",
-        small * 4
+/// The rule's own work (`solid_kernel::work`, counted, never timed: the parse and the facts
+/// outside the count) on `input` at `n`, `2n` and `4n` writes grows linearly, each write
+/// reported.
+fn assert_linear(name: &str, input: impl Fn(usize) -> String, n: usize) {
+    support::scaling::assert_linear(
+        name,
+        n,
+        |count| {
+            let source = format!("{IMPORTS}{}", input(count));
+            let analyzed = Analyzed::new(
+                source,
+                solid_kernel::SourceType::jsx(),
+                solid_semantic::AnalysisOptions::default(),
+            );
+            (analyzed, count)
+        },
+        |(analyzed, count)| assert_eq!(analyzed.run(RULE).len(), *count),
     );
 }
 
@@ -632,6 +610,7 @@ fn assert_linear(input: impl Fn(usize) -> String, small: usize) {
 #[test]
 fn merge_gate_many_writes_and_jsx_are_linear() {
     assert_linear(
+        "many writes beside many JSX elements",
         |count| {
             let mut body = String::from("function C() {\nconst [n, setN] = createSignal(0);\n");
             for index in 0..count {
@@ -642,7 +621,7 @@ fn merge_gate_many_writes_and_jsx_are_linear() {
             body.push_str("return <p />;\n}\nconst root = <C />;");
             body
         },
-        8_000,
+        1_000,
     );
 }
 
@@ -651,6 +630,7 @@ fn merge_gate_many_writes_and_jsx_are_linear() {
 #[test]
 fn many_tags_and_writes_of_one_component_are_linear() {
     assert_linear(
+        "one component, many tags and writes",
         |count| {
             let mut body = String::from("const [n, setN] = createSignal(0);\nfunction Foo() {\n");
             for index in 0..count {
@@ -663,7 +643,7 @@ fn many_tags_and_writes_of_one_component_are_linear() {
             body.push_str("</>;");
             body
         },
-        8_000,
+        1_000,
     );
 }
 

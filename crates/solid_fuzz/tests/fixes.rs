@@ -7,6 +7,9 @@
 //! static probes run everywhere.
 #![cfg(feature = "harness")]
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use solid_diff::{Input, InputKind};
 use solid_fuzz::fixes::{self, Before, Case, Contract, Failure, Offer, Verdict};
 
@@ -1129,43 +1132,34 @@ fn a_pin_holds_only_its_own_difference() {
 }
 
 /// sol-pr40's scaling: a `--fix` over `n` sites in one file (`n` independent self-closing fixes)
-/// is built and applied in linear time: the overlap check looks up one kept range per edit, the
+/// is built and applied in linear work: the overlap check looks up one kept range per edit, the
 /// fixed source is built in one forward pass. `offers` (the rule run under every task) and the
-/// combined edit, at n / 2n / 4n.
+/// combined edit, at n / 2n / 4n, counted (`solid_kernel::work`), never timed.
 #[test]
 fn a_fix_all_scales_linearly() {
-    let time = |n: usize| {
-        let source: String = (0..n)
-            .map(|at| format!("export const v{at} = <i></i>;\n"))
-            .collect();
-        let case = case_of(&source);
-        let started = std::time::Instant::now();
-        let all = fixes::offers(
-            &case,
-            &fixes::fix_tasks()[..1],
-            &fixes::one_rule("solid/self-closing-comp"),
-        )
-        .into_iter()
-        .find(|offer| offer.fix == "--fix")
-        .expect("a --fix");
-        let fixed = all.apply(&source);
-        let elapsed = started.elapsed().as_secs_f64();
-        assert_eq!(all.edits.len(), n);
-        assert_eq!(fixed.matches("<i />").count(), n, "{}", &fixed[..80]);
-        elapsed
-    };
-    let n = 1_000;
-    let _ = time(n);
-    let runs = [n, 2 * n, 4 * n].map(|n| (0..3).map(|_| time(n)).fold(f64::MAX, f64::min));
-    eprintln!(
-        "--fix over {n} / {} / {} sites: {:.1} / {:.1} / {:.1} ms",
-        2 * n,
-        4 * n,
-        runs[0] * 1e3,
-        runs[1] * 1e3,
-        runs[2] * 1e3
+    scaling::assert_linear(
+        "--fix over n sites",
+        250,
+        |n| {
+            let source: String = (0..n)
+                .map(|at| format!("export const v{at} = <i></i>;\n"))
+                .collect();
+            (case_of(&source), source, n)
+        },
+        |(case, source, n)| {
+            let all = fixes::offers(
+                case,
+                &fixes::fix_tasks()[..1],
+                &fixes::one_rule("solid/self-closing-comp"),
+            )
+            .into_iter()
+            .find(|offer| offer.fix == "--fix")
+            .expect("a --fix");
+            let fixed = all.apply(source);
+            assert_eq!(all.edits.len(), *n);
+            assert_eq!(fixed.matches("<i />").count(), *n, "{}", &fixed[..80]);
+        },
     );
-    assert!(runs[2] / runs[0] < 8.0, "{runs:?}");
 }
 
 /// sol-pr28-r2 P1, P2: `solid/no-restated-default-options` offers nothing where something can

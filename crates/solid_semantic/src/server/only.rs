@@ -55,6 +55,7 @@ impl Outer {
     }
 
     fn holds(&self, span: Span) -> bool {
+        solid_kernel::work::tick();
         match self.0.partition_point(|outer| outer.start <= span.start) {
             0 => false,
             index => span.end <= self.0[index - 1].end,

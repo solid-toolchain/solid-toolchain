@@ -4,6 +4,9 @@
 //! (`registerServerReference` at module top level) and behaves as it did in place; each
 //! rejected one fails there.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use solidjs_compiler::{TransformDirectivesOptions, transform_directives};
 
 /// The outcome in `mode`: the output and how many functions were extracted, or the error.
@@ -452,20 +455,13 @@ fn private_names_source(n: usize) -> String {
 
 #[test]
 fn private_name_lookups_are_linear() {
-    // Each use (and each declaration) once scanned every declared name: 8x the names took
-    // 64x the time. Indexed by name, it takes about 8x; the bound leaves room for noise.
-    let time = |n: usize| {
-        let source = private_names_source(n);
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                compile(&source, "server").expect("accepted");
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
-    };
-    let (small, large) = (time(1_000), time(8_000));
-    let ratio = large.as_secs_f64() / small.as_secs_f64();
-    assert!(ratio < 24.0, "{small:?} -> {large:?}: {ratio:.1}x");
+    // Each use (and each declaration) once scanned every declared name: 8x the names took 64x
+    // the time. Indexed by name, the compile's work (`solid_kernel::work`, counted, never
+    // timed) is linear in the names.
+    scaling::assert_linear(
+        "server captures, private names",
+        1_000,
+        private_names_source,
+        |source| compile(source, "server").expect("accepted"),
+    );
 }

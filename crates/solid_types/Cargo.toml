@@ -19,3 +19,7 @@ xxhash-rust.workspace = true
 [features]
 # `.tsrx` questions: positions mapped into the virtual TSX the content mapper serves.
 tsrx = ["dep:solid_tsrx_mapper"]
+
+[dev-dependencies]
+# The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
+solid_kernel = { workspace = true, features = ["count-work"] }

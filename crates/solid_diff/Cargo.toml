@@ -34,6 +34,8 @@ napi = { version = "3.12", default-features = false, features = ["napi4", "noop"
 napi-derive = { version = "3.6", features = ["noop"] }
 
 [dev-dependencies]
+# The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
+solid_kernel = { workspace = true, features = ["count-work"] }
 # The nested-roots control builds plans; the golden facts test analyzes the probes.
 solid_plan.workspace = true
 solid_semantic.workspace = true

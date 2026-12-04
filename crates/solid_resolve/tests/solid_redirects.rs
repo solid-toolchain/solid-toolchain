@@ -467,28 +467,26 @@ fn a_config_edit_is_seen() {
     assert_eq!(resolver.solid_redirects(&view), Redirected::NONE);
 }
 
-/// Cost: one answer per (directory, config), whatever the number of files (the resolver's
-/// probes are counted by the files it reads through its file system, which a memoized answer
-/// never touches): asked for 4 times the files of one directory, the same resolutions.
+/// Cost: one answer per (directory, config), whatever the number of files: the resolutions
+/// asked and the file-system probes (`solid_kernel::work` counts each, never timed) for 2,000
+/// files of one directory are those for 8,000.
 #[test]
 fn one_answer_per_directory() {
     let fixture = installed("", &[("src/view.jsx", VIEW)]);
-    let resolver = NodeResolver::new(ResolveOptions::default());
-    let ask = |count: usize| {
-        let start = std::time::Instant::now();
-        for index in 0..count {
-            assert_eq!(
-                resolver.solid_redirects(&fixture.path(&format!("src/view{index}.jsx"))),
-                Redirected::NONE
-            );
-        }
-        start.elapsed()
+    let probes = |count: usize| {
+        let resolver = NodeResolver::new(ResolveOptions::default());
+        solid_kernel::work::counted(|| {
+            for index in 0..count {
+                assert_eq!(
+                    resolver.solid_redirects(&fixture.path(&format!("src/view{index}.jsx"))),
+                    Redirected::NONE
+                );
+            }
+        })
+        .0
     };
-    ask(1);
-    let small = ask(2_000);
-    let large = ask(8_000);
-    assert!(
-        large < small * 8 || large < std::time::Duration::from_millis(200),
-        "{small:?} for 2,000 files, {large:?} for 8,000"
-    );
+    let (small, large) = (probes(2_000), probes(8_000));
+    eprintln!("scaling: solid_redirects, one directory | 2,000 / 8,000 files | {small} | {large}");
+    assert!(small > 0, "no probe counted");
+    assert_eq!(small, large, "probes for 2,000 files, then for 8,000");
 }

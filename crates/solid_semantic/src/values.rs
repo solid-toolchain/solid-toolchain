@@ -1514,6 +1514,7 @@ impl Translate<'_> {
         let mut work = vec![Step::Enter(root)];
         let mut done: Vec<u32> = Vec::new();
         while let Some(step) = work.pop() {
+            solid_kernel::work::tick();
             match step {
                 Step::Enter(expression) => {
                     let Some(asked) = self.asked else {
@@ -1674,7 +1675,11 @@ impl Translate<'_> {
             // A literal longer than the bound is not kept (as a computed string is not): each
             // operation on it would cost its length.
             Expression::StringLiteral(literal) => match literal.value.as_str() {
-                Some(text) if text.len() <= MAX_TEXT => Fold::prim(Prim::String(text.into())),
+                Some(text) if text.len() <= MAX_TEXT => {
+                    // The bytes copied (a literal past the bound is never copied).
+                    solid_kernel::work::add(text.len());
+                    Fold::prim(Prim::String(text.into()))
+                }
                 _ => Fold::Unknown,
             },
             Expression::NumericLiteral(literal) => Fold::prim(Prim::Number(literal.value)),
@@ -1987,6 +1992,7 @@ fn builtin_bindings(ir: &[Node], roots: &[(SymbolId, u32)]) -> FxHashSet<SymbolI
             work.push(*symbol);
         }
         for node in &ir[start.min(end)..end] {
+            solid_kernel::work::tick();
             if let Node::Binding(read) = node {
                 readers.entry(*read).or_default().push(*symbol);
             }
@@ -2195,6 +2201,7 @@ impl<'t> Iterator for Pieces<'t> {
     type Item = &'t str;
 
     fn next(&mut self) -> Option<&'t str> {
+        solid_kernel::work::tick();
         if let Some(first) = self.first.take() {
             return Some(first);
         }
@@ -2308,6 +2315,7 @@ impl Text {
             return Some(first.into_text());
         }
         if len <= SHORT {
+            solid_kernel::work::add(len);
             let mut text = String::with_capacity(len);
             for part in std::iter::once(first).chain(parts) {
                 match part {
@@ -2327,6 +2335,7 @@ impl Text {
     /// a [`CHUNK`] (at most that many bytes copied, and the pieces stay few, see [`Text`]).
     fn join(left: &Text, right: &Text) -> Text {
         let len = left.len() + right.len();
+        solid_kernel::work::tick();
         if len <= SHORT {
             let mut text = String::with_capacity(len);
             left.write(&mut text);
@@ -2338,6 +2347,7 @@ impl Text {
         // The pieces that meet.
         let (a, b) = (left_last.unwrap_or(left_first), right_first);
         let (meet, meet_next) = if a.len() + b.len() <= CHUNK {
+            solid_kernel::work::add(a.len() + b.len());
             let mut text = String::with_capacity(a.len() + b.len());
             text.push_str(a);
             text.push_str(b);
@@ -2371,6 +2381,7 @@ impl Text {
     /// Appends the characters to `out`.
     fn write(&self, out: &mut String) {
         for piece in self.pieces() {
+            solid_kernel::work::add(piece.len());
             out.push_str(piece);
         }
     }
@@ -2398,6 +2409,8 @@ impl Text {
     /// `StringToNumber`, read piece by piece: only the text between the leading and trailing
     /// white space is copied, and none once a character no numeric literal holds is met.
     fn to_number(&self) -> Option<f64> {
+        // At most one read of the text.
+        solid_kernel::work::add(self.len());
         let Text::Join(_) = self else {
             return string_to_number(&self.flat());
         };
@@ -2468,6 +2481,7 @@ impl Text {
                 continue;
             }
             let n = x.len().min(y.len());
+            solid_kernel::work::add(n);
             if x.as_bytes()[..n] != y.as_bytes()[..n] {
                 return Some((x, y));
             }
@@ -2500,7 +2514,10 @@ impl PartialEq for Text {
     /// The same characters, read piece by piece up to the first difference (no copy).
     fn eq(&self, other: &Text) -> bool {
         match (self, other) {
-            (Text::Leaf(a), Text::Leaf(b)) => a == b,
+            (Text::Leaf(a), Text::Leaf(b)) => {
+                solid_kernel::work::add(a.len().min(b.len()));
+                a == b
+            }
             (Text::Join(a), Text::Join(b)) if Arc::ptr_eq(a, b) => true,
             _ => self.len() == other.len() && self.mismatch(other).is_none(),
         }
@@ -2846,6 +2863,7 @@ impl Engine<'_> {
         }
         tasks.push(Task::Fold(root));
         while let Some(task) = tasks.pop() {
+            solid_kernel::work::tick();
             match task {
                 Task::Fold(node) => self.step(node, &mut tasks, &mut stack),
                 Task::Store(symbol) => {
@@ -3231,6 +3249,7 @@ fn fold_all(
 ) -> Vec<Fold> {
     let mut folds: Vec<Fold> = Vec::with_capacity(ir.len());
     for node in ir {
+        solid_kernel::work::tick();
         let at = |index: &u32| folds[*index as usize].clone();
         let value = match node {
             Node::Value(value) => value.clone(),

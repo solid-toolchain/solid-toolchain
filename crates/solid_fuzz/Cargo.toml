@@ -51,3 +51,7 @@ oxc_syntax = { workspace = true, optional = true }
 name = "solid-fuzz"
 path = "src/main.rs"
 required-features = ["harness"]
+
+[dev-dependencies]
+# The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
+solid_kernel = { workspace = true, features = ["count-work"] }

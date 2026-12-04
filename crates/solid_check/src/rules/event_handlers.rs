@@ -145,6 +145,7 @@ impl Check for EventHandlers {
         };
         let mut found = Vec::new();
         for (index, item) in element.attributes.iter().enumerate() {
+            solid_kernel::work::tick();
             match item {
                 JSXAttributeItem::Attribute(attribute) => {
                     let JSXAttributeName::Identifier(name) = &attribute.name else {
@@ -338,6 +339,7 @@ impl<'e> Element<'e, '_> {
             .get_or_init(|| {
                 let mut last = FxHashMap::default();
                 for (index, item) in self.attributes.iter().enumerate() {
+                    solid_kernel::work::tick();
                     let JSXAttributeItem::SpreadAttribute(spread) = item else {
                         continue;
                     };
@@ -458,6 +460,7 @@ impl<'n> Names<'n> {
         let mut names: FxHashMap<Folded<'n>, u32> = FxHashMap::default();
         let mut add = |name: &'n str| *names.entry(Folded(name)).or_default() += 1;
         for item in attributes {
+            solid_kernel::work::tick();
             match item {
                 JSXAttributeItem::Attribute(attribute) => {
                     if let JSXAttributeName::Identifier(name) = &attribute.name {

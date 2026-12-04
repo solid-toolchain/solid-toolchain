@@ -16,3 +16,7 @@ rustc-hash.workspace = true
 solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_syntax.workspace = true
+
+[dev-dependencies]
+# The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
+solid_kernel = { workspace = true, features = ["count-work"] }

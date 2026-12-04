@@ -18,5 +18,7 @@ rustc-hash.workspace = true
 solid_kernel.workspace = true
 
 [dev-dependencies]
+# The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
+solid_kernel = { workspace = true, features = ["count-work"] }
 # The mutation property reuses the fuzzer's generators (without its harness).
 solid_fuzz = { path = "../solid_fuzz", default-features = false }
