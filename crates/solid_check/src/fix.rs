@@ -46,6 +46,7 @@ use oxc_syntax::{identifier::is_white_space, line_terminator::is_line_terminator
 use solid_kernel::Edit;
 use solid_syntax::Module;
 use solid_syntax::comments::{self, Entry, Kinds, Meaning};
+use solid_syntax::head;
 
 /// What to do with a plain comment inside the deleted text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -427,8 +428,9 @@ impl<'m, 'a> Text<'m, 'a> {
                 && !self.source[..at as usize].contains(is_line_terminator))
     }
 
-    /// The kinds of a `// @ts-check` / `// @ts-nocheck` pragma among the comments between
-    /// `at` and the next token.
+    /// The kinds of a comment that means something only before the file's first token
+    /// (`solid_syntax::head::is_positional`: a `// @ts-check` / `// @ts-nocheck` pragma, a `///`
+    /// directive, a `@jsx` pragma) among the comments between `at` and the next token.
     fn pragma_after(&self, at: u32) -> Option<Kinds> {
         let table = self.module.comment_table();
         let range = table.in_span(Span::new(at, self.next_significant(at)));
@@ -436,13 +438,10 @@ impl<'m, 'a> Text<'m, 'a> {
         entries
             .iter()
             .zip(&table.kinds()[range])
-            .find(|(comment, _)| {
-                comment.line
-                    && self
-                        .source
-                        .get(comment.span.start as usize..comment.span.end as usize)
-                        .and_then(|text| comments::ts_check_pragma(comments::body(text, true)))
-                        .is_some()
+            .find(|(comment, kinds)| {
+                self.source
+                    .get(comment.span.start as usize..comment.span.end as usize)
+                    .is_some_and(|text| head::is_positional(text, comment.line, **kinds))
             })
             .map(|(_, kinds)| *kinds)
     }
@@ -525,7 +524,9 @@ impl<'m, 'a> Text<'m, 'a> {
             before = self.whitespace_before(comment.span.start);
         }
         // Removing the file's first statement makes the comments after it the file's leading
-        // ones: a `// @ts-check` / `// @ts-nocheck` there would become the file's pragma.
+        // ones: a `// @ts-check` / `// @ts-nocheck`, a `///` directive or a `@jsx` pragma there
+        // would become the file's (`solid_syntax::head`). Fixes applied together are checked
+        // again on their combined result (`solid_syntax::head::keep_head`, issue #57).
         if self.first_in_file(before)
             && let Some(kinds) = self.pragma_after(node.end)
         {

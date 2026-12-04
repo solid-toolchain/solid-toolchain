@@ -450,6 +450,103 @@ fn a_removal_never_makes_a_ts_pragma() {
     assert!(statement("foo(1);\n// note\nbar(2);\n", 0, true).is_ok());
 }
 
+/// Issue #57: TypeScript reads a `///` directive and the `@jsx` pragmas only before the first
+/// token too (recorded from `tsc` 7.0 for `@jsxImportSource`): no removal brings one there.
+#[test]
+fn a_removal_never_makes_a_positional_pragma() {
+    for source in [
+        "foo(1);\n/** @jsxImportSource preact */\nbar(2);\n",
+        "foo(1);\n/* @jsx h */\nbar(2);\n",
+        "foo(1);\n/// <reference types=\"vite/client\" />\nbar(2);\n",
+    ] {
+        assert!(
+            matches!(statement(source, 0, true), Err(Refusal::Meaningful(_))),
+            "{source:?}"
+        );
+    }
+    // `@ts-ignore` applies to the next line wherever it is.
+    assert!(statement("foo(1);\n// note\nbar(2);\n", 0, true).is_ok());
+}
+
+/// The fixes of one pass, each a removal of `indices` (statements of the program), the ones
+/// `solid_syntax::head::keep_head` keeps applied together: the text after the pass, and how
+/// many were applied.
+fn pass(source: &str, indices: &[usize]) -> (String, usize) {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).expect("parses");
+    let suggestions: Vec<solid_kernel::Suggestion> = indices
+        .iter()
+        .filter_map(|&index| {
+            fix::remove_statement(
+                &module,
+                Some(&module.program.directives),
+                &module.program.body,
+                index,
+                PlainComments::Drop,
+            )
+            .edits()
+        })
+        .map(|edits| solid_kernel::Suggestion::new("Remove it", edits))
+        .collect();
+    let all: Vec<&solid_kernel::Suggestion> = suggestions.iter().collect();
+    let keep = solid_syntax::head::keep_head(source, SourceType::tsx(), &all);
+    let kept: Vec<&solid_kernel::Suggestion> = all
+        .iter()
+        .zip(&keep)
+        .filter(|(_, keep)| **keep)
+        .map(|(suggestion, _)| *suggestion)
+        .collect();
+    let out = solid_syntax::head::apply(source, kept.iter().copied());
+    assert!(parses(&out), "{out:?} does not parse (from {source:?})");
+    (out, kept.len())
+}
+
+/// Issue #57: two removals applied in one pass (a host's "fix all") bring a comment after both
+/// to the top although neither does alone; the combined result is checked, and the second waits
+/// for the next pass, where its own check refuses it.
+#[test]
+fn removals_applied_together_never_make_a_positional_pragma() {
+    for pragma in [
+        "// @ts-nocheck",
+        "// @ts-check",
+        "/** @jsxImportSource preact */",
+        "/// <reference types=\"vite/client\" />",
+    ] {
+        let source = format!("foo(1);\nfoo(2);\n{pragma}\nbar(3);\n");
+        // Each alone is safe: the first leaves `foo(2)` before the pragma, the second is not
+        // the first statement.
+        assert!(statement(&source, 0, true).is_ok(), "{source:?}");
+        assert!(statement(&source, 1, true).is_ok(), "{source:?}");
+        let (once, applied) = pass(&source, &[0, 1]);
+        assert_eq!(applied, 1, "{source:?}");
+        assert_eq!(once, format!("foo(2);\n{pragma}\nbar(3);\n"));
+        // The next pass offers the other again: refused, the pragma stays where it was read.
+        assert!(statement(&once, 0, true).is_err(), "{once:?}");
+        let allocator = Allocator::default();
+        let module =
+            solid_syntax::parse_source(&allocator, &once, SourceType::tsx()).expect("parses");
+        assert_eq!(solid_semantic::pragmas::ts_check(&module.program), None);
+    }
+    // A pragma after a third statement stays after it: both are applied in one pass.
+    let (once, applied) = pass(
+        "foo(1);\nfoo(2);\nfoo(3);\n// @ts-nocheck\nbar();\n",
+        &[0, 1],
+    );
+    assert_eq!(applied, 2);
+    assert_eq!(once, "foo(3);\n// @ts-nocheck\nbar();\n");
+}
+
+/// Issue #57: removals of the statements before a string make it a directive (`"use client"`
+/// would turn the file into a client module), together too.
+#[test]
+fn removals_applied_together_never_make_a_directive() {
+    let source = "foo(1);\nfoo(2);\n\"use client\";\nbar();\n";
+    let (once, applied) = pass(source, &[0, 1]);
+    assert_eq!(applied, 1);
+    assert_eq!(once, "foo(2);\n\"use client\";\nbar();\n");
+    assert_eq!(statement(&once, 0, true), Err(Refusal::Directive));
+}
+
 /// fable-pr50 K1: the parse keeps no parentheses, so a parenthesized argument's span is inside
 /// them; cutting it left `f(())` or `f(a))`. Refused, wherever it stands.
 #[test]
