@@ -7,6 +7,7 @@ mod calls;
 mod comments;
 mod component_props;
 mod components;
+mod contexts;
 mod depth;
 mod escapes;
 mod evaluation;
@@ -66,6 +67,7 @@ pub struct Shared {
     snapshots: snapshots::Cells,
     templates: templates::Cells,
     component_props: component_props::Cells,
+    contexts: contexts::Cells,
 }
 
 impl Shared {
