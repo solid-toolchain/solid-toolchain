@@ -440,10 +440,16 @@ fn random_module(rng: &mut Rng, specifiers: &[&str], jsx: bool) -> String {
                 if !used.insert(name) {
                     continue;
                 }
-                match rng.below(4) {
+                match rng.below(6) {
                     0 => format!("export const {name} = createSignal({salt});\n"),
+                    // Exported primitives: a `const` is D8's `const` line, a `let` none (its
+                    // digits follow a letter, so a body edit keeps them: the summary stays).
+                    3 => format!("export const {name} = \"v{salt}\";\n"),
+                    4 => format!("export let {name} = \"v{salt}\";\n"),
                     1 => format!("export const [{name}] = createStore({{ v: {salt} }});\n"),
-                    2 => format!("export const {name} = {salt};\n"),
+                    // An array: a value whose numbers a body edit may change (a number literal would be
+                    // an exported constant, D8's `const` line: part of the summary).
+                    2 => format!("export const {name} = [{salt}];\n"),
                     _ => {
                         format!("export function {name}(a, b) {{ return createSignal({salt}); }}\n")
                     }

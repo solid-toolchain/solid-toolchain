@@ -76,7 +76,9 @@
 //! - A component's prop, even one a component of this module passes unchanged to a URL
 //!   attribute: whether the props object stays unwritten (`arguments`, a method's `this`, an
 //!   alias) is not a fact yet (issue).
-//! - An imported constant: the module summaries carry no constant (`values::Outside`; issue).
+//! - An imported value the module summaries do not prove constant (`values::Outside`, D8's
+//!   `const` lines: a project host proves an exported `const` folded to a string, which is
+//!   reported as a local one is), and any import outside a project host.
 //! - A spread on the element, two writers of the sink (`href` beside `prop:href`, in either
 //!   order: the DOM and the server keep different ones), a name written twice.
 //! - The server's markup of an element under a root whose tag does not decide its namespace

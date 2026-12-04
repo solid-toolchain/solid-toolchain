@@ -525,8 +525,13 @@ fn the_store_equals_the_separate_entry_points_on_every_tsrx_input() {
         let allocator = Allocator::default();
         match solid_frontend::load(&allocator, path, text, &LoadOptions::default()) {
             Ok(front) => {
-                let summary =
-                    summarize_parsed(&front.module.program, text, path, expected.as_ref().ok());
+                let summary = summarize_parsed(
+                    &front.module.program,
+                    text,
+                    path,
+                    expected.as_ref().ok(),
+                    None,
+                );
                 assert_eq!(p.summary(file), Some(&summary), "{path}");
                 lowered += 1;
             }

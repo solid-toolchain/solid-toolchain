@@ -702,3 +702,139 @@ export default function () { return 1; }
     assert_eq!(summary("export const f = () => 2;").hash(), base.hash());
     assert_eq!(Summary::decode(&base.encode()).unwrap(), base);
 }
+
+/// D8's `const` lines: an exported top-level `const` the module's own constants fold to a
+/// bounded primitive, or a read of the build's environment; nothing an importer could see
+/// otherwise.
+#[test]
+fn exported_constants() {
+    use solid_summary::Constant;
+    let module = summary(
+        r#"import { other } from "./other";
+export const FLAG = false;
+export const NAME = `solid`;
+export const HREF = "javascript:" + "void(0)";
+export const COUNT = -1.5;
+export const NOTHING = null;
+export const UNSET = undefined;
+export const MODE = import.meta.env.MODE;
+export const TYPED = import.meta.env.VITE_X as string;
+const LOCAL = NAME + "!";
+export { LOCAL as RENAMED, LOCAL };
+export const CHAINED = LOCAL === "solid!" && FLAG;
+export let LIVE = true;
+export var OLD = true;
+export declare const AMBIENT: boolean;
+export const LIST = [1, 2];
+export const OBJECT = { a: 1 };
+export const CALLED = other();
+export const FORWARDED = other;
+export { other };
+export const [A, B] = [1, 2];
+export function f() {}
+export type T = 1;
+export default NAME;
+"#,
+    );
+    let constant = |name: &str| module.constant(name).cloned();
+    assert_eq!(constant("FLAG"), Some(Constant::Bool(false)));
+    assert_eq!(constant("NAME"), Some(Constant::String("solid".into())));
+    assert_eq!(
+        constant("HREF"),
+        Some(Constant::String("javascript:void(0)".into()))
+    );
+    assert_eq!(constant("COUNT"), Some(Constant::number(-1.5)));
+    assert_eq!(constant("NOTHING"), Some(Constant::Null));
+    assert_eq!(constant("UNSET"), Some(Constant::Undefined));
+    assert_eq!(constant("MODE"), Some(Constant::Environment));
+    assert_eq!(constant("TYPED"), Some(Constant::Environment));
+    assert_eq!(constant("RENAMED"), Some(Constant::String("solid!".into())));
+    assert_eq!(constant("LOCAL"), Some(Constant::String("solid!".into())));
+    assert_eq!(constant("CHAINED"), Some(Constant::Bool(false)));
+    assert_eq!(constant("default"), Some(Constant::String("solid".into())));
+    // A live binding, an ambient one, an object, an import's value, a destructured binding,
+    // a function, a type: nothing.
+    for name in [
+        "LIVE",
+        "OLD",
+        "AMBIENT",
+        "LIST",
+        "OBJECT",
+        "CALLED",
+        "FORWARDED",
+        "other",
+        "A",
+        "B",
+        "f",
+        "T",
+    ] {
+        assert_eq!(constant(name), None, "{name}");
+    }
+    // `export default <expression>`: its value once; an object never.
+    assert_eq!(
+        summary("export default 1 + 1;").constant("default"),
+        Some(&Constant::number(2.0))
+    );
+    assert_eq!(summary("export default [1];").constant("default"), None);
+    assert_eq!(
+        summary("export default import.meta.env.DEV;").constant("default"),
+        Some(&Constant::Environment)
+    );
+    // A declaration file's declarations are ambient, whatever they are written as.
+    for path in ["/src/flags.d.ts", "/src/flags.d.mts", "/src/flags.d.css.ts"] {
+        let module = summarize("export const FLAG = false;", path).unwrap();
+        assert_eq!(module.constant("FLAG"), None, "{path}");
+    }
+    // Members of a namespace or a module declaration are no top-level `const`.
+    let nested = summary(
+        "export namespace N { export const A = 1; }\ndeclare module \"m\" { export const B = 2; }",
+    );
+    assert!(nested.constants().is_empty());
+    // A string past the bound is left out.
+    let long = "x".repeat(solid_summary::constants::MAX_CONSTANT_TEXT + 1);
+    assert_eq!(
+        summary(&format!("export const LONG = \"{long}\";")).constant("LONG"),
+        None
+    );
+    // Part of the summary: a changed value changes its hash, and the text round trips.
+    assert_ne!(
+        summary("export const FLAG = false;").hash(),
+        summary("export const FLAG = true;").hash()
+    );
+    let text = module.encode();
+    assert!(
+        text.contains("const HREF string javascript:void(0)\n"),
+        "{text}"
+    );
+    assert!(text.contains("const MODE env\n"), "{text}");
+    assert!(text.contains("const COUNT number -1.5\n"), "{text}");
+    let decoded = Summary::decode(&text).unwrap();
+    assert_eq!(decoded, module);
+    assert_eq!(decoded.hash(), module.hash());
+    let odd = summary("export const Z = -0; export const N = 0 / 0; export const S = \"a b\\n\";");
+    assert_eq!(Summary::decode(&odd.encode()).unwrap(), odd);
+    assert_eq!(odd.constant("Z"), Some(&Constant::number(-0.0)));
+    for constant in odd.constants().iter().map(|(_, constant)| constant) {
+        assert_eq!(
+            Constant::decode(&constant.encode()).as_ref(),
+            Some(constant)
+        );
+    }
+    // A module with no candidate builds no scopes: its summary is the syntax's alone.
+    assert!(summary("export function f() {}").constants().is_empty());
+}
+
+/// n exported constants: one fold of the module, linear in it.
+#[test]
+fn exported_constants_are_linear() {
+    let module = |n: usize| {
+        let mut text = String::new();
+        for index in 0..n {
+            text.push_str(&format!("export const C{index} = \"v{index}\";\n"));
+        }
+        text
+    };
+    scaling::assert_linear("summary, n exported constants", 64, module, |text| {
+        summary(text).constants().len()
+    });
+}

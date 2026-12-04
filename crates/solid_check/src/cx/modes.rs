@@ -29,11 +29,15 @@ impl CheckCx<'_, '_> {
             if self.depth().is_err() {
                 return Modes::opaque();
             }
-            Modes::find(
+            let outside = self.outside();
+            Modes::find_with(
                 &self.module.program,
                 &self.facts.scoping,
                 self.imports(),
                 Some(self.values()),
+                outside
+                    .as_ref()
+                    .map(|outside| outside as &dyn solid_semantic::values::Outside),
             )
         })
     }

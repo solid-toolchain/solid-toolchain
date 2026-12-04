@@ -2,15 +2,20 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.1
+//! solid-summary 1.2
 //! server
 //! export Button component
+//! export LABEL value
+//! export MODE value
 //! reexport Card ./card default
 //! reexport ui ./ui *
 //! export useCounter signal-function
 //! star ./icons
 //! plain Button
+//! plain LABEL
 //! plain useCounter
+//! const LABEL string Save\sall
+//! const MODE env
 //! ```
 //!
 //! - The first line is `solid-summary <major>.<minor>`.
@@ -22,9 +27,13 @@
 //! - `star <specifier>`: `export * from "<specifier>"`.
 //! - `plain <name>`: the declared export's type is its declaration's own
 //!   ([`Summary::plain`]; since 1.1).
+//! - `const <name> <kind> [<value>]`: the declared export is a constant
+//!   ([`Summary::constant`], [`crate::constants`]; since 1.2): `undefined`, `null`, `true`,
+//!   `false`, `env` (a read of the build's environment), `number <text>` (Rust's shortest
+//!   round-trip text of the `f64`: `-0`, `NaN`, `inf`, `-inf` included) or `string <text>`.
 //!
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
-//! specifier, then the `plain` lines sorted by name. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
+//! specifier, then the `plain` lines sorted by name, then the `const` lines sorted by name. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
 //! a newline as `\n`, a carriage return as `\r` and a tab as `\t`, writes the empty string as
 //! `\e`, and a name that is exactly `*` as `\*` (a string export name may be anything). Every
 //! line, the last included, ends with `\n`.
@@ -34,7 +43,9 @@
 
 use std::fmt;
 
-use crate::{Binding, Export, ExportKind, FORMAT_MAJOR, FORMAT_VERSION, Imported, Summary};
+use crate::{
+    Binding, Constant, Export, ExportKind, FORMAT_MAJOR, FORMAT_VERSION, Imported, Summary,
+};
 
 const HEADER: &str = "solid-summary";
 
@@ -84,7 +95,33 @@ impl Summary {
             escape(&mut out, name);
             out.push('\n');
         }
+        self.encode_constants(&mut out);
         out
+    }
+
+    /// The `const` lines, the encoding's last ones.
+    pub(crate) fn encode_constants(&self, out: &mut String) {
+        for (name, constant) in &self.constants {
+            out.push_str("const ");
+            escape(out, name);
+            out.push(' ');
+            match constant {
+                Constant::Undefined => out.push_str("undefined"),
+                Constant::Null => out.push_str("null"),
+                Constant::Bool(true) => out.push_str("true"),
+                Constant::Bool(false) => out.push_str("false"),
+                Constant::Environment => out.push_str("env"),
+                Constant::Number(bits) => {
+                    out.push_str("number ");
+                    out.push_str(&f64::from_bits(*bits).to_string());
+                }
+                Constant::String(text) => {
+                    out.push_str("string ");
+                    escape(out, text);
+                }
+            }
+            out.push('\n');
+        }
     }
 
     /// Reads a summary [`Summary::encode`] wrote, under this crate's major or an older minor of
@@ -109,6 +146,7 @@ impl Summary {
         let mut exports = Vec::new();
         let mut stars = Vec::new();
         let mut plain = Vec::new();
+        let mut constants = Vec::new();
         for (index, line) in lines.enumerate() {
             let line_number = index + 2;
             let bad = || DecodeError::Line(line_number);
@@ -147,10 +185,27 @@ impl Summary {
                 }
                 "star" => stars.push(field()?),
                 "plain" => plain.push(field()?),
+                "const" => {
+                    let name = field()?;
+                    let constant = match field()?.as_str() {
+                        "undefined" => Constant::Undefined,
+                        "null" => Constant::Null,
+                        "true" => Constant::Bool(true),
+                        "false" => Constant::Bool(false),
+                        "env" => Constant::Environment,
+                        "number" => Constant::number(field()?.parse::<f64>().map_err(|_| bad())?),
+                        "string" => Constant::String(field()?),
+                        // A newer minor's kind: not proven here.
+                        _ => continue,
+                    };
+                    constants.push((name, constant));
+                }
                 _ => {}
             }
         }
-        Ok(Summary::new(server, exports, stars).with_plain(plain))
+        Ok(Summary::new(server, exports, stars)
+            .with_plain(plain)
+            .with_constants(constants))
     }
 }
 

@@ -33,7 +33,7 @@ let s = "javascript:x"; <a href={s}>              // reported: the compiler fold
 if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // neither build renders it
 <a href={String("javascript:x")}>                 // a replaceable built-in proves nothing
 <Link to="javascript:x" />                        // a component's prop (not a fact yet)
-import { U } from "./urls"; <a href={U} />        // an import (the summaries carry no constant)
+import { U } from "./urls"; <a href={U} />        // an import, unless a project host's summaries prove it (below)
 ```
 
 ## What is reported, fact by fact
@@ -96,7 +96,12 @@ checklist's probes are among them.
 
 - A component's prop forwarded to a URL attribute: whether the props object stays unwritten
   (`arguments`, a method's `this`, an alias) is not a fact yet.
-- An imported constant: the module summaries carry no constant (`values::Outside`).
+- An imported value the module summaries do not prove constant: a `let`, a `declare const`, a
+  declaration file's, an import through a bare specifier or an alias, a cycle or an `export *`
+  collision, and any import outside a project host (a compile has no summaries). A project
+  host (the CLI, the language server) reads an exported `const` folded to a string from the
+  declaring module's summary (D8's `const` lines, `values::Outside`) and reports
+  `import { U } from "./urls"; <a href={U} />` where `U` is `"javascript:…"`.
 - A spread on the element; two writers of the sink (`href` beside `prop:href`, either order);
   a value written at run time beside a property (the hydrating client keeps the property's).
 - The server's markup of a root whose tag does not decide its namespace (an `isServer`-only

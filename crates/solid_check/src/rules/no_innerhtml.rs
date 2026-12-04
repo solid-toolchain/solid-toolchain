@@ -32,7 +32,8 @@
 //! `solid_equiv/tests/no_innerhtml.rs`). The constants read through every such wrapper to the
 //! value itself, so the rule asks no type of the value: an imported `const`, a literal-typed
 //! prop or a call typed to return a literal is reported, as the plugin reports it (an imported
-//! constant is the module summaries' to prove, `values::Outside`: #73).
+//! constant is the module summaries' to prove, `values::Outside`: #73; a project host's
+//! summaries prove an exported `const` folded to a string, which is then static).
 //!
 //! # TypeScript (D12)
 //!

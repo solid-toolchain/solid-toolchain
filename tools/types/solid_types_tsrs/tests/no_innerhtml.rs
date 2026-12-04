@@ -159,12 +159,13 @@ const ROWS: &[Row] = &[
         tsc: "none",
         reported: &[DANGEROUS],
     },
-    // An imported `const`: the constants do not read other modules (the module summaries').
+    // An imported `const` string: the module summaries carry it (`./icons` exports
+    // `ICON = "<svg></svg>"`), so it is a constant here as in its own module.
     Row {
         name: "imported",
         code: "export const v = () => <div innerHTML={ICON} />;",
         tsc: "none",
-        reported: &[DANGEROUS],
+        reported: &[],
     },
     Row {
         name: "union",

@@ -278,6 +278,19 @@ impl Modes {
         imports: &Imports,
         values: Option<&Values>,
     ) -> Modes {
+        Modes::find_with(program, scoping, imports, values, None)
+    }
+
+    /// [`Modes::find`], with `outside` answering for the module's other imports (a project
+    /// host's exported constants, [`crate::values::Exported`]) in both builds: `values`, when
+    /// given, must have been found with the same `outside`.
+    pub fn find_with(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        values: Option<&Values>,
+        outside: Option<&dyn Outside>,
+    ) -> Modes {
         let environment = reads_environment(program, scoping, imports);
         let flow = if environment {
             let mut flow = Flow::new(scoping, imports);
@@ -293,15 +306,23 @@ impl Modes {
         let own;
         let per_build;
         let tables = if bound {
+            let client = Bound {
+                server: false,
+                outside,
+            };
+            let server = Bound {
+                server: true,
+                outside,
+            };
             per_build = [
-                Values::find(program, scoping, imports, Some(&Bound { server: false })),
-                Values::find(program, scoping, imports, Some(&Bound { server: true })),
+                Values::find(program, scoping, imports, Some(&client)),
+                Values::find(program, scoping, imports, Some(&server)),
             ];
             Tables::PerBuild(&per_build)
         } else if let Some(values) = values {
             Tables::One(values)
         } else {
-            own = Values::find(program, scoping, imports, None);
+            own = Values::find(program, scoping, imports, outside);
             Tables::One(&own)
         };
         let mut walk = Walk {
@@ -434,14 +455,20 @@ fn bound_is_server(import: &Import) -> bool {
     !import.is_namespace() && import.imported == "isServer" && &*import.source == IS_SERVER_MODULE
 }
 
-/// What one build binds ([`Outside`]).
-struct Bound {
+/// What one build binds ([`Outside`]), with the host's answers for the other imports (an
+/// exported constant is the same in every build: its exporting module folded it with no
+/// build bound).
+struct Bound<'o> {
     server: bool,
+    outside: Option<&'o dyn Outside>,
 }
 
-impl Outside for Bound {
+impl Outside for Bound<'_> {
     fn import(&self, import: &Import) -> Option<Value> {
-        bound_is_server(import).then_some(Value::Known(Const::Bool(self.server)))
+        if bound_is_server(import) {
+            return Some(Value::Known(Const::Bool(self.server)));
+        }
+        self.outside.and_then(|outside| outside.import(import))
     }
 
     fn global(&self, name: &str) -> Option<Global> {

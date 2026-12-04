@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
-use solid_summary::{Binding, ExportKind, Imported, Summary};
+use solid_summary::{Binding, Constant, ExportKind, Imported, Summary};
 
 use crate::graph::{FileId, ModuleGraph, Target};
 use crate::resolve::Resolver;
@@ -290,6 +290,17 @@ struct Exports<'q, R, S> {
     summaries: &'q S,
     nodes: Vec<Node>,
     by_name: rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<String, u32>>,
+    /// Whether a re-export or a star through `specifier` is followed: always, but for
+    /// [`ConstantQuery`], which steps only where every loader resolves as the graph did.
+    follows: fn(&str) -> bool,
+    /// Each file's targets by specifier, built on its first step, when kept
+    /// ([`ConstantQuery`]: a module with n stars is then stepped through in n lookups, not n
+    /// scans of its imports).
+    targets: Option<rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<&'q str, Target>>>,
+    /// Whether each (file, specifier) names its target under every host
+    /// ([`crate::resolve::names_one_file`]), when kept ([`ConstantQuery`]): a re-export or star
+    /// whose specifier does not is not followed.
+    unique: Option<rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<String, bool>>>,
 }
 
 /// One question: the export `name` of `file`.
@@ -318,7 +329,75 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             summaries,
             nodes: Vec::new(),
             by_name: rustc_hash::FxHashMap::default(),
+            follows: |_| true,
+            targets: None,
+            unique: None,
         }
+    }
+
+    /// Whether `specifier`, written in `file` and resolved to `next`, names `next` under every
+    /// host ([`crate::resolve::names_one_file`], asked once per (file, specifier)).
+    fn unique(&mut self, file: FileId, specifier: &str, next: FileId) -> bool {
+        let graph = self.graph;
+        let Some(unique) = &mut self.unique else {
+            return true;
+        };
+        let known = unique.entry(file).or_default();
+        if let Some(&answer) = known.get(specifier) {
+            return answer;
+        }
+        let answer = match (graph.path(file), graph.path(next)) {
+            (Some(importer), Some(target)) => {
+                crate::resolve::names_one_file(importer, specifier, target, |path| {
+                    solid_kernel::work::tick();
+                    graph.file(path).is_some() || graph.resolver().exists_beyond_project(path)
+                })
+            }
+            _ => false,
+        };
+        known.insert(specifier.to_owned(), answer);
+        answer
+    }
+
+    /// The target of `specifier` in `file`, unresolved where the query does not follow it.
+    fn step(&mut self, file: FileId, specifier: &str) -> Target {
+        match self.target(file, specifier) {
+            Target::File(next) if !self.unique(file, specifier, next) => Target::Unresolved,
+            found => found,
+        }
+    }
+
+    /// [`Exports::step`] without [`Exports::unique`]'s question.
+    fn target(&mut self, file: FileId, specifier: &str) -> Target {
+        if !(self.follows)(specifier) {
+            return Target::Unresolved;
+        }
+        let Some(targets) = &mut self.targets else {
+            return step(self.graph, self.summaries, file, specifier);
+        };
+        let graph = self.graph;
+        let found = targets
+            .entry(file)
+            .or_insert_with(|| {
+                let mut by_specifier = rustc_hash::FxHashMap::default();
+                // The first import of a specifier, as [`target`] finds it.
+                for (record, target) in graph.imports(file) {
+                    solid_kernel::work::tick();
+                    if record.kind != ImportKind::Dynamic {
+                        by_specifier
+                            .entry(record.specifier.as_str())
+                            .or_insert(target);
+                    }
+                }
+                by_specifier
+            })
+            .get(specifier)
+            .copied()
+            .unwrap_or(Target::Unresolved);
+        if found == Target::Unresolved {
+            self.summaries.unresolved(file, specifier);
+        }
+        found
     }
 
     fn node(&mut self, file: FileId, name: &str) -> u32 {
@@ -352,7 +431,7 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             let node = &self.nodes[node as usize];
             (node.file, node.name.clone())
         };
-        let (graph, summaries) = (self.graph, self.summaries);
+        let summaries = self.summaries;
         let Some(summary) = summaries.summary(file) else {
             self.nodes[node as usize].answer = Some(Resolved::Opaque(file));
             return;
@@ -367,7 +446,7 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
                 Binding::ReExport {
                     specifier,
                     imported,
-                } => match (step(graph, summaries, file, specifier), imported) {
+                } => match (self.step(file, specifier), imported) {
                     (Target::File(next), Imported::Namespace) => Resolved::Namespace(next),
                     (Target::File(next), Imported::Name(imported)) => {
                         let next = self.node(next, imported);
@@ -396,7 +475,7 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
             return;
         }
         for star in summary.stars() {
-            match step(graph, summaries, file, star) {
+            match self.step(file, star) {
                 Target::File(next) => {
                     let next = self.node(next, &name);
                     self.nodes[node as usize].edges.push(next);
@@ -561,5 +640,87 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
         for &member in members {
             self.nodes[member as usize].on_stack = false;
         }
+    }
+}
+
+/// Whether `specifier` names a file relative to its importer (`./a`, `../a`, `.`, `..`): a path
+/// every loader and bundler resolves by the same rule as the graph (no package `exports`, no
+/// `paths` mapping, no workspace package read as its sources). Anything else (a bare
+/// specifier, an alias, an absolute path) may load another file than the graph's
+/// (`Resolver::runtime_export`, #86).
+pub fn relative_specifier(specifier: &str) -> bool {
+    specifier == "."
+        || specifier == ".."
+        || specifier.starts_with("./")
+        || specifier.starts_with("../")
+}
+
+/// The exported constants an importer reads (ARCHITECTURE.md D8, [`Summary::constant`]), each
+/// (module, name) resolved once per query (one per file, or one per pass over many files).
+///
+/// The import resolves to the declaring module's entry only where the importer's runtime is
+/// sure to link that declaration:
+///
+/// - every step, the import and each re-export on the way, is a relative specifier
+///   ([`relative_specifier`]) the graph resolves to a project file (an unresolved, external or
+///   deferred one is no answer, and a question never loads or works out one), and that file is
+///   the only one any host could take for it ([`crate::resolve::names_one_file`]: Vite tries
+///   `flags.js` before `flags.ts` and reads a directory's `package.json`, TypeScript and
+///   esbuild do neither, so where two candidates exist no host's answer is proven);
+/// - the declaring module is no `"use server"` module (its exports are server references on
+///   the client);
+/// - the chain ends at a declaration (a re-export by name or an `export *`, followed as the
+///   specification's `ResolveExport` does, [`resolve_export`]); a cycle, a name two stars
+///   provide from different places, or a module with no summary is no answer. A star the query
+///   does not follow adds no answer of its own: if it provided the name too, the import would
+///   be ambiguous and fail to link (no read produces a value);
+/// - the declaring module is no declaration file (its declarations are ambient), and its
+///   summary has a `const` line for the name.
+pub struct ConstantQuery<'q, R, S> {
+    exports: Exports<'q, R, S>,
+}
+
+impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
+    pub fn new(graph: &'q ModuleGraph<R>, summaries: &'q S) -> Self {
+        let mut exports = Exports::new(graph, summaries);
+        exports.follows = relative_specifier;
+        exports.targets = Some(rustc_hash::FxHashMap::default());
+        exports.unique = Some(rustc_hash::FxHashMap::default());
+        ConstantQuery { exports }
+    }
+
+    /// What `import { name } from "specifier"` (`"default"` for a default import), written in
+    /// `importer`, reads, when proven.
+    pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
+        solid_kernel::work::tick();
+        if !relative_specifier(specifier) {
+            return None;
+        }
+        // The import's own step is asked whether it names one file only once a constant is
+        // found (most imports are none: no look at the disk for them).
+        let Target::File(imported) = self.exports.target(importer, specifier) else {
+            return None;
+        };
+        let Resolved::Export { file, name, kind } = self.exports.resolve(imported, name) else {
+            return None;
+        };
+        // A type has no value; a `"use server"` module's export is a server reference on the
+        // client (a function), whatever its declaration holds.
+        if matches!(kind, ExportKind::Type | ExportKind::ServerFunction) {
+            return None;
+        }
+        let path = self.exports.graph.path(file)?;
+        if solid_summary::constants::is_declaration_file(path) {
+            return None;
+        }
+        let constant = self
+            .exports
+            .summaries
+            .summary(file)?
+            .constant(&name)
+            .cloned()?;
+        self.exports
+            .unique(importer, specifier, imported)
+            .then_some(constant)
     }
 }

@@ -114,6 +114,7 @@ graph TD
   solid_summary --> solid_kernel
   solid_summary --> solid_syntax
   solid_summary --> solid_compile
+  solid_summary --> solid_semantic
   solid_project --> solid_kernel
   solid_project --> solid_syntax
   solid_project --> solid_check
@@ -994,13 +995,41 @@ A summary depends on its module's text and path (the dialect) only: an imported 
 only used. It holds no position and is canonical (exports sorted, one per name; stars sorted),
 so a body edit, a comment, reordered statements or a new import keep it.
 
-*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.1`, then
+*Exported constants* (`solid_summary::constants`, `Summary::constant`): one bounded entry per
+exported top-level `const` (never `let`/`var`, `declare`, a namespace member or anything in a
+declaration file; a local `export { a as b }` and `export default a` included, and `export
+default <expression>` for its value once) whose initializer the module's own constants
+(`solid_semantic::values`, no `Outside`) fold to a primitive (an object or array never: any
+importer may change it), or that reads the build's environment (`import.meta.env.NAME`: one
+value per build, `Constant::Environment`). A `const` is never written (an assignment throws), so
+each importer's read either throws (its temporal dead zone, a cycle) or sees that value. Strings
+at most 1 KiB, at most 256 entries and 16 KiB of strings per summary. Only a module with a
+candidate (an exported `const` whose initializer has a foldable shape) pays for scopes (the
+caller's when it has them) and the fold. In the project host, an importer's checks read them
+through the host's `ask_import` (`solid_semantic::host`), the constants' `Outside` seam:
+`query::ConstantQuery` resolves the import to the declaring module's entry only through relative
+specifiers the graph resolves to project files (a bare specifier, an alias or an absolute path
+may load another file, #86), each the only candidate any host could take for it
+(`resolve::names_one_file`: Vite tries `.js` before `.ts` and reads a directory's
+`package.json`, TypeScript and esbuild do neither, so two candidates, on the project's files or
+on disk through `Resolver::exists_beyond_project`, are no answer), never from a `"use server"`
+module (its exports are server references on the client), re-exports and stars
+followed as `resolve_export` follows them (a cycle, an ambiguous star or an opaque module is no
+answer). The file's checks record every answer they read (`FileChecks::constants`, in the
+cache too); after a load or an edit the store asks them again for the dirty files
+(`Project::reconstant`: the D8 cutoff makes an importer dirty when the declaring module's
+summary, so its `const` line, changed) and processes again each file whose answer moved, once
+(a summary depends on its text alone). A load's threads do not share the graph: they record
+what they read, unanswered, and `reconstant` answers it after the load.
+
+*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.2`, then
 `server`, `export <name> <kind>`, `reexport <name> <specifier> <imported|*>` sorted by name,
 `star <specifier>` sorted, `plain <name>` sorted (1.1: a declared export whose type is its
 declaration's own, `Summary::plain`: a function or class declaration, an enum, a `const` with
 no type annotation holding a function, class or literal written in place, never an alias
 such as Solid's `Accessor<T>`, so the project host answers "is this import an accessor" no
-without the type layer, D12); fields escape `\`, space, newline, CR, tab, the empty string and a
+without the type layer, D12), `const <name> <kind> [<value>]` sorted (1.2: the exported
+constants, `undefined`, `null`, `true`, `false`, `env`, `number <text>`, `string <text>`); fields escape `\`, space, newline, CR, tab, the empty string and a
 name spelled `*`. `Summary::decode` reads it back. `FORMAT_VERSION` is `major.minor`, as D4's:
 within a major the format only grows (a reader skips unknown line tags and reads an unknown kind
 as `unknown`), a newer or older major is refused (`DecodeError::NewerMajor`/`OlderMajor`), and a

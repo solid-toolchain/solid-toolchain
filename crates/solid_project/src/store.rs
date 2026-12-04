@@ -30,9 +30,9 @@ use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::{Diagnostic, Edit};
 use solid_semantic::calls::Redirected;
 use solid_semantic::host::{
-    AskPrograms, AskRedirects, Host, Known, Platform, RenderConfig, TypeScope,
+    AskImport, AskPrograms, AskRedirects, Host, Known, Platform, RenderConfig, TypeScope,
 };
-use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
+use solid_summary::{Constant, Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
 use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses, collects_uses};
@@ -214,6 +214,28 @@ pub(crate) struct FileChecks {
     /// the call graph's identities rest on it); `None` when none asked, and the results do
     /// not depend on it.
     pub redirects: Option<Redirected>,
+    /// What the module summaries proved of the file's imports when they were computed
+    /// ([`Coverage::constant`]: each (specifier, imported name) the constants asked, with the
+    /// exported constant it read, or `None`), in the order asked; `None` when nothing asked. The results
+    /// depend on them: a dependency whose summary changes one is processed again
+    /// ([`crate::Project`]'s `reconstant`).
+    pub constants: Option<Vec<AskedConstant>>,
+}
+
+/// Where each (specifier, imported name) is among the answers given.
+type AskedIndex = FxHashMap<String, FxHashMap<String, usize>>;
+
+/// The module summaries' answer for an import: (specifier, imported name).
+pub(crate) type AskConstant<'a> = dyn Fn(&str, &str) -> Option<Constant> + 'a;
+
+/// One import the constants asked the module summaries about ([`FileChecks::constants`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AskedConstant {
+    pub specifier: String,
+    /// The imported name (`"default"` for a default import).
+    pub name: String,
+    /// What the summaries proved, `None`: nothing.
+    pub answer: Option<Constant>,
 }
 
 /// What the host's resolver knows of one file, for one processing ([`process`]), each asked
@@ -231,6 +253,14 @@ pub(crate) struct Coverage<'a> {
     answer: std::cell::OnceCell<TypeScope>,
     resolver: RedirectSource<'a>,
     redirects: std::cell::OnceCell<Redirected>,
+    /// The module summaries' answer for an import (specifier, imported name), when the host
+    /// has them ([`Coverage::with_constants`]).
+    constants: Option<&'a AskConstant<'a>>,
+    /// The answers given, in the order asked (the same for the same text and checks), and
+    /// where each (specifier, name) is among them.
+    constants_asked: std::cell::RefCell<(Vec<AskedConstant>, AskedIndex)>,
+    /// Whether `constants` answers under the summaries the results must be under.
+    constants_settled: bool,
 }
 
 enum CoverageSource<'a> {
@@ -251,6 +281,9 @@ impl<'a> Coverage<'a> {
             answer: std::cell::OnceCell::new(),
             resolver: RedirectSource::Known(redirects),
             redirects: std::cell::OnceCell::new(),
+            constants: None,
+            constants_asked: std::cell::RefCell::default(),
+            constants_settled: false,
         }
     }
 
@@ -261,7 +294,65 @@ impl<'a> Coverage<'a> {
             answer: std::cell::OnceCell::new(),
             resolver: RedirectSource::Ask(resolve),
             redirects: std::cell::OnceCell::new(),
+            constants: None,
+            constants_asked: std::cell::RefCell::default(),
+            constants_settled: false,
         }
+    }
+
+    /// These answers, with `constants` answering what the module summaries prove of an import
+    /// (specifier, imported name: [`crate::query::ConstantQuery`]).
+    /// `settled`: the summaries the answers come from are the ones the file's results must be
+    /// under (not a load's earlier state), so a cached result recorded under other answers is
+    /// stale ([`Coverage::constants_hold`]).
+    pub(crate) fn with_constants(mut self, constants: &'a AskConstant<'a>, settled: bool) -> Self {
+        self.constants = Some(constants);
+        self.constants_settled = settled;
+        self
+    }
+
+    /// Whether a cached result that read `asked` holds under these answers: always while the
+    /// answers are not settled (a load asks again once it applied every summary), else when
+    /// each import still reads what it read.
+    pub(crate) fn constants_hold(&self, asked: &[AskedConstant]) -> bool {
+        !self.constants_settled
+            || asked.iter().all(|constant| {
+                self.constant(&constant.specifier, &constant.name) == constant.answer
+            })
+    }
+
+    /// What the module summaries prove of `import { name } from "specifier"`, asked now if it
+    /// was not (and recorded: [`Coverage::constants_asked`]); `None` without summaries.
+    pub(crate) fn constant(&self, specifier: &str, name: &str) -> Option<Constant> {
+        let ask = self.constants?;
+        // Looked up by the borrowed names: an import is asked up to three times per file (the
+        // constants, and the modes' table per build), and only the first allocates.
+        {
+            let asked = self.constants_asked.borrow();
+            if let Some(&index) = asked.1.get(specifier).and_then(|names| names.get(name)) {
+                return asked.0[index].answer.clone();
+            }
+        }
+        let answer = ask(specifier, name);
+        let mut asked = self.constants_asked.borrow_mut();
+        let index = asked.0.len();
+        asked.0.push(AskedConstant {
+            specifier: specifier.to_owned(),
+            name: name.to_owned(),
+            answer: answer.clone(),
+        });
+        asked
+            .1
+            .entry(specifier.to_owned())
+            .or_default()
+            .insert(name.to_owned(), index);
+        answer
+    }
+
+    /// The imports [`Coverage::constant`] answered, in the order asked; `None` when none was.
+    pub(crate) fn constants_asked(&self) -> Option<Vec<AskedConstant>> {
+        let asked = self.constants_asked.borrow();
+        (!asked.0.is_empty()).then(|| asked.0.clone())
     }
 
     /// Where the file's Solid specifiers resolve, asked now if it was not.
@@ -341,6 +432,7 @@ pub(crate) fn process(
             verdicts: Mutex::default(),
             programs: coverage.asked(),
             redirects: coverage.redirects_asked(),
+            constants: coverage.constants_asked(),
         }),
     };
     let allocator = Allocator::default();
@@ -379,11 +471,19 @@ pub(crate) fn process(
     // Where the resolver sends the file's Solid specifiers, for the identities: asked when a
     // fact needs it.
     let resolve = || coverage.redirects();
+    // What the module summaries prove of an import (D8's exported constants): asked when the
+    // constants read one.
+    let imported = |specifier: &str, name: &str| {
+        coverage
+            .constant(specifier, name)
+            .and_then(|constant| exported(&constant))
+    };
     let base = checks.transform(path);
     let transform = TransformOptions {
         host: Host {
             ask_programs: Some(AskPrograms(&ask)),
             ask_redirects: Some(AskRedirects(&resolve)),
+            ask_import: Some(AskImport(&imported)),
             ..base.host
         },
         ..base
@@ -471,8 +571,17 @@ pub(crate) fn process(
         verify_fixes,
         coverage.asked(),
         coverage.redirects_asked(),
+        coverage.constants_asked(),
         script,
     )
+}
+
+/// An exported constant as the constants' facts read it.
+pub(crate) fn exported(constant: &Constant) -> Option<solid_semantic::values::Exported> {
+    Some(match constant {
+        Constant::Environment => solid_semantic::values::Exported::Environment,
+        constant => solid_semantic::values::Exported::Constant(constant.value()?),
+    })
 }
 
 /// A file's record taken from a compile's own session instead of a load of the store's
@@ -603,6 +712,7 @@ fn observe(
         true,
         coverage.asked(),
         coverage.redirects_asked(),
+        coverage.constants_asked(),
         script,
     ))
 }
@@ -631,12 +741,16 @@ fn results(
 ) -> Results {
     let summary = match summary {
         Some(summary) => summary,
-        None => summarize_checked(
-            &session.module().program,
-            text,
-            path,
-            analysis.as_ref().ok(),
-        ),
+        None => {
+            let (module, scoping) = session.scoped();
+            summarize_checked(
+                &module.program,
+                text,
+                path,
+                analysis.as_ref().ok(),
+                Some(scoping),
+            )
+        }
     };
     let mut pending: Vec<Pending> = Vec::new();
     let mut imported: Vec<ImportedToken> = Vec::new();
@@ -697,6 +811,7 @@ fn split(
     fixes_verified: bool,
     programs: Option<TypeScope>,
     redirects: Option<Redirected>,
+    constants: Option<Vec<AskedConstant>>,
     script: bool,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
@@ -734,6 +849,7 @@ fn split(
             verdicts: Mutex::default(),
             programs,
             redirects,
+            constants,
         }),
     }
 }
@@ -819,7 +935,9 @@ fn summary_of<'a>(
     path: &str,
 ) -> Summary {
     if !wants_analysis(text, path) {
-        return summarize_checked(&module.program, text, path, None);
+        // The tree is the summary's alone: its scopes are built on it when it has a candidate
+        // constant.
+        return summarize_checked(&module.program, text, path, None, None);
     }
     let defaults = solid_compile::default_built_ins();
     let transform = analysis_options(path, &defaults);
@@ -830,7 +948,14 @@ fn summary_of<'a>(
         &[],
     )
     .ok();
-    summarize_checked(&session.module().program, text, path, analysis.as_ref())
+    let (module, scoping) = session.scoped();
+    summarize_checked(
+        &module.program,
+        text,
+        path,
+        analysis.as_ref(),
+        Some(scoping),
+    )
 }
 
 /// D4's analysis of a file the store checks, as [`solid_compile::analyze`] gives it under the

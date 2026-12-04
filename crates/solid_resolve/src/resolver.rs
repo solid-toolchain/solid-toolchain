@@ -1368,6 +1368,13 @@ impl Resolver for NodeResolver {
         self.resolve_with(importer, specifier, files, false)
     }
 
+    /// The disk's answer: a file the project does not hold (a `.mjs`, a gitignored emit beside
+    /// its source, a `package.json`) may be what another host loads. Asked only for an import
+    /// that reads an exported constant (`solid_project::query::ConstantQuery`).
+    fn exists_beyond_project(&self, path: &str) -> bool {
+        Path::new(path).exists()
+    }
+
     /// Resolves the batch's specifiers that go to `oxc_resolver` on every core into the memo
     /// (a project load: about 1,600 distinct resolutions for codeimage's 1,222 files).
     fn prepare(&self, requests: &[(&str, &str)]) {

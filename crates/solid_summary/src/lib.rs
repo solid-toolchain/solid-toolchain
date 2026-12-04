@@ -3,7 +3,8 @@
 //! A [`Summary`] is what another module can know about a module without reading its body: each
 //! export, what kind of thing it is ([`ExportKind`]: a component, a signal, a store, a server
 //! function, ...), the re-exports it forwards from other modules (recorded by specifier, not
-//! resolved: [`Binding::ReExport`], [`Summary::stars`]), and whether the whole module is a
+//! resolved: [`Binding::ReExport`], [`Summary::stars`]), the exported constants an importer may
+//! read as known ([`Summary::constant`], [`constants`]), and whether the whole module is a
 //! `"use server"` module. [`summarize`] builds it from the module's syntax and the compiler's
 //! public facts (D4's [`solid_compile::analyze`]); the project host (`solid_project`) stores one
 //! per file, resolves re-exports through its module graph, and uses [`Summary::hash`] as the
@@ -28,17 +29,19 @@
 //! but it bumps the minor too, so that every stored hash is invalidated with it.
 
 mod classify;
+pub mod constants;
 pub mod format;
 
 pub use classify::{
     analysis_options, summarize, summarize_checked, summarize_parsed, wants_analysis,
 };
+pub use constants::Constant;
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).
-pub const FORMAT_VERSION: &str = "1.1";
+pub const FORMAT_VERSION: &str = "1.2";
 pub const FORMAT_MAJOR: u32 = 1;
-pub const FORMAT_MINOR: u32 = 1;
+pub const FORMAT_MINOR: u32 = 2;
 
 /// What an export is, as far as another module needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -159,6 +162,8 @@ pub struct Summary {
     stars: Vec<String>,
     /// The declared exports whose type is their declaration's own ([`Summary::plain`]), sorted.
     plain: Vec<String>,
+    /// The exported constants ([`Summary::constant`]), sorted by name.
+    constants: Vec<(String, Constant)>,
     hash: u64,
 }
 
@@ -183,6 +188,7 @@ impl Summary {
             exports: kept,
             stars,
             plain: Vec::new(),
+            constants: Vec::new(),
             hash: 0,
         };
         summary.hash = fnv1a64(summary.encode().as_bytes());
@@ -205,6 +211,56 @@ impl Summary {
         self.plain = plain;
         self.hash = fnv1a64(self.encode().as_bytes());
         self
+    }
+
+    /// The summary with `constants` ([`Summary::constant`]); a name that is no declared value
+    /// export (a re-export, a type, or no export) is left out, and so is a repeated name.
+    pub fn with_constants(
+        mut self,
+        constants: impl IntoIterator<Item = (String, Constant)>,
+    ) -> Summary {
+        let mut constants: Vec<(String, Constant)> = constants
+            .into_iter()
+            .filter(|(name, _)| {
+                self.export(name).is_some_and(|export| {
+                    matches!(export.binding, Binding::Local(kind) if kind != ExportKind::Type)
+                })
+            })
+            .collect();
+        if constants.is_empty() && self.constants.is_empty() {
+            // Nothing changes: no encoding to hash again.
+            return self;
+        }
+        constants.sort_by(|a, b| a.0.cmp(&b.0));
+        constants.dedup_by(|later, earlier| later.0 == earlier.0);
+        if self.constants.is_empty() {
+            // The `const` lines end the encoding, and FNV-1a's state is its hash: the hash goes
+            // on over them alone (the rest of the summary is not encoded again).
+            self.constants = constants;
+            let mut lines = String::new();
+            self.encode_constants(&mut lines);
+            self.hash = fnv1a64_from(self.hash, lines.as_bytes());
+        } else {
+            self.constants = constants;
+            self.hash = fnv1a64(self.encode().as_bytes());
+        }
+        debug_assert_eq!(self.hash, fnv1a64(self.encode().as_bytes()));
+        self
+    }
+
+    /// What every importer of the declared export `name` reads, whenever its read produces a
+    /// value ([`constants`]: a top-level `const` the module never writes, folded to a bounded
+    /// primitive, or a read of the build's environment); `None`: not proven.
+    pub fn constant(&self, name: &str) -> Option<&Constant> {
+        self.constants
+            .binary_search_by(|(constant, _)| constant.as_str().cmp(name))
+            .ok()
+            .map(|index| &self.constants[index].1)
+    }
+
+    /// The exported constants ([`Summary::constant`]), sorted by name.
+    pub fn constants(&self) -> &[(String, Constant)] {
+        &self.constants
     }
 
     /// Whether the declared export `name`'s value has its declaration's own type, never an
@@ -276,7 +332,11 @@ impl Summary {
 /// FNV-1a, 64 bits: small, stable, and enough for change detection of a few hundred bytes (no
 /// adversary picks the summaries).
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a64_from(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+/// [`fnv1a64`] of a text that starts with one whose hash is `hash` and goes on with `bytes`.
+fn fnv1a64_from(mut hash: u64, bytes: &[u8]) -> u64 {
     for &byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
