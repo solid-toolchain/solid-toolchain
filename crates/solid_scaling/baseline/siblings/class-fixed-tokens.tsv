@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/class-fixed-tokens@const	504 186482 -2 59	504 186482 -2 59	504 193744 -2 63	504 186718 -2 56	504 186718 -2 56	504 186483 -2 59	72 177795 -2 270
+siblings/class-fixed-tokens@attribute	564 226700 3 180	560 227358 3 183	564 235415 3 185	512 226230 1 172	554 227702 0 178	564 225992 3 157	76 204865 -1 310
+siblings/class-fixed-tokens@class	558 227612 3 186	572 228282 3 191	558 236327 3 191	564 227162 3 173	552 228667 0 180	564 225999 3 157	841 416990 -7 12834
+siblings/class-fixed-tokens@child	518 225125 1 161	560 226535 3 167	518 233842 1 166	518 225144 1 161	560 227393 3 173	524 224278 1 147	76 204795 -1 310
+siblings/class-fixed-tokens@show-callback	508 229431 -1 135	508 229431 -1 135	508 238215 -1 141	508 228542 -1 126	508 228542 -1 126	508 229454 -1 135	64 211593 -4 322
+siblings/class-fixed-tokens@memo	502 188909 -2 59	502 188909 -2 59	502 196278 -2 64	502 189144 -2 57	502 189144 -2 57	502 188910 -2 59	72 181104 -2 299
+siblings/class-fixed-tokens@handler	520 226844 1 177	568 228350 3 184	520 235350 1 182	4 195337 -1 150	16 197375 1 168	506 223746 -1 143	76 206549 -1 312

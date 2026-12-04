@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+size/long-joined-string@const	25 299542 1 58	25 299542 1 58	25 300660 1 62	25 299522 1 55	25 299522 1 55	25 299543 1 58	25 108783 1 270
+size/long-joined-string@attribute	50 335943 2 179	50 336601 2 182	50 338258 2 184	50 335473 2 171	50 336945 2 177	50 335235 2 156	-25 117690 -1 309
+size/long-joined-string@class	50 336855 2 185	50 337525 2 190	50 339170 2 190	50 336405 2 172	50 337910 2 179	50 335242 2 156	16421 119760 3 349
+size/long-joined-string@child	50 334370 2 160	50 335778 2 166	50 336687 2 165	50 334387 2 160	50 336636 2 172	50 333521 2 146	-25 117620 -1 309
+size/long-joined-string@show-callback	50 338674 2 134	50 338674 2 134	50 341314 2 140	50 337783 2 125	50 337783 2 125	50 338695 2 134	-25 124418 -1 321
+size/long-joined-string@memo	25 301971 1 58	25 301971 1 58	25 303196 1 63	25 301950 1 56	25 301950 1 56	25 301972 1 58	-25 112117 -1 300
+size/long-joined-string@handler	50 336087 2 176	50 337593 2 183	50 338449 2 181	50 103200 2 149	50 105238 2 167	50 332989 2 142	-25 119374 -1 311

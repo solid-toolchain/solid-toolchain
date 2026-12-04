@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/booleans@native	95 245237 -5 938	91 246142 -5 941	95 255453 -5 943	591 252570 -5 928	587 254610 -5 947	363 296951 -1 660	80 228916 -3 500
+siblings/booleans@component-props	345 292961 0 389	345 292961 0 389	345 303186 0 394	347 290076 0 380	347 290076 0 380	335 293746 0 389	80 203397 -3 248
+siblings/booleans@spread	341 300081 -1 688	345 301586 -1 695	341 310330 -1 693	1059 355025 -8 931	1059 355027 -8 931	359 300119 -1 674	80 230087 -3 500
+siblings/booleans@svg	95 247911 -3 943	99 248811 -3 946	95 258253 -3 948	571 255038 -5 932	579 257080 -3 951	347 301792 -1 676	64 231169 -3 500
+siblings/booleans@input	91 248742 -5 935	87 249647 -5 938	91 258958 -5 940	587 256048 -5 926	587 258089 -5 945	363 298512 -1 660	80 228920 -3 500
+siblings/booleans@custom-element	113 247507 -3 947	109 248416 -3 950	113 257723 -3 952	587 252849 -5 929	599 254896 -3 948	361 297044 -1 660	80 223320 -3 244

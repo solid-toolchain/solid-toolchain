@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/call-arguments@const	-100 247980 1 65	-100 247980 1 65	-100 254544 1 69	-100 248207 1 62	-100 248207 1 62	-100 247981 1 65	-28 228917 1 227
+siblings/call-arguments@attribute	-573 396327 -1 196	-581 396985 -1 199	-573 404336 -1 201	-569 395857 -1 188	-577 397329 -1 194	-565 395619 -1 173	0 267691 2 252
+siblings/call-arguments@class	-577 397239 -1 202	-577 397909 -1 207	-577 405248 -1 207	-581 396789 -1 189	-581 398294 -1 196	-565 395626 -1 173	0 267709 2 252
+siblings/call-arguments@child	-589 394766 -1 177	-597 396174 -1 183	-589 402777 -1 182	-518 394783 2 177	-597 397032 -1 189	-518 393917 2 163	-20 267661 2 252
+siblings/call-arguments@show-callback	-518 427722 2 151	-518 427722 2 151	-518 435808 2 157	-526 426831 2 142	-526 426831 2 142	-522 427743 2 151	-20 320251 2 329
+siblings/call-arguments@memo	-100 257340 1 65	-100 257340 1 65	-100 264011 1 70	-100 257566 1 63	-100 257566 1 63	-100 257341 1 65	-28 238058 1 232
+siblings/call-arguments@handler	-573 410291 -1 192	-581 411797 -1 199	-573 418099 -1 197	-506 387661 2 165	-502 389699 2 183	-514 407193 0 158	0 275901 2 252

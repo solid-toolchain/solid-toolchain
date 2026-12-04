@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/comma-sequence@const	157 389847 -5 63	157 389847 -5 63	157 401514 -5 67	157 390584 -5 60	157 390584 -5 60	157 389848 -5 63	224 368791 -6 232
+siblings/comma-sequence@attribute	27 544136 -6 194	35 544794 -6 197	27 557503 -6 199	31 543665 -6 186	31 545137 -6 192	31 543428 -6 171	200 423874 -7 259
+siblings/comma-sequence@class	31 545049 -6 200	27 545719 -6 205	31 558416 -6 205	31 544599 -6 187	27 546104 -6 194	31 543435 -6 171	200 423891 -7 259
+siblings/comma-sequence@child	23 542574 -8 175	31 543982 -6 181	23 555943 -8 180	15 542601 -8 175	31 544850 -6 187	19 541725 -8 161	195 428648 -8 266
+siblings/comma-sequence@show-callback	5 575514 -8 149	5 575514 -8 149	5 588703 -8 155	5 574623 -8 140	5 574623 -8 140	5 575535 -8 149	193 519560 -10 358
+siblings/comma-sequence@memo	174 399203 -5 65	174 399203 -5 65	174 410977 -5 70	174 399939 -5 63	174 399939 -5 63	174 399204 -5 65	241 383361 -6 238
+siblings/comma-sequence@handler	19 558051 -8 190	35 559557 -6 197	19 570962 -8 195	27 519356 -6 163	27 521394 -6 181	15 554953 -8 156	200 431800 -7 259

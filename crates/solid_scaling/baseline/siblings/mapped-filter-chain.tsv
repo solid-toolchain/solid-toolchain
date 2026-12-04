@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/mapped-filter-chain@const	955 103621 0 116	955 104258 0 119	955 107564 0 121	951 103705 0 117	955 105177 0 126	951 102734 0 103	-9 90195 0 230
+siblings/mapped-filter-chain@attribute	957 160972 2 223	967 161773 2 228	957 166201 2 228	955 160538 1 212	971 163110 2 225	971 159277 2 189	-5 111351 1 248
+siblings/mapped-filter-chain@class	969 161902 2 231	965 162695 2 234	969 167131 2 236	981 162228 2 217	987 164794 2 231	971 159284 2 189	-5 111375 1 248
+siblings/mapped-filter-chain@child	955 158829 1 200	969 160374 2 207	955 164060 1 205	920 159293 0 200	975 162727 2 220	924 156986 0 174	-26 144349 -4 420
+siblings/mapped-filter-chain@show-callback	938 168014 2 187	995 168688 4 192	938 173475 2 193	950 167644 2 182	973 169153 3 192	948 167135 2 174	-1 139257 2 332
+siblings/mapped-filter-chain@memo	951 106980 0 116	955 107617 0 119	951 111026 0 121	951 107058 0 117	955 108530 0 126	951 106093 0 103	-9 93554 0 231
+siblings/mapped-filter-chain@handler	967 163063 2 220	977 164710 2 229	967 168250 2 226	-18 142770 0 162	-14 144956 3 181	932 158933 0 173	-5 113559 1 247

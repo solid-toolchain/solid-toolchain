@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/style-computed-keys@native	-47 835925 -4 3275	-47 836579 -4 3278	-47 861324 -4 3280	-67 958006 -2 4007	-67 959960 -2 4022	-17 796450 0 3219	-47 1110697 -7 8108
+siblings/style-computed-keys@component-props	-17 717966 0 135	-17 717966 0 135	-17 743374 0 140	-13 717094 0 126	-13 717094 0 126	-17 717987 0 135	-9 605721 0 250
+siblings/style-computed-keys@spread	-17 721968 0 172	-16 723474 0 179	-17 747400 0 177	-17 721122 0 148	-17 721124 0 148	-20 777536 0 1695	-39 1027798 -5 5023
+siblings/style-computed-keys@svg	-55 842703 -6 3308	-55 843355 -6 3311	-55 868228 -6 3313	-67 960485 -2 4012	-67 962444 -2 4028	-17 801299 0 3235	-47 1114492 -7 8114
+siblings/style-computed-keys@input	-47 835856 -4 3272	-47 836510 -4 3275	-47 861255 -4 3277	-67 957914 -2 4005	-65 959867 -2 4020	-17 796481 0 3219	-47 1110777 -7 8108
+siblings/style-computed-keys@custom-element	-47 837341 -4 3281	-47 837999 -4 3284	-47 862740 -4 3286	-67 958288 -2 4009	-67 960250 -2 4024	-17 796541 0 3219	-47 1110691 -7 8103

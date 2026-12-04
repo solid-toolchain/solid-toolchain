@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/style-repeated-keys@native	-11 399587 -2 1556	-35 400237 -5 1559	-13 414063 -2 1561	185 479093 12 2468	185 481043 12 2483	-117 427252 3 743	172 560673 1 2884
+siblings/style-repeated-keys@component-props	-150 394587 -1 133	-150 394587 -1 133	-152 409072 -1 138	-152 393713 -1 124	-152 393713 -1 124	-152 394606 -1 133	-113 335628 -2 250
+siblings/style-repeated-keys@spread	-119 398614 0 171	-123 400119 0 178	-121 413123 0 176	-119 397768 0 147	-119 397770 0 147	-111 426024 2 585	186 523740 4 1492
+siblings/style-repeated-keys@svg	-38 402131 -2 1569	-54 402777 -5 1572	-40 416733 -2 1574	173 481572 12 2473	173 483527 12 2489	-101 432126 4 760	160 564372 1 2890
+siblings/style-repeated-keys@input	-32 399520 -2 1553	-56 400170 -5 1556	-34 413996 -2 1558	185 479001 12 2466	182 480950 12 2481	-117 427283 3 743	172 560753 1 2884
+siblings/style-repeated-keys@custom-element	-41 401859 -5 1566	-45 402513 -5 1569	-43 416335 -5 1571	185 479375 12 2470	185 481333 12 2485	-117 427343 3 743	172 560489 1 2866

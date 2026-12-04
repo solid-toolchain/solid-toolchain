@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/mapped-keyed-chain@const	-30 188229 -5 121	-30 188865 -5 124	-30 195739 -5 126	-34 188500 -5 122	-30 189972 -5 131	-34 187342 -5 108	-39 167260 -6 240
+siblings/mapped-keyed-chain@attribute	-172 270503 -12 229	-154 271302 -12 234	-172 279456 -12 234	-170 270255 -13 218	-164 272827 -12 231	-156 268798 -12 195	-47 205496 -8 258
+siblings/mapped-keyed-chain@class	-166 271431 -12 237	-156 272224 -12 240	-166 280384 -12 242	-150 271945 -12 223	-150 274509 -12 237	-156 268805 -12 195	-47 205520 -8 258
+siblings/mapped-keyed-chain@child	-168 268352 -13 206	-160 269897 -12 213	-168 277307 -13 211	-183 269030 -13 207	-158 272437 -12 226	-176 266532 -13 181	-62 277779 -11 542
+siblings/mapped-keyed-chain@show-callback	-146 281144 -7 194	-127 281793 -6 198	-146 290172 -7 200	-144 280962 -7 189	-142 282446 -7 198	-146 280265 -7 181	-52 254503 -9 348
+siblings/mapped-keyed-chain@memo	-34 192487 -5 121	-30 193124 -5 124	-34 200100 -5 126	-34 192753 -5 122	-30 194225 -5 131	-34 191600 -5 108	-39 172682 -6 241
+siblings/mapped-keyed-chain@handler	-160 274320 -12 226	-148 275969 -12 235	-160 283074 -12 232	-89 243222 -10 169	-87 245408 -7 188	-99 270207 -10 180	-47 208537 -8 257

@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/style-inert-keys@native	7 398585 0 1471	15 399235 0 1474	7 413104 0 1476	7 487812 0 2850	7 489762 0 2865	13 434080 0 914	-69 574191 -8 3218
+siblings/style-inert-keys@component-props	13 399756 0 134	13 399756 0 134	13 414284 0 139	5 398882 0 125	5 398882 0 125	3 399777 0 134	-47 338457 -2 250
+siblings/style-inert-keys@spread	1 403756 0 171	9 405263 0 178	1 418308 0 176	5 402910 0 147	1 402912 0 147	1 432060 0 670	-60 523442 -6 1276
+siblings/style-inert-keys@svg	7 401135 0 1484	11 401781 0 1487	7 415780 0 1489	7 490291 0 2855	7 492246 0 2871	1 438927 0 930	-69 577890 -8 3224
+siblings/style-inert-keys@input	7 398518 0 1468	15 399168 0 1471	7 413037 0 1473	7 487720 0 2848	7 489669 0 2863	13 434111 0 914	-69 574271 -8 3218
+siblings/style-inert-keys@custom-element	11 400862 0 1481	-13 401516 -3 1484	11 415381 0 1486	7 488094 0 2852	7 490052 0 2867	13 434171 0 914	-64 560150 -7 2565

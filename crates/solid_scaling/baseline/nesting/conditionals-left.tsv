@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+nesting/conditionals-left@const	-54 1555786 -3 71	-54 1555786 -3 71	-54 1605870 -3 75	-54 1558829 -3 68	-54 1558829 -3 68	-54 1555787 -3 71	-54 1284811 -3 237
+nesting/conditionals-left@attribute	-79 1690394 -4 200	-79 1691051 -4 203	-79 1744739 -4 205	-79 1689050 -4 189	-79 1690518 -4 195	-79 1689686 -4 177	-54 1460192 -3 263
+nesting/conditionals-left@class	-79 1691306 -4 206	-79 1691976 -4 211	-79 1745651 -4 211	-79 1690856 -4 193	-79 1692361 -4 200	-79 1689693 -4 177	-54 1460209 -3 263
+nesting/conditionals-left@child	-79 1670975 -4 183	-79 1671616 -4 186	-79 1725322 -4 188	-79 1670208 -4 180	-79 1671692 -4 189	-79 1670127 -4 169	-54 1460194 -3 262
+nesting/conditionals-left@show-callback	-79 1665495 -4 155	-79 1665495 -4 155	-79 1717101 -4 161	-79 1664604 -4 146	-79 1664604 -4 146	-79 1665517 -4 155	-54 1465813 -3 268
+nesting/conditionals-left@memo	-54 1558228 -3 72	-54 1558228 -3 72	-54 1608419 -3 77	-54 1561270 -3 70	-54 1561270 -3 70	-54 1558229 -3 72	-54 1287189 -3 243
+nesting/conditionals-left@handler	-79 1662892 -4 196	-79 1664398 -4 203	-79 1714220 -4 201	-79 1429587 -4 169	-79 1431625 -4 187	-79 1659794 -4 162	-54 1461526 -3 263

@@ -18,7 +18,7 @@
 //! [`CURVATURE_PER_ITEM`]), whatever its ratios. A pin holds the case's three counts, and its
 //! curvature may not move by more than 2%: a second quadratic in a pinned shape shows even when
 //! the ratio stays near 4, and a fix shows. Linear work moves neither verdict. And every case's
-//! `Q` may not move from its recorded value (`baseline.tsv`, [`baseline`]) by more than
+//! `Q` may not move from its recorded value (`baseline/<pattern>/<construct>.tsv`, [`baseline`]) by more than
 //! `max(2%, 128)`, whatever its `W(4n)`: a small quadratic beside a large linear term passes the
 //! bound but not its baseline.
 //!

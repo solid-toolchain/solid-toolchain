@@ -1,0 +1,10 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/array-elements@const	-11 406780 -8 63	-11 406780 -8 63	-11 420239 -8 67	-11 407517 -8 60	-11 407517 -8 60	-11 406781 -8 63	58 378575 -9 233
+siblings/array-elements@attribute	-231 560692 -7 193	-213 561350 -7 196	-231 575851 -7 198	-215 560221 -7 185	-231 561693 -10 191	-223 559984 -7 170	51 437291 -10 258
+siblings/array-elements@class	-215 561617 -7 199	-221 562287 -7 204	-215 576776 -7 204	-213 561167 -7 186	-235 562670 -10 193	-223 560003 -7 170	51 437308 -10 258
+siblings/array-elements@child	-255 559103 -9 174	-225 560511 -10 180	-255 574264 -9 179	-261 559116 -9 174	-221 561367 -10 186	-255 558254 -9 160	46 442065 -11 265
+siblings/array-elements@show-callback	-321 590417 -11 148	-321 590417 -11 148	-321 605398 -11 154	-321 589526 -11 139	-321 589526 -11 139	-321 590438 -11 148	32 533250 -12 349
+siblings/array-elements@memo	-5 416143 -8 65	-5 416143 -8 65	-5 429709 -8 70	-5 416879 -8 63	-5 416879 -8 63	-5 416144 -8 65	58 393111 -9 237
+siblings/array-elements@handler	-227 573022 -7 189	-205 574528 -7 196	-227 587725 -7 194	-263 528933 -9 162	-263 530971 -9 180	-275 569926 -11 155	51 445219 -10 258

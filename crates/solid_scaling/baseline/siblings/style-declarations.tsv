@@ -1,0 +1,9 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/style-declarations@native	-4 65973 -1 178	-4 66623 -1 181	-4 68043 -1 183	-4 79386 -1 163	-4 81416 -1 180	0 71728 0 140	-43 139084 -10 2806
+siblings/style-declarations@component-props	0 72168 0 129	0 72168 0 129	0 74247 0 134	0 71321 0 120	0 71321 0 120	0 72188 0 129	0 35477 0 244
+siblings/style-declarations@spread	0 76167 0 167	8 77672 0 174	0 78270 0 172	-4 81336 -1 158	-4 81338 -1 158	0 75367 0 154	0 51759 0 356
+siblings/style-declarations@svg	-4 68408 -1 184	-4 69053 -1 187	-4 70604 -1 189	-4 81858 -1 167	-4 83896 -1 185	0 76575 0 156	-43 142883 -10 2812
+siblings/style-declarations@input	-4 65906 -1 175	-4 66556 -1 178	-4 67976 -1 180	-4 79292 -1 161	-4 81325 -1 178	0 71759 0 140	-43 139164 -10 2806
+siblings/style-declarations@custom-element	-4 68252 -1 188	-4 68906 -1 191	-4 70322 -1 193	-4 79665 -1 164	-4 81704 -1 181	0 71819 0 140	-13 74819 -3 903
