@@ -1,20 +1,18 @@
 //! The props premise asks the per-prop constancy fact (`CheckCx::prop_constancy`,
 //! facts-gaps F12, L7): a prop constant at every render site of a component this module alone
-//! renders never changes, so `solid/reactivity`, `solid/no-destructure`,
-//! `solid/components-return-once` and `solid/no-module-scope-reactive-primitive` are silent
-//! where they would report it. One site not seen, one value not proven: the premise stays. The
+//! renders never changes, so `solid/reactivity`, `solid/no-destructure` and
+//! `solid/components-return-once` are silent where they would report it.
+//! (`solid/no-module-scope-reactive-primitive` does not ask it: a constant written into
+//! module-scope state still leaks between requests.) One site not seen, one value not proven: the premise stays. The
 //! runtime's agreement (a dropped case never changes; a kept one goes stale) is
 //! `solid_equiv/tests/prop_constancy.rs`.
 
 mod support;
-use solid_kernel::SourceType;
-use solid_semantic::host::{Build, Known, RenderConfig};
 use support::*;
 
 const REACTIVITY: &str = "solid/reactivity";
 const DESTRUCTURE: &str = "solid/no-destructure";
 const RETURN_ONCE: &str = "solid/components-return-once";
-const MODULE_SCOPE: &str = "solid/no-module-scope-reactive-primitive";
 
 /// The L7 reproducer's component, rendered by `tags`.
 fn label(tags: &str) -> String {
@@ -101,6 +99,14 @@ fn merge_defaults() {
     // A site's value not constant.
     assert_eq!(
         reported(REACTIVITY, &component("{ size: 2 }", "<Mod size={p.s} />")),
+        1
+    );
+    // Two literals at one key: both must be literals.
+    assert_eq!(
+        reported(
+            REACTIVITY,
+            &component("{ size: 2 }, { size: Math.random() }", "")
+        ),
         1
     );
     // A default not a literal.
@@ -204,27 +210,7 @@ fn components_return_once() {
     assert_eq!(reported(RETURN_ONCE, exported), 1);
 }
 
-#[test]
-fn no_module_scope_reactive_primitive() {
-    let ssr = RenderConfig {
-        build: Ok(Build::Server),
-        server_render: Known::Known(true),
-        ..RenderConfig::UNKNOWN
-    };
-    let leak = |tags: &str| {
-        format!(
-            "import {{ createSignal }} from \"solid-js\";\nconst [user, setUser] = createSignal(null);\nfunction Child(props) {{\n  setUser(props.v);\n  return <p />;\n}}\nexport function App(props) {{\n  return <div>{tags}</div>;\n}}\n"
-        )
-    };
-    let reported =
-        |source: &str| check_under(MODULE_SCOPE, source, false, SourceType::tsx(), &ssr).len();
-    // Every request writes the same value: nothing one request writes is another's.
-    assert_eq!(reported(&leak("<Child v=\"a\" />")), 0);
-    assert_eq!(reported(&leak("<Child v={props.v} />")), 1);
-    assert_eq!(reported(&leak("<Child v=\"a\" /><Child {...props} />")), 1);
-}
-
-/// The four rules over n local components × n tags × n props, each grown alone (the others
+/// The three rules over n local components × n tags × n props, each grown alone (the others
 /// fixed at 4): the fact is built once per module and every answer is a lookup, so the work is
 /// linear in each.
 #[test]
@@ -271,6 +257,44 @@ fn rules_over_components_tags_and_props_cost_linear_work() {
         "prop constancy rules: n props",
         32,
         |n| module(4, 4, n),
+        measure,
+    );
+}
+
+/// One wide `merge` read key by key (opus-pr121 B2): n keys in the defaults literal and n
+/// reads, or n props arguments and n reads. Each read's answer is constant time (the literal's
+/// keys indexed once per `merge`, the props arguments deduplicated, each answer kept by object
+/// and key); a scan of the literal or of the arguments per read is n × n.
+#[test]
+fn wide_merge_costs_linear_work() {
+    let defaults = |n: usize| {
+        let keys: Vec<String> = (0..n).map(|i| format!("k{i}: {i}")).collect();
+        let reads: String = (0..n).map(|i| format!("const x{i} = m.k{i}; ")).collect();
+        let shown: String = (0..n).map(|i| format!("{{x{i}}}")).collect();
+        format!(
+            "import {{ merge }} from \"solid-js\";\nfunction C(props) {{ const m = merge({{ {} }}, props); {reads}return <b>{shown}</b>; }}\nexport const App = () => <C k0=\"a\" />;\n",
+            keys.join(", ")
+        )
+    };
+    let arguments = |n: usize| {
+        let reads: String = (0..n).map(|i| format!("const x{i} = m.k{i}; ")).collect();
+        let shown: String = (0..n).map(|i| format!("{{x{i}}}")).collect();
+        format!(
+            "import {{ merge }} from \"solid-js\";\nfunction C(props) {{ const m = merge({}); {reads}return <b>{shown}</b>; }}\nexport const App = () => <C k0=\"a\" />;\n",
+            vec!["props"; n].join(", ")
+        )
+    };
+    let measure = |source: &String| assert_eq!(check(REACTIVITY, source).len(), 0);
+    support::scaling::assert_linear(
+        "wide merge: n-key defaults, n reads",
+        256,
+        defaults,
+        measure,
+    );
+    support::scaling::assert_linear(
+        "wide merge: n props arguments, n reads",
+        256,
+        arguments,
         measure,
     );
 }

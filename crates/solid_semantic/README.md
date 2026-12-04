@@ -246,9 +246,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   (`may_be_opaque`). `solid_check` exposes them as `CheckCx::captures`,
   `CheckCx::placements`, `CheckCx::stores`, `CheckCx::settled` and `CheckCx::timing`.
   A props object says what it is derived from (`PropsObject::from`: `Derived::{Parameter,
-  Omit, Merge(parts)}`, an alias as its object), and a snapshot made of prop reads only lists
-  them (`Snapshot::props`), for `Captures::props_constant` to follow a key down to the
-  parameter.
+  Omit, Merge(Merged)}`, an alias as its object; a `merge`'s props arguments deduplicated and
+  its literals' keys indexed once), and a snapshot made of prop reads only lists them
+  (`Snapshot::props`), for `Captures::props_constant` to follow a key down to the parameter:
+  constant time per answer, each (object, key) answered once and kept.
   And `prop_constancy` (facts-gaps F12, L7): `PropConstancy::find(program, scoping, calls,
   constant)`, for each component this module alone renders (`PropConstancy::qualifies`:
   `Calls::function_use` rendered and never called, `Rendered::Written`, its sites all render

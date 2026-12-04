@@ -245,7 +245,7 @@
 pub mod placements;
 pub mod stores;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use oxc_ast::ast::*;
@@ -512,19 +512,20 @@ pub enum Derived {
     /// `omit(props, …keys)`: the object's members but its hidden keys, which it lacks.
     Omit(SymbolId),
     /// `merge(…)`: each key read from the last argument that has it, in argument order.
-    Merge(Arc<[Part]>),
+    Merge(Arc<Merged>),
 }
 
-/// One argument of a `merge` that derives a props object ([`Derived::Merge`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// A props object.
-    Props(SymbolId),
-    /// An object literal of plain data properties at static keys: each key, and whether its
-    /// value is a literal (a string, number, boolean, `null` or bigint literal, a template
-    /// without parts, a sign or `!` of a literal), which a plain object no other code holds
-    /// keeps.
-    Literal(Box<[(Box<str>, bool)]>),
+/// The arguments of a `merge` that derives a props object ([`Derived::Merge`]), indexed once
+/// for every read of it (opus-pr121 B2: a scan per read was n reads × n keys).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// The props objects among the arguments, each once, in first-seen order.
+    pub props: Box<[SymbolId]>,
+    /// The keys the object literals among the arguments hold, each with whether every value
+    /// written at it is a literal (a string, number, boolean, `null` or bigint literal, a
+    /// template without parts, a sign or `!` of a literal), which a plain object no other code
+    /// holds keeps.
+    pub literals: FxHashMap<CompactStr, bool>,
 }
 
 /// One component's props objects and snapshots ([`Captures::find`]).
@@ -538,6 +539,8 @@ pub struct Captures {
     index: FxHashMap<SymbolId, usize>,
     /// The top-level `const`s that read a source without a proof it changes, and why.
     unproven: FxHashMap<SymbolId, Unproven>,
+    /// [`Captures::props_constant`]'s answers, by object and key.
+    constant: RefCell<FxHashMap<(SymbolId, CompactStr), bool>>,
 }
 
 impl Captures {
@@ -572,6 +575,7 @@ impl Captures {
             snapshots: walk.found,
             index,
             unproven: walk.unproven,
+            constant: RefCell::default(),
         }
     }
 
@@ -602,16 +606,31 @@ impl Captures {
     /// answers for the key (`crate::prop_constancy`, over the component's render sites):
     /// an alias reads its object; `omit` its object, or nothing at a key it hides (absent:
     /// `undefined`); `merge` every argument that may hold the key, each of which must be
-    /// constant there: a literal's value a literal ([`Part::Literal`]), a props object's
+    /// constant there: a literal's value a literal ([`Merged::literals`]), a props object's
     /// member by the same rule. An alias is derived as its object is. `false` for an object
     /// that is not one of this component's, and past [`PROPS_STEPS`] objects (a chain of
-    /// `omit`s or `merge`s that long is not followed: the premise stays). Constant time.
+    /// `omit`s or `merge`s that long, or a `merge` of more distinct props objects, is not
+    /// followed: the premise stays). Constant time: each object visited does a lookup and
+    /// pushes at most [`PROPS_STEPS`] others, and each (object, key) is answered once, then
+    /// kept (opus-pr121 B2).
     pub fn props_constant(
         &self,
         object: SymbolId,
         key: &str,
         parameter: &mut dyn FnMut(&str) -> bool,
     ) -> bool {
+        solid_kernel::work::tick();
+        let asked = (object, CompactStr::from(key));
+        if let Some(&answer) = self.constant.borrow().get(&asked) {
+            return answer;
+        }
+        let answer = self.follow(object, key, parameter);
+        self.constant.borrow_mut().insert(asked, answer);
+        answer
+    }
+
+    /// [`Captures::props_constant`]'s walk, for one (object, key).
+    fn follow(&self, object: SymbolId, key: &str, parameter: &mut dyn FnMut(&str) -> bool) -> bool {
         let mut seen: Vec<SymbolId> = Vec::new();
         let mut work = vec![object];
         let mut asked = false;
@@ -649,20 +668,14 @@ impl Captures {
                         work.push(*of);
                     }
                 }
-                Derived::Merge(parts) => {
-                    for part in parts.iter() {
+                Derived::Merge(merged) => {
+                    if merged.literals.get(key) == Some(&false) || merged.props.len() > PROPS_STEPS
+                    {
+                        return false;
+                    }
+                    for &of in merged.props.iter() {
                         solid_kernel::work::tick();
-                        match part {
-                            Part::Props(of) => work.push(*of),
-                            Part::Literal(keys) => {
-                                if keys
-                                    .iter()
-                                    .any(|(literal, fixed)| &**literal == key && !fixed)
-                                {
-                                    return false;
-                                }
-                            }
-                        }
+                        work.push(of);
                     }
                 }
             }
@@ -1297,35 +1310,46 @@ pub fn props_objects(
                 };
                 let derived = if imports.is_solid(callee, "merge") {
                     merged(&call.arguments, is_props).map(|hidden| {
-                        let parts = call
-                            .arguments
-                            .iter()
-                            .filter_map(|argument| {
-                                let argument = argument.as_expression()?;
-                                if let Some(object) = object_of(argument, &known) {
-                                    return Some(Part::Props(object));
+                        // Indexed once: each props object once, each literal key once (two
+                        // literals at one key: constant only when both values are).
+                        let mut props: Vec<SymbolId> = Vec::new();
+                        let mut literals: FxHashMap<CompactStr, bool> = FxHashMap::default();
+                        for argument in &call.arguments {
+                            solid_kernel::work::tick();
+                            let Some(argument) = argument.as_expression() else {
+                                continue;
+                            };
+                            if let Some(object) = object_of(argument, &known) {
+                                // Few distinct objects: past the step bound the answer is no
+                                // anyway, so the list stays short and the test cheap.
+                                if props.len() <= PROPS_STEPS && !props.contains(&object) {
+                                    props.push(object);
                                 }
-                                let Expression::ObjectExpression(literal) = strip(argument) else {
-                                    return None;
+                                continue;
+                            }
+                            let Expression::ObjectExpression(literal) = strip(argument) else {
+                                continue;
+                            };
+                            for property in &literal.properties {
+                                solid_kernel::work::tick();
+                                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                                    continue;
                                 };
-                                Some(Part::Literal(
-                                    literal
-                                        .properties
-                                        .iter()
-                                        .filter_map(|property| {
-                                            let ObjectPropertyKind::ObjectProperty(property) =
-                                                property
-                                            else {
-                                                return None;
-                                            };
-                                            let key = static_key(&property.key)?;
-                                            Some((Box::from(key), fixed_literal(&property.value)))
-                                        })
-                                        .collect(),
-                                ))
-                            })
-                            .collect();
-                        (hidden, Derived::Merge(parts))
+                                let Some(key) = static_key(&property.key) else {
+                                    continue;
+                                };
+                                let fixed = fixed_literal(&property.value);
+                                literals
+                                    .entry(CompactStr::from(key))
+                                    .and_modify(|all| *all &= fixed)
+                                    .or_insert(fixed);
+                            }
+                        }
+                        let merged = Merged {
+                            props: props.into(),
+                            literals,
+                        };
+                        (hidden, Derived::Merge(Arc::new(merged)))
                     })
                 } else if imports.is_solid(callee, "omit") {
                     omitted(&call.arguments, is_props).and_then(|hidden| {

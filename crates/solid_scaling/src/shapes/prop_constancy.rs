@@ -39,4 +39,30 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
         items(n, " ", |i| format!("const v{i} = m{n}.a;")),
         items(n, "", |i| format!("{{v{i}}}"))
     )),
+    // One `merge` whose defaults literal holds n keys, each read once (opus-pr121 B2): the
+    // literal's keys are indexed once per `merge`, each read a lookup, not a scan of the keys.
+    construct!(
+        "prop-constancy-wide-defaults",
+        Siblings,
+        Module,
+        |n| format!(
+            "import {{ merge }} from \"solid-js\";\nfunction C(props) {{ const m = merge({{ {} }}, props); {} return <b>{}</b>; }}\nexport const App = () => <C k0=\"a\" />;",
+            items(n, ", ", |i| format!("k{i}: {i}")),
+            items(n, " ", |i| format!("const x{i} = m.k{i};")),
+            items(n, "", |i| format!("{{x{i}}}"))
+        )
+    ),
+    // `merge(props, props, …)` with n arguments, n keys read: the props arguments are
+    // deduplicated once per `merge`, not pushed again for every read.
+    construct!(
+        "prop-constancy-wide-arguments",
+        Siblings,
+        Module,
+        |n| format!(
+            "import {{ merge }} from \"solid-js\";\nfunction C(props) {{ const m = merge({}); {} return <b>{}</b>; }}\nexport const App = () => <C k0=\"a\" />;",
+            items(n, ", ", |_| "props".to_owned()),
+            items(n, " ", |i| format!("const x{i} = m.k{i};")),
+            items(n, "", |i| format!("{{x{i}}}"))
+        )
+    ),
 ];
