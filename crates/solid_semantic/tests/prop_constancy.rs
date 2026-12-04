@@ -259,6 +259,22 @@ export const App = (p) => <><Label {...{ text: x, el: <i /> }} n={x} /><Label {.
             "{key}"
         );
     }
+    // A spread literal holding an accessor (opus-pr151 S2): no member inside, so the literal is
+    // "plain" to the compiler, but `get text()` runs at every read. Not a data property: the
+    // literal is no source of attributes, and every key is unknown.
+    for accessor in [
+        "{ get text() { return v; } }",
+        "{ set text(x) {}, other: 1 }",
+        "{ text() { return v; } }",
+    ] {
+        let source = format!(
+            "let v = 1;\nfunction Label(props) {{ /*C*/ return <b>{{props.text}}</b>; }}\nexport const App = () => <Label {{...{accessor}}} />;\n"
+        );
+        assert!(
+            matches!(unknown(prop(&source, "text")), Some(Unproven::Spread(_))),
+            "{accessor}"
+        );
+    }
     // A getter, a computed key, `__proto__`, a nested spread: unknown.
     for spread in [
         "{ get text() { return 1; } }",

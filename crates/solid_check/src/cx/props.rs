@@ -12,14 +12,16 @@
 //! decision) and the evaluation fact ([`CheckCx::reruns`]); one walk of the module, skipped when
 //! no function qualifies. The same whichever rule asks first.
 //!
-//! A value passed plain is a data property of the props object, which the component's own code
-//! could assign (`props.text = …`, `solid/reactivity`'s writes kind): a later read then returns
-//! the new value. So a component is asked about only while its own code writes no member of any
-//! of its props objects (`Calls::uses`' `Member { write: true }`, at any key and depth) and,
-//! for a `function`, never reads its `arguments` (`arguments[0]` is the props object:
-//! `solid_semantic::origins::reads_arguments`' rule) ([`CheckCx::props_unwritten`]). A write in a
-//! function the props object is passed to is not seen: the answer then stays `Constant` where
-//! a later read may differ, a miss of the rule asking, never a report it makes.
+//! A value passed plain is a data property of the props object, which code holding the object
+//! can write (`props.text = …`, `Object.assign(props, …)`, a helper given `props`): a later read
+//! then returns the new value. So a component is asked about only while none of its props
+//! objects (the parameter, its aliases, `merge`/`omit` of it) is used but to read its members
+//! ([`CheckCx::props_unwritten`], opus-pr151 B1): no member written (`Calls::uses`'
+//! `Member { write: true }`, at any key and depth), and no reference that may hand the object
+//! on (`solid_semantic::prop_constancy::HandedOn`: anything but a member read that is not a
+//! method's receiver, an object pattern's initializer, a JSX spread, or the initializer of
+//! another of its props objects); and, for a `function`, its code never reads its `arguments`
+//! (`arguments[0]` is the props object: `solid_semantic::origins::reads_arguments`' rule).
 
 use std::cell::{OnceCell, RefCell};
 
@@ -27,7 +29,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_semantic::{ScopeId, SymbolId};
 use solid_semantic::calls::{FnId, UseKind};
-use solid_semantic::prop_constancy::{Constancy, PropConstancy, Unproven};
+use solid_semantic::prop_constancy::{Constancy, HandedOn, PropConstancy, Unproven};
 use solid_semantic::snapshots::{Captures, Snapshot};
 
 use crate::{CheckCx, ComponentFn};
@@ -41,6 +43,8 @@ pub(crate) struct Cells {
     unwritten: RefCell<FxHashMap<FnId, bool>>,
     /// The scopes of the `function`s whose code reads their `arguments`, found once.
     arguments: OnceCell<FxHashSet<ScopeId>>,
+    /// Where each binding may be handed on, found once.
+    handed: OnceCell<HandedOn>,
 }
 
 impl CheckCx<'_, '_> {
@@ -114,17 +118,31 @@ impl CheckCx<'_, '_> {
             return unwritten;
         }
         let calls = self.calls();
-        let written = captures.props().iter().any(|object| {
+        let objects = captures.props();
+        let written = objects.iter().any(|object| {
             calls.uses(object.symbol).iter().any(|(_, used)| {
                 solid_kernel::work::tick();
                 matches!(used.kind, UseKind::Member { write: true })
             })
         });
+        // Handed on: an escaping reference, or a declarator taking it that is not one of the
+        // props objects (a set of them, built once for the component: a lookup per hand-off).
+        let handed = !written && {
+            let handed = self.handed_on();
+            let symbols: FxHashSet<SymbolId> = objects.iter().map(|object| object.symbol).collect();
+            objects.iter().any(|object| {
+                handed.escapes(object.symbol)
+                    || handed.into(object.symbol).iter().any(|into| {
+                        solid_kernel::work::tick();
+                        !symbols.contains(into)
+                    })
+            })
+        };
         let arguments = matches!(component, ComponentFn::Function(_))
             && component
                 .scope()
                 .is_none_or(|scope| self.reads_arguments().contains(&scope));
-        let unwritten = !written && !arguments;
+        let unwritten = !written && !handed && !arguments;
         self.shared
             .props
             .unwritten
@@ -133,12 +151,21 @@ impl CheckCx<'_, '_> {
         unwritten
     }
 
+    /// Where each binding of the module may be handed on ([`HandedOn`]), one walk on first use.
+    fn handed_on(&self) -> &HandedOn {
+        self.shared
+            .props
+            .handed
+            .get_or_init(|| HandedOn::find(&self.module.program, &self.facts.scoping))
+    }
+
     /// The scopes of the `function`s whose code reads their `arguments`: each reference to
     /// `arguments` no binding resolves belongs to the nearest enclosing `function` (arrows have
     /// none of their own: [`solid_semantic::origins::reads_arguments`]' rule). Once per module,
     /// each scope climbed once (the owner found from a scope is kept for every scope below it on
-    /// the way); then a lookup per function.
-    fn reads_arguments(&self) -> &FxHashSet<ScopeId> {
+    /// the way); then a lookup per function. Shared by the rules that ask it per function
+    /// (`no-destructure`'s fixes, `prefer-for`'s callbacks).
+    pub(crate) fn reads_arguments(&self) -> &FxHashSet<ScopeId> {
         self.shared.props.arguments.get_or_init(|| {
             let scoping = &self.facts.scoping;
             let mut found = FxHashSet::default();

@@ -16,7 +16,8 @@
 //!   `let` the timer reassigns. The sides do not differ anywhere: the prop never changes.
 //! - **Kept** (reported): one tag passes the signal at the key, a tag spreads an object whose
 //!   getter reads it, a site's value under `merge` reads it, children are an expression of it,
-//!   the component writes its own prop (directly or through `arguments`). The sides differ:
+//!   the component writes its own prop (directly, through `Object.assign`, or a helper it hands
+//!   the props object to: opus-pr151 B1). The sides differ:
 //!   side A keeps `"OLD"` (or the branch taken first).
 //!
 //! `solid/no-module-scope-reactive-primitive` does not ask the fact: a constant prop written
@@ -154,6 +155,48 @@ export const App = () => <p><Label text={v} />{t()}</p>;
         live: r#"let v = "first";
 function Label(props) { props.text = "second"; return <b>{props.text}</b>; }
 export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        reported: true,
+    },
+    // opus-pr151 B1: a write not through `props.k = …`.
+    Probe {
+        name: "plain-prop-object-assign",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+function Label(props) { const text = props.text; Object.assign(props, { text: "second" }); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+function Label(props) { Object.assign(props, { text: "second" }); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        reported: true,
+    },
+    Probe {
+        name: "plain-prop-handed-to-helper",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+function mut(o) { o.text = "second"; }
+function Label(props) { const text = props.text; mut(props); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+function mut(o) { o.text = "second"; }
+function Label(props) { mut(props); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} />{t()}</p>;
+"#,
+        reported: true,
+    },
+    Probe {
+        name: "plain-destructured-object-assign",
+        rule: "solid/no-destructure",
+        once: r#"let v = "first";
+function Card(props) { const { title } = props; Object.assign(props, { title: "second" }); return <h1>{title}</h1>; }
+export const App = () => <div><Card title={v} />{t()}</div>;
+"#,
+        live: r#"let v = "first";
+function Card(props) { Object.assign(props, { title: "second" }); return <h1>{props.title}</h1>; }
+export const App = () => <div><Card title={v} />{t()}</div>;
 "#,
         reported: true,
     },

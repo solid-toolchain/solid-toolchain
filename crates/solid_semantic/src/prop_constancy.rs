@@ -464,3 +464,224 @@ impl<'a> Visit<'a> for Tags<'_> {
         walk::walk_jsx_element(self, element);
     }
 }
+
+/// How each binding of the module is used where a props object could be handed on
+/// (opus-pr151 B1): the bindings with a reference anywhere but a read of one of its members, an
+/// object pattern's initializer or a JSX spread's argument ([`HandedOn::escapes`]), and the
+/// bindings a `const`/`let` declarator's initializer hands one on to, as the whole initializer
+/// (an alias, `const p = props`) or as an argument of the call that is the whole initializer
+/// (`const m = merge(d, props)`) ([`HandedOn::into`]).
+///
+/// A props object used only these ways is never written through code the component does not
+/// show: a member read reads (never a method's receiver: `props.f()` hands `this` on), an object
+/// pattern reads, a JSX spread is read by `mergeProps`, and a binding it flows into is the
+/// asker's to check (Solid's `merge`/`omit` results and aliases are props objects of their own;
+/// any other binding is a hand-off). Any other use (an argument, `Object.assign(props, …)`,
+/// `[props]`, `q = props`, `p={props}`, a returned or stored value, a member as an assignment,
+/// update, `delete` or destructuring target, a method's receiver) is an escape.
+///
+/// One walk of the module, built on first use by a reader about to drop a report; a hash-set
+/// insertion per escaping reference, nothing per other node.
+#[derive(Debug, Default)]
+pub struct HandedOn {
+    escapes: rustc_hash::FxHashSet<SymbolId>,
+    into: FxHashMap<SymbolId, Vec<SymbolId>>,
+}
+
+impl HandedOn {
+    pub fn find(program: &Program<'_>, scoping: &Scoping) -> Self {
+        let mut walk = Handing {
+            scoping,
+            found: HandedOn::default(),
+            target: 0,
+        };
+        walk.visit_program(program);
+        walk.found
+    }
+
+    /// Whether some reference to `symbol` may hand it on (see the type's documentation).
+    pub fn escapes(&self, symbol: SymbolId) -> bool {
+        self.escapes.contains(&symbol)
+    }
+
+    /// The bindings a declarator's initializer hands `symbol` on to.
+    pub fn into(&self, symbol: SymbolId) -> &[SymbolId] {
+        self.into.get(&symbol).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The walk of [`HandedOn::find`].
+struct Handing<'s> {
+    scoping: &'s Scoping,
+    found: HandedOn,
+    /// Inside an assignment, update or `delete` target: a member's object there is written.
+    target: u32,
+}
+
+/// `expression` through parentheses and TypeScript's wrappers.
+fn unwrapped<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+impl Handing<'_> {
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let reference = identifier.reference_id.get()?;
+        self.scoping.get_reference(reference).symbol_id()
+    }
+
+    fn escape(&mut self, identifier: &IdentifierReference<'_>) {
+        if let Some(symbol) = self.symbol(identifier) {
+            self.found.escapes.insert(symbol);
+        }
+    }
+
+    /// A member's object: read, unless the member is written (an escape then).
+    fn object(&mut self, object: &Expression<'_>) -> bool {
+        match object {
+            Expression::Identifier(identifier) => {
+                if self.target > 0 {
+                    self.escape(identifier);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A callee whose member hands its object on as `this` (`props.f()`, `(props.f)()`,
+    /// `props.f?.()`, ``props.f`…` ``).
+    fn receiver(&mut self, callee: &Expression<'_>) {
+        let object = match unwrapped(callee) {
+            Expression::StaticMemberExpression(member) => &member.object,
+            Expression::ComputedMemberExpression(member) => &member.object,
+            Expression::PrivateFieldExpression(member) => &member.object,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => &member.object,
+                ChainElement::ComputedMemberExpression(member) => &member.object,
+                ChainElement::PrivateFieldExpression(member) => &member.object,
+                _ => return,
+            },
+            _ => return,
+        };
+        if let Expression::Identifier(identifier) = unwrapped(object) {
+            self.escape(identifier);
+        }
+    }
+
+    /// A call, its arguments' identifiers handed on to `into` when it is a declarator's whole
+    /// initializer.
+    fn call<'a>(&mut self, call: &CallExpression<'a>, into: Option<SymbolId>) {
+        solid_kernel::work::tick();
+        self.receiver(&call.callee);
+        self.visit_expression(&call.callee);
+        for argument in &call.arguments {
+            solid_kernel::work::tick();
+            match (into, argument.as_expression().map(unwrapped)) {
+                (Some(into), Some(Expression::Identifier(identifier))) => {
+                    if let Some(symbol) = self.symbol(identifier) {
+                        self.found.into.entry(symbol).or_default().push(into);
+                    }
+                }
+                _ => self.visit_argument(argument),
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Handing<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        solid_kernel::work::tick();
+        self.escape(identifier);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        solid_kernel::work::tick();
+        if !self.object(&member.object) {
+            self.visit_expression(&member.object);
+        }
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        solid_kernel::work::tick();
+        if !self.object(&member.object) {
+            self.visit_expression(&member.object);
+        }
+        // The key is read whatever the member is.
+        let target = std::mem::take(&mut self.target);
+        self.visit_expression(&member.expression);
+        self.target = target;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.call(call, None);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.receiver(&tagged.tag);
+        walk::walk_tagged_template_expression(self, tagged);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        self.target += 1;
+        walk::walk_simple_assignment_target(self, target);
+        self.target -= 1;
+    }
+
+    fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+        self.target += 1;
+        walk::walk_assignment_target(self, target);
+        self.target -= 1;
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        let delete = unary.operator == UnaryOperator::Delete;
+        self.target += u32::from(delete);
+        walk::walk_unary_expression(self, unary);
+        self.target -= u32::from(delete);
+    }
+
+    fn visit_jsx_spread_attribute(&mut self, spread: &JSXSpreadAttribute<'a>) {
+        // `mergeProps` reads the spread object's keys and values.
+        if !matches!(unwrapped(&spread.argument), Expression::Identifier(_)) {
+            walk::walk_jsx_spread_attribute(self, spread);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        let Some(init) = &declarator.init else {
+            return walk::walk_variable_declarator(self, declarator);
+        };
+        match (&declarator.id, unwrapped(init)) {
+            // An object pattern reads the keys it names (a rest copies the rest).
+            (BindingPattern::ObjectPattern(pattern), Expression::Identifier(_)) => {
+                self.visit_object_pattern(pattern);
+            }
+            (BindingPattern::BindingIdentifier(id), init) => {
+                let into = id.symbol_id.get();
+                match (into, init) {
+                    (Some(into), Expression::Identifier(identifier)) => {
+                        if let Some(symbol) = self.symbol(identifier) {
+                            self.found.into.entry(symbol).or_default().push(into);
+                        }
+                    }
+                    (into, Expression::CallExpression(call)) => self.call(call, into),
+                    _ => walk::walk_variable_declarator(self, declarator),
+                }
+            }
+            _ => walk::walk_variable_declarator(self, declarator),
+        }
+    }
+}

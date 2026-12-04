@@ -43,8 +43,6 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
-use solid_semantic::origins::reads_arguments;
-
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, Needs, Visits};
 use oxc_syntax::scope::ScopeId;
@@ -212,12 +210,13 @@ fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Optio
         return None;
     }
     // `.map` passes a third argument, `<For>` does not: a `function` reading its `arguments`
-    // (as the scopes resolve it) would see it.
+    // (as the scopes resolve it) would see it. A lookup in the module's set, built once
+    // (`CheckCx::reads_arguments`), not a scan of every `arguments` reference per callback.
     if let Expression::FunctionExpression(function) = callback
         && function
             .scope_id
             .get()
-            .is_some_and(|scope| reads_arguments(&cx.facts.scoping, scope))
+            .is_some_and(|scope| cx.reads_arguments().contains(&scope))
     {
         return None;
     }

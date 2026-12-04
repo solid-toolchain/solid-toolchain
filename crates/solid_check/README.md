@@ -185,7 +185,9 @@ what guarantees a check is read-only.
   keyed `<For>` item, a `<Show keyed>` parameter, a forwarded `ctx={ctx}`; #145), a constant
   (`CheckCx::reruns` is `No(Settled::Constant)`, a string, an attribute without value, text
   children) or nothing, with no spread (but of an object literal of plain data at static keys)
-  and no namespaced attribute. `merge`/`omit` of the props are followed (`Captures::props_constant`: a merged key
+  and no namespaced attribute; and the component's props objects never written nor handed on
+  (`CheckCx::props_unwritten`: member reads, object patterns, JSX spreads, `merge`/`omit` and
+  aliases only; no `arguments`). `merge`/`omit` of the props are followed (`Captures::props_constant`: a merged key
   is constant when the literal default and every site's value are). Built once per module,
   never before a rule is about to report on the props premise (`CheckCx::renders_alone`, a
   call-graph test kept by function, comes first; no walk when no function qualifies). The

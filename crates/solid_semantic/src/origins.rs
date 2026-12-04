@@ -727,6 +727,8 @@ pub fn reads_arguments(scoping: &Scoping, function: ScopeId) -> bool {
     references.iter().any(|&reference| {
         let mut scope = scoping.get_reference(reference).scope_id();
         loop {
+            // Charged: a caller asking per function pays every reference's climb.
+            solid_kernel::work::tick();
             let flags = scoping.scope_flags(scope);
             if flags.is_function() && !flags.is_arrow() {
                 return scope == function;

@@ -178,15 +178,32 @@ fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
     ] {
         assert_eq!(reported(REACTIVITY, &source), 1, "{why}");
     }
-    // The component writes its props (a plain property takes the write): the read once goes
-    // stale. At the key, at another key, through `arguments`.
+    // The component writes its props (a plain property takes the write), or hands the object
+    // to code that may (opus-pr151 B1): the read once goes stale.
     for write in [
         "props.text = \"b\";",
         "props.other ??= 1;",
         "arguments[0].text = \"b\";",
+        "Object.assign(props, { text: \"b\" });",
+        "Object.defineProperty(props, \"text\", { value: \"b\" });",
+        "Reflect.set(props, \"text\", \"b\");",
+        "mut(props);",
+        "let q; q = props; q.text = \"b\";",
+        "[props][0].text = \"b\";",
+        "const r = helper(props);",
+        "const s = props; s.text = \"b\";",
+        "props.reset();",
+        "(props.reset)();",
+        "props.reset?.();",
+        "props.tag`x`;",
+        "delete props.text;",
+        "({ text: props.text } = { text: \"b\" });",
+        "for (props.text of [\"b\"]);",
+        "(props as any).text = \"b\";",
+        "queueMicrotask(() => Object.assign(props, { text: \"b\" }));",
     ] {
         let source = format!(
-            "let v = \"a\";\nfunction Label(props) {{\n  const text = props.text;\n  {write}\n  return <b>{{text}}</b>;\n}}\nexport const App = () => <Label text={{v}} />;\n"
+            "let v = \"a\";\nfunction mut(o) {{ o.text = \"b\"; }}\nfunction helper(o) {{ return o; }}\nfunction Label(props) {{\n  const text = props.text;\n  {write}\n  return <b>{{text}}</b>;\n}}\nexport const App = () => <Label text={{v}} />;\n"
         );
         let found = check(REACTIVITY, &source);
         assert!(
@@ -196,6 +213,50 @@ fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
             "{write}: {found:#?}"
         );
     }
+}
+
+/// opus-pr151 B1: the props object handed to JSX (`p={props}`, a child, a handler) may be
+/// written by the receiver; read, spread or derived through Solid's `merge`/`omit`, it is not.
+#[test]
+fn props_handed_on_keep_the_report() {
+    let component = |body: &str, jsx: &str| {
+        format!(
+            "import {{ merge, omit }} from \"solid-js\";\nlet v = \"a\";\nfunction Kid(k) {{ k.p.text = \"b\"; return <i />; }}\nfunction Label(props) {{\n  const text = props.text;\n  {body}\n  return <b>{{text}}{jsx}</b>;\n}}\nexport const App = () => <Label text={{v}} />;\n"
+        )
+    };
+    for (why, body, jsx) in [
+        ("a child given the object", "", "<Kid p={props} />"),
+        (
+            "a handler handing it on",
+            "",
+            "<button onClick={() => Object.assign(props, { text: \"b\" })} />",
+        ),
+        ("a child of the object", "", "{props}"),
+        (
+            "returned from a helper",
+            "const get = () => props;",
+            "{get().text}",
+        ),
+    ] {
+        assert_eq!(reported(REACTIVITY, &component(body, jsx)), 1, "{why}");
+    }
+    // Read only: member reads, a spread onto an element, an object pattern, Solid's
+    // `merge`/`omit` and an alias, each read only.
+    for (why, body, jsx) in [
+        ("member reads", "const n = props.n; props.a.b.c();", "{n}"),
+        ("a spread", "", "<i {...props} />"),
+        ("an object pattern", "const { other } = props;", "{other}"),
+        (
+            "merge, omit, an alias",
+            "const m = merge({ a: 1 }, props); const o = omit(props, \"x\"); const p = props; const z = m.a + o.y + p.y;",
+            "{z}",
+        ),
+    ] {
+        assert_eq!(reported(REACTIVITY, &component(body, jsx)), 0, "{why}");
+    }
+    // `no-destructure`: the destructured key written through `Object.assign`.
+    let source = "let v = \"first\";\nfunction Card(props) {\n  const { title } = props;\n  Object.assign(props, { title: \"second\" });\n  return <h1>{title}</h1>;\n}\nexport const App = () => <Card title={v} />;\n";
+    assert_eq!(reported(DESTRUCTURE, source), 1);
 }
 
 #[test]
@@ -473,5 +534,35 @@ fn plain_values_and_the_write_guard_cost_linear_work() {
         8,
         nested,
         |source: &String| assert_eq!(check(REACTIVITY, source).len(), 1),
+    );
+}
+
+/// opus-pr151 S1: `no-destructure` asks whether each reported pattern's `function` reads
+/// `arguments` from the module's set (`CheckCx::reads_arguments`, one pass), not by scanning
+/// every `arguments` reference of the module per pattern (n patterns × n references).
+#[test]
+fn destructured_functions_reading_arguments_cost_linear_work() {
+    let module = |n: usize| {
+        let mut source = String::new();
+        for c in 0..n {
+            source.push_str(&format!(
+                "function C{c}({{ a }}) {{ return <b>{{a}}{{arguments.length}}</b>; }}\n"
+            ));
+        }
+        source.push_str("export const App = (p: any) => <>");
+        for c in 0..n {
+            source.push_str(&format!("<C{c} a={{p.a}} />"));
+        }
+        source.push_str("</>;\n");
+        source
+    };
+    support::scaling::assert_linear(
+        "no-destructure: n functions reading `arguments`",
+        64,
+        module,
+        |source: &String| {
+            let found = check(DESTRUCTURE, source);
+            assert!(!found.is_empty() && found.iter().all(|d| d.suggestions.is_empty()));
+        },
     );
 }

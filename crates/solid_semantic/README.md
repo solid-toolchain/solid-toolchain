@@ -278,7 +278,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   fact's `Settled::Constant`; a string; no value; text children, or one plain expression
   child) or nothing, with no spread (but of a literal of plain data at static keys: all its
   values when the compiler passes the literal plain, its constant ones otherwise) and no
-  namespaced attribute. One walk of the module, skipped when no
+  namespaced attribute. `HandedOn::find(program, scoping)` (opus-pr151 B1), one walk on first
+  use: the bindings with a reference that may hand the object on (anything but a member read
+  that is no method's receiver, an object pattern's initializer, a JSX spread) and the bindings
+  a declarator's initializer hands one on to, for `solid_check`'s `CheckCx::props_unwritten`. One walk of the module, skipped when no
   function qualifies; answers are lookups. `solid_check` exposes it as
   `CheckCx::prop_constancy`.
   And `context_constancy` (facts-gaps F5, L3): `ContextConstancy::find(program, scoping,
