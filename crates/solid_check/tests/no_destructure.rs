@@ -164,6 +164,13 @@ fn a_props_value_destructured_and_read_in_jsx() {
         diagnostics[0].message
     );
     assert!(diagnostics[0].message.contains("(`props.inbox.address`)"));
+    // #104: `address` is an accessor still called in the JSX, which updates with its signal;
+    // what goes stale is the member taken once: a new `props.inbox`, or a member replaced on it.
+    assert_eq!(
+        diagnostics[0].message,
+        "Destructuring `props.inbox` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `address` keeps the member read then, and never sees a new `props.inbox` from the parent nor a member replaced on it. Read the member where it is used (`props.inbox.address`)"
+    );
+    assert!(!diagnostics[0].message.contains("never sees a new value"));
     assert_eq!(
         fixed(RULE, source),
         "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const busy = () => props.inbox.pending() !== null;\n  return <Show when={props.inbox.address()}>{props.inbox.inbox().status}{busy()}</Show>;\n}"

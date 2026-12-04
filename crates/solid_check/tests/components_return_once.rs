@@ -209,7 +209,6 @@ fn conditions_that_may_change_stay_reported() {
         "function A(props) { const on = props.on; if (!on) return null; return <i />; }",
         "function A({ on }) { if (!on) return null; return <i />; }",
         "function A() { if (untrack(() => on())) return null; return <i />; }",
-        "function A() { if (import.meta.env.SSR) return null; return <i />; }",
         "import { enabled } from './flags';\nfunction A() { if (!enabled) return null; return <i />; }",
         "function A() { let flag = true; if (!flag) return null; return <i />; }",
         // A global's value (undeclared here: it may be anything).
@@ -253,5 +252,70 @@ fn guards_that_run_user_code_stay_reported() {
     ] {
         let source = format!("{prelude}{body}");
         assert_none(RULE, &source);
+    }
+}
+
+/// #104: the build's environment is one value per build (the bundler replaces
+/// `import.meta.env.NAME`), so a return it decides is decided once and for all: Solid 2.0.4
+/// renders the same DOM with the condition in JSX (`solid_equiv`'s probe, both builds).
+#[test]
+fn the_build_environment_never_changes() {
+    for source in [
+        // codeimage `UmamiScript.tsx`.
+        "export function Umami() {\n  const id = import.meta.env.VITE_ID;\n  if (!id) return null;\n  return <script data-id={id} />;\n}",
+        "function A() { if (!import.meta.env.VITE_ID) return null; return <i />; }",
+        "function A() { if (import.meta.env.SSR) return null; return <i />; }",
+        "function A() { if (import.meta.env.DEV && !import.meta.env.PROD) return <b />; return <i />; }",
+        "function A() { if (import.meta.env.MODE === 'test') return <b />; return <i />; }",
+        "function A() { if (import.meta.env.VITE_X == null) return <b />; return <i />; }",
+        "function A() { return import.meta.env.DEV ? <b /> : <i />; }",
+        "function A() { return (import.meta.env.MODE as string) !== 'x' && <i />; }",
+        "const mode = import.meta.env.MODE;\nconst DEBUG = true;\nfunction A() { if (DEBUG || mode === 'dev') return <b />; return <i />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // Not the build's environment, or a reactive part beside it.
+    for source in [
+        "function A() { if (import.meta.url) return null; return <i />; }",
+        "function A() { if (import.meta.hot) return null; return <i />; }",
+        "function A() { if (import.meta.env) return null; return <i />; }",
+        "function A() { if (import.meta.env.VITE_X.length) return null; return <i />; }",
+        "function A() { if (import.meta.env?.VITE_X) return null; return <i />; }",
+        "function A() { if (import.meta.env['VITE_X']) return null; return <i />; }",
+        "function A() { let id = import.meta.env.VITE_ID; if (!id) return null; return <i />; }",
+        "function A(props) { if (import.meta.env.DEV && props.debug) return <b />; return <i />; }",
+        "function A() { if (import.meta.env.VITE_N > 1) return <b />; return <i />; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+/// #104: a function that is an object literal's property under a lowercase key is named like a
+/// helper, not a component (as a lowercase declarator is): codeimage `sections.tsx` calls such
+/// a `control` inside a JSX child, which re-runs it on every change it reads.
+#[test]
+fn lowercase_object_properties_are_not_components() {
+    for source in [
+        "const RELEASES = [{ id: 'a', where: null }, { id: 'b', where: 'x' }];\nexport const rows = RELEASES.map((h) => ({\n  control: () => {\n    if (h.where === null) return;\n    return <button>{h.id}</button>;\n  },\n}));\nexport function Row(props) { return <div>{props.row.control()}</div>; }",
+        // The same with a store row: the call in the JSX child re-runs on its writes, so the
+        // original switches branches as `<Show>` would (Solid 2.0.4).
+        "import { createStore } from 'solid-js';\nconst [releases] = createStore([{ id: 'a', where: null }]);\nexport const rows = [0].map((i) => ({ control: () => { const h = releases[i]; if (h.where === null) return; return <button>{h.id}</button>; } }));",
+        "const view = { render: function () { if (!a) return <i />; return <b />; }, 'body': () => (a ? <i /> : <b />) };",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A PascalCase key (`<ui.Card />`), a named function expression with a PascalCase name, a
+    // computed key: still components.
+    for source in [
+        "const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = () => <ui.Card title='x' />;",
+        "const ui = { card: function Card(props) { if (!props.title) return null; return <b />; } };",
+        "const ui = { [name]: (props) => { if (!props.title) return null; return <b />; } };",
+        // Passed to a call, or a key naming a component: code that renders it may get it
+        // (TanStack Router's `createFileRoute(…)({ errorComponent })`).
+        "export const Route = createFileRoute('/a')({ errorComponent: (props) => { if (props.error.message === 'x') return <Login />; return <b />; } });",
+        "const options = { pendingComponent: (props) => { if (!props.title) return null; return <b />; } };",
+        "const options = { component: (props) => { if (!props.title) return null; return <b />; } };",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
 }

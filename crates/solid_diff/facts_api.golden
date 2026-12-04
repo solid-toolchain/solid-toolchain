@@ -72,7 +72,7 @@ dom-nested-class-fields.tsx	facts-api	6195d17e189d270b
 dom-nested-class.tsx	facts-api	aeb6c92b79cdb4c0
 dom-nested-copied.tsx	facts-api	0f8d49d6a9507384
 dom-nested-dropped.tsx	facts-api	8acb0d024fe2f99f
-dom-nested-functions.tsx	facts-api	45c606d0fee277e9
+dom-nested-functions.tsx	facts-api	762c176fea09ee70
 dom-nested-getters.tsx	facts-api	86f12145ddfe9cdb
 dom-nested-holes.tsx	facts-api	2b870e77fbc85a6c
 dom-nested-late-binding.tsx	facts-api	cc212b0fa8da271b

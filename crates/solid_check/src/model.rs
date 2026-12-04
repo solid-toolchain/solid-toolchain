@@ -152,6 +152,7 @@ impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
         visit_method_definition, walk_method_definition, method: MethodDefinition<'a>, MethodDefinition;
         visit_property_definition, walk_property_definition, property: PropertyDefinition<'a>, PropertyDefinition;
         visit_object_method_property, walk_object_method_property, property: ObjectMethodProperty<'a>, ObjectMethodProperty;
+        visit_object_property, walk_object_property, property: ObjectProperty<'a>, ObjectProperty;
     }
 
     fn enter_scope(
