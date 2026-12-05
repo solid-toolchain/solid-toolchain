@@ -1372,6 +1372,71 @@ pub enum Tracked {
     Props,
 }
 
+/// Whether what a tracked source holds can change ([`Calls::changes`]), in three answers of
+/// two tiers (research 2.2):
+///
+/// - [`Changes::Shown`] is evidence a reader may report on;
+/// - [`Changes::NotShown`] is the silent answer: it may only silence a diagnostic whose subject
+///   is a direct read of the source, never fold a branch, feed another fact a positive answer
+///   or offer a fix;
+/// - [`Changes::Never`] is a proof: only it may grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changes {
+    /// A write is seen ([`Writer`]), and this answer does not rule it out. The possibility
+    /// only: the setter may never run, a memo may compute an equal value; and a plain signal's
+    /// may still be proven never to change by the longer question [`Calls::never`] asks
+    /// ([`Never::Inert`]), which every reader whose subject is more than one direct read of it
+    /// ignores (#166).
+    Shown(Writer),
+    /// No write is seen, and none is proven impossible.
+    NotShown(Unshown),
+    /// Proven never to change.
+    Never(Never),
+}
+
+/// What [`Changes::Shown`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// A use of the signal's or the store's setter (bound in the same tuple): the first, in the
+    /// walk's order ([`Calls::uses`]); the span of the setter's name there.
+    Setter(Span),
+    /// A memo's read, in its own code and whenever it runs ([`Use::certain`]), of an accessor
+    /// or a memo that changes (the read that showed it first); the span of the callee's name.
+    Read(Span),
+}
+
+/// Why [`Changes::NotShown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unshown {
+    /// The module is opaque (`eval`, `with`, a classic script).
+    Opaque,
+    /// Not a tracked source the module creates in place with a tuple or a result it binds
+    /// ([`Calls::tracked`]: a prop, an import, anything else).
+    Untracked,
+    /// A signal or a store whose setter is not bound or never used, and not proven never to
+    /// change: a derived one (given a function: it changes with what its function reads), an
+    /// optimistic one, a store, a projection.
+    Unwritten,
+    /// A memo or a deferred value whose function is not shown to read, in its own code and
+    /// whenever it runs, an accessor or a memo that changes: given by name, `async`, a
+    /// generator, reading a store's member, a prop, another module's accessor, nothing.
+    Unread,
+}
+
+/// Why [`Changes::Never`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Never {
+    /// A plain signal (a proven `createSignal` given a value, never a function: a derived
+    /// signal changes with what its function reads) whose setter is not bound in the tuple
+    /// (`const [mode] = createSignal("dark")`: the tuple is fresh, and nothing else holds it), or
+    /// is bound and named nowhere.
+    Setterless,
+    /// A plain signal whose setter is named, every use of it sitting in a function nothing may
+    /// run or writing, by a direct call, the primitive literal the signal was given
+    /// ([`Calls::never`] only: found when first asked).
+    Inert,
+}
+
 /// Whether a member read of a binding is a plain data read ([`Calls::data`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Data {
@@ -1445,16 +1510,20 @@ pub struct Calls {
     data: FxHashMap<SymbolId, Data>,
     /// What each binding that holds a reactive source holds ([`Calls::tracked`]).
     tracked: FxHashMap<SymbolId, Tracked>,
-    /// The tracked sources the module shows can change ([`Calls::changes`]).
-    changing: FxHashSet<SymbolId>,
-    /// The accessors of the plain signals [`Calls::narrowed`] may answer for (a proven
-    /// `createSignal` given a value, with a setter that has a use), by the order found.
+    /// The tracked sources the module shows can change, and the write seen
+    /// ([`Changes::Shown`]).
+    changing: FxHashMap<SymbolId, Writer>,
+    /// The plain signals proven never to change while the facts are built
+    /// ([`Never::Setterless`]).
+    setterless: FxHashSet<SymbolId>,
+    /// The accessors of the plain signals [`Calls::never`] may answer [`Never::Inert`] for (a
+    /// proven `createSignal` given a value, with a setter that has a use), by the order found.
     plain_signals: Vec<SymbolId>,
-    /// The setter uses that write the value their signal holds ([`Calls::narrowed`]), by start.
+    /// The setter uses that write the value their signal holds ([`Never::Inert`]), by start.
     unchanged: FxHashSet<u32>,
-    /// [`Calls::narrowed`]'s answers, found when first asked: a module no reader asks (the
-    /// compiler's) never pays for them.
-    narrowed: std::sync::OnceLock<FxHashSet<SymbolId>>,
+    /// The plain signals [`Never::Inert`] holds of, found when first asked: a module no reader
+    /// asks (the compiler's) never pays for them.
+    inert: std::sync::OnceLock<FxHashSet<SymbolId>>,
     /// A proven signal's accessor or store, to its setter, bound in the same tuple
     /// ([`Calls::setter`]).
     setters: FxHashMap<SymbolId, SymbolId>,
@@ -1722,30 +1791,45 @@ impl Calls {
         self.tracked.get(&symbol).copied()
     }
 
-    /// Whether the module shows that what the tracked source `symbol` ([`Calls::tracked`])
-    /// holds can change, so that a computation subscribed to it can be run again:
+    /// Whether what the tracked source `symbol` ([`Calls::tracked`]) holds can change, so that a
+    /// computation subscribed to it can be run again ([`Changes`]; constant time):
     ///
-    /// - a signal's accessor or a store (`createSignal`, `createOptimistic`, `createStore`,
-    ///   `createOptimisticStore`) whose setter is bound in the tuple and used at least once
-    ///   (called, passed on, exported): `const [mode] = createSignal("dark")` never changes,
-    ///   nor does a signal whose setter nothing names;
-    /// - a memo's accessor (`createMemo`) whose function is written in place, is neither
-    ///   `async` nor a generator, and calls, in its own code and whenever it runs up to there
-    ///   ([`Use::certain`]), an accessor or a memo that changes: `createMemo(() => true)`,
-    ///   `createMemo(() => untrack(on))` and `createMemo(() => flag && on())` are not shown to.
+    /// - [`Changes::Shown`]: a signal's accessor or a store (`createSignal`, `createOptimistic`,
+    ///   `createStore`, `createOptimisticStore`) whose setter is bound in the tuple and used at
+    ///   least once (called, passed on, exported); a memo's accessor (`createMemo`) whose
+    ///   function is written in place, is neither `async` nor a generator, and calls, in its own
+    ///   code and whenever it runs up to there ([`Use::certain`]), an accessor or a memo that
+    ///   changes. The possibility only: see [`Changes::Shown`];
+    /// - [`Changes::Never`] ([`Never::Setterless`]): a plain signal whose setter nothing names,
+    ///   `const [mode] = createSignal("dark")`;
+    /// - [`Changes::NotShown`] otherwise: a memo over a store's member, over a prop, over
+    ///   another module's accessor, or given a function by name (`createMemo(() => true)`,
+    ///   `createMemo(() => untrack(on))` and `createMemo(() => flag && on())` too), a deferred
+    ///   value (`createDeferred`), a projection (`createProjection`), a derived signal or a store
+    ///   without a used setter, and anything in an opaque module.
     ///
-    /// `false` is "not shown", not "never": a memo over a store's member, over a prop, over
-    /// another module's accessor, or given a function by name, a deferred value
-    /// (`createDeferred`), a projection (`createProjection`), a derived signal without a used
-    /// setter, and anything in an opaque module are `false`. `true` is the possibility only
-    /// (the setter may never run, a memo may compute an equal value). Constant time.
-    pub fn changes(&self, symbol: SymbolId) -> bool {
-        !self.opaque && self.changing.contains(&symbol)
+    /// [`Never::Inert`] is [`Calls::never`]'s alone: this answer is [`Changes::Shown`] there.
+    pub fn changes(&self, symbol: SymbolId) -> Changes {
+        if self.opaque {
+            return Changes::NotShown(Unshown::Opaque);
+        }
+        if let Some(&writer) = self.changing.get(&symbol) {
+            return Changes::Shown(writer);
+        }
+        if self.setterless.contains(&symbol) {
+            return Changes::Never(Never::Setterless);
+        }
+        Changes::NotShown(match self.tracked.get(&symbol) {
+            Some(Tracked::Accessor | Tracked::Store) => Unshown::Unwritten,
+            Some(Tracked::Memo) => Unshown::Unread,
+            Some(Tracked::Props) | None => Unshown::Untracked,
+        })
     }
 
-    /// Whether `symbol` is the accessor of a plain signal that [`Calls::changes`] answers
-    /// `true` for and that never changes all the same, because no use of its setter that can
-    /// run may write another value:
+    /// Whether `symbol` is proven never to change: [`Calls::changes`]'s [`Changes::Never`], or
+    /// [`Never::Inert`], the accessor of a plain signal that [`Calls::changes`] answers
+    /// [`Changes::Shown`] for and that never changes all the same, because no use of its setter
+    /// that can run may write another value:
     ///
     /// - the signal is a proven `createSignal` given a value, never a function
     ///   ([`PrimitiveCall::value_first`]: a derived signal changes with what its function
@@ -1760,23 +1844,32 @@ impl Calls {
     ///   as its only argument, a literal of the same text (`createSignal(false)`, `set(false)`;
     ///   Solid's default `equals` is `===`).
     ///
-    /// Only a reader whose whole subject is one direct read of the accessor may use it (an
-    /// early return whose test is `a()`, a snapshot of exactly `a()`): every other reader,
-    /// memos and evaluation included, keeps [`Calls::changes`], so a narrowed read never hides
-    /// a read beside or behind it (#166). Found on the first question (one pass over the
-    /// functions and sites, one over the plain signals' setters' uses: linear); constant time
-    /// after.
-    pub fn narrowed(&self, symbol: SymbolId) -> bool {
-        !self.opaque
-            && !self.plain_signals.is_empty()
-            && self
-                .narrowed
-                .get_or_init(|| self.find_narrowed())
-                .contains(&symbol)
+    /// A setter use in code the constants never run (a dead branch, after a `return`) is not
+    /// ruled out (#173). A proof, so any reader may rest on it; but a reader whose subject is
+    /// more than one direct read of the accessor (an early return whose test is `a()`, a
+    /// snapshot of exactly `a()`) does not ask: every other reader, memos and evaluation
+    /// included, keeps [`Calls::changes`], so a read proven never to change never hides a read
+    /// beside or behind it while the facts summarise an expression by its first witness (#166).
+    /// [`Never::Inert`] is found on the first question (one pass over the functions and sites,
+    /// one over the plain signals' setters' uses: linear); constant time after.
+    pub fn never(&self, symbol: SymbolId) -> Option<Never> {
+        match self.changes(symbol) {
+            Changes::Never(never) => Some(never),
+            Changes::Shown(Writer::Setter(_))
+                if !self.plain_signals.is_empty()
+                    && self
+                        .inert
+                        .get_or_init(|| self.find_inert())
+                        .contains(&symbol) =>
+            {
+                Some(Never::Inert)
+            }
+            Changes::Shown(_) | Changes::NotShown(_) => None,
+        }
     }
 
-    /// [`Calls::narrowed`]'s answers.
-    fn find_narrowed(&self) -> FxHashSet<SymbolId> {
+    /// The plain signals [`Never::Inert`] holds of ([`Calls::never`]).
+    fn find_inert(&self) -> FxHashSet<SymbolId> {
         let creators = self
             .primitives
             .values()
@@ -1789,7 +1882,7 @@ impl Calls {
             &self.out_at,
             creators,
         );
-        let mut narrowed = FxHashSet::default();
+        let mut inert = FxHashSet::default();
         for &getter in &self.plain_signals {
             solid_kernel::work::tick();
             let Some(&setter) = self.setters.get(&getter) else {
@@ -1799,10 +1892,10 @@ impl Calls {
                 solid_kernel::work::tick();
                 live[used.from.index()] && !self.unchanged.contains(&used.span.start)
             }) {
-                narrowed.insert(getter);
+                inert.insert(getter);
             }
         }
-        narrowed
+        inert
     }
 
     /// The setter bound beside `getter` in a proven signal's or store's tuple (`const [n, setN]
@@ -2223,7 +2316,7 @@ struct CallRecord {
     key: Option<Span>,
     /// Its only argument, when that is a primitive literal written as such (a boolean, a
     /// number, a string, `null`, a big integer; no parentheses): what an equal-value write
-    /// compares by its text ([`Calls::narrowed`]).
+    /// compares by its text ([`Never::Inert`]).
     literal: Option<Span>,
 }
 
@@ -2435,7 +2528,7 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
     }
 }
 
-/// The functions that may run ([`Calls::narrowed`]): the module's code, and each of `creators`
+/// The functions that may run ([`Never::Inert`]): the module's code, and each of `creators`
 /// (the functions that create a signal or a store with a setter, and the functions they are
 /// written in: whether a source changes is asked of a source that exists, so its creator ran);
 /// then, once the function a function is written in may run (it exists only after its holder's
@@ -2537,7 +2630,7 @@ fn may_run(
 
 /// An argument that is a primitive literal written as such (a boolean, a number, a string,
 /// `null`, a big integer; no parentheses): what an equal-value write compares by its text
-/// ([`Calls::narrowed`]).
+/// ([`Never::Inert`]).
 fn primitive_literal(argument: &Argument<'_>) -> Option<Span> {
     match argument {
         Argument::BooleanLiteral(literal) => Some(literal.span),
@@ -4594,7 +4687,7 @@ impl Walk<'_> {
             primitive_of.push(primitive);
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
-        // A `createSignal`'s only argument, when a primitive literal ([`Calls::narrowed`]).
+        // A `createSignal`'s only argument, when a primitive literal ([`Never::Inert`]).
         let mut initials: FxHashMap<NodeId, Span> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
             solid_kernel::work::tick();
@@ -5207,13 +5300,15 @@ impl Walk<'_> {
             &uses[start..end]
         };
 
-        // What can change ([`Calls::changes`]): a signal or a store whose setter is used; then,
-        // to a fixed point along the reads, a memo whose function, written in place, calls a
-        // changing accessor or memo whenever it runs. One pass over the
-        // primitives, one over the uses, one over the edges.
-        let mut changing: FxHashSet<SymbolId> = FxHashSet::default();
+        // What can change ([`Calls::changes`]): a signal or a store whose setter is used (its
+        // first use is the [`Writer::Setter`]); then, to a fixed point along the reads, a memo
+        // whose function, written in place, calls a changing accessor or memo whenever it runs
+        // (that read is the [`Writer::Read`]). And what never does ([`Never::Setterless`]). One
+        // pass over the primitives, one over the uses, one over the edges.
+        let mut changing: FxHashMap<SymbolId, Writer> = FxHashMap::default();
+        let mut setterless: FxHashSet<SymbolId> = FxHashSet::default();
         let mut setters: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
-        // The plain signals [`Calls::narrowed`] may answer for, and, of those given one
+        // The plain signals [`Never::Inert`] may answer for, and, of those given one
         // primitive literal and no options, each setter's text of it.
         let mut plain_signals: Vec<SymbolId> = Vec::new();
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
@@ -5227,10 +5322,21 @@ impl Walk<'_> {
                 solid_kernel::work::tick();
                 match call.primitive {
                     CreateSignal | CreateOptimistic | CreateStore | CreateOptimisticStore => {
+                        // A plain signal (`createSignal` given a value, never a function) whose
+                        // setter nothing can name: not bound (the tuple's pattern binds the
+                        // accessor alone: `call.setter` is otherwise `None` only when the
+                        // accessor is too), or bound and never used ([`Never::Setterless`]).
+                        if call.primitive == CreateSignal
+                            && call.value_first
+                            && let Some(getter) = call.getter
+                            && call.setter.is_none_or(|setter| uses_of(setter).is_empty())
+                        {
+                            setterless.insert(getter);
+                        }
                         if let (Some(getter), Some(setter)) = (call.getter, call.setter) {
                             setters.insert(getter, setter);
-                            if !uses_of(setter).is_empty() {
-                                changing.insert(getter);
+                            if let Some(first) = uses_of(setter).first() {
+                                changing.insert(getter, Writer::Setter(first.1.span));
                                 // A plain signal: `createSignal` given a value, never a
                                 // function (a derived signal changes with what its function
                                 // reads, whatever its setter does: #166 round 3, 1).
@@ -5261,7 +5367,7 @@ impl Walk<'_> {
                     _ => {}
                 }
             }
-            let mut readers: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+            let mut readers: FxHashMap<SymbolId, Vec<(SymbolId, Span)>> = FxHashMap::default();
             for (symbol, used) in &uses {
                 solid_kernel::work::tick();
                 if used.certain
@@ -5269,23 +5375,28 @@ impl Walk<'_> {
                     && matches!(tracked.get(symbol), Some(Tracked::Accessor | Tracked::Memo))
                     && let Some(reader) = computed.get(&used.from)
                 {
-                    readers.entry(*symbol).or_default().push(*reader);
+                    readers
+                        .entry(*symbol)
+                        .or_default()
+                        .push((*reader, used.span));
                 }
             }
-            let mut pending: Vec<SymbolId> = changing.iter().copied().collect();
+            let mut pending: Vec<SymbolId> = changing.keys().copied().collect();
             while let Some(source) = pending.pop() {
                 solid_kernel::work::tick();
-                for reader in readers.get(&source).map_or(&[][..], Vec::as_slice) {
+                for &(reader, read) in readers.get(&source).map_or(&[][..], Vec::as_slice) {
                     solid_kernel::work::tick();
-                    if changing.insert(*reader) {
-                        pending.push(*reader);
+                    if let std::collections::hash_map::Entry::Vacant(entry) = changing.entry(reader)
+                    {
+                        entry.insert(Writer::Read(read));
+                        pending.push(reader);
                     }
                 }
             }
-            // The setter uses that write the value their plain signal was given ([`Calls::
-            // narrowed`]): a direct call of the setter (its recorded call, by the use's link)
-            // given, as its only argument, a literal of the same text as the signal's only
-            // argument (Solid's default `equals` is `===`). One pass over the uses.
+            // The setter uses that write the value their plain signal was given
+            // ([`Never::Inert`]): a direct call of the setter (its recorded call, by the use's
+            // link) given, as its only argument, a literal of the same text as the signal's
+            // only argument (Solid's default `equals` is `===`). One pass over the uses.
             if !initial_of.is_empty() {
                 for raw in &self.uses {
                     solid_kernel::work::tick();
@@ -5423,9 +5534,10 @@ impl Walk<'_> {
             data,
             tracked,
             changing,
+            setterless,
             plain_signals,
             unchanged,
-            narrowed: std::sync::OnceLock::new(),
+            inert: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,
             uses,

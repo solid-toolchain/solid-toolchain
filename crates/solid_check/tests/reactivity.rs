@@ -1404,6 +1404,30 @@ export const App = () => <Data />;"
     );
 }
 
+/// Research 2.2: a read after an `await` of an accessor whose source is not shown to change
+/// (`Changes::NotShown`: an optimistic signal, a derived one with no setter use) or proven never
+/// to (`Changes::Never`: setterless) is silent, as on `main`: the silence is of that read
+/// alone, and a changing read beside it is still reported.
+#[test]
+fn reads_after_await_of_sources_not_shown_to_change() {
+    let source = "import { createSignal, createOptimistic, createMemo } from 'solid-js';
+const [s, setS] = createSignal(1);
+export const write = () => setS(2);
+const [never] = createSignal(1);
+const [unused, setUnused] = createSignal(1);
+const [hopeful] = createOptimistic(1);
+const [derived] = createSignal(() => 1);
+export function Data() {
+  const data = createMemo(async () => {
+    await fetch('/api');
+    return never() + unused() + hopeful() + derived() + s();
+  });
+  return <p>{data()}</p>;
+}
+export const App = () => <Data />;";
+    assert_eq!(after_await(source), ["s()"]);
+}
+
 #[test]
 fn reads_after_await_not_reported() {
     let silent = [
@@ -1908,7 +1932,7 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
 }
 
 /// #162, #166 round 4: a snapshot of exactly one read of a plain signal nothing writes
-/// (`Calls::narrowed`: its setter used only in a function nothing runs, or only ever given its
+/// (`Calls::never`, `Never::Inert`: its setter used only in a function nothing runs, or only ever given its
 /// initial literal) holds the value the signal keeps: silent (runtime: `signal_writes`
 /// `lone-snapshot-*`, equal). Anything else read beside it keeps `main`'s answer; so does a
 /// derived signal, never narrowed (#166 round 3, 1).
@@ -1939,6 +1963,38 @@ fn a_snapshot_of_a_lone_narrowed_read() {
     ] {
         let source = render(guard, "a()");
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// Research 2.2: the lone snapshot is silent only on a proof that the signal never changes
+/// (`Calls::never`). A signal not shown to change (`Changes::NotShown`: an optimistic one, a
+/// derived one with no setter use) is silent as a lone read (`main`'s answer) and silences no
+/// signal read beside it that changes.
+#[test]
+fn only_a_proof_silences_a_lone_snapshot_and_not_shown_silences_no_sibling() {
+    let render = |declaration: &str, read: &str| {
+        format!(
+            "import {{ createSignal, createOptimistic }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\n{declaration}\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
+        )
+    };
+    let shown = "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(1));";
+    let inert = "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }";
+    let setterless = "const [a] = createSignal(0);";
+    let not_shown = [
+        "const [a] = createOptimistic(0);",
+        "const [a, setA] = createOptimistic(0);",
+        "const [a] = createSignal(() => 0);",
+    ];
+    let source = render(shown, "a()");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    for declaration in [inert, setterless].into_iter().chain(not_shown) {
+        assert_none(RULE, &render(declaration, "a()"));
+    }
+    for declaration in [shown, inert, setterless].into_iter().chain(not_shown) {
+        for read in ["a() + b()", "b() + a()"] {
+            let source = render(declaration, read);
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
     }
 }
 

@@ -424,8 +424,8 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     // Each fix offered, where it sits: its group and place, the use, and its snapshot.
     let mut fixes: Vec<(usize, usize, SymbolId, ReferenceId, bool)> = Vec::new();
     // A snapshot of exactly one plain signal's read (`const x = a()`: one root, the read is
-    // its call with no argument) whose signal never changes though its setter is named
-    // (`Calls::narrowed`: no use of the setter that can run may write another value, #162):
+    // its call with no argument) whose signal is proven never to change (`Calls::never`: no
+    // use of its setter that can run may write another value, #162, or it has none):
     // it holds the value the signal keeps. Only the read alone: a snapshot that reads anything
     // else keeps the evaluation's answer, since what it reads beside may change (#166).
     let source = cx.module.program.source_text;
@@ -441,7 +441,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
                     root.start == snapshot.read.start
                         && source.get(root.end as usize..snapshot.read.end as usize) == Some("()")
                         && cx.calls().tracked(*accessor) == Some(Tracked::Accessor)
-                        && cx.calls().narrowed(*accessor)
+                        && cx.calls().never(*accessor).is_some()
                 }
                 _ => false,
             }

@@ -64,7 +64,7 @@ use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::calls::{SolidPrimitive, Tracked};
+use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 use solid_semantic::evaluation::Reruns;
 use solid_semantic::snapshots::Captures;
 
@@ -671,7 +671,11 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                                     cx.facts.scoping.get_reference(reference).symbol_id()
                                 })
                                 .is_some_and(|symbol| match cx.calls().tracked(symbol) {
-                                    Some(Tracked::Accessor) => cx.calls().changes(symbol),
+                                    // A direct read of the accessor: a write not shown only
+                                    // silences it (the test is not shown to change).
+                                    Some(Tracked::Accessor) => {
+                                        matches!(cx.calls().changes(symbol), Changes::Shown(_))
+                                    }
                                     Some(Tracked::Memo) => self.memo_changes(symbol),
                                     _ => false,
                                 }) =>
@@ -839,8 +843,8 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     }
 
     /// Whether `test`, an `if`'s test, is as a whole one direct read of a plain signal that
-    /// never changes though its setter is named ([`solid_semantic::calls::Calls::narrowed`]:
-    /// no use of the setter that can run may write another value, #162): `a()`, `!a()`, or
+    /// is proven never to change ([`solid_semantic::calls::Calls::never`]: no use of its setter
+    /// that can run may write another value, #162, or it has none): `a()`, `!a()`, or
     /// `a() === literal` / `a() !== literal` (strict: no coercion runs code), through
     /// parentheses and TypeScript's wrappers. Nothing else is read beside or behind it, so
     /// the test decides the same way on every run. Only the test as a whole: an operand of a
@@ -893,7 +897,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             .get()
             .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
             .is_some_and(|symbol| {
-                calls.tracked(symbol) == Some(Tracked::Accessor) && calls.narrowed(symbol)
+                calls.tracked(symbol) == Some(Tracked::Accessor) && calls.never(symbol).is_some()
             })
     }
 

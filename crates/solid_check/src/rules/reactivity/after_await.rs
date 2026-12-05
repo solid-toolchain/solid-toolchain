@@ -70,7 +70,7 @@ use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::FxHashSet;
 use solid_kernel::Span;
-use solid_semantic::calls::{SolidPrimitive, Tracked};
+use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 
 use crate::CheckCx;
 
@@ -225,9 +225,11 @@ fn changes(cx: &CheckCx<'_, '_>, read: &Read) -> bool {
             .as_deref()
             .is_some_and(|key| cx.parameter_member_constant(read.root, key)),
         Tracked::Store => cx.stores().read_changes(read.span.start),
-        Tracked::Accessor => cx.calls().changes(read.root),
+        // The read is of the source itself: a write not shown silences it, as a proof it never
+        // changes does (neither grants anything else).
+        Tracked::Accessor => matches!(cx.calls().changes(read.root), Changes::Shown(_)),
         Tracked::Memo => {
-            cx.calls().changes(read.root)
+            matches!(cx.calls().changes(read.root), Changes::Shown(_))
                 || cx
                     .timing()
                     .is_some_and(|timing| timing.changes(cx.settled(), read.root))

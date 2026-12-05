@@ -1,9 +1,10 @@
-//! Whether a plain signal nothing writes is answered so (`solid_semantic::Calls::narrowed`: its
-//! setter has uses, none of which can run and write another value) against Solid 2.0.4, through
+//! Whether a plain signal nothing writes is answered so (`solid_semantic::Calls::never`,
+//! `Never::Inert`: its setter has uses, none of which can run and write another value) against
+//! Solid 2.0.4, through
 //! the two diagnostics that ask it of a lone read: `solid/components-return-once`'s early return
 //! whose whole test is one read of such a signal (`if (s()) return …`, #160, #162) and
 //! `solid/reactivity`'s snapshot of exactly that read (`const x = s()`). Every other reader
-//! keeps `Calls::changes`, `main`'s answer (a setter with any use changes), so a source that
+//! keeps `Calls::changes`, `main`'s answer (a setter with any use is `Changes::Shown`), so a source that
 //! never changes never hides a changing read beside or behind it (the reviews of #166).
 //!
 //! Each probe is a module whose `App` either returns early on a condition (side A) against
@@ -36,7 +37,8 @@
 //!   signal's read.
 //! - **Silent and stale, as on `main`** (follow-ups): a branch a known literal always takes
 //!   (`createSignal(true)`'s `a() ? b() : 0`), a memo's early return (`if (!a()) return 0;
-//!   return b();`), the sum of a memo that never changes and one that does (`m() + n()`).
+//!   return b();`), the sum of a memo that never changes and one that does (`m() + n()`), a
+//!   source with no write shown holding `false` before `||` (`a() || b()`: `b` always runs).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -670,7 +672,7 @@ const n = createMemo(() => { a(); return false ? b() : 0; });"#,
         reported: false,
         stale: false,
     },
-    // #166 round 4: the lone reads that ask `Calls::narrowed`.
+    // #166 round 4: the lone reads that ask `Calls::never`.
     Probe {
         name: "lone-not-uncalled",
         declarations: r#""#,
@@ -949,6 +951,34 @@ const n = createMemo(() => b());"#,
         condition: r#"m() + n()"#,
         shape: Shape::Snapshot,
         rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    // Research 2.2: a source with no write shown (`Changes::Never` here, `Changes::NotShown`
+    // for an optimistic or a derived one) holding `false` decides `a() || b()`: `b` runs on
+    // every evaluation, but a read behind `||` is no evidence, so the early return is silent,
+    // as on `main` (stale: a follow-up of the first-witness summary, research C1, 2.9).
+    Probe {
+        name: "cro-setterless-false-or",
+        declarations: "",
+        local: r#"const [a] = createSignal(false, {});
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() || b()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "cro-optimistic-false-or",
+        declarations: "",
+        local: r#"const [a] = createOptimistic(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() || b()",
+        shape: Shape::Return,
+        rule: CRO,
         reported: false,
         stale: true,
     },
