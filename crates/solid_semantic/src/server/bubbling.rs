@@ -1,0 +1,361 @@
+//! Where bubbling puts each function declaration of a statement list, decided once for the
+//! server-function pass and for every walk that reads the tree as the pass leaves it (the
+//! sites, client dead-code removal).
+//!
+//! Bubbling turns a named function declaration into `const f = function f() {}` at the top of
+//! its statement list ([`Hoist::Const`], what the reference transform does everywhere). That is
+//! the declaration's own behavior wherever it is the only binding of its name in a block's
+//! lexical scope, and it is wrong in two places, where the pass does something else:
+//!
+//! - **A `switch` case.** A case's declaration belongs to the whole `switch` block: another case
+//!   may call it, and a `const` at the top of its own case would still be in its temporal dead
+//!   zone there. The declaration stays where it is ([`Hoist::Kept`]), and a server function
+//!   (whose body moves out, leaving a reference that reads only module bindings) is hoisted into
+//!   a block around the `switch` as a `let` ([`Hoist::AboveSwitch`]), its discriminant evaluated
+//!   first, outside that block, when it names a hoisted function. Where that cannot be done
+//!   without a binding some code may observe, or a server function's name is declared twice in
+//!   the cases, the `switch`'s cases are bubbled as any block's ([`cases`], [`Cases::Bubbled`]).
+//! - **A name another declaration of its var scope binds.** In a function body (or a script's
+//!   top level), a function declaration may share its name with a parameter, a `var` or
+//!   another function declaration; a `const` would declare it twice, a syntax error. The
+//!   declaration stays where it is ([`Hoist::Kept`]). A server function cannot stay, so it is
+//!   hoisted as `var f = function f() {}` when it is the last declaration of its name (the one
+//!   the binding starts with: [`Hoist::Var`]), and as an expression statement bound to nothing
+//!   when a later declaration overrides it ([`Hoist::Unbound`]). (At a module's top level a
+//!   function declaration is lexical: there, any such pair is already an early error.)
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::bubbled;
+
+/// What bubbling does with one statement of a list ([`plan`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hoist {
+    /// Stays where it is: any statement but a hoisted function declaration.
+    Kept,
+    /// `const f = function f() {}`, at the top of the list.
+    Const,
+    /// `var f = function f() {}`, at the top of the list: a server function whose name another
+    /// declaration of its scope binds, and the last function declaration of that name.
+    Var,
+    /// `(function f() {});`, at the top of the list: a server function whose name a later
+    /// function declaration of its scope binds. Extracted, but its binding is the later one's.
+    Unbound,
+    /// A server function declared in a `switch` case: `let f = function f() {}` in a block
+    /// that holds the `switch` (a `let`: a case's function binding is writable).
+    AboveSwitch,
+}
+
+impl Hoist {
+    /// Whether the declaration leaves its place for the top of the list (or above the switch).
+    pub fn moves(self) -> bool {
+        self != Hoist::Kept
+    }
+}
+
+/// The kind of a statement list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// A function body, a program, a class static block or a namespace body: the list of a
+    /// var scope, where function declarations share bindings with parameters and `var`s.
+    Scope,
+    /// A block's list: its function declarations are lexical, each the only one of its name.
+    Block,
+    /// A `switch` case's consequent.
+    Case,
+}
+
+/// Each statement's [`Hoist`] in `statements`, a list of kind `list` (with the `params` of its
+/// function, for a function body). `is_site` says whether a function declaration is one the
+/// pass extracts. `None` when bubbling does the default: [`Hoist::Const`] for each
+/// [`bubbled`] declaration, [`Hoist::Kept`] for the rest ([`hoist`] reads either).
+///
+/// A var scope's names are collected only when its list declares a function, from its
+/// statements alone (never an expression: no `var` is in one outside a nested function), so
+/// each statement is read at most once per enclosing var scope.
+pub fn plan<'a>(
+    statements: &[Statement<'a>],
+    list: List,
+    params: Option<&FormalParameters<'a>>,
+    is_site: impl Fn(&Function<'a>) -> bool,
+) -> Option<Vec<Hoist>> {
+    match list {
+        List::Block => None,
+        List::Case => {
+            if !statements
+                .iter()
+                .any(|statement| bubbled(statement).is_some())
+            {
+                return None;
+            }
+            Some(
+                statements
+                    .iter()
+                    .map(|statement| match bubbled(statement) {
+                        Some(function) if is_site(function) => Hoist::AboveSwitch,
+                        _ => Hoist::Kept,
+                    })
+                    .collect(),
+            )
+        }
+        List::Scope => {
+            // The function declarations of the list, by name: how many, and the last.
+            let mut declared: FxHashMap<&str, (u32, usize)> = FxHashMap::default();
+            for (index, statement) in statements.iter().enumerate() {
+                solid_kernel::work::tick();
+                if let Some(function) = bubbled(statement) {
+                    let name = function.id.as_ref().map_or("", |id| id.name.as_str());
+                    let entry = declared.entry(name).or_insert((0, index));
+                    entry.0 += 1;
+                    entry.1 = index;
+                }
+            }
+            if declared.is_empty() {
+                return None;
+            }
+            let mut redeclared: FxHashSet<&str> = declared
+                .iter()
+                .filter(|(_, (count, _))| *count > 1)
+                .map(|(name, _)| *name)
+                .collect();
+            let mut also_bound = |name: &str| {
+                if let Some((key, _)) = declared.get_key_value(name) {
+                    redeclared.insert(key);
+                }
+            };
+            if let Some(params) = params {
+                for param in &params.items {
+                    for id in param.pattern.get_binding_identifiers() {
+                        also_bound(&id.name);
+                    }
+                }
+                if let Some(rest) = &params.rest {
+                    for id in rest.rest.argument.get_binding_identifiers() {
+                        also_bound(&id.name);
+                    }
+                }
+            }
+            var_names(statements, &mut also_bound);
+            if redeclared.is_empty() {
+                return None;
+            }
+            Some(
+                statements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, statement)| {
+                        let Some(function) = bubbled(statement) else {
+                            return Hoist::Kept;
+                        };
+                        let name = function.id.as_ref().map_or("", |id| id.name.as_str());
+                        if !redeclared.contains(name) {
+                            Hoist::Const
+                        } else if !is_site(function) {
+                            Hoist::Kept
+                        } else if declared[name].1 == index {
+                            Hoist::Var
+                        } else {
+                            Hoist::Unbound
+                        }
+                    })
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// How bubbling treats a `switch`'s cases ([`cases`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cases {
+    /// Each case's list under its [`List::Case`] plan: its declarations stay, its server
+    /// functions go above the `switch` ([`Hoist::AboveSwitch`]). `bind_discriminant`: the
+    /// discriminant names one of them, so it is evaluated first, into a generated binding
+    /// outside the block that holds them.
+    Kept { bind_discriminant: bool },
+    /// Each case's list as a block's (the reference transform's output, `const f = function f()
+    /// {}` at the top of its case), where hoisting is not proven to keep the source's behavior:
+    /// - the discriminant refers to `eval` (direct or not, or an alias of it): a direct `eval`
+    ///   there reads the scope around the `switch`, where a `let` above it or a generated binding
+    ///   is visible by a name no identifier spells;
+    /// - it names a hoisted function and a case refers to `eval`: a direct `eval` in the cases
+    ///   could read the discriminant's generated binding;
+    /// - a server function's name is declared by more than one function declaration of the
+    ///   cases (sloppy code: the last one is the `switch` block's binding, and a declaration left
+    ///   in a case would shadow the hoisted one).
+    Bubbled,
+}
+
+/// How bubbling treats `switch`'s cases. `is_site` says whether a function declaration is one
+/// the pass extracts. The discriminant is read whenever a case declares a server function; the
+/// cases are read again only when the discriminant names one.
+pub fn cases<'a>(switch: &SwitchStatement<'a>, is_site: impl Fn(&Function<'a>) -> bool) -> Cases {
+    // The function declarations of the cases, by name: how many, and whether one is a site.
+    let mut declared: FxHashMap<&str, (u32, bool)> = FxHashMap::default();
+    for statement in switch.cases.iter().flat_map(|case| &case.consequent) {
+        solid_kernel::work::tick();
+        if let Some(function) = bubbled(statement) {
+            let name = function.id.as_ref().map_or("", |id| id.name.as_str());
+            let entry = declared.entry(name).or_insert((0, false));
+            entry.0 += 1;
+            entry.1 |= is_site(function);
+        }
+    }
+    let mut sites = Vec::new();
+    for (name, (count, site)) in &declared {
+        if *site {
+            if *count > 1 {
+                return Cases::Bubbled;
+            }
+            sites.push(*name);
+        }
+    }
+    if sites.is_empty() {
+        return Cases::Kept {
+            bind_discriminant: false,
+        };
+    }
+    let mut reads = Reads {
+        names: &sites,
+        name: false,
+        eval: false,
+    };
+    reads.visit_expression(&switch.discriminant);
+    if reads.eval {
+        return Cases::Bubbled;
+    }
+    if !reads.name {
+        return Cases::Kept {
+            bind_discriminant: false,
+        };
+    }
+    let mut eval = Reads {
+        names: &[],
+        name: false,
+        eval: false,
+    };
+    for case in &switch.cases {
+        eval.visit_switch_case(case);
+        if eval.eval {
+            return Cases::Bubbled;
+        }
+    }
+    Cases::Kept {
+        bind_discriminant: true,
+    }
+}
+
+/// Whether an expression refers to one of `names` (a nested binding of the same name counts
+/// too, which only costs a binding for the discriminant), or to `eval` (any reference: a direct
+/// call reads the scope it is called in, and an alias may be called directly later).
+struct Reads<'n> {
+    names: &'n [&'n str],
+    name: bool,
+    eval: bool,
+}
+
+impl<'a> Visit<'a> for Reads<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if it.name == "eval" {
+            self.eval = true;
+        } else if self.names.contains(&it.name.as_str()) {
+            self.name = true;
+        }
+        walk::walk_identifier_reference(self, it);
+    }
+}
+
+/// The plan of a case's list in a `switch` whose cases bubbling treats as `cases`.
+pub fn case_plan<'a>(
+    statements: &[Statement<'a>],
+    cases: Cases,
+    is_site: impl Fn(&Function<'a>) -> bool,
+) -> Option<Vec<Hoist>> {
+    match cases {
+        Cases::Kept { .. } => plan(statements, List::Case, None, is_site),
+        Cases::Bubbled => None,
+    }
+}
+
+/// What bubbling does with the statement at `index` of a list whose [`plan`] is `plan`.
+pub fn hoist(plan: Option<&[Hoist]>, index: usize, statement: &Statement<'_>) -> Hoist {
+    match plan {
+        Some(plan) => plan[index],
+        None if bubbled(statement).is_some() => Hoist::Const,
+        None => Hoist::Kept,
+    }
+}
+
+/// Calls `bound` with every name a `var` declares in `statements` (a var scope's list), nested
+/// statements included and nested functions, classes and namespaces left out. A worklist, not
+/// recursion: the nesting is the input's.
+pub(super) fn var_names<'s>(statements: &'s [Statement<'_>], bound: &mut impl FnMut(&'s str)) {
+    fn declaration<'s>(declaration: &'s VariableDeclaration<'_>, bound: &mut dyn FnMut(&'s str)) {
+        if declaration.kind == VariableDeclarationKind::Var && !declaration.declare {
+            for declarator in &declaration.declarations {
+                for id in declarator.id.get_binding_identifiers() {
+                    bound(id.name.as_str());
+                }
+            }
+        }
+    }
+    let mut pending: Vec<&'s Statement<'_>> = statements.iter().collect();
+    while let Some(statement) = pending.pop() {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::VariableDeclaration(it) => declaration(it, bound),
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::VariableDeclaration(it) = &export.declaration {
+                    declaration(it, bound);
+                }
+            }
+            Statement::BlockStatement(block) => pending.extend(&block.body),
+            Statement::IfStatement(it) => {
+                pending.push(&it.consequent);
+                pending.extend(&it.alternate);
+            }
+            Statement::ForStatement(it) => {
+                if let Some(ForStatementInit::VariableDeclaration(init)) = &it.init {
+                    declaration(init, bound);
+                }
+                pending.push(&it.body);
+            }
+            Statement::ForInStatement(it) => {
+                if let ForStatementLeft::VariableDeclaration(left) = &it.left {
+                    declaration(left, bound);
+                }
+                pending.push(&it.body);
+            }
+            Statement::ForOfStatement(it) => {
+                if let ForStatementLeft::VariableDeclaration(left) = &it.left {
+                    declaration(left, bound);
+                }
+                pending.push(&it.body);
+            }
+            Statement::WhileStatement(it) => pending.push(&it.body),
+            Statement::DoWhileStatement(it) => pending.push(&it.body),
+            Statement::LabeledStatement(it) => pending.push(&it.body),
+            Statement::WithStatement(it) => pending.push(&it.body),
+            Statement::TryStatement(it) => {
+                pending.extend(&it.block.body);
+                if let Some(handler) = &it.handler {
+                    pending.extend(&handler.body.body);
+                }
+                if let Some(finalizer) = &it.finalizer {
+                    pending.extend(&finalizer.body);
+                }
+            }
+            Statement::SwitchStatement(it) => {
+                for case in &it.cases {
+                    pending.extend(&case.consequent);
+                }
+            }
+            _ => {}
+        }
+    }
+}

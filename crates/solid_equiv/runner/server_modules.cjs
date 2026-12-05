@@ -1,0 +1,88 @@
+"use strict";
+// The engine's oracle for the server-function pass's output (`tests/server_bubbling.rs`):
+// modules loaded by Node itself, as ES modules, with no bundler in between (esbuild rewrites a
+// function declared in a `switch` case into a `let` of that case, the very shape under test).
+// The runtime import is Solid 2.0.4's own build: the server's (`registerServerReference`,
+// references that call the function in process, here inside one request event) or the
+// browser's (references that fetch).
+//
+// Input (stdin): a JSON array of `{ key, code, build, typescript, probe }`: `build` is
+// `server` or `client`, `typescript` strips the module's types first (esbuild's `transform`,
+// one file, which erases a local type's export as TypeScript does), `probe` the source of an
+// async function of the module's namespace whose result is serialized.
+// Output (stdout): a JSON array of `{ key, result }`, `result` `ok <json>`, or the load or
+// probe error.
+
+const { AsyncLocalStorage } = require("async_hooks");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { pathToFileURL } = require("url");
+const { requireFromCompiler } = require("./paths.cjs");
+
+const esbuild = requireFromCompiler("esbuild");
+// Node's own resolution of the specifier (the `node` condition): the server build.
+const serverEntry = requireFromCompiler.resolve("@solidjs/web/server-functions");
+const clientEntry = path.join(path.dirname(serverEntry), "client.js");
+const RUNTIME = /(["'])@solidjs\/web\/server-functions\1/g;
+
+// The request store the server build reads (`getRequestEvent`), as a server integration
+// installs it; each probe runs in a request of its own.
+const requests = new AsyncLocalStorage();
+globalThis[Symbol.for("solid.RequestContext")] = requests;
+function request() {
+  return {
+    request: new Request("http://localhost/_server"),
+    locals: {},
+    response: { status: 200, headers: new Headers() }
+  };
+}
+
+function message(error) {
+  return String((error && error.message) || error);
+}
+
+async function run(dir, index, testCase) {
+  const out = { key: testCase.key, result: "" };
+  let code = testCase.code;
+  if (testCase.typescript) {
+    code = (await esbuild.transform(code, { loader: "ts", format: "esm", target: "es2022" })).code;
+  }
+  const entry = testCase.build === "client" ? clientEntry : serverEntry;
+  code = code.replace(RUNTIME, JSON.stringify(pathToFileURL(entry).href));
+  const file = path.join(dir, `module${index}.mjs`);
+  fs.writeFileSync(file, code);
+  let namespace;
+  try {
+    namespace = await import(pathToFileURL(file).href);
+  } catch (error) {
+    out.result = "load: " + message(error);
+    return out;
+  }
+  try {
+    const probe = (0, eval)(`(${testCase.probe})`);
+    out.result = "ok " + JSON.stringify(await requests.run(request(), () => probe(namespace)));
+  } catch (error) {
+    out.result = "probe: " + message(error);
+  }
+  return out;
+}
+
+async function main() {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solid-server-modules-"));
+  const results = [];
+  try {
+    let index = 0;
+    for (const testCase of JSON.parse(input)) results.push(await run(dir, index++, testCase));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  process.stdout.write(JSON.stringify(results));
+}
+
+main().catch((error) => {
+  process.stderr.write(String((error && error.stack) || error));
+  process.exit(1);
+});

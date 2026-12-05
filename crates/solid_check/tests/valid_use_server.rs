@@ -130,6 +130,22 @@ fn not_misplaced() {
     }
 }
 
+/// #89 N2: what TypeScript erases is no export, so the pass registers none of it: an ambient
+/// declaration (`declare` drops its initializer's value too) or a type.
+#[test]
+fn erased_exports_are_not_registered() {
+    for source in [
+        "\"use server\";\nexport declare const x = 1;\nexport async function f() {}",
+        "\"use server\";\nexport declare let flags: number[];\nexport async function f() {}",
+        "\"use server\";\ninterface Shape { n: number }\nexport { Shape };\nexport async function f() {}",
+        "\"use server\";\nexport default interface Props {}\nexport async function f() {}",
+        // A type-only specifier of a value: erased, whatever the name binds.
+        "\"use server\";\nconst n = 1;\nexport { type n };\nexport async function f() {}",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
 /// The pass's own method error, under its message.
 #[test]
 fn methods_are_the_pass_error() {
@@ -153,7 +169,9 @@ fn methods_are_the_pass_error() {
 }
 
 /// sol-pr13 P2: one owner. A compile leaves the method error to the server-function pass; the
-/// other reports stay (no compile reports them).
+/// other reports stay (no compile reports them). No compile host attests that the pass runs: a
+/// bare `transform` defaults its directive without running `transformDirectives`, where the
+/// directive does nothing, and the Vite plugin's pass rejects the module before the JSX compile.
 #[test]
 fn a_compile_leaves_the_method_error_to_the_pass() {
     let render = dom_render();

@@ -12,7 +12,10 @@
 //! - **A directive on a method, getter or setter.** The pass's own error (`solid/server-function`,
 //!   its capture check's `CaptureError::Method`, read from [`CheckCx::server_captures`] with its
 //!   message): renamed here only in a check-only host (FACTS.md V, one owner per problem;
-//!   [`CheckCx::host_compiles`]). A compile leaves it to the pass.
+//!   [`CheckCx::host_compiles`]). A compile leaves it to the pass: where the pass runs (the Vite
+//!   plugin), it rejects the module before the JSX compile sees it, and a compile host attests
+//!   nothing about whether it runs (a bare `transform` defaults `serverDirective` without running
+//!   `transformDirectives`, where the directive does nothing; #89 follow-up).
 //! - **The directive's exact text where no directive can be.** A string statement of a module or
 //!   function body past its directive prologue, the configured directive's literal text, not
 //!   parenthesized ([`CheckCx::misplaced_directives`]): the parser does not read it as a

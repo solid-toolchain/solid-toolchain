@@ -315,7 +315,8 @@ impl<'a> Rewrite<'_, '_, '_, 'a> {
     }
 
     fn function_level(&mut self, program: &mut Program<'a>, server: &ServerFacts) {
-        bubble::bubble_declarations(program, self.ast);
+        let extracted: FxHashSet<NodeId> = server.sites.iter().map(|site| site.function).collect();
+        bubble::bubble_declarations(program, self.ast, &extracted, &mut self.names);
         // Names are generated in extraction order: the register import, the
         // `serverFunction_N` binding, then the create import.
         let mut sites: FxHashMap<NodeId, Replacement<'a>> =
@@ -433,6 +434,15 @@ fn const_statement<'a>(
     name: Ident<'a>,
     init: Expression<'a>,
 ) -> Statement<'a> {
+    declaration_statement(ast, VariableDeclarationKind::Const, name, init)
+}
+
+fn declaration_statement<'a>(
+    ast: &AstBuilder<'a>,
+    kind: VariableDeclarationKind,
+    name: Ident<'a>,
+    init: Expression<'a>,
+) -> Statement<'a> {
     let declarator = VariableDeclarator::new(
         SPAN,
         BindingPattern::new_binding_identifier(SPAN, name, ast),
@@ -443,29 +453,35 @@ fn const_statement<'a>(
     );
     Statement::VariableDeclaration(VariableDeclaration::boxed(
         SPAN,
-        VariableDeclarationKind::Const,
+        kind,
         ArenaVec::from_value_in(declarator, ast),
         false,
         ast,
     ))
 }
 
-/// `const f = function f() {}`. A function expression carries no type parameters, return type
-/// or `declare` (Babel's `t.functionExpression` dropped them).
-fn function_to_const<'a>(
-    mut function: ArenaBox<'a, Function<'a>>,
-    ast: &AstBuilder<'a>,
-) -> Statement<'a> {
+/// The declaration as a function expression. A function expression carries no type
+/// parameters, return type or `declare` (Babel's `t.functionExpression` dropped them).
+fn function_expression<'a>(mut function: ArenaBox<'a, Function<'a>>) -> Expression<'a> {
     function.r#type = FunctionType::FunctionExpression;
     function.declare = false;
     function.type_parameters = None;
     function.return_type = None;
+    Expression::FunctionExpression(function)
+}
+
+/// `const f = function f() {}` (or `var`, for a name another declaration of its scope binds).
+fn function_to_declaration<'a>(
+    function: ArenaBox<'a, Function<'a>>,
+    kind: VariableDeclarationKind,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
     let id = function
         .id
         .as_ref()
         .expect("bubbled function declarations are named");
     let (name, symbol) = (id.name, id.symbol_id.get());
-    let statement = const_statement(ast, name, Expression::FunctionExpression(function));
+    let statement = declaration_statement(ast, kind, name, function_expression(function));
     // The `const` binds the symbol the declaration did, so later passes find it by its symbol.
     if let Statement::VariableDeclaration(declaration) = &statement
         && let BindingPattern::BindingIdentifier(binding) = &declaration.declarations[0].id
@@ -473,6 +489,14 @@ fn function_to_const<'a>(
         binding.symbol_id.set(symbol);
     }
     statement
+}
+
+/// `const f = function f() {}`.
+fn function_to_const<'a>(
+    function: ArenaBox<'a, Function<'a>>,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
+    function_to_declaration(function, VariableDeclarationKind::Const, ast)
 }
 
 /// `export { name }`.

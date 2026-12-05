@@ -5,13 +5,21 @@
 //! The pass bubbles the top-level function declarations first (`const f = function f() {}`
 //! hoisted, `export { f }` or `export default f` left in place, and a generated binding for an
 //! anonymous default export), then traces. This walks the original statements in that order.
+//! A declaration whose name another top-level declaration binds stays where it is
+//! ([`super::Hoist::Kept`]): no `const` holds it, so it is not a binding the trace can end on.
+//!
+//! What TypeScript erases is no export: an ambient declaration (`export declare const x = 1`)
+//! and a type (`export interface I {}`, `export default interface I {}`, `export { T }` of a
+//! local type or of a type-only import), and a type-only specifier (`export { type n }`, of a
+//! value too). A name a type and a value both bind (a `var` in a nested statement included) is
+//! the value's export.
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::bubbled;
+use super::{Hoist, List, bubbled, hoist, plan};
 
 pub struct ModuleExports {
     /// Each traced binding once, in the order the exports reach it.
@@ -67,7 +75,7 @@ pub enum UnsupportedReason {
 }
 
 /// A top-level statement as bubbling leaves it.
-enum Top<'s, 'a> {
+pub(crate) enum Top<'s, 'a> {
     Hoisted(&'s Function<'a>),
     Kept(&'s Statement<'a>),
     /// `export { f }`, left where `export function f() {}` was. It has no span.
@@ -169,21 +177,36 @@ pub fn synthesizes_default(export: &ExportDefaultDeclaration<'_>) -> bool {
     }
 }
 
+/// The top-level [`plan`] of a module-level directive file: its declarations bound twice stay.
+/// No function there is a site (the exports are the server functions).
+pub fn top_level_plan(program: &Program<'_>) -> Option<Vec<Hoist>> {
+    plan(&program.body, List::Scope, None, |_| false)
+}
+
 fn bubbled_top_level<'s, 'a>(program: &'s Program<'a>) -> Vec<Top<'s, 'a>> {
+    let plan = top_level_plan(program);
+    let plan = plan.as_deref();
+    let hoisted = |index: usize, statement: &'s Statement<'a>| {
+        (hoist(plan, index, statement) == Hoist::Const)
+            .then(|| bubbled(statement))
+            .flatten()
+    };
     let mut top: Vec<Top<'s, 'a>> = program
         .body
         .iter()
+        .enumerate()
         .rev()
-        .filter_map(bubbled)
+        .filter_map(|(index, statement)| hoisted(index, statement))
         .map(Top::Hoisted)
         .collect();
     // Overload signatures go with their implementation, named or the default export's.
-    for statement in program
+    for (index, statement) in program
         .body
         .iter()
-        .filter(|statement| super::overload_signature(statement).is_none())
+        .enumerate()
+        .filter(|(_, statement)| super::overload_signature(statement).is_none())
     {
-        let item = match (statement, bubbled(statement)) {
+        let item = match (statement, hoisted(index, statement)) {
             (Statement::ExportDeclaration(_), Some(function)) => {
                 Top::ExportName(function_name(function))
             }
@@ -221,6 +244,9 @@ fn variable_declaration<'s, 'a>(
 struct Tracer<'s, 'a> {
     /// Top-level single-name bindings; a later declaration of a name replaces an earlier one.
     bindings: FxHashMap<&'s str, Declared<'s, 'a>>,
+    /// Top-level names that are only types (an interface, a type alias, a type-only import):
+    /// TypeScript erases their exports.
+    types: FxHashSet<&'s str>,
     default_value: Option<&'s ExportDefaultDeclarationKind<'a>>,
     unique: Vec<(Binding, Declared<'s, 'a>)>,
     /// Each binding's index in `unique`, so pushing an export costs one lookup.
@@ -290,12 +316,129 @@ impl<'s, 'a> Tracer<'s, 'a> {
     fn is_traced(&self, name: &str) -> bool {
         self.traced.contains(name)
     }
+
+    /// A name only a type binds (and no value): TypeScript erases its export.
+    fn is_type(&self, name: &str) -> bool {
+        self.types.contains(name)
+    }
+}
+
+/// `export { type n }`, or `export { T }` of a name only a type binds: TypeScript erases the
+/// specifier, whatever else the name binds, so nothing registers it.
+fn erased_specifier(specifier: &ExportSpecifier<'_>, tracer: &Tracer<'_, '_>) -> bool {
+    specifier.export_kind == ImportOrExportKind::Type
+        || specifier
+            .local
+            .identifier_name()
+            .is_some_and(|local| tracer.is_type(&local))
+}
+
+/// `export default interface I {}`, or `export default T` of a name only a type binds.
+fn erased_default(declaration: &ExportDefaultDeclarationKind<'_>, tracer: &Tracer<'_, '_>) -> bool {
+    match declaration {
+        ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => true,
+        declaration => declaration.as_expression().is_some_and(|expression| {
+            matches!(expression, Expression::Identifier(identifier) if tracer.is_type(&identifier.name))
+        }),
+    }
+}
+
+/// The top-level names only a type binds: an interface, a type alias or a type-only import,
+/// and no value (a merged `class C {}` and `interface C {}` export the class, and so does a
+/// merged type and `var`, the `var` in a nested statement included: it is module-scoped).
+fn type_names<'s>(program: &'s Program<'_>) -> FxHashSet<&'s str> {
+    let mut types = FxHashSet::default();
+    let mut values = FxHashSet::default();
+    super::bubbling::var_names(&program.body, &mut |name| {
+        values.insert(name);
+    });
+    for statement in &program.body {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::ImportDeclaration(import) => {
+                let all = import.import_kind == ImportOrExportKind::Type;
+                for specifier in import.specifiers.iter().flatten() {
+                    let typed = match specifier {
+                        ImportDeclarationSpecifier::ImportSpecifier(it) => {
+                            all || it.import_kind == ImportOrExportKind::Type
+                        }
+                        _ => all,
+                    };
+                    let name = specifier.local().name.as_str();
+                    if typed {
+                        types.insert(name);
+                    } else {
+                        values.insert(name);
+                    }
+                }
+            }
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    values.extend(function.id.as_ref().map(|id| id.name.as_str()));
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    values.extend(class.id.as_ref().map(|id| id.name.as_str()));
+                }
+                _ => {}
+            },
+            Statement::ExportDeclaration(export) => {
+                declared_names(&export.declaration, &mut types, &mut values);
+            }
+            statement => {
+                if let Some(declaration) = statement.as_declaration() {
+                    declared_names(declaration, &mut types, &mut values);
+                }
+            }
+        }
+    }
+    types.retain(|name| !values.contains(name));
+    types
+}
+
+/// Sorts the names a top-level declaration binds into types and values.
+fn declared_names<'s>(
+    declaration: &'s Declaration<'_>,
+    types: &mut FxHashSet<&'s str>,
+    values: &mut FxHashSet<&'s str>,
+) {
+    match declaration {
+        Declaration::TSInterfaceDeclaration(it) => {
+            types.insert(it.id.name.as_str());
+        }
+        Declaration::TSTypeAliasDeclaration(it) => {
+            types.insert(it.id.name.as_str());
+        }
+        Declaration::VariableDeclaration(it) => {
+            for declarator in &it.declarations {
+                for id in declarator.id.get_binding_identifiers() {
+                    values.insert(id.name.as_str());
+                }
+            }
+        }
+        Declaration::FunctionDeclaration(it) => {
+            values.extend(it.id.as_ref().map(|id| id.name.as_str()));
+        }
+        Declaration::ClassDeclaration(it) => {
+            values.extend(it.id.as_ref().map(|id| id.name.as_str()));
+        }
+        Declaration::TSEnumDeclaration(it) => {
+            values.insert(it.id.name.as_str());
+        }
+        Declaration::TSNamespaceDeclaration(it) => {
+            values.insert(it.id.name.as_str());
+        }
+        Declaration::TSImportEqualsDeclaration(it) => {
+            values.insert(it.id.name.as_str());
+        }
+        Declaration::TSGlobalDeclaration(_) | Declaration::TSExternalModuleDeclaration(_) => {}
+    }
 }
 
 pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<UnsupportedExport>) {
     let top = bubbled_top_level(program);
     let mut tracer = Tracer {
         bindings: FxHashMap::default(),
+        types: type_names(program),
         default_value: None,
         unique: Vec::new(),
         indices: FxHashMap::default(),
@@ -312,6 +455,8 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
             }
             Top::Kept(statement) => {
                 for declarator in variable_declaration(statement)
+                    // `declare const x = 1` is erased: no binding at run time.
+                    .filter(|declaration| !declaration.declare)
                     .into_iter()
                     .flat_map(|declaration| &declaration.declarations)
                 {
@@ -353,21 +498,34 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
                     continue;
                 }
                 for specifier in &export.specifiers {
+                    if erased_specifier(specifier, &tracer) {
+                        continue;
+                    }
                     if let Some(local) = specifier.local.identifier_name() {
                         tracer.push_traced(export_specifier_name(specifier), local.as_str());
                     }
                 }
             }
             Top::ExportName(name) => tracer.push_traced((*name).to_owned(), name),
-            Top::Kept(Statement::ExportDeclaration(export)) => {
-                if let Declaration::VariableDeclaration(declaration) = &export.declaration {
+            Top::Kept(Statement::ExportDeclaration(export)) => match &export.declaration {
+                Declaration::VariableDeclaration(declaration) if !declaration.declare => {
                     for declarator in &declaration.declarations {
                         if let BindingPattern::BindingIdentifier(id) = &declarator.id {
                             tracer.push_traced(id.name.to_string(), id.name.as_str());
                         }
                     }
                 }
-            }
+                // A function declaration bubbling left in place (its name is bound twice):
+                // the export is whatever else binds the name.
+                Declaration::FunctionDeclaration(function) => {
+                    if let Some(id) = &function.id
+                        && function.body.is_some()
+                    {
+                        tracer.push_traced(id.name.to_string(), id.name.as_str());
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -480,7 +638,7 @@ fn check_supported_exports(
                     continue;
                 }
                 for specifier in &export.specifiers {
-                    if specifier.export_kind == ImportOrExportKind::Type {
+                    if erased_specifier(specifier, tracer) {
                         continue;
                     }
                     let name = export_specifier_name(specifier);
@@ -499,7 +657,7 @@ fn check_supported_exports(
                 }
             }
             Statement::ExportDefaultDeclaration(export) => {
-                if tracer.is_traced("default") {
+                if tracer.is_traced("default") || erased_default(&export.declaration, tracer) {
                     continue;
                 }
                 let reason = match &export.declaration {
@@ -527,6 +685,24 @@ fn check_exported_declaration(
     tracer: &Tracer<'_, '_>,
 ) -> Option<UnsupportedExport> {
     match declaration {
+        // Left in place by bubbling (its name is bound twice), so only what else binds the
+        // name can be registered.
+        Declaration::FunctionDeclaration(function)
+            if function.body.is_some()
+                && function
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| !tracer.is_traced(&id.name)) =>
+        {
+            Some(UnsupportedExport {
+                span: function.span,
+                name: function
+                    .id
+                    .as_ref()
+                    .map_or_else(String::new, |id| id.name.to_string()),
+                reason: UnsupportedReason::NotABinding,
+            })
+        }
         Declaration::VariableDeclaration(variable) => {
             // `export declare const x: number` is ambient and erased.
             if variable.declare {

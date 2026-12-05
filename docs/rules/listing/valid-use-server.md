@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/valid-use-server` | a server directive the server-function pass ignores or rejects (`docs/rules/valid-use-server.md`): a module-level directive file's export whose value is never a function (the pass's export trace, `ExportedBinding::not_a_function`; nothing where the pass rejects the file), a directive on a method, getter or setter (the pass's own error and message, `CaptureError::Method`, only in a check-only host: `CheckCx::host_compiles`; not in a `.tsrx` module, whose pass runs on the compiled output), the directive's exact text as a statement past a body's prologue (`server::misplaced_directives`; not in server-only code); only where the host's pass runs (`serverDirective`) | none |
+| `solid/valid-use-server` | a server directive the server-function pass ignores or rejects (`docs/rules/valid-use-server.md`): a module-level directive file's export whose value is never a function (the pass's export trace, `ExportedBinding::not_a_function`, without what TypeScript erases; nothing where the pass rejects the file), a directive on a method, getter or setter (the pass's own error and message, `CaptureError::Method`, only in a check-only host: `CheckCx::host_compiles`; not in a `.tsrx` module, whose pass runs on the compiled output), the directive's exact text as a statement past a body's prologue (`server::misplaced_directives`; not in server-only code); only where the host's pass runs (`serverDirective`) | none |
 
 ## check-readme-decisions
 

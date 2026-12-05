@@ -8,8 +8,11 @@
 //!
 //! The counts here describe the tree as the server-function pass leaves it, not the original:
 //! the replaced bodies are gone, and so are the type parameters and return types of bubbled
-//! function declarations and the overload signatures bubbling drops, and a bubbled `const f = function f() {}` reads `f` inside its own
-//! body as the function expression's name, not the `const`.
+//! function declarations and the overload signatures bubbling drops, and a bubbled `const f =
+//! function f() {}` reads `f` inside its own body as the function expression's name, not the
+//! `const`. What bubbling does with each declaration is its list's [`crate::server::plan`]: a
+//! declaration it leaves in place (in a `switch` case, or a name bound twice) is counted as
+//! written.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -17,7 +20,10 @@ use oxc_semantic::Scoping;
 use oxc_syntax::{node::NodeId, reference::ReferenceId, scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::server::{ServerFacts, bubbled, dropped_signature, overload_signature};
+use crate::server::{
+    BodyPlans, Cases, Hoist, List, ServerFacts, bubbled, case_plan, cases, dropped_signature,
+    hoist, overload_signature, plan,
+};
 
 pub struct DceFacts {
     /// Names the replaced functions referenced: the bindings removal starts from.
@@ -60,6 +66,10 @@ pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerF
         in_site: false,
         erased: false,
         own_names: Vec::new(),
+        plans: BodyPlans::default(),
+        cases: Cases::Kept {
+            bind_discriminant: false,
+        },
         facts: DceFacts {
             orphans: FxHashSet::default(),
             reads: vec![0; scoping.symbols_len()],
@@ -126,10 +136,48 @@ struct Walker<'s> {
     erased: bool,
     /// The symbols of the bubbled declarations being walked.
     own_names: Vec<SymbolId>,
+    plans: BodyPlans,
+    /// How bubbling treats the cases of the `switch` being walked.
+    cases: Cases,
     facts: DceFacts,
 }
 
 impl Walker<'_> {
+    /// Whether the pass extracts a function declaration: a site's.
+    fn is_site(&self) -> impl Fn(&Function<'_>) -> bool + '_ {
+        |function| self.sites.contains(&function.node_id())
+    }
+
+    fn enter_function(&mut self, function: &Function<'_>) {
+        let mut plans = std::mem::take(&mut self.plans);
+        plans.enter_function(function, self.is_site());
+        self.plans = plans;
+    }
+
+    /// A statement list as the pass leaves it, under its plan.
+    fn list<'a>(&mut self, statements: &[Statement<'a>], plan: Option<&[Hoist]>) {
+        for (index, statement) in statements.iter().enumerate() {
+            match (hoist(plan, index, statement), bubbled(statement)) {
+                // A `const`, `var` or `let` that binds the declaration's symbol (a `let`
+                // above the `switch` for a case's).
+                (Hoist::Const | Hoist::Var | Hoist::AboveSwitch, Some(function)) => {
+                    self.visit_bubbled(function);
+                }
+                // Extracted, bound to nothing: the declaration's binding is another's.
+                (Hoist::Unbound, Some(function)) => {
+                    self.visit_function(function, ScopeFlags::Function);
+                }
+                // Dropped with its implementation's bubbling: it reads nothing, and the
+                // implementation's `const` goes in its name (the symbol's first declaration).
+                _ if dropped_signature(statement) => {
+                    let signature = overload_signature(statement).expect("a signature");
+                    self.declare(signature.node_id(), Removal::Function);
+                }
+                _ => self.visit_statement(statement),
+            }
+        }
+    }
+
     fn declare(&mut self, node: NodeId, removal: Removal) {
         if !self.in_site {
             self.facts.declarations.insert(node, removal);
@@ -161,6 +209,7 @@ impl Walker<'_> {
             self.visit_ts_this_parameter(this);
         }
         self.visit_formal_parameters(&function.params);
+        self.enter_function(function);
         if let Some(body) = &function.body {
             self.visit_function_body(body);
         }
@@ -182,19 +231,51 @@ impl<'a> Visit<'a> for Walker<'_> {
         solid_kernel::work::tick();
     }
 
+    /// A block's list (the other lists are their owners').
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
-        for statement in statements {
-            match bubbled(statement) {
-                Some(function) => self.visit_bubbled(function),
-                // Dropped with its implementation's bubbling: it reads nothing, and the
-                // implementation's `const` goes in its name (the symbol's first declaration).
-                None if dropped_signature(statement) => {
-                    let signature = overload_signature(statement).expect("a signature");
-                    self.declare(signature.node_id(), Removal::Function);
-                }
-                None => self.visit_statement(statement),
-            }
+        self.list(statements, None);
+    }
+
+    fn visit_program(&mut self, program: &Program<'a>) {
+        let plan = plan(&program.body, List::Scope, None, self.is_site());
+        self.list(&program.body, plan.as_deref());
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        let plan = self.plans.take(body);
+        self.list(&body.statements, plan.as_deref());
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let mut plans = std::mem::take(&mut self.plans);
+        plans.enter_arrow(arrow, self.is_site());
+        self.plans = plans;
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        let plan = plan(&block.body, List::Scope, None, self.is_site());
+        self.list(&block.body, plan.as_deref());
+    }
+
+    fn visit_ts_module_block(&mut self, block: &TSModuleBlock<'a>) {
+        let plan = plan(&block.body, List::Scope, None, self.is_site());
+        self.list(&block.body, plan.as_deref());
+    }
+
+    fn visit_switch_statement(&mut self, switch: &SwitchStatement<'a>) {
+        let cases = cases(switch, self.is_site());
+        let outer = std::mem::replace(&mut self.cases, cases);
+        walk::walk_switch_statement(self, switch);
+        self.cases = outer;
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        if let Some(test) = &case.test {
+            self.visit_expression(test);
         }
+        let plan = case_plan(&case.consequent, self.cases, self.is_site());
+        self.list(&case.consequent, plan.as_deref());
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
@@ -282,6 +363,7 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.enter_function(function);
         if self.sites.contains(&function.node_id()) {
             self.walk_site(|walker| walk::walk_function(walker, function, flags));
         } else {

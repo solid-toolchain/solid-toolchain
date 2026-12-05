@@ -33,3 +33,6 @@ solid_tsrx = { workspace = true, optional = true }
 [dev-dependencies]
 # The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
 solid_kernel = { workspace = true, features = ["count-work"] }
+# The directive pass's outputs are checked for early errors (tests/directives.rs).
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
