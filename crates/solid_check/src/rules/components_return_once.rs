@@ -852,6 +852,65 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         }
     }
 
+    /// Whether `test`, an `if`'s test, is as a whole one direct read of a plain signal that
+    /// never changes though its setter is named ([`solid_semantic::calls::Calls::narrowed`]:
+    /// no use of the setter that can run may write another value, #162): `a()`, `!a()`, or
+    /// `a() === literal` / `a() !== literal` (strict: no coercion runs code), through
+    /// parentheses and TypeScript's wrappers. Nothing else is read beside or behind it, so
+    /// the test decides the same way on every run. Only the test as a whole: an operand of a
+    /// larger test keeps the evaluation fact's answer, since a read it decides may change
+    /// (#166).
+    fn narrowed_read(&self, test: &Expression<'_>) -> bool {
+        let cx = self.cx;
+        let mut node = super::unwrap_ts(test);
+        loop {
+            match node {
+                Expression::UnaryExpression(unary)
+                    if unary.operator == UnaryOperator::LogicalNot =>
+                {
+                    node = super::unwrap_ts(&unary.argument);
+                }
+                Expression::BinaryExpression(binary)
+                    if matches!(
+                        binary.operator,
+                        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                    ) =>
+                {
+                    let (left, right) = (
+                        super::unwrap_ts(&binary.left),
+                        super::unwrap_ts(&binary.right),
+                    );
+                    node = if primitive_literal(right) {
+                        left
+                    } else if primitive_literal(left) {
+                        right
+                    } else {
+                        return false;
+                    };
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let Expression::CallExpression(call) = node else {
+            return false;
+        };
+        if call.optional || !call.arguments.is_empty() {
+            return false;
+        }
+        let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
+            return false;
+        };
+        let calls = cx.calls();
+        callee
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| {
+                calls.tracked(symbol) == Some(Tracked::Accessor) && calls.narrowed(symbol)
+            })
+    }
+
     /// Whether the value of the memo `symbol` changes (`Timing::changes`: its function re-runs
     /// on a read its result is computed from).
     fn memo_changes(&self, symbol: SymbolId) -> bool {
@@ -1019,10 +1078,10 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         if !snapshot.candidates.is_empty() {
             return false;
         }
-        if !snapshot.pending.is_empty()
+        if let Some(computed) = snapshot.pending
             && !cx
                 .timing()
-                .is_some_and(|timing| timing.holds(cx.settled(), snapshot))
+                .is_some_and(|timing| timing.changes(cx.settled(), computed))
         {
             return false;
         }
@@ -1470,7 +1529,9 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
         self.visit_expression(&statement.test);
         let truthy = self.evidence.settled(&statement.test);
-        let changes = truthy.is_none() && self.evidence.changes(&statement.test);
+        let changes = truthy.is_none()
+            && self.evidence.changes(&statement.test)
+            && !self.evidence.narrowed_read(&statement.test);
         self.condition(changes, |this| {
             if truthy != Some(false) {
                 this.visit_statement(&statement.consequent);
@@ -1954,6 +2015,19 @@ fn reads_narrowed<'a>(
 }
 
 /// A literal a discriminant is compared with: a string, number, boolean, `null` or `undefined`.
+/// Whether `node` is a primitive literal written as such: a boolean, a number, a string,
+/// `null`, a big integer (no template: its expressions run).
+fn primitive_literal(node: &Expression<'_>) -> bool {
+    matches!(
+        node,
+        Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+    )
+}
+
 fn literal(node: &Expression<'_>) -> bool {
     match super::unwrap_ts(node) {
         Expression::StringLiteral(_)

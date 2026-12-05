@@ -60,16 +60,6 @@ impl Sources for Eager {
         };
         self.evaluation.of(&inputs, expression)
     }
-    fn reads_narrowed(&self, expression: &Expression<'_>) -> bool {
-        let inputs = Inputs {
-            scoping: &self.scoping,
-            calls: &self.calls,
-            values: &self.values,
-            origins: &self.origins,
-            imports: &self.imports,
-        };
-        self.evaluation.narrowed(&inputs, expression)
-    }
     fn written(&self, symbol: SymbolId) -> bool {
         *self
             .written
@@ -185,13 +175,14 @@ impl Facts {
     /// that waits on a computed source only if that changes).
     fn source(&self, name: &str) -> Option<Source> {
         let snapshot = self.snapshot(name)?;
-        if !snapshot.pending.is_empty()
-            && !self
+        if let Some(computed) = snapshot.pending {
+            let changes = self
                 .timing
                 .as_ref()
-                .is_some_and(|timing| timing.holds(&self.settled, snapshot))
-        {
-            return None;
+                .is_some_and(|timing| timing.changes(&self.settled, computed));
+            if !changes {
+                return None;
+            }
         }
         Some(snapshot.source)
     }

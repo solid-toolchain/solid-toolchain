@@ -36,8 +36,7 @@
 //!    path. A change to an object is not a change to every value read from it: an object keeps
 //!    its identity while its members change, and members stay reactive however they are
 //!    reached. So only these are sources:
-//!    - a signal's accessor, called (`count()`), whose setter has a use that can run and may
-//!      write another value ([`Calls::changes`]);
+//!    - a signal's accessor, called (`count()`), whose setter is used ([`Calls::changes`]);
 //!    - a member of a component's props object (`props.id`: the props premise below), one
 //!      member deep, at a key the object does not hide ([`PropsObject::hidden`]);
 //!    - a static member chain of a store (`state.user.name`) at a path the module writes
@@ -276,9 +275,6 @@ pub trait Sources {
     fn calls(&self) -> &Calls;
     /// The evaluation fact's answer for `expression` (`crate::evaluation`), kept by node.
     fn reruns(&self, expression: &Expression<'_>) -> Reruns;
-    /// Whether `expression` reads, whenever it is evaluated, a source [`Calls::narrowed`]
-    /// (`crate::evaluation::Evaluation::narrowed`), kept by node.
-    fn reads_narrowed(&self, expression: &Expression<'_>) -> bool;
     /// Whether any reference writes `symbol`, kept by symbol ([`written`] computes the scopes'
     /// answer; a host adds the writes they see as reads: `solid_check`'s, a JSX `ref` the compiler
     /// assigns).
@@ -441,12 +437,9 @@ pub struct Snapshot {
     pub candidates: Arc<[Candidate]>,
     /// Spelled as a snapshot on purpose (see the module documentation).
     pub intended: bool,
-    /// The sources (a memo, a derived signal, a signal nothing is shown to write) the read
-    /// waits on, when it reads no source proven to change: a snapshot only if
-    /// [`Timing::changes`] says one of them changes ([`Snapshot::holds`]). Every one, in
-    /// evaluation order: the first may never change while a later one does (`a() + m()`,
-    /// #166 B2). Empty: the read holds a proven source.
-    pub pending: Arc<[SymbolId]>,
+    /// The computed source (a memo, a derived signal) the read waits on: a snapshot only if
+    /// [`Timing::changes`] says it changes.
+    pub pending: Option<SymbolId>,
     /// The read is a call of this derived function (see the module documentation): `read` is
     /// the call (`full()`), `roots` its callee, and the other fields are its body's.
     pub through: Option<SymbolId>,
@@ -476,7 +469,7 @@ impl Clone for Snapshot {
             roots: self.roots.clone(),
             candidates: Arc::clone(&self.candidates),
             intended: self.intended,
-            pending: Arc::clone(&self.pending),
+            pending: self.pending,
             through: self.through,
             props: self.props.clone(),
         }
@@ -727,16 +720,6 @@ pub struct Settled {
     reruns: Vec<Option<Rerun>>,
     /// The computed sources whose function re-runs on a read its result is computed from.
     changing: FxHashSet<SymbolId>,
-    /// Whether a function calls, whenever it runs, an accessor or a memo [`Calls::narrowed`]:
-    /// the rule before #166 re-ran it (or changed its memo) by that read alone, so a read it
-    /// makes on any branch no known test skips counts (`propagate`'s second pass; #166 B1).
-    /// Empty when no source is narrowed.
-    subscribed: Vec<bool>,
-    /// Some function is [`Settled::subscribed`].
-    subscribes: bool,
-    /// Some read of a signal, a memo or a store is made in such a function only on a branch
-    /// (and no test on a signal that never changes skips it): the second pass may add answers.
-    relax: bool,
     /// An effect half's compute function.
     compute_of: FxHashMap<FnId, FnId>,
     /// Each proven `untrack` call's literal, by the function holding the call (sorted).
@@ -799,8 +782,6 @@ impl Settled {
         }
         seeds.sort_unstable();
         settled.untracked.sort_unstable();
-        (settled.subscribed, settled.relax) = subscribed(calls);
-        settled.subscribes = settled.subscribed.contains(&true);
         let mut added = Added::default();
         propagate(
             calls,
@@ -808,27 +789,9 @@ impl Settled {
             placements,
             &settled,
             &mut added,
-            seeds.iter().map(|&symbol| (symbol, false)),
+            seeds.into_iter().map(|symbol| (symbol, false)),
             &[],
-            false,
         );
-        if settled.relax {
-            let mut changed: Vec<SymbolId> = added.changing.iter().copied().collect();
-            changed.sort_unstable();
-            propagate(
-                calls,
-                stores,
-                placements,
-                &settled,
-                &mut added,
-                seeds
-                    .into_iter()
-                    .chain(changed)
-                    .map(|symbol| (symbol, false)),
-                &[],
-                true,
-            );
-        }
         for (id, rerun) in added.reruns {
             settled.reruns[id.index()] = Some(rerun);
         }
@@ -892,11 +855,6 @@ impl Settled {
 /// re-runs on a read its result is computed from changes, and joins the worklist. `premise`: the
 /// props objects (their members are read through getters that may change). Answers already in
 /// `settled` stand.
-///
-/// `relaxed`: a read counts anywhere in a function [`Settled::subscribed`] (no known test skips
-/// it), not only whenever the function runs: run after the strict pass,
-/// it only adds what that pass did not find (its evidence first).
-#[allow(clippy::too_many_arguments)]
 fn propagate(
     calls: &Calls,
     stores: &Stores,
@@ -905,7 +863,6 @@ fn propagate(
     added: &mut Added,
     seeds: impl IntoIterator<Item = (SymbolId, bool)>,
     premise: &[SymbolId],
-    relaxed: bool,
 ) {
     let mut queue: Vec<(SymbolId, bool)> = seeds.into_iter().collect();
     // Visit premise-free sources first, so a re-run's evidence prefers a proven one.
@@ -918,15 +875,7 @@ fn propagate(
         };
         for (_, used) in calls.uses(symbol) {
             solid_kernel::work::tick();
-            if !used.certain
-                && !(relaxed
-                    && settled
-                        .subscribed
-                        .get(used.from.index())
-                        .copied()
-                        .unwrap_or(false)
-                    && !calls.skipped(used.span))
-            {
+            if !used.certain {
                 continue;
             }
             let member = matches!(
@@ -967,63 +916,6 @@ fn propagate(
             }
         }
     }
-}
-
-/// [`Settled::subscribed`]: the functions with a certain call of an accessor or a memo
-/// [`Calls::narrowed`] (the rule before #166 re-ran them, or changed their memo, by that read
-/// alone); and [`Settled::relax`]: whether one of them reads a signal, a memo or a store only on
-/// a branch no test on a signal that never changes skips. Nothing when no source is narrowed;
-/// else one pass over those bindings' uses.
-fn subscribed(calls: &Calls) -> (Vec<bool>, bool) {
-    // No accessor nor memo: nothing to subscribe to, and the call graph is not asked what can
-    // change (a module whose sources nothing asks about never finds it).
-    let sources = calls.primitive_calls().any(|(_, call)| {
-        solid_kernel::work::tick();
-        call.getter.is_some() || call.result.is_some()
-    });
-    if !sources || !calls.narrows_any() {
-        return (Vec::new(), false);
-    }
-    let mut subscribed = vec![false; calls.functions().len()];
-    let mut any = false;
-    let reads = |call: &crate::calls::PrimitiveCall| {
-        [call.getter, call.result]
-            .into_iter()
-            .flatten()
-            .filter_map(|symbol| Some((symbol, calls.tracked(symbol)?)))
-    };
-    for (_, call) in calls.primitive_calls() {
-        solid_kernel::work::tick();
-        for (symbol, tracked) in reads(call) {
-            if !matches!(tracked, Tracked::Accessor | Tracked::Memo) || !calls.narrowed(symbol) {
-                continue;
-            }
-            for (_, used) in calls.uses(symbol) {
-                solid_kernel::work::tick();
-                if used.certain && matches!(used.kind, UseKind::Call { .. }) {
-                    subscribed[used.from.index()] = true;
-                    any = true;
-                }
-            }
-        }
-    }
-    if !any {
-        return (subscribed, false);
-    }
-    let relax = calls.primitive_calls().any(|(_, call)| {
-        solid_kernel::work::tick();
-        reads(call).any(|(symbol, tracked)| {
-            let accessor = matches!(tracked, Tracked::Accessor | Tracked::Memo);
-            calls.uses(symbol).iter().any(|(_, used)| {
-                solid_kernel::work::tick();
-                !used.certain
-                    && (!accessor || matches!(used.kind, UseKind::Call { .. }))
-                    && subscribed[used.from.index()]
-                    && !calls.skipped(used.span)
-            })
-        })
-    });
-    (subscribed, relax)
 }
 
 /// Whether `span` is inside one of `results` (disjoint, in source order).
@@ -1089,40 +981,7 @@ impl Timing {
             &mut added,
             premise.iter().map(|&symbol| (symbol, true)),
             &premise,
-            false,
         );
-        // A prop read only on a branch of a function that subscribes on every run.
-        let relax = settled.relax
-            || settled.subscribes
-                && premise.iter().any(|&symbol| {
-                    calls.uses(symbol).iter().any(|(_, used)| {
-                        solid_kernel::work::tick();
-                        !used.certain
-                            && settled
-                                .subscribed
-                                .get(used.from.index())
-                                .copied()
-                                .unwrap_or(false)
-                    })
-                });
-        if relax {
-            let mut changed: Vec<SymbolId> = added.changing.iter().copied().collect();
-            changed.sort_unstable();
-            propagate(
-                calls,
-                stores,
-                placements,
-                settled,
-                &mut added,
-                premise
-                    .iter()
-                    .copied()
-                    .chain(changed)
-                    .map(|symbol| (symbol, true)),
-                &premise,
-                true,
-            );
-        }
         // Detached and strict: their seeds, closed over the edges a function's code runs
         // another's along.
         let mut detached = vec![false; count];
@@ -1204,16 +1063,6 @@ impl Timing {
     /// its function re-runs on a read its result is computed from ([`Snapshot::pending`]).
     pub fn changes(&self, settled: &Settled, symbol: SymbolId) -> bool {
         settled.changing.contains(&symbol) || self.changing.contains(&symbol)
-    }
-
-    /// Whether the snapshot `snapshot` holds a value that can change: it reads a proven source
-    /// ([`Snapshot::pending`] empty), or one of the sources it waits on changes.
-    pub fn holds(&self, settled: &Settled, snapshot: &Snapshot) -> bool {
-        snapshot.pending.is_empty()
-            || snapshot
-                .pending
-                .iter()
-                .any(|&computed| self.changes(settled, computed))
     }
 
     /// Whether `id` can run after its anchor's code returned (see the module documentation).
@@ -1859,7 +1708,7 @@ impl Walk<'_> {
                 roots: vec![(callee.span, Some(function))],
                 candidates: Arc::clone(&snapshot.candidates),
                 intended,
-                pending: Arc::clone(&snapshot.pending),
+                pending: snapshot.pending,
                 through: Some(function),
                 props: snapshot.props.clone(),
             },
@@ -2012,7 +1861,7 @@ impl Walk<'_> {
                         roots: vec![(root.span, Some(symbol))],
                         candidates: Arc::default(),
                         intended: intended_name(key) || intended_name(&local.name),
-                        pending: Arc::default(),
+                        pending: None,
                         through: None,
                         props: None,
                     },
@@ -2150,17 +1999,6 @@ impl Walk<'_> {
                 stores::Changes::Unknown(why) => self.decline(Unproven::Store(why)),
             };
         }
-        // An accessor's or a memo's call a test on a signal that never changes skips: no read.
-        if let Some(callee) = callee
-            && calls.skips_any()
-            && self
-                .symbol(callee)
-                .and_then(|symbol| calls.tracked(symbol))
-                .is_some_and(|tracked| matches!(tracked, Tracked::Accessor | Tracked::Memo))
-            && calls.skipped(expression.span())
-        {
-            return Some((Leaf::Neutral, false));
-        }
         // An accessor's or a memo's call.
         if let Some(callee) = callee
             && let Some(symbol) = self.symbol(callee)
@@ -2274,24 +2112,14 @@ impl Walk<'_> {
         let mut candidates = Vec::new();
         let mut source: Option<Source> = None;
         let mut memo = None;
-        let mut pending: Vec<SymbolId> = Vec::new();
         let mut intended = false;
         // The first read declined with a reason: the binding's, when nothing else is read.
         let mut declined: Option<Unproven> = None;
         // Every read a member of a props object, on any branch: each one, object and key.
         let mut props: Option<Vec<(SymbolId, CompactStr)>> = Some(Vec::new());
-        // A branch decided by a read of a source [`Calls::narrowed`] keeps its reads (#166 B2).
-        // Asked of the decider only (kept by node): an initializer with no branch never asks
-        // the call graph what can change.
-        let branch = |on: Branch, decider: &Expression<'_>| match on {
-            Branch::Always | Branch::Decided if self.sources.reads_narrowed(decider) => {
-                Branch::Decided
-            }
-            _ => Branch::Maybe,
-        };
-        let mut stack: Vec<(&Expression<'_>, Branch)> = vec![(init, Branch::Always)];
-        while let Some((expression, on)) = stack.pop() {
-            let conditional = on == Branch::Maybe;
+        // (expression, evaluated only on a branch that may not run)
+        let mut stack: Vec<(&Expression<'_>, bool)> = vec![(init, false)];
+        while let Some((expression, conditional)) = stack.pop() {
             solid_kernel::work::tick();
             let expression = strip(expression);
             match expression {
@@ -2302,29 +2130,24 @@ impl Walk<'_> {
                 | Expression::BigIntLiteral(_) => {}
                 Expression::TemplateLiteral(template) => {
                     for part in template.expressions.iter().rev() {
-                        stack.push((part, on));
+                        stack.push((part, conditional));
                     }
                 }
                 Expression::UnaryExpression(unary) if unary.operator != UnaryOperator::Delete => {
-                    stack.push((&unary.argument, on));
+                    stack.push((&unary.argument, conditional));
                 }
                 Expression::BinaryExpression(binary) => {
-                    stack.push((&binary.right, on));
-                    stack.push((&binary.left, on));
+                    stack.push((&binary.right, conditional));
+                    stack.push((&binary.left, conditional));
                 }
-                // Decided by a read of a source [`Calls::narrowed`] (the rule before #166 held
-                // the snapshot by that read alone): the branch runs on every read or on none,
-                // and which is not known, so its reads count (#166 B2). Anything else keeps it
-                // conditional; what a known literal skips reads nothing (`read`).
                 Expression::LogicalExpression(logical) => {
-                    stack.push((&logical.right, branch(on, &logical.left)));
-                    stack.push((&logical.left, on));
+                    stack.push((&logical.right, true));
+                    stack.push((&logical.left, conditional));
                 }
                 Expression::ConditionalExpression(choice) => {
-                    let branch = branch(on, &choice.test);
-                    stack.push((&choice.alternate, branch));
-                    stack.push((&choice.consequent, branch));
-                    stack.push((&choice.test, on));
+                    stack.push((&choice.alternate, true));
+                    stack.push((&choice.consequent, true));
+                    stack.push((&choice.test, conditional));
                 }
                 Expression::Identifier(identifier) => {
                     let symbol = self.symbol(identifier);
@@ -2368,14 +2191,12 @@ impl Walk<'_> {
                         },
                         _ => props = None,
                     }
-                    if on != Branch::Always && matches!(leaf, Leaf::Candidate(_)) {
-                        // A candidate's call on a branch that may not run is not decided at all
-                        // (on a decided one as well: the rule before #166 saw a conditional
-                        // branch there).
-                        return None;
-                    }
                     if conditional {
-                        // A read on a branch that may not run is no evidence.
+                        // A read on a branch that may not run is no evidence; a candidate's
+                        // call there is not decided at all.
+                        if matches!(leaf, Leaf::Candidate(_)) {
+                            return None;
+                        }
                         continue;
                     }
                     match leaf {
@@ -2383,10 +2204,9 @@ impl Walk<'_> {
                             source.get_or_insert(found);
                         }
                         Leaf::Pending(symbol, found) => {
-                            if memo.is_none() {
+                            if source.is_none() && memo.is_none() {
                                 memo = Some((symbol, found));
                             }
-                            pending.push(symbol);
                         }
                         Leaf::Candidate(candidate) => {
                             candidates.push(candidate);
@@ -2399,13 +2219,10 @@ impl Walk<'_> {
         }
         // A proven source wins over a memo that may not change; candidates count only when
         // nothing else is read once.
-        let source = match (source, memo) {
-            (Some(source), _) => {
-                pending.clear();
-                source
-            }
-            (None, Some((_, found))) => found,
-            (None, None) if !candidates.is_empty() => Source::Accessor,
+        let (source, memo) = match (source, memo) {
+            (Some(source), _) => (source, None),
+            (None, Some((computed, found))) => (found, Some((computed, found))),
+            (None, None) if !candidates.is_empty() => (Source::Accessor, None),
             (None, None) => {
                 self.why.set(declined);
                 return None;
@@ -2435,21 +2252,11 @@ impl Walk<'_> {
             roots,
             candidates: candidates.into(),
             intended,
-            pending: pending.into(),
+            pending: memo.map(|(computed, _)| computed),
             through: None,
             props: props.map(Arc::from),
         })
     }
-}
-
-/// Where [`Walk::whole`] meets a read: on every evaluation of the initializer, on a branch
-/// decided by a read of a source [`Calls::narrowed`] (every evaluation or none), or on a branch
-/// that may not run.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Branch {
-    Always,
-    Decided,
-    Maybe,
 }
 
 /// The functions whose own code is a tracked position, and the role ([`Settled::tracking`]):

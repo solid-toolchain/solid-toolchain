@@ -1,6 +1,5 @@
 //! Which paths of a store the module writes ([`Stores`]): the difference between "the store
-//! changes" ([`Calls::changes`]: its setter has a use that can run) and "the value read at this
-//! path changes".
+//! changes" ([`Calls::changes`]: its setter is used) and "the value read at this path changes".
 //!
 //! Question: for a member chain read from a store (`state.user.name`), does the module show a
 //! write that replaces the value at that path? Answer: [`Changes`].

@@ -20,11 +20,9 @@
 //! - **`Yes`**: a call of a binding [`Calls::tracked`] proves an accessor or a memo
 //!   (`const [x] = createSignal(…)`, `const m = createMemo(…)`; proven primitives under the host,
 //!   the standard tuple) and [`Calls::changes`] shows can change (a signal or a store whose
-//!   setter has a use that can run and may write another value; a memo whose function, written
-//!   in place, calls such a source: a memo over constants, over `untrack`, or a signal nothing
-//!   writes subscribes the expression and never notifies it, [`Undecided::Unchanging`]), and
-//!   no test on a signal that never changes skips the read ([`Calls::skipped`]), or the first
-//!   member read of
+//!   setter is used; a memo whose function, written in place, calls such a source whenever it
+//!   runs: a memo over constants, over `untrack`, or a signal nothing writes subscribes the
+//!   expression and never notifies it, [`Undecided::Unchanging`]), or the first member read of
 //!   a proven store ([`Data::Open`], changing the same way) at a key
 //!   that is known (a static name, or a computed key the constants fold) and names nothing the
 //!   store's target inherits (the proxy hands out `toString`, an array's `map`, `constructor`
@@ -144,11 +142,6 @@ impl Reruns {
         matches!(self, Reruns::Yes(_))
     }
 
-    /// `Yes` whose read runs whenever the expression does ([`Evidence::certain`]).
-    pub fn certain(self) -> bool {
-        matches!(self, Reruns::Yes(evidence) if evidence.certain)
-    }
-
     pub fn is_no(self) -> bool {
         matches!(self, Reruns::No(_))
     }
@@ -178,12 +171,6 @@ pub struct Evidence {
     pub kind: Tracked,
     /// The binding read through.
     pub symbol: SymbolId,
-    /// The read runs whenever the expression does. `false` when it runs on a branch decided by
-    /// a read of a source [`Calls::narrowed`] (`a() || m()`, `a` a signal whose setter is
-    /// called only where nothing runs it): the rule before #166 answered `Yes` by that read
-    /// alone, and the branch runs on every evaluation or on none (#166 B2). A rule that needs
-    /// the re-run proven asks [`Reruns::certain`]; one that must not miss a change takes either.
-    pub certain: bool,
 }
 
 /// How settled a [`Reruns::No`] value is: over time, not at compile time (see the module
@@ -235,9 +222,7 @@ pub enum Undecided {
     /// argument after a `?.` of its optional chain): it may never run.
     Conditional,
     /// A proven tracked read of a source the module does not show can change
-    /// ([`Calls::changes`]): a signal or a store whose setter is not bound, never used, used
-    /// only where it cannot run (a function nothing runs, dead code) or only to write the
-    /// literal the signal was created with, a
+    /// ([`Calls::changes`]): a signal or a store whose setter is not bound or never used, a
     /// memo whose function has no proven read of a changing accessor that runs whenever it
     /// does (`createMemo(() => true)`, `createMemo(() => untrack(on))`), a deferred value, a
     /// projection. The expression subscribes, and nothing is seen to notify it.
@@ -272,11 +257,6 @@ struct Part {
     /// A fresh array: an array literal, or `.filter(Boolean)` of one (what `.join` prints with
     /// the built-in conversion only).
     array: bool,
-    /// It reads, whenever it is evaluated, a source [`Calls::narrowed`] (and no known test
-    /// skips the read): the rule before #166 answered `Yes` here by that read alone. What it
-    /// decides keeps its reads ([`Evidence::certain`] `false`), so narrowing a source never
-    /// hides a read beside it.
-    narrowed: bool,
 }
 
 impl Part {
@@ -285,7 +265,6 @@ impl Part {
             answer,
             short: false,
             array: false,
-            narrowed: false,
         }
     }
 }
@@ -338,8 +317,6 @@ enum Step<'e, 'a> {
         /// (a logical operator's right operand, a conditional's branches).
         conditional: usize,
         own: Option<Reruns>,
-        /// The node's own read is of a source [`Calls::narrowed`] ([`Part::narrowed`]).
-        narrowed: bool,
         finish: Finish,
     },
 }
@@ -353,26 +330,21 @@ fn conditional(answer: Reruns) -> Reruns {
     }
 }
 
-/// The combination of answers in evaluation order: the first `Yes` whose read is certain
-/// ([`Evidence::certain`]), else the first `Yes`; else the first `Unknown`; else `No`, as
-/// settled as the least settled.
+/// The combination of answers in evaluation order: the first `Yes`; else the first `Unknown`;
+/// else `No`, as settled as the least settled.
 fn combine(answers: impl IntoIterator<Item = Reruns>) -> Reruns {
     let mut unknown = None;
-    let mut uncertain = None;
     let mut settled = Settled::Invariant;
     for answer in answers {
         match answer {
-            Reruns::Yes(evidence) if evidence.certain => return answer,
-            Reruns::Yes(_) => {
-                uncertain.get_or_insert(answer);
-            }
+            Reruns::Yes(_) => return answer,
             Reruns::Unknown(_) => {
                 unknown.get_or_insert(answer);
             }
             Reruns::No(how) => settled = settled.min(how),
         }
     }
-    uncertain.or(unknown).unwrap_or(Reruns::No(settled))
+    unknown.unwrap_or(Reruns::No(settled))
 }
 
 fn unknown(span: Span, kind: Undecided) -> Reruns {
@@ -594,20 +566,9 @@ impl Evaluation {
     /// by node, with every part's answer: a part's answer is its own, whichever expression
     /// around it was asked first.
     pub fn of(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Reruns {
-        self.part(inputs, expression).answer
-    }
-
-    /// Whether `expression` reads, whenever it is evaluated, a source [`Calls::narrowed`] that
-    /// no known test skips: the rule before #166 answered `Yes` by that read alone, so what it
-    /// decides (a branch it guards) keeps its reads (#166 B2). Kept by node, with [`Self::of`].
-    pub fn narrowed(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> bool {
-        self.part(inputs, expression).narrowed
-    }
-
-    fn part(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Part {
         let key = (expression.node_id(), false);
         if let Some(part) = self.answers.borrow().get(&key) {
-            return *part;
+            return part.answer;
         }
         let mut walk = Walk {
             inputs,
@@ -652,7 +613,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Part {
+    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Reruns {
         let mut work: Vec<Step<'e, 'a>> = vec![Step::Enter(root, false)];
         let mut done: Vec<Part> = Vec::new();
         while let Some(step) = work.pop() {
@@ -672,7 +633,6 @@ impl Walk<'_, '_> {
                     children,
                     conditional: from,
                     mut own,
-                    narrowed,
                     finish,
                 } => {
                     let at = done.len() - children;
@@ -693,7 +653,6 @@ impl Walk<'_, '_> {
                             for (index, part) in parts.iter_mut().enumerate().skip(object) {
                                 if called && (key || index >= arguments) {
                                     part.answer = conditional(part.answer);
-                                    part.narrowed = false;
                                 }
                             }
                             short = called && !top;
@@ -709,37 +668,17 @@ impl Walk<'_, '_> {
                             }
                         }
                     }
-                    // What decides the branch reads a source [`Calls::narrowed`] whenever it is
-                    // evaluated (`a() || m()`, `(a() + f()) || m()`, `a() ? 1 : m()`): the rule
-                    // before #166 answered `Yes` by that read alone, so the branch keeps its
-                    // reads, as uncertain evidence: narrowing `a` never hides `m` (#166 B2). A
-                    // source no writer is named for, constants, or anything else not decided
-                    // keep the branch conditional, as before (#166 round 2, 2 and 3).
-                    let before = from.min(parts.len());
-                    let decided = from > 0
-                        && from < parts.len()
-                        && parts[..from].iter().any(|part| part.narrowed);
                     let answers = parts.iter().enumerate().map(|(index, part)| {
-                        if index < from {
-                            part.answer
-                        } else if decided {
-                            match part.answer {
-                                Reruns::Yes(evidence) => Reruns::Yes(Evidence {
-                                    certain: false,
-                                    ..evidence
-                                }),
-                                answer => answer,
-                            }
-                        } else {
+                        if index >= from {
                             conditional(part.answer)
+                        } else {
+                            part.answer
                         }
                     });
-                    let answer = combine(answers.chain(own));
                     let part = Part {
-                        answer,
+                        answer: combine(answers.chain(own)),
                         short,
                         array,
-                        narrowed: narrowed || parts[..before].iter().any(|part| part.narrowed),
                     };
                     done.truncate(at);
                     self.answers.insert(outer, part);
@@ -750,8 +689,10 @@ impl Walk<'_, '_> {
                 }
             }
         }
-        done.pop()
-            .unwrap_or_else(|| Part::plain(unknown(root.span(), Undecided::Other)))
+        done.pop().map_or_else(
+            || unknown(root.span(), Undecided::Other),
+            |part| part.answer,
+        )
     }
 
     /// Schedules `expression`'s parts, or answers a leaf.
@@ -1069,49 +1010,17 @@ impl Walk<'_, '_> {
             | Expression::TSTypeAssertion(_)
             | Expression::TSInstantiationExpression(_) => unreachable!("stripped"),
         };
-        let narrowed = self.narrowed(stripped, own);
         work.push(Step::Exit {
             outer,
             inner,
             children: children.len(),
             conditional: conditional_from,
             own,
-            narrowed,
             finish,
         });
         for (child, converted) in children.into_iter().rev() {
             work.push(Step::Enter(child, converted));
         }
-    }
-
-    /// Whether `own`, the node's own answer, is a read of a source [`Calls::narrowed`] that no
-    /// known test skips ([`Part::narrowed`]): an accessor's or a memo's call, a store's member.
-    fn narrowed(&self, node: &Expression<'_>, own: Option<Reruns>) -> bool {
-        let Some(Reruns::Unknown(why)) = own else {
-            return false;
-        };
-        let calls = self.inputs.calls;
-        if why.kind != Undecided::Unchanging || !calls.narrows_any() {
-            return false;
-        }
-        let root = match node {
-            Expression::CallExpression(call) => &call.callee,
-            Expression::StaticMemberExpression(member) => &member.object,
-            Expression::ComputedMemberExpression(member) => &member.object,
-            Expression::ChainExpression(chain) => match &chain.expression {
-                ChainElement::CallExpression(call) => &call.callee,
-                ChainElement::StaticMemberExpression(member) => &member.object,
-                ChainElement::ComputedMemberExpression(member) => &member.object,
-                _ => return false,
-            },
-            _ => return false,
-        };
-        let Expression::Identifier(identifier) = strip(root) else {
-            return false;
-        };
-        self.symbol(identifier)
-            .is_some_and(|symbol| calls.narrowed(symbol))
-            && !calls.skipped(why.span)
     }
 
     /// Answers a leaf (and keeps the answer for its node).
@@ -1291,13 +1200,8 @@ impl Walk<'_, '_> {
                 }),
                 Data::Open(kind @ Tracked::Store) if self.own_key(&link) => {
                     let span = Span::new(identifier.span.start, span.end);
-                    if inputs.calls.changes(symbol) && !inputs.calls.skipped(span) {
-                        Reruns::Yes(Evidence {
-                            span,
-                            kind,
-                            symbol,
-                            certain: true,
-                        })
+                    if inputs.calls.changes(symbol) {
+                        Reruns::Yes(Evidence { span, kind, symbol })
                     } else {
                         unknown(span, Undecided::Unchanging)
                     }
@@ -1419,17 +1323,10 @@ impl Walk<'_, '_> {
                     self.inputs.calls.tracked(symbol)
                 {
                     // Subscribed, but run again only if the source can change.
-                    // A read a test on a signal that never changes skips is no read
-                    // (`Calls::skipped`).
-                    if !self.inputs.calls.changes(symbol) || self.inputs.calls.skipped(span) {
+                    if !self.inputs.calls.changes(symbol) {
                         return Some(unknown(span, Undecided::Unchanging));
                     }
-                    return Some(Reruns::Yes(Evidence {
-                        span,
-                        kind,
-                        symbol,
-                        certain: true,
-                    }));
+                    return Some(Reruns::Yes(Evidence { span, kind, symbol }));
                 }
                 if self
                     .inputs

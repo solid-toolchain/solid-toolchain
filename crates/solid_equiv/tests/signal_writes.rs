@@ -1,8 +1,10 @@
-//! Whether a signal or a store can change (`solid_semantic::Calls::changes`: a setter's use
-//! that can run and may write another value) against Solid 2.0.4, through the rules whose
-//! precision rests on it: `solid/components-return-once` (#160, #162) and `solid/reactivity`'s
-//! snapshots, with the readers that must not let a source that never changes hide a changing
-//! one beside it (#166 B1, B2).
+//! Whether a plain signal nothing writes is answered so (`solid_semantic::Calls::narrowed`: its
+//! setter has uses, none of which can run and write another value) against Solid 2.0.4, through
+//! the two diagnostics that ask it of a lone read: `solid/components-return-once`'s early return
+//! whose whole test is one read of such a signal (`if (s()) return …`, #160, #162) and
+//! `solid/reactivity`'s snapshot of exactly that read (`const x = s()`). Every other reader
+//! keeps `Calls::changes`, `main`'s answer (a setter with any use changes), so a source that
+//! never changes never hides a changing read beside or behind it (the reviews of #166).
 //!
 //! Each probe is a module whose `App` either returns early on a condition (side A) against
 //! deciding the branch inside JSX (side B), or holds a read in a `const` it renders (side A)
@@ -11,28 +13,30 @@
 //! hydrating its own server's HTML. Timers the harness fires once the first render settles run
 //! whatever writes the module schedules.
 //!
-//! - **Never changes** (silent, no difference anywhere): no setter, a setter nothing names, a
-//!   setter used only in a function nothing runs (no site, a site only in such a function, a
+//! - **Narrowed** (silent, no difference anywhere): a lone read of a plain `createSignal` whose
+//!   setter is used only in a function nothing runs (no site, a site only in such a function, a
 //!   timer scheduled only there, a component nothing renders), or only ever given the literal
-//!   the signal was created with (a plain `createSignal`, no options); a read a test on such a
-//!   signal skips by its known literal (`a() || m()` with `a` holding `true`).
+//!   the signal was created with (no options); `!s()` and `s() === literal` too. Silent as on
+//!   `main`: no setter, or a setter nothing names.
 //! - **Changes** (reported, side A stale in the DOM): a write of another value from a timer,
 //!   from a function a timer runs (directly or through another function), under a condition on
 //!   data, with the initial literal and then another, through a function the setter is passed
 //!   to, only in the client build (`!isServer`), in a `finally` after a `return`, in a
-//!   declaration hoisted past a `return`, in a `switch` case reached by fallthrough; a
-//!   changing read beside or behind a narrowed source (one whose setter has uses, none of which
-//!   can run and write another value: a memo `a() ? b() : 0`, a condition `a() || m()` or
-//!   `(a() + zero()) || b()`, a snapshot `a() + m()`: the reviews of #166); and the reads of a
-//!   component declared after a folded early return (hoisted, it runs from the `return`).
-//! - **Reported, not stale** (a conservative report): a write only a branch the constants never
-//!   take holds, or one after a `return` (the mode reachability is not asked: its cost bought no
-//!   corpus answer); a branch a narrowed source decides that never runs (`a() ?? b()`, `a`
-//!   holding `0`: `main`'s report, kept).
-//! - **Silent and stale, as on `main`** (a follow-up): a branch a known literal of a source no
-//!   writer is named for always takes (`createSignal(true)`'s `a() ? b() : 0`). A source no
-//!   writer is named for decides nothing here, so a branch it guards stays conditional, as
-//!   `main` keeps it: right for `a() ?? b()` and `false ? b() : 0` (#166 round 2, 3 and 4).
+//!   declaration hoisted past a `return`, in a `switch` case reached by fallthrough; a derived
+//!   signal, optimistic signal or store (a function given: never narrowed, #166 round 3, 1);
+//!   and every changing read beside or behind a narrowed signal, which keeps `main`'s answer (a
+//!   memo `a() ? b() : 0`, conditions `a() || m()`, `(a() + zero()) || b()`, `a() || (hold() ||
+//!   b())`, snapshots `a() + m()`, `a() + (hold() ? 0 : b())`: the reviews of #166), and the
+//!   reads of a component declared after an early return.
+//! - **Reported, not stale** (a conservative report, as on `main`): a write only a branch the
+//!   constants never take holds, or one after a `return` (#173); a narrowed signal's read that
+//!   is not alone (`a() ?? b()`, `a` holding `0`: `b` never runs), read through a `const`
+//!   (`const on = a(); if (on)`), or compared otherwise than strictly with a literal (`s() >
+//!   0`); a store's setter used only in a function nothing runs; a snapshot of a derived
+//!   signal's read.
+//! - **Silent and stale, as on `main`** (follow-ups): a branch a known literal always takes
+//!   (`createSignal(true)`'s `a() ? b() : 0`), a memo's early return (`if (!a()) return 0;
+//!   return b();`), the sum of a memo that never changes and one that does (`m() + n()`).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -74,7 +78,7 @@ struct Probe {
     stale: bool,
 }
 
-const IMPORTS: &str = r#"import { createSignal, createStore, createMemo } from "solid-js";
+const IMPORTS: &str = r#"import { createSignal, createStore, createMemo, createOptimistic } from "solid-js";
 import { isServer } from "@solidjs/web";
 "#;
 
@@ -203,7 +207,7 @@ setTimeout(() => setS(0));"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: false,
+        reported: true,
         stale: false,
     },
     Probe {
@@ -214,7 +218,7 @@ function never() { setSt((d) => { d.on = true; }); }"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: false,
+        reported: true,
         stale: false,
     },
     Probe {
@@ -419,7 +423,7 @@ const n = createMemo(() => { if (!a()) return 0; return b(); });"#,
         condition: r#"n()"#,
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: true,
     },
     Probe {
@@ -665,6 +669,288 @@ const n = createMemo(() => { a(); return false ? b() : 0; });"#,
         rule: CRO,
         reported: false,
         stale: false,
+    },
+    // #166 round 4: the lone reads that ask `Calls::narrowed`.
+    Probe {
+        name: "lone-not-uncalled",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }"#,
+        condition: r#"!a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "lone-strict-equal-initial",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal("dark");
+setTimeout(() => setA("dark"));"#,
+        condition: r#"a() === "dark""#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "lone-snapshot-uncalled",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }"#,
+        condition: r#"a()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "lone-snapshot-initial",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+setTimeout(() => setA(0));"#,
+        condition: r#"a()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "lone-through-a-const",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const on = a();"#,
+        condition: r#"on"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    // #166 round 3, 1: a derived signal, optimistic signal or store changes with what its
+    // function reads, whatever its setter does: never narrowed.
+    Probe {
+        name: "derived-signal",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [a, setA] = createSignal(() => b() > 0);
+function never() { setA(true); }"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "derived-signal-snapshot",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [a, setA] = createSignal(() => b() > 0);
+function never() { setA(true); }"#,
+        condition: r#"a()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "derived-optimistic",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [a, setA] = createOptimistic(() => b() > 0);
+function never() { setA(true); }"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "derived-store",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [st, setSt] = createStore((d) => { d.on = b() > 0; }, { on: false });
+function never() { setSt((d) => { d.on = true; }); }"#,
+        condition: r#"st.on"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    // 2: a second short-circuit keeps the live read (`main`'s answer).
+    Probe {
+        name: "nested-or-hold-uncalled",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [hold, setHold] = createSignal(0, {});"#,
+        condition: r#"a() || (hold() || b())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "nested-or-hold-initial",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+setTimeout(() => setA(0));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [hold, setHold] = createSignal(0, {});"#,
+        condition: r#"a() || (hold() || b())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "nested-or-zero",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+function zero() { return 0; }"#,
+        condition: r#"a() || (zero() || b())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "nested-or-memo",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { b(); return 0; });"#,
+        condition: r#"(a() || m()) || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    // 3: a snapshot's branch keeps its live sibling read (`main`'s answer).
+    Probe {
+        name: "snap-branch-hold-uncalled",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [hold, setHold] = createSignal(0, {});"#,
+        condition: r#"a() + (hold() ? 0 : b())"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "snap-branch-hold-initial",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+setTimeout(() => setA(0));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [hold, setHold] = createSignal(0, {});"#,
+        condition: r#"a() + (hold() ? 0 : b())"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "snap-branch-true",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() + (true && b())"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    // 4: a memo's dead branch adds no read (`main`'s answer).
+    Probe {
+        name: "memo-dead-branch-snap-uncalled",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { a(); return false ? b() : 0; });"#,
+        condition: r#"m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "memo-dead-branch-cro-uncalled",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { a(); return false ? b() : 0; });"#,
+        condition: r#"m()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "memo-dead-branch-snap-initial",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+setTimeout(() => setA(0));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { a(); return false ? b() : 0; });"#,
+        condition: r#"m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "memo-dead-branch-cro-initial",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+setTimeout(() => setA(0));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { a(); return false ? b() : 0; });"#,
+        condition: r#"m()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // 5: no report beyond `main`'s: a snapshot over a memo that never changes and one that
+    // does is silent, as on `main` (stale: a follow-up).
+    Probe {
+        name: "memos-unchanging-and-changing",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => 0);
+const n = createMemo(() => b());"#,
+        condition: r#"m() + n()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
     },
 ];
 

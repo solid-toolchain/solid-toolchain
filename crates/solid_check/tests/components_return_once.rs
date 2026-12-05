@@ -1038,17 +1038,20 @@ fn a_memo_that_reruns_to_the_same_value_decides_nothing() {
     }
 }
 
-/// #160, #162: a source changes only by a write that can run (`Calls::changes`): a setter used
-/// only in a function nothing runs, or only ever given the literal the signal was created with,
-/// writes nothing new (`solid_equiv`'s `signal_writes` probes: no difference under Solid
-/// 2.0.4). A write that may run, of another value or through code the facts do not follow,
-/// keeps the report; so does one only a branch the constants never take holds (not asked).
+/// #160, #162: an early return whose whole test is one read of a plain signal nothing writes
+/// (`Calls::narrowed`: a setter used only in a function nothing runs, or only ever given the
+/// literal the signal was created with) is silent: the test decides the same way on every run
+/// (`solid_equiv`'s `signal_writes` probes: no difference under Solid 2.0.4). `!s()` and `s()
+/// === literal` too. A write that may run, of another value or through code the facts do not
+/// follow, keeps the report; so does one only a branch the constants never take holds (#173),
+/// and so does every other test or source, which keeps `main`'s answer (#166 round 4).
 #[test]
 fn sources_no_write_can_change_not_reported() {
-    let page = "\nexport function Page() { if (s()) return <i>yes</i>; return <b>no</b>; }";
-    let store = "\nexport function Page() { if (st.on) return <i>yes</i>; return <b>no</b>; }";
+    let page = |test: &str| {
+        format!("\nexport function Page() {{ if ({test}) return <i>yes</i>; return <b>no</b>; }}")
+    };
     let silent = [
-        // A setter nothing names (#160).
+        // A setter nothing names (#160, `main`'s answer).
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);",
         // Used only in a function nothing runs, directly or through another one.
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction never() { setS(true); }",
@@ -1060,15 +1063,27 @@ fn sources_no_write_can_change_not_reported() {
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const reset = () => setS(false);",
     ];
     for declarations in silent {
-        assert_none(RULE, &format!("{declarations}{page}"));
+        for test in ["s()", "!s()", "(s())", "s() === true", "false !== s()"] {
+            assert_none(RULE, &format!("{declarations}{}", page(test)));
+        }
     }
-    // A store whose setter is used only in a function nothing runs.
-    assert_none(
-        RULE,
-        &format!(
-            "import {{ createStore }} from 'solid-js';\nconst [st, setSt] = createStore({{ on: false }});\nfunction never() {{ setSt((d) => {{ d.on = true; }}); }}{store}"
-        ),
+    let narrowed = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction never() { setS(true); }";
+    // The read not alone, through a `const`, compared loosely or with what is no literal:
+    // `main`'s answer (a conservative report here: the test never changes).
+    for test in ["s() || x", "s() == true", "s() > 0", "s() === y", "s()?.on"] {
+        let source = format!(
+            "{narrowed}\nconst x = 0, y = 0;\nexport function Page() {{ if ({test}) return <i>yes</i>; return <b>no</b>; }}"
+        );
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    let source = format!(
+        "{narrowed}\nexport function Page() {{ const on = s(); if (on) return <i>yes</i>; return <b>no</b>; }}"
     );
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    // A final conditional return keeps `main`'s answer: a later test may change.
+    let source =
+        format!("{narrowed}\nexport function Page() {{ return s() ? <i>yes</i> : <b>no</b>; }}");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
     let reported = [
         // A write of another value that runs.
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(true));",
@@ -1084,8 +1099,9 @@ fn sources_no_write_can_change_not_reported() {
         // Options (`equals: false` notifies on every write), an optimistic signal.
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false, { equals: false });\nsetTimeout(() => setS(false));",
         "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nsetTimeout(() => setS(false));",
-        // Only in a branch the constants never take: not ruled out (the mode reachability is
-        // not asked; a conservative report, no difference at runtime).
+        "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nfunction never() { setS(true); }",
+        // Only in a branch the constants never take: not ruled out (#173; a conservative
+        // report, no difference at runtime).
         "import { createSignal } from 'solid-js';\nconst DEBUG = false;\nconst [s, setS] = createSignal(false);\nif (DEBUG) setS(true);",
         // A use the facts do not follow: passed on, exported, aliased, `new`, a tagged template.
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nregister(setS);",
@@ -1098,18 +1114,48 @@ fn sources_no_write_can_change_not_reported() {
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const B = () => <button onClick={() => setS(true)} />;",
     ];
     for declarations in reported {
-        let source = format!("{declarations}{page}");
+        let source = format!("{declarations}{}", page("s()"));
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // A store is never narrowed: `main`'s answer (a conservative report here).
+    let source = "import { createStore } from 'solid-js';\nconst [st, setSt] = createStore({ on: false });\nfunction never() { setSt((d) => { d.on = true; }); }\nexport function Page() { if (st.on) return <i>yes</i>; return <b>no</b>; }";
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
+}
+
+/// #166 round 3, 1: a derived signal, optimistic signal or store (a function given) changes
+/// with what its function reads, whatever its setter does: never narrowed (runtime:
+/// `signal_writes` `derived-*`, stale).
+#[test]
+fn a_derived_source_is_never_narrowed() {
+    let live = "const [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));";
+    for (source, test) in [
+        (
+            "const [a, setA] = createSignal(() => b() > 0);\nfunction never() { setA(true); }",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createOptimistic(() => b() > 0);\nfunction never() { setA(true); }",
+            "a()",
+        ),
+        (
+            "const [st, setSt] = createStore((d) => { d.on = b() > 0; }, { on: false });\nfunction never() { setSt((d) => { d.on = true; }); }",
+            "st.on",
+        ),
+    ] {
+        let source = format!(
+            "import {{ createSignal, createOptimistic, createStore }} from 'solid-js';\nexport function App() {{\n{live}\n{source}\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        );
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
 }
 
-/// #166 B1, B2: a source narrowed by this fact (a setter with uses, none of which can run and
-/// write another value) never hides a changing read beside it. A memo that calls it whenever it
-/// runs changes by any read behind its guard (`a() ? b() : 0`); a condition it decides may read a
-/// changing one (`a() || m()`). Each is stale at runtime (`solid_equiv` `signal_writes`:
-/// `memo-*`, `cro-*`), and reported on `main`, which counted the guard's setter use as a write.
-/// A guard no writer is named for keeps `main`'s answer: the branch stays conditional (#166
-/// round 2, 3 and 4).
+/// #166 B1, B2: a signal narrowed by this fact (a setter with uses, none of which can run and
+/// write another value) keeps `main`'s answer everywhere but a lone read, so it never hides a
+/// changing read beside or behind it. A memo that calls it whenever it runs changes by any read
+/// behind its guard (`a() ? b() : 0`); a condition it decides may read a changing one (`a() ||
+/// m()`). Each is stale at runtime (`solid_equiv` `signal_writes`: `memo-*`, `cro-*`), and
+/// reported on `main`. A memo's early return (`if (!a()) return 0; return b();`) is silent, as
+/// on `main` (a follow-up).
 #[test]
 fn an_unchanging_source_hides_no_changing_read() {
     let guards = |init: &str| {
@@ -1118,23 +1164,23 @@ fn an_unchanging_source_hides_no_changing_read() {
             format!("const [a, setA] = createSignal({init});\nsetTimeout(() => setA({init}));"),
         ]
     };
+    let memo = |guard: &str, memo: &str| {
+        format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({memo});\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        )
+    };
     for guard in guards("true") {
-        for memo in [
-            "() => a() ? b() : 0",
-            "() => { if (!a()) return 0; return b(); }",
-            "() => a() && b()",
-        ] {
-            let source = format!(
-                "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({memo});\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
-            );
+        for body in ["() => a() ? b() : 0", "() => a() && b()", "() => a() + b()"] {
+            let source = memo(&guard, body);
             assert_eq!(check(RULE, &source).len(), 1, "{source}");
         }
+        assert_none(
+            RULE,
+            &memo(&guard, "() => { if (!a()) return 0; return b(); }"),
+        );
     }
     for guard in guards("false") {
-        let memo = "() => a() || b()";
-        let source = format!(
-            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({memo});\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
-        );
+        let source = memo(&guard, "() => a() || b()");
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
         for test in ["a() || m()", "a() ? 1 : m()", "!a() && m()"] {
             let source = format!(
@@ -1143,7 +1189,7 @@ fn an_unchanging_source_hides_no_changing_read() {
             assert_eq!(check(RULE, &source).len(), 1, "{source}");
         }
     }
-    // The guard never changes and its literal skips the read: the value never changes.
+    // A setterless guard whose literal skips the read: `main`'s answer, silent.
     for (init, test) in [
         ("true", "a() || m()"),
         ("0", "a() ? m() : 1"),
@@ -1156,10 +1202,10 @@ fn an_unchanging_source_hides_no_changing_read() {
     }
 }
 
-/// #166 round 2, 1: what follows `if (ready()) return …` at the top of a body never runs when
-/// `ready` never changes and holds a truthy literal, but a function declaration there is hoisted
-/// and runs from the `return` (`<Inner />`): its reads stay reads. Stale at runtime (`solid_equiv`
-/// `signal_writes`: `hoisted-*`).
+/// #166 round 2, 1: a function declaration after `if (ready()) return …` is hoisted and runs
+/// from the `return` (`<Inner />`): its reads stay reads. Stale at runtime (`solid_equiv`
+/// `signal_writes`: `hoisted-*`). The guard `ready()` alone, narrowed, is silent; one no writer
+/// is named for is silent on `main` too.
 #[test]
 fn a_hoisted_declaration_after_a_folded_return_still_runs() {
     for ready in [
@@ -1171,9 +1217,9 @@ fn a_hoisted_declaration_after_a_folded_return_still_runs() {
         );
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
-    // What follows the return up to the declaration never runs: a read there is no read.
+    // What follows the return keeps `main`'s answer: no fold (a conservative report here).
     let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [ready] = createSignal(true);\nconst [n, setN] = createSignal(0);\nsetTimeout(() => setN(1));\nif (ready()) return <b>done</b>;\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}";
-    assert_none(RULE, source);
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
 }
 
 /// #166 round 2, 2: a narrowed source anywhere in what decides a branch (`(a() + zero()) ||
@@ -1189,6 +1235,33 @@ fn a_narrowed_operand_beside_an_unknown_one_keeps_the_branch() {
     }
 }
 
+/// #166 round 3, 2: a second short-circuit keeps the live read behind a narrowed decider:
+/// `main`'s answer (runtime: `signal_writes` `nested-or-*`, stale). Both setter variants.
+#[test]
+fn a_second_short_circuit_keeps_the_live_read() {
+    for guard in [
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+    ] {
+        for (local, test) in [
+            (
+                "const [hold, setHold] = createSignal(0, {});",
+                "a() || (hold() || b())",
+            ),
+            ("function zero() { return 0; }", "a() || (zero() || b())"),
+            (
+                "const m = createMemo(() => { b(); return 0; });",
+                "(a() || m()) || b()",
+            ),
+        ] {
+            let source = format!(
+                "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\n{local}\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+            );
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+}
+
 /// #166 round 2, 3: a source no writer is named for decides nothing about a branch: `main`'s
 /// answer, silent (runtime: `signal_writes` `cro-setterless-or`: equal, `b` never runs).
 #[test]
@@ -1197,11 +1270,20 @@ fn a_source_no_writer_is_named_for_keeps_branches_conditional() {
     assert_none(RULE, source);
 }
 
-/// #166 round 2, 4: a read of a source no writer is named for is no evidence that a memo
-/// subscribes to what a branch reads (`false ? b() : 0` never reads `b`): `main`'s answer,
-/// silent (runtime: `signal_writes` `memo-dead-branch`: equal).
+/// #166 round 2, 4 and round 3, 4: a read of a source a memo subscribes to whenever it runs is
+/// no evidence that it reads what a dead branch reads (`false ? b() : 0` never reads `b`):
+/// `main`'s answer, silent, for a source no writer is named for and for a narrowed one
+/// (runtime: `signal_writes` `memo-dead-branch*`: equal).
 #[test]
 fn an_unrelated_subscription_adds_no_branch_read() {
-    let source = "import { createMemo, createSignal } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0, {});\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo(() => { a(); return false ? b() : 0; });\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}";
-    assert_none(RULE, source);
+    for guard in [
+        "const [a] = createSignal(0, {});",
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+    ] {
+        let source = format!(
+            "import {{ createMemo, createSignal }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo(() => {{ a(); return false ? b() : 0; }});\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        );
+        assert_none(RULE, &source);
+    }
 }

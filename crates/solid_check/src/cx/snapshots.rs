@@ -88,10 +88,6 @@ impl Sources for CheckCx<'_, '_> {
         CheckCx::reruns(self, expression)
     }
 
-    fn reads_narrowed(&self, expression: &Expression<'_>) -> bool {
-        CheckCx::reads_narrowed(self, expression)
-    }
-
     fn written(&self, symbol: SymbolId) -> bool {
         self.reads_identity();
         let mut cells = self.shared.snapshots.written.borrow_mut();

@@ -211,9 +211,6 @@ const p2 = createProjection((draft) => { draft.on = 1; }, { on: 0 });
         "idle()",
         "fixed.on",
         "hopeful()",
-        // Behind `bare()`, which no writer is named for: `main`'s answer (#166 round 2, 4),
-        // though `bare()` holds `0` and `read()` runs on every run (a taken branch is not
-        // proven: a follow-up).
         "m4()",
         "c1()",
         "c2()",
