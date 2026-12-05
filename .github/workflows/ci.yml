@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue: each queued pull request is tested on top of main and the entries ahead
+  # of it; `ci-ok` (below) is the check the ruleset requires.
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -55,7 +58,7 @@ jobs:
       - uses: actions/checkout@v7
       - id: diff
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
           set -euo pipefail
           code=true
@@ -859,3 +862,39 @@ jobs:
         name: Compare with the ledger
         working-directory: packages/compiler
         run: node scripts/corpus.mjs run
+
+  # The one check the ruleset on main requires (pull requests and the merge queue): every job
+  # above passed or was skipped (a docs-only change, a main commit already tested). Listing
+  # each job as a required check would break whenever one is renamed or a matrix row changes.
+  ci-ok:
+    name: ci-ok
+    if: ${{ always() }}
+    needs:
+      - changes
+      - rust
+      - types
+      - lockfiles
+      - clippy
+      - harness
+      - scaling
+      - scaling-cover
+      - equiv
+      - equiv-corpus
+      - node
+      - tsrx-mapper
+      - vite-plugin
+      - vite-plugin-examples
+      - corpus
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "a job ended $result"; exit 1 ;;
+            esac
+          done
