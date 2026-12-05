@@ -112,9 +112,11 @@ fn valid_cases_are_not_reported() {
 
 #[test]
 fn no_destructure_invalid() {
-    // Fixed: plain properties, a string key (`'a'`), a local named `props`, a HOC's argument,
-    // a typed parameter.
-    let fixed = [7, 9, 10, 11, 12, 35, 36];
+    // None is fixed (#192, #195): the parameter fix needs every render site seen in the module,
+    // passing each moved key a value the same at every read, and no case renders its component
+    // here (an export's parents are unseen). Without that, the plain properties, the string key
+    // (`'a'`), the local named `props`, the HOC's argument and the typed parameter (7, 9-12, 35,
+    // 36) that eslint-plugin-solid rewrites stay reported, unfixed.
     for (index, source) in cases::NO_DESTRUCTURE_INVALID.iter().enumerate() {
         let found = reported_by(source, &["solid/no-destructure"]);
         if index == 8 {
@@ -137,8 +139,7 @@ fn no_destructure_invalid() {
         // (15-22, 38, 41: `merge({ a: 5 }, props)` takes an explicit `a={undefined}`, the
         // default does not); a rest (23-34, 37, 39, 40: `splitProps`/`omit` and the import
         // depend on the Solid version).
-        let fixes = usize::from(fixed.contains(&index));
-        assert_eq!(found[0].2, fixes, "invalid[{index}]: {source}");
+        assert_eq!(found[0].2, 0, "invalid[{index}]: {source}");
         fixes_apply(source);
     }
 }

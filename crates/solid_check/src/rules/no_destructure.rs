@@ -116,14 +116,23 @@
 //! another prop or a closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`), builds
 //! anew at each read (`inbox={{ value: { text: t() } }}`: a mutation of the local's object is
 //! lost to the moved reads), or computes in a getter, a method or a proxy trap of its own that
-//! the component's code runs in between (an object spread runs the getters, bound or not). The
-//! parameter form is not offered where a local, or a value below it, is handed on, spread,
-//! rest-destructured or enumerated by `for…in`, unless every render site passes that key a value
-//! read once or a constant that builds no object (`CheckCx::prop_stable`): a getter building a
-//! new object at each read (`items={list().filter(…)}`) loses what the code did to the local's
-//! (#192). Not covered (`docs/rules/no-destructure.md`): in the parameter form, a member read
-//! running a getter or trap of a value built anew at each read, and a parent getter reading
-//! what a call of the component changes. The report stays.
+//! the component's code runs in between (an object spread runs the getters, bound or not).
+//!
+//! The parameter fix may change what renders only by following a reactive write: it moves each
+//! read (`props.inbox`) to every use, where the parent's expression runs again. So it is
+//! offered only where every key the pattern takes is proven the same value, the same object,
+//! at every read until a reactive write (`CheckCx::prop_stable`): the component rendered by
+//! this module's tags alone, its props neither written nor handed on, and every tag passing the
+//! key nothing, a string, a value the compiler passes plain (evaluated once), a constant that
+//! builds no object, or a bare read of a signal holding a value (`count()`,
+//! `Origins::value_signal`). Anything else may give each read a new object (`item={{ id }}`:
+//! `item === initial` turns false, a mutation of the local's object is lost, a getter or trap
+//! runs once per read: #192), a new JSX node (`icon={<b />}` rendered twice: one node moves,
+//! two do not), or plain data a call of the component's changed in between
+//! (`inbox={BOX.inner}`, then `swap()`: #195). A prop forwarded from the parent's own props,
+//! a memo and a derived signal are not proven (a memo or a derived signal may be pending where
+//! the destructuring read was not). Where every key is constant the pattern is not reported at
+//! all, so the fix remains only where some key is a signal's read. The report stays.
 //!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
@@ -598,9 +607,7 @@ impl<'a> Scan<'_, '_, 'a> {
     /// component ([`HandOffs`]), after every other test of a fix passed; then a lookup of each
     /// local's proper prefixes (and of the paths one key above them, whose members are handed).
     fn hands_on_above(&self, component: ComponentFn<'_, 'a>, locals: &[KeyPath]) -> bool {
-        let (handed, members) = self
-            .handed
-            .get_or_init(|| self.handed_paths(component, None));
+        let (handed, members) = self.handed.get_or_init(|| self.handed_paths(component));
         locals.iter().any(|local| {
             (0..local.len()).any(|end| {
                 solid_kernel::work::tick();
@@ -650,83 +657,40 @@ impl<'a> Scan<'_, '_, 'a> {
         })
     }
 
-    /// Whether the parameter fix may move a read of a prop whose getter builds a new object at
-    /// each read past code that mutates the old one (#192): some local of `pattern`, or a value
-    /// below it, is handed on ([`HandOffs`], the locals its roots: `items.sort()`,
-    /// `mutate(inbox)`, `<Editor items={items} />`) or its own members enumerated ([`Copies`]:
-    /// `{ ...inbox }`, whose getters may write it, #195), and its key is not proven to read the
-    /// same object at every read at every render site (`CheckCx::prop_stable`: this module's tags
-    /// alone, each passing a value evaluated once or a constant that builds no object). The
-    /// local kept the object the code mutated; each moved read (`props.items`) could get a new
-    /// one (`items={list().filter(…)}`), and never see the mutation. The render sites are asked
-    /// last, only of a local handed on.
-    fn regenerated_handed(
+    /// Whether every key `pattern` takes is proven to read the same value, the same object, at
+    /// every read until a reactive write, at every render site: the component rendered by this
+    /// module's tags alone, its props neither written nor handed on, and each key passed plain,
+    /// a constant that builds no object or a bare read of a signal holding a value
+    /// (`CheckCx::prop_stable`). The parameter fix moves each read (`props.inbox`) from the
+    /// destructuring to every use, so the parent's expression runs again there; it may change
+    /// what renders only by following a reactive write. Anything else may give each read a new
+    /// object (an alias's identity, a mutation of the local's, a getter run per read: #192), a
+    /// new JSX node (one node inserted twice moves, two do not), or plain data a call of the
+    /// component's changed in between (#195). Asked last.
+    fn stable_parameter(
         &self,
         component: ComponentFn<'_, 'a>,
-        parameter: &FormalParameter<'a>,
         pattern: &ObjectPattern<'a>,
     ) -> bool {
-        let (handed, members) = self.handed_paths(component, Some(&parameter.pattern));
-        // The first key of every path handed on, or of one whose members are: a local's own
-        // path is its key, so a path starting there is the local or a value below it.
-        let mut first: FxHashSet<&str> = FxHashSet::default();
-        // The locals whose own getters and traps the code runs, the copy bound or not (#195, the
-        // #200 review): an object spread, an object rest, a `for…in`.
-        let locals: FxHashMap<SymbolId, &str> = pattern
-            .properties
-            .iter()
-            .filter_map(|property| {
-                let BindingPattern::BindingIdentifier(local) = &property.value else {
-                    return None;
-                };
-                Some((local.symbol_id.get()?, static_key(&property.key)?))
-            })
-            .collect();
-        let mut copies = Copies {
-            scoping: &self.cx.facts.scoping,
-            locals: &locals,
-            found: FxHashSet::default(),
-        };
-        component.visit(&mut copies);
-        first.extend(copies.found);
-        for path in handed.iter().chain(&members) {
-            solid_kernel::work::tick();
-            match path.first() {
-                Some(key) => {
-                    first.insert(key);
-                }
-                // The props themselves (a direct `eval`): every local.
-                None => return true,
-            }
-        }
-        let exposed: Vec<&str> = pattern
-            .properties
-            .iter()
-            .filter_map(|property| static_key(&property.key))
-            .filter(|key| first.contains(key))
-            .collect();
-        if exposed.is_empty() {
-            return false;
-        }
         let cx = self.cx;
         let Some(id) = cx.calls().function(component.node_id()) else {
-            return true;
+            return false;
         };
-        if !cx.renders_alone(id) || !cx.props_unwritten(component, id, &cx.captures(component)) {
-            return true;
-        }
-        exposed.iter().any(|key| !cx.prop_stable(id, key))
+        cx.renders_alone(id)
+            && cx.props_unwritten(component, id, &cx.captures(component))
+            && pattern.properties.iter().all(|property| {
+                solid_kernel::work::tick();
+                static_key(&property.key).is_some_and(|key| cx.prop_stable(id, key))
+            })
     }
 
     /// The paths below the props `component` may hand on ([`HandOffs`]). The props objects hold
     /// the empty path; the bindings the body's own top-level declarations take from them hold
-    /// theirs, in order (`const { a } = props.inbox`: `a` at `inbox.a`). With `parameter` (a
-    /// destructured parameter: no props object), its locals are the roots instead, each at its
-    /// key. Then the paths whose every member is handed on.
+    /// theirs, in order (`const { a } = props.inbox`: `a` at `inbox.a`). Then the paths whose
+    /// every member is handed on.
     fn handed_paths(
         &self,
         component: ComponentFn<'_, 'a>,
-        parameter: Option<&BindingPattern<'a>>,
     ) -> (FxHashSet<KeyPath>, FxHashSet<KeyPath>) {
         let props = props_objects(self.cx, component.params(), component.statements());
         let mut walk = HandOffs {
@@ -748,14 +712,6 @@ impl<'a> Scan<'_, '_, 'a> {
             handed: FxHashSet::default(),
             members: FxHashSet::default(),
         };
-        if let Some(parameter) = parameter {
-            let holds = Holds {
-                path: KeyPath::new(),
-                extends: true,
-                members: false,
-            };
-            walk.bind(parameter, vec![holds]);
-        }
         for statement in component.statements() {
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
@@ -857,7 +813,7 @@ impl<'a> Scan<'_, '_, 'a> {
         // cannot name but through `arguments` (refused above). Handing on a local, or a member
         // of it, gives the code the object `props.inbox` returns, which the moved read sees as
         // the local did, unless the parent's getter builds a new one at each read (#192).
-        if self.regenerated_handed(component, parameter, pattern) {
+        if !self.stable_parameter(component, pattern) {
             return None;
         }
         let mut edits = uses.edits;
@@ -2089,94 +2045,5 @@ impl<'a> Visit<'a> for HandOffs<'_> {
             }
         }
         walk::walk_jsx_element(self, element);
-    }
-}
-
-/// The locals of a destructured parameter whose own members an object spread, an object rest
-/// or a `for…in` enumerates, at any depth below them (`{ ...inbox }`, `{ ...inbox.value }`,
-/// `const { a, ...rest } = inbox`, `for (const k in inbox)`): that runs the value's getters
-/// and proxy traps (`ownKeys`, `getOwnPropertyDescriptor`), which may write the value itself,
-/// whether or not the copy is handed on.
-struct Copies<'s> {
-    scoping: &'s oxc_semantic::Scoping,
-    locals: &'s FxHashMap<SymbolId, &'s str>,
-    found: FxHashSet<&'s str>,
-}
-
-impl Copies<'_> {
-    /// The local `expression` reads, through member reads (`inbox.value`) and wrappers.
-    fn root(&mut self, expression: &Expression<'_>) {
-        let mut expression = unwrap_ts(expression);
-        loop {
-            solid_kernel::work::tick();
-            expression = match expression {
-                Expression::StaticMemberExpression(member) => unwrap_ts(&member.object),
-                Expression::ComputedMemberExpression(member) => unwrap_ts(&member.object),
-                Expression::ChainExpression(chain) => match chain.expression.as_member_expression() {
-                    Some(member) => unwrap_ts(member.object()),
-                    None => return,
-                },
-                Expression::ConditionalExpression(conditional) => {
-                    self.root(&conditional.consequent);
-                    unwrap_ts(&conditional.alternate)
-                }
-                Expression::LogicalExpression(logical) => {
-                    self.root(&logical.left);
-                    unwrap_ts(&logical.right)
-                }
-                Expression::SequenceExpression(sequence) => match sequence.expressions.last() {
-                    Some(last) => unwrap_ts(last),
-                    None => return,
-                },
-                Expression::AssignmentExpression(assignment) => unwrap_ts(&assignment.right),
-                Expression::AwaitExpression(_) => return,
-                Expression::Identifier(identifier) => {
-                    let symbol = identifier
-                        .reference_id
-                        .get()
-                        .and_then(|reference| self.scoping.get_reference(reference).symbol_id());
-                    if let Some(key) = symbol.and_then(|symbol| self.locals.get(&symbol)) {
-                        self.found.insert(key);
-                    }
-                    return;
-                }
-                _ => return,
-            };
-        }
-    }
-}
-
-impl<'a> Visit<'a> for Copies<'_> {
-    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
-        for property in &object.properties {
-            if let ObjectPropertyKind::SpreadProperty(spread) = property {
-                self.root(&spread.argument);
-            }
-        }
-        walk::walk_object_expression(self, object);
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if let (BindingPattern::ObjectPattern(pattern), Some(init)) =
-            (&declarator.id, &declarator.init)
-            && pattern.rest.is_some()
-        {
-            self.root(init);
-        }
-        walk::walk_variable_declarator(self, declarator);
-    }
-
-    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        if let AssignmentTarget::ObjectAssignmentTarget(target) = &assignment.left
-            && target.rest.is_some()
-        {
-            self.root(&assignment.right);
-        }
-        walk::walk_assignment_expression(self, assignment);
-    }
-
-    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
-        self.root(&statement.right);
-        walk::walk_for_in_statement(self, statement);
     }
 }

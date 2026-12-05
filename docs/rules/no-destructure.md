@@ -95,25 +95,41 @@ Counting the member tags, handlers, native spreads, iterators, `await`, conversi
 So a component loses the fix when it passes the destructured member's object, or the props, to a
 call, a method, a child component or a `ref`, or converts it.
 
-## Fixes withheld where the parent's value is not proven plain data (#192, #195)
+## Fixes withheld where the parent's value is not proven the same at every read (#192, #195)
 
-Handing on is not the only way the moved read and the local part. What the parent passes may
-change between them without the component handing anything on:
+**The principle.** Both fixes move a read from the destructuring, which runs once, to every
+use, where the parent's expression (`props.inbox` is the parent's getter) runs again. A fix may
+change what renders only by following a reactive write: the update the destructuring missed.
+Any other difference makes it unsafe: a new object or a new JSX node at each read, a getter or
+a proxy trap with effects run once per read, plain data a call changed in between. The report
+stays everywhere; only the fix is withheld.
 
-- **A getter building a new object at each read** (#192): `inbox={{ value: { text: t() } }}`,
-  `items={list().filter(…)}`. The local holds the first object; each moved read gets a fresh
-  one, so a mutation of the local's (`mutate(value)`, `items.sort()`) is lost.
+Handing on is not the only way the moved read and the local part:
+
+- **A getter building a new value at each read** (#192): `inbox={{ value: { text: t() } }}`,
+  `items={list().filter(…)}`, `item={{ id: ROW.id }}`, `icon={<b>x</b>}`. The local holds the
+  first; each moved read gets another, so a mutation of the local's is lost (`items.sort()`),
+  an alias is no longer the same object (`const initial = item; item === initial` turns
+  `false`), a getter or trap counting its reads restarts (`v1|v2` becomes `v1|v1`, a proxy's
+  `has`), and a JSX node inserted twice is two nodes where the source moved one.
 - **An object the parent shares** (#195): `<Mailbox inbox={BOX} target={BOX} />`, then
   `mutate(props.target)`; or a closure of the parent, `bump={() => { BOX.value = "after"; }}`,
-  then `const bump = props.bump; bump();`.
+  then `const bump = props.bump; bump();`. In the parameter form, a getter reading plain data a
+  call of the component's changes (`inbox={BOX.inner}`, then `swap()`): `before` becomes
+  `after` with no reactive write.
 - **Code of the value's own** (#195, from the #200 review): a getter writing `this.value` while
   a copy is spread (`const copy = { ...props.inbox };`, handed on nowhere), a proxy's `ownKeys`
   trap writing, a member closing over its parent (`reset() { BOX.value = … }` called through a
   spread copy), a getter returning `this` (`mutate(props.inbox.self)`).
 
 Each shape is a probe in `crates/solid_equiv/tests/no_destructure.rs`: main's fix renders
-differently in the client DOM, in SSR, in hydratable SSR and when hydrating, and the rule now
-offers no fix (`the_runtime_probes_withhold_the_fix` in the rule's tests).
+differently (in the client DOM, SSR, hydratable SSR and hydration, or for a new node inserted
+twice in the client), and the rule now offers no fix (`the_runtime_probes_withhold_the_fix` in
+the rule's tests). The probes compare as every lint fix is compared (`solid_fuzz::fixes`): a
+build's server and client come from one source. Hydrating one build's markup with the other's
+client is printed but not held to: it breaks with any change to a template, and the parameter
+fix makes one wherever a local inserted as it is (`{icon}`) becomes a member read inserted in an
+effect (`{props.icon}`).
 
 **The member fix needs provenance.** It is offered only where the props are the component's
 parameter itself, the component is rendered by this module's tags alone
@@ -135,37 +151,41 @@ code of their own, and the value at the end is the same at every read. A value t
 not proven: no fix. This is a choice for safety over recall: a type (`inbox: { value: string }`)
 proves nothing about sharing or getters, so no type grants the member fix.
 
-**The parameter form needs a stable value where a local is handed on.** Its moved read
-(`props.items`) crosses only the props object, so sharing cannot part it from the local: the
-local is the object the parent passed. A getter building a new object at each read can. So
-where a local, or a value below it, is handed on (the positions above), or its own members are
-enumerated (an object spread or rest of it, a `for…in`: they run its getters and traps, the
-copy bound or not), the fix is offered only where every render site is this module's tag
-passing that key a value read once or a constant that builds no object
-(`PropConstancy::stable`). `<A items={LIST} />` keeps it, `<A items={LIST.filter(f)} />` and an
-exported `A` do not.
+**The parameter fix needs every key the same at every read until a reactive write.** It is
+offered only where the component is rendered by this module's tags alone, neither writes nor
+hands on its props, and every tag passes every key the pattern takes one of
+(`PropConstancy::stable`):
 
-**Residuals.**
-- In the parameter form, a plain member read (`inbox.value`) runs the value's getter or proxy
-  `get` trap, which may write the object; with a parent building it anew at each read, a write
-  on one read is lost to the next. The destructuring reads the same members; not counted.
-- In the parameter form, a getter of the parent reading state that a call of the component
-  changes (`inbox={BOX.inner}`, then a closure of the parent replacing `BOX.inner`): the moved
-  read follows the parent's expression, which is what the fix is for, whether a signal or a
-  plain write changed it.
-- A literal's value that is a constant proven by the evaluation fact (`value: CONFIG.box`) is
-  trusted as the same object at every read.
+- nothing, or a string;
+- a value the compiler passes plain: evaluated once when the tag runs, a data property of the
+  props (`items={LIST}`, `inbox={{ value: v }}`, a function child);
+- a constant the evaluation fact proves that builds no object (`n={1}`, `label={LABELS.save}`);
+- a bare read of a signal holding a value (`inbox={box()}`, with `const [box, setBox] =
+  createSignal(…)` imported from Solid, never written, its initial value not a function:
+  `Origins::value_signal`). It returns the same value, the same object, until its setter runs:
+  the reactive write the fix is meant to follow.
 
-**Recall lost.** The delta gate against `121f0709` (corpus, in-repo inputs and rule-test
-literals, composition matrix) changes 234 rows, every one a lost `solid/no-destructure` fix: no
-report changes, no fix is gained or changed.
-- The corpus: 92 parameter fixes (tanstack-solid 67, solid-devtools 22, solid-start 2,
-  ark-solid 1), all components rendered from outside their module whose locals are converted
-  or handed on (`` `sdt_icon_${id}` ``, `<ErrorComponent error={error} />`,
-  `children + ";…"`). Most of these values are strings, but no fact proves it, and a type does
-  not count here. No member fix in the corpus.
-- The in-repo inputs: 1 member fix in the conformance suite (`search-results.bench.tsx`) and
-  2 in `crates/solid_fuzz/fixes`, each a component whose render sites are not this module's
-  literal tags.
-- The rule-test literals: 139 rows (53 member, 86 parameter, each source as `.tsx`,
-  `.nocheck.tsx` and `.jsx`), the runtime probes above among them.
+Not stable: `ref`, JSX, a child that is not text or plain, a call, a member read of plain data,
+a memo or a derived signal (computed, and possibly pending where the destructuring read was
+not), a signal read inside a larger expression (`box() ?? {}`), a prop the parent forwards (its
+own parent may compute it at each read), a literal spread at the tag that computes any of its
+values anew (the compiler passes it as a function source, evaluated again at the read of every
+key), and any key a spread of a binding gives (`<A {...P} />`: the moved read runs `P.inbox`
+again, after a call may have written it; probe `site-spread-binding`).
+
+Where every key is constant, the pattern is not reported at all (the constancy exception), so
+the parameter fix remains only where some key is a signal's read; in practice it nearly
+disappears (below). That is the cost of the principle, accepted.
+
+What the fix may still change, by design: a reactive write before the moved read. A component
+that sets the signal in its setup (`setBox("after")`, then `{inbox}`) renders the new value
+with the fix and the one read before the write without it (`signal-written-in-setup`).
+
+**Kept, checked at runtime** (`solid_equiv`, every same-build mode the same): a value passed
+plain whose getter counts its reads, read twice and compared by identity; a signal holding such
+an object; a function child called twice; one node, passed plain or held by a signal, inserted
+once, twice, through an alias, inside a function, or at two render sites; a primitive signal
+inserted twice at two sites; a literal spread of a signal's read and a constant; a hand-off of
+a plain array or of a signal's object.
+
+**RECALL**

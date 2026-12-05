@@ -401,8 +401,11 @@ fn bound(offer: &Offer) -> Offer {
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_destructured_call_keeps_its_receiver() {
     // F1: the fix keeps the call unbound, `(0, props.show)()`, so `this` stays `undefined`, and
-    // `{show()}` still inserts the callee itself (with no props, nothing renders).
-    let source = "export function Spinner({ show }) { return <i>{show()}</i>; }\n";
+    // `{show()}` still inserts the callee itself (with no props, nothing renders). `Spinner` is
+    // rendered by this module alone, passed values the same at every read (the parameter fix's
+    // premise, #192/#195): `show` forwarded plain from the exported `App`'s own local, `label` a
+    // signal's read.
+    let source = "import { createSignal } from 'solid-js';\nconst [label, setLabel] = createSignal('x');\nexport { setLabel };\nfunction Spinner({ show, label }) { return <i>{show()}{label}</i>; }\nexport function App({ show }) { return <Spinner show={show} label={label()} />; }\n";
     let (case, offer) = offer(
         source,
         "solid/no-destructure",
@@ -419,10 +422,10 @@ fn a_destructured_call_keeps_its_receiver() {
         "{:?}",
         runtime(&case, &offer)
     );
-    // Bound, as F1's fix was: the callee sees `props` as `this`.
+    // Bound, as F1's fix was: the callee sees `Spinner`'s props as `this`.
     let failure = runtime(&case, &bound(&offer)).expect("`this` changes");
     assert!(
-        matches!(&failure, Failure::Behaviour { category, after, .. } if category == "calls" && after.contains("this=stub:")),
+        matches!(&failure, Failure::Behaviour { category, after, .. } if category == "calls" && after.contains("this={show,label}")),
         "{failure:?}"
     );
 }
@@ -888,8 +891,10 @@ fn absent_props_reach_else_branches_and_defaults() {
     behaviour_fails(&case, &rewritten(&case, &offer, "none", "nope"), "dom");
     // The rule offers no fix where a prop has a default; a fix that dropped it (written here
     // under the rule's contract) renders the default only when the prop is absent.
+    // (The offer's template: a component its module renders with a signal's read, where the
+    // parameter fix is offered.)
     let (_, template) = fix_of(
-        "export function A({ a }) { return <i>{a}</i>; }\n",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal('x');\nexport { setS };\nfunction A({ a }) { return <i>{a}</i>; }\nexport const App = () => <A a={s()} />;\n",
         "solid/no-destructure",
         "Use `props` and read each prop where it is used",
     );
@@ -1327,8 +1332,8 @@ fn a_pin_holds_only_its_own_difference() {
     let extra = tampered(
         &case,
         &offer,
-        "export function",
-        "import { isServer } from \"@solidjs/web\";\nexport function",
+        "function Spinner",
+        "import { isServer } from \"@solidjs/web\";\nfunction Spinner",
     );
     let more = tampered(
         &case,

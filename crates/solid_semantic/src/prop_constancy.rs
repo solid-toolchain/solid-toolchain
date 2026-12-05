@@ -186,9 +186,9 @@ struct Component {
     /// Each key passed at some tag: `None` while every value is constant, else the first value
     /// that is not.
     keys: FxHashMap<CompactStr, Option<Span>>,
-    /// The keys some tag passes behind a getter whose constant value is a new object at each
-    /// evaluation (`items={[CONFIG.a]}`): the same value, never the same object.
-    fresh: FxHashSet<CompactStr>,
+    /// The keys some tag passes a value not proven the same at every read
+    /// ([`PropConstancy::stable`]).
+    unstable: FxHashSet<CompactStr>,
     /// The tags (named or member) added: each a summary.
     tags: u32,
     /// Each key path a tag passes inside object literals ([`Summary::literals`]): how many tags
@@ -218,7 +218,7 @@ impl Component {
                 *slot = changing;
             }
         }
-        self.fresh.extend(summary.fresh);
+        self.unstable.extend(summary.unstable);
         for (path, found) in summary.literals {
             solid_kernel::work::tick();
             let slot = self.literals.entry(path).or_insert(LiteralPath {
@@ -241,9 +241,8 @@ struct Summary {
     unknown: Option<Unproven>,
     /// `{...name}`: the binding, its identifier's start, the spread.
     spreads: Vec<(SymbolId, u32, Span)>,
-    /// The keys whose value is constant only behind a getter that builds a new object at each
-    /// read ([`Component::fresh`]).
-    fresh: Vec<CompactStr>,
+    /// The keys whose value is not proven the same at every read ([`Component::unstable`]).
+    unstable: Vec<CompactStr>,
     /// The key paths an attribute's object literal shows, each once ([`literal_paths`]): an
     /// attribute `inbox={{ value: v }}` gives `inbox` (an object) and `inbox.value`.
     literals: Vec<(Vec<CompactStr>, LiteralPath)>,
@@ -302,6 +301,20 @@ impl PropConstancy {
         jsx: &JsxFacts,
         constant: &dyn Fn(&Expression<'_>) -> bool,
     ) -> Self {
+        Self::find_reading(program, scoping, calls, jsx, constant, &|_| false)
+    }
+
+    /// [`PropConstancy::find`], with `reads`: whether an attribute's expression is a read that
+    /// returns the same value, the same object, at every read until a reactive write (a signal's
+    /// accessor called bare, `count()`: `Origins::value_signal`), for [`PropConstancy::stable`].
+    pub fn find_reading(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        calls: &Calls,
+        jsx: &JsxFacts,
+        constant: &dyn Fn(&Expression<'_>) -> bool,
+        reads: &dyn Fn(&Expression<'_>) -> bool,
+    ) -> Self {
         let mut components: FxHashMap<FnId, Component> = FxHashMap::default();
         // The tags' name spans, by start: each one a render site of a qualifying component.
         let mut tags: FxHashMap<u32, FnId> = FxHashMap::default();
@@ -344,6 +357,7 @@ impl PropConstancy {
             calls,
             jsx,
             constant,
+            reads,
             tags: &tags,
             members: &members,
             components: &mut components,
@@ -436,8 +450,11 @@ impl PropConstancy {
             match literals.get(&symbol) {
                 Some(Literal::Object(keys)) if followed(symbol, id) => {
                     if spread_once.insert((id, symbol)) {
+                        // Read from an object the module holds, which a call may write in
+                        // between: never stable.
                         component.add(Summary {
                             found: keys.clone(),
+                            unstable: keys.iter().map(|(key, _)| key.clone()).collect(),
                             ..Summary::default()
                         });
                     }
@@ -605,16 +622,23 @@ impl PropConstancy {
         }
     }
 
-    /// Whether `props.key` of the component `id` reads the same object at every read, at every
-    /// render site: [`PropConstancy::prop`] is constant, and no tag passes the value behind a
-    /// getter that builds a new object at each read (`items={[CONFIG.a]}`: constant, a new
-    /// array each time). What a component that hands its local on to code that may mutate it
-    /// needs of the value it moves the read of.
+    /// Whether `props.key` of the component `id` reads the same value, the same object, at
+    /// every read until a reactive write, at every render site: every site is matched and
+    /// every key at it known (no spread of unknown keys, no namespaced attribute), and every tag
+    /// passes at the key nothing, a string, a value the compiler passes plain (evaluated once
+    /// when the tag runs), a constant that builds no object ([`builds_object`]: not a literal,
+    /// a call, `new`, a function or JSX) or a bare read of a signal holding a value
+    /// ([`PropConstancy::find_reading`]); a direct call or a row passes a constant. Never
+    /// `ref`, JSX, a child that is not text or plain, a key a spread of a binding gives, nor a
+    /// getter computing anew: a new object, a new node, a getter with effects, plain data a call
+    /// of the component's may change.
     pub fn stable(&self, id: FnId, key: &str) -> bool {
-        self.prop(id, key).is_constant()
-            && self
-                .seen(id)
-                .is_some_and(|component| !component.fresh.contains(key))
+        self.seen(id).is_some_and(|component| {
+            component.unknown.is_none()
+                && !component.unstable.contains(key)
+                && ((component.rows.is_empty() && component.for_rows.is_empty())
+                    || self.prop(id, key).is_constant())
+        })
     }
 
     /// Whether every render site of the component `id` is a tag, and every tag passes at
@@ -722,6 +746,7 @@ struct Tags<'w> {
     calls: &'w Calls,
     jsx: &'w JsxFacts,
     constant: &'w dyn Fn(&Expression<'_>) -> bool,
+    reads: &'w dyn Fn(&Expression<'_>) -> bool,
     tags: &'w FxHashMap<u32, FnId>,
     members: &'w FxHashSet<FnId>,
     components: &'w mut FxHashMap<FnId, Component>,
@@ -773,35 +798,33 @@ impl Tags<'_> {
                         continue;
                     };
                     let key = name.name.as_str();
-                    let fixed = key != "ref"
-                        && match &attribute.value {
-                            None | Some(JSXAttributeValue::StringLiteral(_)) => true,
-                            Some(JSXAttributeValue::ExpressionContainer(container)) => {
-                                match container.expression.as_expression() {
-                                    Some(expression) => {
-                                        let plain = self.plain(expression, true);
-                                        literal_paths(
-                                            key,
-                                            expression,
-                                            plain,
-                                            constant,
-                                            &mut summary.literals,
-                                        );
-                                        plain || {
-                                            let fixed = constant(expression);
-                                            if fixed && builds_object(expression) {
-                                                summary.fresh.push(key.into());
-                                            }
-                                            fixed
-                                        }
-                                    }
-                                    None => false,
+                    // Whether the value is constant, and whether it is the same at every read.
+                    let (fixed, stable) = match &attribute.value {
+                        None | Some(JSXAttributeValue::StringLiteral(_)) => (true, true),
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            match container.expression.as_expression() {
+                                Some(expression) => {
+                                    let plain = self.plain(expression, true);
+                                    literal_paths(
+                                        key,
+                                        expression,
+                                        plain,
+                                        constant,
+                                        &mut summary.literals,
+                                    );
+                                    self.value(expression, plain)
                                 }
+                                None => (false, false),
                             }
-                            Some(
-                                JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_),
-                            ) => false,
-                        };
+                        }
+                        Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)) => {
+                            (false, false)
+                        }
+                    };
+                    if key == "ref" || !stable {
+                        summary.unstable.push(key.into());
+                    }
+                    let fixed = key != "ref" && fixed;
                     summary
                         .found
                         .push((key.into(), (!fixed).then_some(attribute.span)));
@@ -822,17 +845,28 @@ impl Tags<'_> {
             }
         }
         if !element.children.is_empty() {
-            let text = match element.children.as_slice() {
+            let (text, stable) = match element.children.as_slice() {
                 // One expression the compiler passes as it is: `children: value`.
-                [JSXChild::ExpressionContainer(container)] => container
-                    .expression
-                    .as_expression()
-                    .is_some_and(|expression| self.plain(expression, true)),
-                children => children.iter().all(|child| {
-                    solid_kernel::work::tick();
-                    matches!(child, JSXChild::Text(_))
-                }),
+                [JSXChild::ExpressionContainer(container)] => {
+                    match container.expression.as_expression() {
+                        Some(expression) => {
+                            let plain = self.plain(expression, true);
+                            (plain, plain || (self.reads)(expression))
+                        }
+                        None => (false, false),
+                    }
+                }
+                children => {
+                    let text = children.iter().all(|child| {
+                        solid_kernel::work::tick();
+                        matches!(child, JSXChild::Text(_))
+                    });
+                    (text, text)
+                }
             };
+            if !stable {
+                summary.unstable.push("children".into());
+            }
             let span = element
                 .children
                 .first()
@@ -1055,6 +1089,18 @@ impl Tags<'_> {
             .is_some_and(|dynamic| !dynamic.is_dynamic(tags, false))
     }
 
+    /// Whether `expression`, passed plain or not (`plain`), is constant, and whether it is the
+    /// same value, the same object, at every read ([`PropConstancy::stable`]): plain, a
+    /// constant that builds no object, or a bare read of a signal holding a value (`reads`).
+    fn value(&self, expression: &Expression<'_>, plain: bool) -> (bool, bool) {
+        if plain {
+            return (true, true);
+        }
+        let fixed = (self.constant)(expression);
+        let stable = (fixed && !builds_object(expression)) || (self.reads)(expression);
+        (fixed, stable)
+    }
+
     /// A spread of an object literal of plain data properties at static keys: each its own
     /// attribute. `false` for anything else.
     fn literal_spread(&self, argument: &Expression<'_>, summary: &mut Summary) -> bool {
@@ -1065,31 +1111,38 @@ impl Tags<'_> {
         // evaluated when the tag ran.
         let plain = self.plain(argument, false);
         let start = summary.found.len();
-        let fresh = summary.fresh.len();
+        let unstable = summary.unstable.len();
         for property in &object.properties {
             solid_kernel::work::tick();
             let ObjectPropertyKind::ObjectProperty(property) = property else {
                 summary.found.truncate(start);
-                summary.fresh.truncate(fresh);
+                summary.unstable.truncate(unstable);
                 return false;
             };
             // A data property at a static key (a getter or a method is another kind).
             let Some(key) = static_key(&property.key) else {
                 summary.found.truncate(start);
-                summary.fresh.truncate(fresh);
+                summary.unstable.truncate(unstable);
                 return false;
             };
-            let fixed = key != "ref"
-                && (plain || {
-                    let fixed = (self.constant)(&property.value);
-                    if fixed && builds_object(&property.value) {
-                        summary.fresh.push(key.into());
-                    }
-                    fixed
-                });
+            let (fixed, stable) = self.value(&property.value, plain);
+            if key == "ref" || !stable {
+                summary.unstable.push(key.into());
+            }
+            let fixed = key != "ref" && fixed;
             summary
                 .found
                 .push((key.into(), (!fixed).then_some(property.span)));
+        }
+        // Behind a getter, the compiler passes the literal as a function source (`merge(() =>
+        // ({ … }))`), evaluated again at the read of any key: one value computed anew there
+        // runs at every read of the others too.
+        if !plain && summary.unstable.len() > unstable {
+            let keys: Vec<CompactStr> = summary.found[start..]
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect();
+            summary.unstable.extend(keys);
         }
         true
     }
