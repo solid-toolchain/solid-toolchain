@@ -88561,7 +88561,7 @@ server-fn/client	crates/solid_diff/probes/server-fn-module-ts-erased-exports.ts	
 server-fn/client	crates/solid_diff/probes/server-fn-module.ts	501acb734893ad65 - - - b5ab31fbd0318bfa -
 server-fn/client	crates/solid_diff/probes/server-fn-names.tsx	e9f3c2d716b95efc - - - 1c3bf61060bf70ff -
 server-fn/client	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b - - - 77b53ffd4a5ee6be -
-server-fn/client	crates/solid_diff/probes/server-fn-switch-case.js	9c17ab7008f41dcf - - - 6b27a08c91aa7f52 -
+server-fn/client	crates/solid_diff/probes/server-fn-switch-case.js	84b94bb957ebbb75 - - - 6b27a08c91aa7f52 -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	3f3b743fde5a8992 - - - 983284d0d2357149 -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-class-members.ts	5d9c5ce54cf46760 - - - aaca17e430613478 -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-declare.ts	3ad65b3a7047baa4 - - - 94de4adae445893a -
@@ -88702,7 +88702,7 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-module-ts-erased-exports
 server-fn/client-dev	crates/solid_diff/probes/server-fn-module.ts	58424ce7d908d63b - - - b5ab31fbd0318bfa -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-names.tsx	56a0d843dc445e92 - - - 1c3bf61060bf70ff -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b - - - 77b53ffd4a5ee6be -
-server-fn/client-dev	crates/solid_diff/probes/server-fn-switch-case.js	7d395b742045175f - - - 6b27a08c91aa7f52 -
+server-fn/client-dev	crates/solid_diff/probes/server-fn-switch-case.js	90fa6b983498b47d - - - 6b27a08c91aa7f52 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	b124fa49c4a35572 - - - 983284d0d2357149 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-class-members.ts	b7321d1dfc6b7734 - - - aaca17e430613478 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-declare.ts	bf6f43436bd60727 - - - 94de4adae445893a -
@@ -88843,7 +88843,7 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-module-ts-erased-
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-module.ts	501acb734893ad65 6751213c68d2da7f - - b5ab31fbd0318bfa -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-names.tsx	e9f3c2d716b95efc 4231a038bc02571a - - 1c3bf61060bf70ff -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b 1a4c3def1a7ff9e8 - - 77b53ffd4a5ee6be -
-server-fn/client-source-map	crates/solid_diff/probes/server-fn-switch-case.js	9c17ab7008f41dcf 5ca29f1b308176b2 - - 6b27a08c91aa7f52 -
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-switch-case.js	84b94bb957ebbb75 5ca29f1b308176b2 - - 6b27a08c91aa7f52 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	3f3b743fde5a8992 b1aaa74253759605 - - 983284d0d2357149 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-class-members.ts	5d9c5ce54cf46760 fee8e8305cfbc632 - - aaca17e430613478 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-declare.ts	3ad65b3a7047baa4 04428a20028f5f29 - - 94de4adae445893a -
@@ -88984,7 +88984,7 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-module-ts-erased-exp
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-module.ts	d76b79becaacf165 - - - b5ab31fbd0318bfa -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-names.tsx	4d62bd96381248c8 - - - 1c3bf61060bf70ff -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b - - - 77b53ffd4a5ee6be -
-server-fn/custom-runtime	crates/solid_diff/probes/server-fn-switch-case.js	a7161e6edd511c5c - - - 6b27a08c91aa7f52 -
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-switch-case.js	3cfbd593d2c4ea76 - - - 6b27a08c91aa7f52 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	8d1ceb6f2bf38924 - - - 983284d0d2357149 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-class-members.ts	117dd4cd68494ab3 - - - aaca17e430613478 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-declare.ts	b356f60b82a1647b - - - 94de4adae445893a -
@@ -89125,7 +89125,7 @@ server-fn/server	crates/solid_diff/probes/server-fn-module-ts-erased-exports.ts	
 server-fn/server	crates/solid_diff/probes/server-fn-module.ts	1a4d666b220cc0cc - - - b5ab31fbd0318bfa -
 server-fn/server	crates/solid_diff/probes/server-fn-names.tsx	661f191feb80c0a6 - - - 1c3bf61060bf70ff -
 server-fn/server	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b - - - 77b53ffd4a5ee6be -
-server-fn/server	crates/solid_diff/probes/server-fn-switch-case.js	f1acc2732c315110 - - - 6b27a08c91aa7f52 -
+server-fn/server	crates/solid_diff/probes/server-fn-switch-case.js	c8df1737b487ce12 - - - 6b27a08c91aa7f52 -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	466c65b6fc13d6ac - - - 983284d0d2357149 -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-class-members.ts	edc3ba4fcb7f1f87 - - - aaca17e430613478 -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-declare.ts	2ae8fed4653d1819 - - - 94de4adae445893a -
@@ -89266,7 +89266,7 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-module-ts-erased-exports
 server-fn/server-dev	crates/solid_diff/probes/server-fn-module.ts	ab4fd6a7eaefaa16 - - - b5ab31fbd0318bfa -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-names.tsx	623523371c4ffda4 - - - 1c3bf61060bf70ff -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b - - - 77b53ffd4a5ee6be -
-server-fn/server-dev	crates/solid_diff/probes/server-fn-switch-case.js	ce3de7e3f73b63fa - - - 6b27a08c91aa7f52 -
+server-fn/server-dev	crates/solid_diff/probes/server-fn-switch-case.js	3b01d86e95c952cc - - - 6b27a08c91aa7f52 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	9fcab8552772832c - - - 983284d0d2357149 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-class-members.ts	ae9071ea5daba49b - - - aaca17e430613478 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-declare.ts	e80b1cced4c6e78c - - - 94de4adae445893a -
@@ -89407,7 +89407,7 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-module-ts-erased-exports
 server-fn/source-map	crates/solid_diff/probes/server-fn-module.ts	1a4d666b220cc0cc ea3d4c52fbca3997 - - b5ab31fbd0318bfa -
 server-fn/source-map	crates/solid_diff/probes/server-fn-names.tsx	661f191feb80c0a6 9eaa507a4b2147e1 - - 1c3bf61060bf70ff -
 server-fn/source-map	crates/solid_diff/probes/server-fn-no-sites.ts	9063786018af784b 1a4c3def1a7ff9e8 - - 77b53ffd4a5ee6be -
-server-fn/source-map	crates/solid_diff/probes/server-fn-switch-case.js	f1acc2732c315110 a75367b63f593a18 - - 6b27a08c91aa7f52 -
+server-fn/source-map	crates/solid_diff/probes/server-fn-switch-case.js	c8df1737b487ce12 a75367b63f593a18 - - 6b27a08c91aa7f52 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	466c65b6fc13d6ac 5e567e722cfc94eb - - 983284d0d2357149 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-class-members.ts	edc3ba4fcb7f1f87 937aede180c178cc - - aaca17e430613478 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-declare.ts	2ae8fed4653d1819 059e325adfce3f63 - - 94de4adae445893a -
