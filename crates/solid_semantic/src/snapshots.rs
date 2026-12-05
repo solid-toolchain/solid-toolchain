@@ -262,7 +262,7 @@ pub use self::stores::{Stores, Unwritten};
 use crate::calls::{
     Calls, Changes, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Tracked, Unrun, UseKind, When,
 };
-use crate::evaluation::{Reruns, Undecided};
+use crate::evaluation::{Reruns, Slots, Unchanging, Undecided};
 use crate::imports::Imports;
 use crate::origins::{Accessor, Holds, Origins};
 
@@ -275,8 +275,13 @@ pub trait Sources {
     fn origins(&self) -> &Origins;
     /// The call graph (`crate::calls`), built with the module's host.
     fn calls(&self) -> &Calls;
-    /// The evaluation fact's answer for `expression` (`crate::evaluation`), kept by node.
-    fn reruns(&self, expression: &Expression<'_>) -> Reruns;
+    /// The evaluation fact's answer for `expression` slot by slot (`crate::evaluation`), kept
+    /// by node.
+    fn slots(&self, expression: &Expression<'_>) -> Slots;
+    /// The evaluation fact's summary for `expression` ([`Slots::reruns`]).
+    fn reruns(&self, expression: &Expression<'_>) -> Reruns {
+        self.slots(expression).reruns()
+    }
     /// Whether any reference writes `symbol`, kept by symbol ([`written`] computes the scopes'
     /// answer; a host adds the writes they see as reads: `solid_check`'s, a JSX `ref` the compiler
     /// assigns).
@@ -470,6 +475,13 @@ pub struct Snapshot {
     /// those props ever change ([`Captures::props_constant`]): if none does, nothing the
     /// snapshot holds can go stale. Shared, as [`Snapshot::candidates`].
     pub props: Option<Arc<[(SymbolId, CompactStr)]>>,
+    /// A plain binding's initializer (`const x = a() && b()`, no member, no derived function)
+    /// whose every leaf never changes ([`crate::evaluation::Slots::never`]: invariant, or a read
+    /// of a plain signal proven never to change): it gives the same value whenever it is
+    /// evaluated, so the binding holds what the read in place would, once what is left is
+    /// proven ([`crate::evaluation::Unchanging::holds`], asked by the reader that would report
+    /// the snapshot: #207). `None` anywhere else.
+    pub never: Option<Unchanging>,
 }
 
 impl Snapshot {
@@ -509,6 +521,7 @@ impl Clone for Snapshot {
             folded: self.folded,
             granted: self.granted,
             props: self.props.clone(),
+            never: self.never,
         }
     }
 }
@@ -618,6 +631,7 @@ impl Captures {
             found: Vec::new(),
             unproven: FxHashMap::default(),
             why: Cell::new(None),
+            accessor_read: Cell::new(false),
         };
         walk.component(statements);
         let index = walk
@@ -1157,6 +1171,10 @@ struct Walk<'s> {
     unproven: FxHashMap<SymbolId, Unproven>,
     /// Why the last read declined is not proven, when it reads a source.
     why: Cell<Option<Unproven>>,
+    /// The initializer [`Walk::declarator`] classifies read a plain accessor's call (a
+    /// leaf the call graph answered: [`Snapshot::never`] is asked only then, so a snapshot of
+    /// props alone never builds the call graph for it: #207).
+    accessor_read: Cell<bool>,
 }
 
 /// The body of a derived function (see the module documentation): an arrow with no parameter,
@@ -1752,6 +1770,7 @@ impl Walk<'_> {
                 folded: snapshot.folded,
                 granted: snapshot.granted,
                 props: snapshot.props.clone(),
+                never: None,
             },
         ));
         true
@@ -1764,6 +1783,7 @@ impl Walk<'_> {
                 let Some(symbol) = local.symbol_id.get() else {
                     return;
                 };
+                self.accessor_read.set(false);
                 let Some(snapshot) = self.whole(init) else {
                     if let Some(why) = self.why.take() {
                         self.unproven.insert(symbol, why);
@@ -1771,10 +1791,23 @@ impl Walk<'_> {
                     return;
                 };
                 let intended = snapshot.intended || intended_name(&local.name);
+                // Asked only of a read of an accessor, whose leaf the call graph and the
+                // evaluation fact already answered (no fact is built for it, #207): a whole
+                // value that never changes, once what is left is proven.
+                let never = if self.accessor_read.get() && snapshot.through.is_none() {
+                    let calls = self.sources.calls();
+                    let accessor = snapshot.roots.iter().any(|&(_, root)| {
+                        root.is_some_and(|root| calls.tracked(root) == Some(Tracked::Accessor))
+                    });
+                    accessor.then(|| self.sources.slots(init).never).flatten()
+                } else {
+                    None
+                };
                 self.found.push((
                     symbol,
                     Snapshot {
                         intended,
+                        never,
                         ..snapshot
                     },
                 ));
@@ -1907,6 +1940,7 @@ impl Walk<'_> {
                         folded: false,
                         granted: false,
                         props: None,
+                        never: None,
                     },
                 )),
                 stores::Changes::Unknown(why) => {
@@ -2052,6 +2086,9 @@ impl Walk<'_> {
                 return self.decline(Unproven::Field);
             };
             roots.push((callee.span, Some(symbol)));
+            if tracked == Tracked::Accessor {
+                self.accessor_read.set(true);
+            }
             if tracked == Tracked::Memo {
                 return Some((Leaf::Pending(symbol, Source::Memo), false));
             }
@@ -2420,6 +2457,7 @@ impl Walk<'_> {
             folded,
             granted: false,
             props: props.map(Arc::from),
+            never: None,
         })
     }
 }

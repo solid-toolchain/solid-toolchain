@@ -15,7 +15,7 @@ use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Document;
 use solid_semantic::calls::{Calls, FnId, Host, Scheduled};
 use solid_semantic::components::ComponentShapes;
-use solid_semantic::evaluation::{Evaluation, Inputs, Reruns};
+use solid_semantic::evaluation::{Evaluation, Inputs, Slots};
 use solid_semantic::snapshots::{
     After, Captures, Imported, Inline, Placements, Premises, Settled, Snapshot, Source, Sources,
     Stores, Timing, Unproven, Unsafe, Unwritten, may_be_opaque, written,
@@ -50,7 +50,7 @@ impl Sources for Eager {
     fn calls(&self) -> &Calls {
         &self.calls
     }
-    fn reruns(&self, expression: &Expression<'_>) -> Reruns {
+    fn slots(&self, expression: &Expression<'_>) -> Slots {
         let inputs = Inputs {
             scoping: &self.scoping,
             calls: &self.calls,
@@ -58,7 +58,7 @@ impl Sources for Eager {
             origins: &self.origins,
             imports: &self.imports,
         };
-        self.evaluation.of(&inputs, expression)
+        self.evaluation.slots(&inputs, expression)
     }
     fn written(&self, symbol: SymbolId) -> bool {
         *self

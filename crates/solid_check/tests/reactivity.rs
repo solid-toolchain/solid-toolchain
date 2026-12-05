@@ -1934,8 +1934,10 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
 /// #162, #166 round 4: a snapshot of exactly one read of a plain signal nothing writes
 /// (`Calls::never`, `Never::Inert`: its setter used only in a function nothing runs, or only ever given its
 /// initial literal) holds the value the signal keeps: silent (runtime: `signal_writes`
-/// `lone-snapshot-*`, equal). Anything else read beside it keeps `main`'s answer; so does a
-/// derived signal, never narrowed (#166 round 3, 1).
+/// `lone-snapshot-*`, equal). So does a snapshot every leaf of which never changes (#207,
+/// `Slots::never`: literals beside it; it holds a primitive, so a conversion runs no code).
+/// Anything that may change read beside it keeps `main`'s answer; so does a derived signal,
+/// never narrowed (#166 round 3, 1).
 #[test]
 fn a_snapshot_of_a_lone_narrowed_read() {
     let render = |guard: &str, read: &str| {
@@ -1948,11 +1950,21 @@ fn a_snapshot_of_a_lone_narrowed_read() {
         "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
         "const [a, setA] = createSignal(0);\nfunction C() { setA(1); return null; }",
     ] {
-        for read in ["a()", "(a())", "a() as number"] {
+        for read in [
+            "a()",
+            "(a())",
+            "a() as number",
+            "a() + 0",
+            "a() || 1",
+            "`${a()}`",
+        ] {
             assert_none(RULE, &render(guard, read));
         }
-        for read in ["a() + 0", "a() || 1", "`${a()}`"] {
-            let source = render(guard, read);
+        for read in ["a() + b()", "b() || a()", "`${a()}${b()}`"] {
+            let source = render(
+                &format!("{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));"),
+                read,
+            );
             assert_eq!(check(RULE, &source).len(), 1, "{source}");
         }
     }
@@ -2279,5 +2291,36 @@ fn a_product_absorbing_every_change_is_no_snapshot() {
     ] {
         let source = page(&declarations, init);
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #207 (review of #215, round 2): every signal a snapshot reads counts, however many. Three
+/// to six signals whose setters only a function nothing calls uses, `const value = a() + b() +
+/// c()`: silent (runtime: `signal_writes` `inert-snap-three-dormant`, equal), past the
+/// evaluation's inline set too; any one of them written where it runs keeps the report.
+#[test]
+fn every_never_changing_signal_a_snapshot_reads_counts_however_many() {
+    let render = |count: usize, changing: Option<usize>| {
+        let mut body = String::new();
+        for index in 0..count {
+            body += &format!("const [s{index}, set{index}] = createSignal({index});\n");
+        }
+        let writes: Vec<String> = (0..count).map(|index| format!("set{index}(9);")).collect();
+        body += &format!("function dormant() {{ {} }}\n", writes.join(" "));
+        if let Some(index) = changing {
+            body += &format!("setTimeout(() => set{index}(7));\n");
+        }
+        let sum: Vec<String> = (0..count).map(|index| format!("s{index}()")).collect();
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\n{body}const value = {};\nreturn <p>{{value}}</p>;\n}}",
+            sum.join(" + ")
+        )
+    };
+    for count in 3..=6 {
+        assert_none(RULE, &render(count, None));
+        for changing in [0, count / 2, count - 1] {
+            let source = render(count, Some(changing));
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
     }
 }

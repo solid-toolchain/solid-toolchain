@@ -880,6 +880,14 @@ pub const TIMERS: [&str; 4] = [
     "requestIdleCallback",
 ];
 
+/// The global function that cancels each of [`TIMERS`]' registrations, by its handle.
+const CLEARS: [&str; 4] = [
+    "clearTimeout",
+    "clearInterval",
+    "cancelAnimationFrame",
+    "cancelIdleCallback",
+];
+
 /// The global observer constructors whose first argument the host calls back later, whenever
 /// what the observer watches changes ([`Scheduled::Observer`]).
 const OBSERVERS: [&str; 5] = [
@@ -1597,10 +1605,16 @@ pub struct Calls {
     /// ([`Never::Setterless`]).
     setterless: FxHashSet<SymbolId>,
     /// The accessors of the plain signals [`Calls::never`] may answer [`Never::Inert`] for (a
-    /// proven `createSignal` given a value, with a setter that has a use), by the order found.
-    plain_signals: Vec<SymbolId>,
-    /// The setter uses that write the value their signal holds ([`Never::Inert`]), by start.
+    /// proven `createSignal` given a value, with a setter that has a use).
+    plain_signals: FxHashSet<SymbolId>,
+    /// The setter uses that write the value their signal holds ([`Never::Inert`]), by start:
+    /// the literal it was given, or another that a run of literal writes right after it ends
+    /// with that one (`set(1); set(0);`).
     unchanged: FxHashSet<u32>,
+    /// What may hold a function nothing runs however its holder runs ([`Never::Inert`]), as
+    /// the walk found it; decided on [`Calls::never`]'s first question ([`Calls::dormant`]),
+    /// never before (#207). Empty in an opaque module.
+    dormant: Dormant,
     /// The plain signals given a primitive literal first, and what it holds ([`Calls::held`]).
     held: FxHashMap<SymbolId, Range>,
     /// The calls given exactly one argument (no spread, not `new` nor tagged) whose value it
@@ -1711,6 +1725,12 @@ impl Calls {
             derived_constructors: FxHashSet::default(),
             ends: vec![0],
             simple: Vec::new(),
+            cleared: Vec::new(),
+            reverted: FxHashMap::default(),
+            run: Vec::new(),
+            sealing: None,
+            members: Vec::new(),
+            classes: Vec::new(),
         };
         walk.visit_program(program);
         walk.finish()
@@ -1961,6 +1981,21 @@ impl Calls {
         }
     }
 
+    /// Whether [`Calls::never`] may answer [`Never::Inert`] for `symbol`: the accessor of a
+    /// plain signal [`Calls::changes`] answers [`Changes::Shown`] for, its setter's uses not
+    /// looked at yet. Constant time, and never the pass over the module: a reader that needs
+    /// the proof asks [`Calls::never`] where it is about to rest on it (#207).
+    pub fn may_be_inert(&self, symbol: SymbolId) -> bool {
+        matches!(self.changes(symbol), Changes::Shown(Writer::Setter(_)))
+            && self.plain_signals.contains(&symbol)
+    }
+
+    /// Whether the accessor `getter` is a plain signal's given a primitive literal first:
+    /// [`Calls::held`] answers once [`Calls::never`] proves it never changes. Constant time.
+    pub fn holds_literal(&self, getter: SymbolId) -> bool {
+        !self.opaque && self.held.contains_key(&getter)
+    }
+
     /// What every call of the accessor `getter` returns, when the module proves it: a plain
     /// signal proven never to change ([`Calls::never`]: [`Never::Setterless`] or
     /// [`Never::Inert`]) whose first argument is a primitive literal written as such
@@ -2056,6 +2091,48 @@ impl Calls {
         ranges
     }
 
+    /// The functions nothing may run however their holder runs ([`Never::Inert`]): a member of
+    /// an object literal or a class body whose binding has no use (nothing reaches the object
+    /// or the class: no read, call, `new`, export, alias, `typeof`), and a timer callback whose
+    /// handle's only use is the clear right after its registration. Asked by
+    /// [`Calls::find_inert`] alone; one pass over each list.
+    fn dormant(&self) -> Vec<FnId> {
+        let Dormant {
+            members,
+            classes,
+            cleared,
+        } = &self.dormant;
+        let mut dormant = Vec::new();
+        for &(node, symbol) in members {
+            solid_kernel::work::tick();
+            if self.uses(symbol).is_empty()
+                && let Some(&id) = self.by_node.get(&node)
+            {
+                dormant.push(id);
+            }
+        }
+        for &(id, symbol) in classes {
+            solid_kernel::work::tick();
+            if self.uses(symbol).is_empty() {
+                dormant.push(id);
+            }
+        }
+        for &(callback, handle, clear) in cleared {
+            solid_kernel::work::tick();
+            if let [(_, used)] = self.uses(handle)
+                && used.kind
+                    == (UseKind::Argument {
+                        call: clear,
+                        index: 0,
+                    })
+                && let Some(&id) = self.by_node.get(&callback)
+            {
+                dormant.push(id);
+            }
+        }
+        dormant
+    }
+
     /// The plain signals [`Never::Inert`] holds of ([`Calls::never`]).
     fn find_inert(&self) -> FxHashSet<SymbolId> {
         let creators = self
@@ -2068,6 +2145,7 @@ impl Calls {
             &self.sites,
             &self.out,
             &self.out_at,
+            &self.dormant(),
             creators,
         );
         let mut inert = FxHashSet::default();
@@ -2676,6 +2754,39 @@ struct Walk<'s> {
     /// Whether each function's parameters are plain identifiers without defaults: binding them
     /// to no arguments cannot throw.
     simple: Vec<bool>,
+    /// Each timer callback written in place whose registration (`const t = setTimeout(cb)`) is
+    /// the statement right before its clear (`clearTimeout(t);`): the callback's node, the
+    /// handle's binding and the clear's call ([`Walk::straight_line`]).
+    cleared: Vec<(NodeId, SymbolId, NodeId)>,
+    /// Each direct call of a binding given one primitive literal (`setB(1);`) that a run of such
+    /// statements of the same binding follows right after, by its node: the run's last literal
+    /// ([`Walk::straight_line`]).
+    reverted: FxHashMap<NodeId, Span>,
+    /// The run of such calls [`Walk::straight_line`] is in (reused).
+    run: Vec<NodeId>,
+    /// The object literal a plain `const` binding is initialized with, until the walk enters it.
+    sealing: Option<(NodeId, SymbolId)>,
+    /// The functions written as a member of an object literal that only a plain `const` binding
+    /// holds (`const o = { get v() {…} }`): the function's node and the binding.
+    members: Vec<(NodeId, SymbolId)>,
+    /// The class bodies of class declarations whose definition runs none of their code (no
+    /// static block or static initializer, no computed key, no decorator, no `extends`), and
+    /// their binding.
+    classes: Vec<(FnId, SymbolId)>,
+}
+
+/// What the walk found that may hold a function nothing runs ([`Calls::dormant`]).
+#[derive(Debug, Default)]
+struct Dormant {
+    /// The functions written as a member of an object literal that only a plain `const`
+    /// binding holds, and the binding ([`Walk::members`]).
+    members: Vec<(NodeId, SymbolId)>,
+    /// The class bodies whose definition runs none of their code, and their binding
+    /// ([`Walk::classes`]).
+    classes: Vec<(FnId, SymbolId)>,
+    /// Each timer callback cleared by the statement right after its registration: the
+    /// callback, the handle and the clear's call ([`Walk::cleared`]).
+    cleared: Vec<(NodeId, SymbolId, NodeId)>,
 }
 
 /// Whether `class` evaluates code of its body before its static initializers wherever written:
@@ -2730,8 +2841,12 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
 /// then, once the function a function is written in may run (it exists only after its holder's
 /// code reached it), one that escapes, that is scheduled ([`When::Scheduled`]: by the host or
 /// in a role of Solid's), that is no plain function (a class body), or that a site in a
-/// function that may run runs. A function no such path reaches (a declaration nothing uses, one
-/// called only from such a function, a component nothing renders) never runs. Code a branch the
+/// function that may run runs; but neither a member (a method, a getter, a setter, a class
+/// body) only a binding nothing uses holds, nor a timer callback cleared right after its
+/// registration (`dormant`: [`Calls::dormant`]), unless a site runs it. A function no such path
+/// reaches (a declaration nothing uses, one called only from such a function, a component
+/// nothing renders, a getter of an object nothing reads, a class nothing constructs) never
+/// runs. Code a branch the
 /// constants never take is not ruled out here. One pass over the functions and the sites:
 /// linear.
 fn may_run(
@@ -2740,6 +2855,7 @@ fn may_run(
     sites: &[Site],
     out: &[u32],
     out_at: &[u32],
+    dormant: &[FnId],
     creators: impl Iterator<Item = FnId>,
 ) -> Vec<bool> {
     let count = functions.len();
@@ -2774,6 +2890,12 @@ fn may_run(
                 || matches!(runs.when, When::Scheduled(_))
         })
         .collect();
+    // What escapes only into a holder nothing reaches, or into a timer cleared at once, is not
+    // run that way (a site that runs it still does).
+    for &id in dormant {
+        solid_kernel::work::tick();
+        called[id.index()] = false;
+    }
     // A creator and its holders, each once (the walk up stops at one already marked).
     let mut created = vec![false; count];
     for creator in creators {
@@ -3137,6 +3259,152 @@ fn member_root<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b IdentifierR
 }
 
 impl Walk<'_> {
+    /// What consecutive statements of one list prove of writes ([`Never::Inert`]): nothing runs
+    /// between two of them. A timer registered with a callback written in place, its handle a
+    /// plain `const` (`const t = setTimeout(() => …)`, an optional numeric delay), cleared by
+    /// the very next statement (`clearTimeout(t);`, each timer by its own global): the callback
+    /// never runs ([`Walk::cleared`], once the handle has no other use). And a run of direct
+    /// calls of one binding, each given one primitive literal (`setB(1); setB(0);`): no code
+    /// runs between them, so a signal's observers see only the last value
+    /// ([`Walk::reverted`]). Constant work per statement.
+    fn straight_line(&mut self, statements: &[Statement<'_>]) {
+        let scoping = self.scoping;
+        let global = |identifier: &IdentifierReference<'_>| {
+            identifier
+                .reference_id
+                .get()
+                .is_some_and(|reference| scoping.get_reference(reference).symbol_id().is_none())
+        };
+        let symbol = |identifier: &IdentifierReference<'_>| {
+            scoping
+                .get_reference(identifier.reference_id.get()?)
+                .symbol_id()
+        };
+        // `const t = setTimeout(() => …[, delay])`: the callback, the handle and the timer.
+        let registered = |statement: &Statement<'_>| {
+            let Statement::VariableDeclaration(declaration) = statement else {
+                return None;
+            };
+            let [declarator] = declaration.declarations.as_slice() else {
+                return None;
+            };
+            if declaration.kind != VariableDeclarationKind::Const {
+                return None;
+            }
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                return None;
+            };
+            let Expression::CallExpression(call) = strip(declarator.init.as_ref()?) else {
+                return None;
+            };
+            let Expression::Identifier(callee) = strip(&call.callee) else {
+                return None;
+            };
+            let timer = TIMERS
+                .iter()
+                .position(|name| *name == callee.name.as_str())?;
+            let (callback, delay) = match call.arguments.as_slice() {
+                [callback] => (callback, None),
+                [callback, delay] => (callback, Some(delay)),
+                _ => return None,
+            };
+            if call.optional
+                || !global(callee)
+                || delay.is_some_and(|delay| !matches!(delay, Argument::NumericLiteral(_)))
+            {
+                return None;
+            }
+            Some((
+                literal_node(callback.as_expression()?)?,
+                id.symbol_id.get()?,
+                timer,
+            ))
+        };
+        // `clearTimeout(t);`: the call, the handle and the timer it clears.
+        let clear = |statement: &Statement<'_>| {
+            let Statement::ExpressionStatement(statement) = statement else {
+                return None;
+            };
+            let Expression::CallExpression(call) = &statement.expression else {
+                return None;
+            };
+            let (Expression::Identifier(callee), [Argument::Identifier(handle)]) =
+                (strip(&call.callee), call.arguments.as_slice())
+            else {
+                return None;
+            };
+            let timer = CLEARS
+                .iter()
+                .position(|name| *name == callee.name.as_str())?;
+            (!call.optional && global(callee)).then_some(())?;
+            Some((call.node_id(), symbol(handle)?, timer))
+        };
+        // `f(literal);`: the call, the callee's binding and the literal.
+        let literal_call = |statement: &Statement<'_>| {
+            let Statement::ExpressionStatement(statement) = statement else {
+                return None;
+            };
+            let Expression::CallExpression(call) = &statement.expression else {
+                return None;
+            };
+            let (Expression::Identifier(callee), [argument]) =
+                (strip(&call.callee), call.arguments.as_slice())
+            else {
+                return None;
+            };
+            if call.optional {
+                return None;
+            }
+            Some((
+                call.node_id(),
+                symbol(callee)?,
+                primitive_literal(argument)?,
+            ))
+        };
+        let mut previous: Option<(NodeId, SymbolId, usize)> = None;
+        let mut run: Option<(SymbolId, Span)> = None;
+        self.run.clear();
+        for statement in statements {
+            solid_kernel::work::tick();
+            if let Some((callback, handle, timer)) = previous.take()
+                && let Some((call, cleared, clears)) = clear(statement)
+                && cleared == handle
+                && clears == timer
+            {
+                self.cleared.push((callback, handle, call));
+            }
+            previous = registered(statement);
+            match literal_call(statement) {
+                Some((call, callee, literal)) if run.is_some_and(|(of, _)| of == callee) => {
+                    self.run.push(call);
+                    run = Some((callee, literal));
+                }
+                found => {
+                    self.end_run(run);
+                    run = found.map(|(call, callee, literal)| {
+                        self.run.push(call);
+                        (callee, literal)
+                    });
+                }
+            }
+        }
+        self.end_run(run);
+    }
+
+    /// Ends [`Walk::straight_line`]'s run of literal calls: each call but the last is followed
+    /// by the last's literal.
+    fn end_run(&mut self, run: Option<(SymbolId, Span)>) {
+        if let Some((_, last)) = run
+            && let Some((_, earlier)) = self.run.split_last()
+        {
+            for &call in earlier {
+                solid_kernel::work::tick();
+                self.reverted.insert(call, last);
+            }
+        }
+        self.run.clear();
+    }
+
     fn from(&self) -> FnId {
         *self.stack.last().expect("module")
     }
@@ -4036,6 +4304,9 @@ impl<'a> Visit<'a> for Walk<'_> {
                         self.pend(init, Pending::Bound(symbol));
                         if self.scoping.symbol_flags(symbol).is_const_variable() {
                             self.recorder.object(symbol, init);
+                            if let Expression::ObjectExpression(object) = strip(init) {
+                                self.sealing = Some((object.node_id(), symbol));
+                            }
                         }
                         if let Some((shape, index)) = self.data_shape(init) {
                             self.data.insert(symbol, shape);
@@ -4709,6 +4980,26 @@ impl<'a> Visit<'a> for Walk<'_> {
         });
         self.roles.resize(id.index() + 1, [None, None]);
         self.ends.push(0);
+        // A class declaration whose definition runs none of its body's code: its body runs only
+        // through its binding (`new K()`, `K.m()`, a subclass, an export).
+        if class.r#type == ClassType::ClassDeclaration
+            && class.decorators.is_empty()
+            && class.heritage.is_none()
+            && !evaluates_keys_first(class)
+            && !class.body.body.iter().any(|element| match element {
+                ClassElement::StaticBlock(_) => true,
+                ClassElement::PropertyDefinition(property) => {
+                    property.r#static && property.value.is_some()
+                }
+                ClassElement::AccessorProperty(property) => {
+                    property.r#static && property.value.is_some()
+                }
+                _ => false,
+            })
+            && let Some(symbol) = class.id.as_ref().and_then(|id| id.symbol_id.get())
+        {
+            self.classes.push((id, symbol));
+        }
         // A class body runs where it is defined: inside its definer's destructuring pattern too.
         let inherited = self.flow.runs_after;
         self.enter_frame(id);
@@ -4724,6 +5015,32 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         self.pend(&property.value, Pending::Member);
         walk::walk_object_property(self, property);
+    }
+
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        // A plain `const`'s initializer: its own function members run only through the binding
+        // (an object nested in it may be handed on while it is built).
+        if let Some((node, symbol)) = self.sealing.take()
+            && node == object.node_id()
+        {
+            for property in &object.properties {
+                solid_kernel::work::tick();
+                let function = match property {
+                    ObjectPropertyKind::ObjectProperty(property) => function_node(&property.value),
+                    ObjectPropertyKind::MethodProperty(method) => Some(method.value.node_id()),
+                    ObjectPropertyKind::SpreadProperty(_) => None,
+                };
+                if let Some(function) = function {
+                    self.members.push((function, symbol));
+                }
+            }
+        }
+        walk::walk_object_expression(self, object);
+    }
+
+    fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        self.straight_line(statements);
+        walk::walk_statements(self, statements);
     }
 
     fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
@@ -5574,7 +5891,7 @@ impl Walk<'_> {
         let mut setters: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
         // The plain signals [`Never::Inert`] may answer for, and, of those given one
         // primitive literal and no options, each setter's text of it.
-        let mut plain_signals: Vec<SymbolId> = Vec::new();
+        let mut plain_signals: FxHashSet<SymbolId> = FxHashSet::default();
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
         // The plain signals given a primitive literal first ([`Calls::held`]).
         let mut held: FxHashMap<SymbolId, Range> = FxHashMap::default();
@@ -5613,7 +5930,7 @@ impl Walk<'_> {
                                 // function (a derived signal changes with what its function
                                 // reads, whatever its setter does: #166 round 3, 1).
                                 if call.primitive == CreateSignal && call.value_first {
-                                    plain_signals.push(getter);
+                                    plain_signals.insert(getter);
                                     if call.arity == Some(1)
                                         && let Some(initial) =
                                             initials.get(node).and_then(|span| text(*span))
@@ -5673,7 +5990,11 @@ impl Walk<'_> {
             // The setter uses that write the value their plain signal was given
             // ([`Never::Inert`]): a direct call of the setter (its recorded call, by the use's
             // link) given, as its only argument, a literal of the same text as the signal's
-            // only argument (Solid's default `equals` is `===`). One pass over the uses.
+            // only argument (Solid's default `equals` is `===`), or another literal that the
+            // statements right after it overwrite with that one before any code runs
+            // ([`Walk::reverted`]: Solid 2.0.4 stages a write until its flush, reads return the
+            // committed value, and a staged write that nets to it commits nothing). One pass
+            // over the uses.
             if !initial_of.is_empty() {
                 for raw in &self.uses {
                     solid_kernel::work::tick();
@@ -5682,13 +6003,27 @@ impl Walk<'_> {
                         && let Some(record) = raw.link.map(|link| &self.calls[link as usize])
                         && !record.plain
                         && record.spread.is_none()
-                        && record.literal.and_then(text) == Some(*initial)
+                        && let Some(literal) = record.literal
+                        && (text(literal) == Some(*initial)
+                            || self.reverted.get(&record.node).and_then(|last| text(*last))
+                                == Some(*initial))
                     {
                         unchanged.insert(raw.used.span.start);
                     }
                 }
             }
         }
+        // What may hold a function nothing runs ([`Calls::dormant`]): decided when first
+        // asked, not here (#207).
+        let dormant = if opaque {
+            Dormant::default()
+        } else {
+            Dormant {
+                members: std::mem::take(&mut self.members),
+                classes: std::mem::take(&mut self.classes),
+                cleared: std::mem::take(&mut self.cleared),
+            }
+        };
         let depths = &self.depths;
         let keyed_safe = &self.keyed_safe;
         let plain_writes = &self.plain_writes;
@@ -5814,6 +6149,7 @@ impl Walk<'_> {
             setterless,
             plain_signals,
             unchanged,
+            dormant,
             held,
             writes: std::mem::take(&mut self.writes),
             memos,

@@ -1110,11 +1110,28 @@ fn sources_no_write_can_change_not_reported() {
         }
     }
     let narrowed = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction never() { setS(true); }";
-    // The read not alone, through a `const`, compared loosely or with what is no literal:
-    // `main`'s answer (a conservative report here: the test never changes).
-    for test in ["s() || x", "s() == true", "s() > 0", "s() === y", "s()?.on"] {
+    // Beside or compared with what never changes either (a `const` the constants know, a
+    // literal; `s` holds a primitive, so a conversion of it runs no code): every leaf never
+    // changes, and neither does the test (#207, `Slots::never`).
+    for test in [
+        "s() || x",
+        "s() == true",
+        "s() > 0",
+        "s() === y",
+        "`${s()}` === 'x'",
+    ] {
+        assert_none(
+            RULE,
+            &format!(
+                "{narrowed}\nconst x = 0, y = 0;\nexport function Page() {{ if ({test}) return <i>yes</i>; return <b>no</b>; }}"
+            ),
+        );
+    }
+    // The read through a `?.`, beside what may change, through a `const`: `main`'s answer (a
+    // conservative report here: the test never changes).
+    for test in ["s()?.on", "s() || z()", "s() || w"] {
         let source = format!(
-            "{narrowed}\nconst x = 0, y = 0;\nexport function Page() {{ if ({test}) return <i>yes</i>; return <b>no</b>; }}"
+            "{narrowed}\nconst z = () => 0;\nlet w = 0;\nexport function Page() {{ if ({test}) return <i>yes</i>; return <b>no</b>; }}"
         );
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
@@ -1419,6 +1436,77 @@ fn only_a_proof_narrows_and_a_source_not_shown_silences_only_its_own_read() {
     }
 }
 
+/// #207: a write that runs only where nothing reaches it, or that nets to nothing, leaves its
+/// signal inert (`Calls::never`): a member only a binding nothing uses holds (a getter,
+/// `valueOf`, an arrow property, a class nothing constructs), a timer callback cleared by the
+/// very next statement (a `const` handle with no other use, each timer by its own global),
+/// a run of literal writes ending on the initial value with nothing between them. Runtime:
+/// `signal_writes` `inert-*` (equal) and `kept-*`.
+#[test]
+fn writes_nothing_reaches_or_that_net_to_nothing_are_inert() {
+    let page = |local: &str| {
+        format!(
+            "import {{ createSignal, flush }} from 'solid-js';\nexport function App() {{\nconst [a, setA] = createSignal(0);\n{local}\nif (a()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        )
+    };
+    for local in [
+        "const o = { get v() { setA(1); return 0; } };",
+        "const o = { valueOf() { setA(1); return 0; } };",
+        "const o = { set v(x) { setA(x); } };",
+        "const o = { f: () => setA(1), g: function () { setA(2); } };",
+        "const o = { __proto__: null, get v() { setA(1); return 0; }, w() { return this.v; } };",
+        "class K { x = setA(2); constructor() { setA(1); } get g() { setA(3); return 0; } static m() { setA(4); } }",
+        "const t = setTimeout(() => setA(1));\nclearTimeout(t);",
+        "const t = setTimeout(() => setA(1), 10);\nclearTimeout(t);",
+        "const t = setInterval(() => setA(1));\nclearInterval(t);",
+        "const t = requestAnimationFrame(() => setA(1));\ncancelAnimationFrame(t);",
+        "const t = requestIdleCallback(() => setA(1));\ncancelIdleCallback(t);",
+        "setTimeout(() => { setA(1); setA(0); });",
+        "setTimeout(() => { setA(1); setA(2); setA(0); });",
+        "setA(1);\nsetA(0);",
+    ] {
+        assert_none(RULE, &page(local));
+    }
+    for local in [
+        // Reached: read, spread, converted, exported through an alias, constructed, nested in
+        // an object passed on while it is built.
+        "const o = { get v() { setA(1); return 0; } };\no.v;",
+        "const o = { get v() { setA(1); return 0; } };\nconst p = { ...o };",
+        "const o = { valueOf() { setA(1); return 0; } };\nsetTimeout(() => +o);",
+        "const o = { get v() { setA(1); return 0; } };\nconst p = o;",
+        "const o = { inner: { get v() { setA(1); return 0; } } };",
+        "let o = { get v() { setA(1); return 0; } };",
+        "class K { constructor() { setA(1); } }\nsetTimeout(() => new K());",
+        "class K { constructor() { setA(1); } }\nconst C = K;",
+        // A class whose definition runs its code, or may hand it on.
+        "class K { static { setA(1); } }",
+        "class K { static x = setA(1); }",
+        "class K { constructor() { setA(1); } static { new this(); } }",
+        "class K { [setA(1)]() {} }",
+        "class K extends Object { constructor() { super(); setA(1); } }",
+        // A clear not proven to run right after the registration, or of another handle.
+        "const t = setTimeout(() => setA(1));\nif (a() > 5) clearTimeout(t);",
+        "const t = setTimeout(() => setA(1));\nconsole.log(t);\nclearTimeout(t);",
+        "const t = setTimeout(() => setA(1));\nclearTimeout(t);\n(globalThis as any).t = t;",
+        "const t = setTimeout(() => setA(1));\nclearInterval(t);",
+        "let t = setTimeout(() => setA(1));\nclearTimeout(t);",
+        "const t = setTimeout(() => setA(1)), u = 0;\nclearTimeout(t);",
+        "function cb() { setA(1); }\nconst t = setTimeout(cb);\nclearTimeout(t);\nsetTimeout(cb);",
+        "const t = setTimeout(() => setA(1), { valueOf: () => 0 } as any);\nclearTimeout(t);",
+        "function clearTimeout(_: unknown) {}\nconst t = setTimeout(() => setA(1));\nclearTimeout(t);",
+        // A revert not proven: code between, a flush, another end, a spelling not the initial's.
+        "setTimeout(() => { setA(1); flush(); setA(0); });",
+        "setTimeout(() => { setA(1); console.log(1); setA(0); });",
+        "setTimeout(async () => { setA(1); await 0; setA(0); });",
+        "setTimeout(() => { setA(0); setA(1); });",
+        "setTimeout(() => { setA(1); setA(0x0); });",
+        "setTimeout(() => { setA(1); if (a()) setA(0); });",
+    ] {
+        let source = page(local);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
 /// #198 (research 2.9): a plain signal proven never to change (`Calls::held`: setterless, or
 /// every write the literal it holds) decides the branch it guards by its literal, and only
 /// that branch moves: a prop it selects is evidence (the props premise), the read it skips is
@@ -1468,10 +1556,12 @@ fn a_signal_that_never_changes_decides_only_its_own_branch() {
     }
     // The branch it skips is never read; a sibling that does not change, an unknown call, a
     // memo over a dead branch or a derived signal decides nothing new. The inert guard's read
-    // beside them keeps `main`'s conservative report (its setter's use is a write shown: only
-    // its lone read is narrowed), unless the test's truthiness never flips whatever values its
-    // signals take (`Calls::range`, #207: `a() && b()`, `a` only ever `false`, is always falsy;
-    // `signal_writes` `flip-never-*`); nothing it decides adds one.
+    // beside them keeps `main`'s conservative report (its setter's use is a write shown),
+    // unless every leaf the test evaluates never changes (#207 track B, `Slots::never`: alone,
+    // beside a setterless signal, behind a branch the constants skip), or the test's
+    // truthiness never flips whatever values its signals take (#207 track A, `Calls::range`:
+    // `a() && b()`, `a` only ever `false`, is always falsy; `signal_writes` `flip-never-*`);
+    // nothing it decides adds one.
     for (init, test, inert_reports) in [
         ("false", "a() && b()", 0),
         ("false", "a() ? b() : 1", 0),
@@ -1846,4 +1936,36 @@ fn a_test_whose_truthiness_never_flips_is_not_reported() {
     // A final conditional return whose test never flips: silent.
     let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));\nreturn a() ? <i>yes</i> : <b>no</b>;\n}";
     assert_none(RULE, source);
+}
+
+/// #207 (review of #215, round 2): every signal a test reads counts, however many. Three to
+/// six signals whose setters only a function nothing calls uses, `if (a() + b() + c() > 0)`:
+/// silent (runtime: `signal_writes` `inert-three-dormant`, equal), past the evaluation's
+/// inline set too (`Unchanging::join` proves the signals it holds on the spot); any one of
+/// them written where it runs, first, in the middle or last, keeps the report.
+#[test]
+fn every_never_changing_signal_a_test_reads_counts_however_many() {
+    let page = |count: usize, changing: Option<usize>| {
+        let mut body = String::new();
+        for index in 0..count {
+            body += &format!("const [s{index}, set{index}] = createSignal({index});\n");
+        }
+        let writes: Vec<String> = (0..count).map(|index| format!("set{index}(9);")).collect();
+        body += &format!("function dormant() {{ {} }}\n", writes.join(" "));
+        if let Some(index) = changing {
+            body += &format!("setTimeout(() => set{index}(7));\n");
+        }
+        let sum: Vec<String> = (0..count).map(|index| format!("s{index}()")).collect();
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\n{body}if ({} > 0) return <i>yes</i>;\nreturn <b>no</b>;\n}}",
+            sum.join(" + ")
+        )
+    };
+    for count in 3..=6 {
+        assert_none(RULE, &page(count, None));
+        for changing in [0, count / 2, count - 1] {
+            let source = page(count, Some(changing));
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
 }

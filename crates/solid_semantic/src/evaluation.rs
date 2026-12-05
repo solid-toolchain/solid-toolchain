@@ -115,7 +115,10 @@
 //! - [`Slots::unknown`]: the first leaf not decided that is not a changing read
 //!   ([`Undecided`]: a call, a member, [`Undecided::Unchanging`], …), in evaluation order;
 //!
-//! and how settled the decided leaves are ([`Slots::settled`]). [`Reruns`] is a summary of
+//! and how settled the decided leaves are ([`Slots::settled`]), and whether every leaf never
+//! changes ([`Slots::never`]: invariant, or a read of a plain signal [`Calls::never`] proves
+//! never changes; the conjunction of every leaf's, so one leaf's proof decides nothing while
+//! another leaf may change). [`Reruns`] is a summary of
 //! the slots, for the readers whose policy is one of its aggregates ([`Reruns::is_yes`]: a
 //! certain read; [`Reruns::is_no`]: no slot filled; [`Reruns::never_changes`]): those answers
 //! do not depend on which leaf comes first. Its [`Evidence`] and [`Why`] do (the first certain
@@ -272,9 +275,77 @@ pub struct Slots {
     /// How settled the decided leaves are: the least settled of them ([`Settled::Invariant`]
     /// when there is none).
     pub settled: Settled,
+    /// Every leaf, on any branch, is [`Settled::Invariant`] or a direct read (`a()`: no
+    /// argument, no `?.`) of a plain signal's accessor proven never to change
+    /// ([`Calls::never`]), whose value, where it is converted, is the primitive literal it holds
+    /// ([`Calls::held`]): the part gives the same value whenever it is evaluated, and a
+    /// computation that evaluates it is never notified. An aggregate of every leaf (each leaf
+    /// can only clear it: no leaf's class moves another's), whatever the other slots say: a
+    /// read proven never to change keeps its [`Calls::changes`] answer there (`main`'s; a
+    /// [`Changes::Shown`] read stays [`Slots::certain`]), so that a reader whose policy is
+    /// one leaf's evidence keeps it, and only a reader of the whole part asks this.
+    ///
+    /// `Some` holds what is left to prove ([`Unchanging::holds`]): the walk answers in
+    /// constant time per leaf and never runs [`Calls::never`]'s pass over the module (#207: it
+    /// is asked only by a reader about to report, so a module no rule questions this way never
+    /// pays for it). `None`: some leaf may change.
+    pub never: Option<Unchanging>,
     /// The first of the conditional reads (as [`Undecided::Conditional`]) and the unknown
     /// leaves, in evaluation order: the summary's [`Why`] ([`Slots::reruns`]).
     first: Option<Why>,
+}
+
+/// The plain signals a part's [`Slots::never`] rests on: each read of one with a used setter
+/// that [`Calls::never`] may yet prove inert ([`Never::Inert`](crate::calls::Never::Inert),
+/// found by a pass over the module's functions), deferred until a reader asks. Every such
+/// signal counts, however many: up to [`DEFERRED`] distinct ones wait here, and a part that
+/// reads more proves the ones it holds on the spot ([`Unchanging::join`]), so its answer is
+/// each leaf's own, as if every leaf were proven at once, at a bounded size per part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unchanging {
+    inert: [Option<SymbolId>; DEFERRED],
+}
+
+/// How many distinct signals an [`Unchanging`] defers before it proves them.
+const DEFERRED: usize = 4;
+
+impl Unchanging {
+    /// A read of the plain signal `getter`, inert if [`Calls::never`] says so.
+    fn read(getter: SymbolId) -> Unchanging {
+        let mut inert = [None; DEFERRED];
+        inert[0] = Some(getter);
+        Unchanging { inert }
+    }
+
+    /// Both parts' signals, each distinct one kept. Past [`DEFERRED`] of them, the ones held
+    /// are proven now ([`Unchanging::holds`]: the module's pass, once): proven, they are
+    /// settled and leave; any not proven, the whole is not either (`None`). Never a signal
+    /// dropped unproven.
+    fn join(self, other: Unchanging, calls: &Calls) -> Option<Unchanging> {
+        let mut joined = self;
+        for getter in other.inert.into_iter().flatten() {
+            if joined.inert.contains(&Some(getter)) {
+                continue;
+            }
+            if let Some(slot) = joined.inert.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(getter);
+            } else if joined.holds(calls) {
+                joined = Unchanging::read(getter);
+            } else {
+                return None;
+            }
+        }
+        Some(joined)
+    }
+
+    /// Whether every signal the part reads that may change is proven never to
+    /// ([`Calls::never`]; the first ask runs its pass over the module, once).
+    pub fn holds(&self, calls: &Calls) -> bool {
+        self.inert
+            .iter()
+            .flatten()
+            .all(|&getter| calls.never(getter).is_some())
+    }
 }
 
 impl Slots {
@@ -285,6 +356,7 @@ impl Slots {
             conditional: None,
             unknown: None,
             settled: Settled::Invariant,
+            never: matches!(answer, Reruns::No(Settled::Invariant)).then(Unchanging::default),
             first: None,
         };
         match answer {
@@ -408,14 +480,17 @@ enum Step<'e, 'a> {
         /// (a logical operator's right operand, a conditional's branches).
         conditional: usize,
         own: Option<Reruns>,
+        /// `own` is a read that never changes, once what is left is proven ([`Slots::never`]).
+        never: Option<Unchanging>,
         finish: Finish,
     },
 }
 
 /// The combination of the parts' slots in evaluation order, slot by slot: the first certain
-/// read, the earliest conditional read, the first unknown leaf, the least settled leaf. No slot
-/// reads another's.
-fn combine(parts: impl IntoIterator<Item = Slots>) -> Slots {
+/// read, the earliest conditional read, the first unknown leaf, the least settled leaf, and
+/// whether every leaf never changes (`calls` proves the signals it defers past
+/// [`DEFERRED`]). No slot reads another's.
+fn combine(parts: impl IntoIterator<Item = Slots>, calls: &Calls) -> Slots {
     let mut combined = Slots::leaf(Reruns::No(Settled::Invariant));
     for part in parts {
         combined.certain = combined.certain.or(part.certain);
@@ -426,6 +501,10 @@ fn combine(parts: impl IntoIterator<Item = Slots>) -> Slots {
         combined.unknown = combined.unknown.or(part.unknown);
         combined.first = combined.first.or(part.first);
         combined.settled = combined.settled.min(part.settled);
+        combined.never = combined
+            .never
+            .zip(part.never)
+            .and_then(|(left, right)| left.join(right, calls));
     }
     combined
 }
@@ -800,6 +879,7 @@ impl Walk<'_, '_> {
                     children,
                     conditional: from,
                     mut own,
+                    never,
                     finish,
                 } => {
                     let at = done.len() - children;
@@ -842,8 +922,13 @@ impl Walk<'_, '_> {
                             part.slots
                         }
                     });
+                    let own = own.map(|own| {
+                        let mut slots = Slots::leaf(own);
+                        slots.never = slots.never.or(never);
+                        slots
+                    });
                     let part = Part {
-                        slots: combine(answers.chain(own.map(Slots::leaf))),
+                        slots: combine(answers.chain(own), self.inputs.calls),
                         short,
                         array,
                     };
@@ -879,6 +964,7 @@ impl Walk<'_, '_> {
         let mut children: Vec<(&'e Expression<'a>, bool)> = Vec::new();
         let mut conditional_from = usize::MAX;
         let mut finish = Finish::Plain;
+        let mut never = None;
         let own: Option<Reruns> = match stripped {
             Expression::StringLiteral(_)
             | Expression::NumericLiteral(_)
@@ -1142,7 +1228,23 @@ impl Walk<'_, '_> {
                 }
             },
             Expression::CallExpression(call) => {
-                self.call(call, converted, false, &mut children, &mut finish)
+                let own = self.call(call, converted, false, &mut children, &mut finish);
+                // Only an accessor's read may be one (the cheap test first).
+                if matches!(
+                    own,
+                    Some(
+                        Reruns::Yes(Evidence {
+                            kind: Tracked::Accessor,
+                            ..
+                        }) | Reruns::Unknown(Why {
+                            kind: Undecided::Unchanging,
+                            ..
+                        })
+                    )
+                ) {
+                    never = self.never_read(call, converted);
+                }
+                own
             }
             Expression::AssignmentExpression(assignment) => {
                 if assignment.operator.is_logical() {
@@ -1183,10 +1285,38 @@ impl Walk<'_, '_> {
             children: children.len(),
             conditional: conditional_from,
             own,
+            never,
             finish,
         });
         for (child, converted) in children.into_iter().rev() {
             work.push(Step::Enter(child, converted));
+        }
+    }
+
+    /// Whether `call` is a direct read of a plain signal's accessor that never changes
+    /// ([`Slots::never`]): `a()` (no argument, no `?.`), [`Calls::never`], and, `converted`,
+    /// holding a primitive literal ([`Calls::held`]: a conversion of it runs no code). Constant
+    /// time: a signal [`Calls::never`] would prove only by its pass over the module
+    /// ([`Calls::may_be_inert`]) is left in the answer, for a reader to prove
+    /// ([`Unchanging::holds`]).
+    fn never_read(&self, call: &CallExpression<'_>, converted: bool) -> Option<Unchanging> {
+        if call.optional || !call.arguments.is_empty() {
+            return None;
+        }
+        let Expression::Identifier(callee) = strip(&call.callee) else {
+            return None;
+        };
+        let calls = self.inputs.calls;
+        let symbol = self.symbol(callee)?;
+        if calls.tracked(symbol) != Some(Tracked::Accessor)
+            || (converted && !calls.holds_literal(symbol))
+        {
+            return None;
+        }
+        match calls.changes(symbol) {
+            Changes::Never(_) => Some(Unchanging::default()),
+            _ if calls.may_be_inert(symbol) => Some(Unchanging::read(symbol)),
+            _ => None,
         }
     }
 
