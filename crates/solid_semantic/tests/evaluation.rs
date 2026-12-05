@@ -248,6 +248,74 @@ const p2 = createProjection((draft) => { draft.on = 1; }, { on: 0 });
     }
 }
 
+/// Research 2.2: the evaluation is a silence-tier reader of `Calls::changes`. A source not shown
+/// to change (`Changes::NotShown`) and one proven never to (`Changes::Never`) are both an
+/// unknown leaf, never `No`: a leaf's answer must not move a sibling's (#166). The longer proof
+/// `Calls::never` answers (`Never::Inert`) is never asked here: such a read stays `Yes`, as on
+/// `main`.
+#[test]
+fn neither_not_shown_nor_never_grants_an_evaluation() {
+    use solid_semantic::calls::{Changes, Never, Unshown};
+    let source = "import { createSignal, createOptimistic, createMemo } from 'solid-js';
+const [read, setRead] = createSignal(0);
+setTimeout(() => setRead(1));
+const [bare] = createSignal(0);
+const [hopeful] = createOptimistic(0);
+const [inert, setInert] = createSignal(0);
+function never() { setInert(1); }
+const c1 = createMemo(() => true);
+";
+    let full = format!("{source}\nexport {{}};");
+    let allocator = Allocator::default();
+    let document = Document::new(&full, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+    let symbol = |name: &str| {
+        scoping
+            .symbol_ids()
+            .find(|&symbol| scoping.symbol_name(symbol) == name)
+            .unwrap()
+    };
+    assert_eq!(
+        calls.changes(symbol("bare")),
+        Changes::Never(Never::Setterless)
+    );
+    assert_eq!(
+        calls.changes(symbol("hopeful")),
+        Changes::NotShown(Unshown::Unwritten)
+    );
+    assert_eq!(
+        calls.changes(symbol("c1")),
+        Changes::NotShown(Unshown::Unread)
+    );
+    assert!(matches!(calls.changes(symbol("inert")), Changes::Shown(_)));
+    assert_eq!(calls.never(symbol("inert")), Some(Never::Inert));
+
+    let asked = "const q1 = bare();\nconst q2 = hopeful();\nconst q3 = c1();\nconst q4 = bare() + 1;\nconst q5 = !hopeful();\nconst q6 = inert();\nconst q7 = inert() + bare();\nconst q8 = bare() + read();\nconst q9 = hopeful() || read();\nconst q10 = c1() ? 1 : read();\n";
+    let a = answers(&format!("{source}{asked}"));
+    for name in ["q1", "q2", "q3", "q4", "q5"] {
+        assert!(
+            matches!(a.get(name), Reruns::Unknown(why) if why.kind == Undecided::Unchanging),
+            "{name}: {:?}",
+            a.get(name)
+        );
+    }
+    // `Never::Inert` is no evidence the evaluation drops.
+    assert_eq!(yes(a.get("q6")), Some(Tracked::Accessor));
+    assert_eq!(yes(a.get("q7")), Some(Tracked::Accessor));
+    // A sibling that changes keeps its answer beside either.
+    assert_eq!(yes(a.get("q8")), Some(Tracked::Accessor));
+    for name in ["q9", "q10"] {
+        assert!(
+            !matches!(a.get(name), Reruns::No(_)),
+            "{name}: {:?}",
+            a.get(name)
+        );
+    }
+}
+
 #[test]
 fn untracked_and_unreachable_reads_are_not_evidence() {
     let a = answers(&format!(

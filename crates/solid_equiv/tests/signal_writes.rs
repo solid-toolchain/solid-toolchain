@@ -1,9 +1,10 @@
-//! Whether a plain signal nothing writes is answered so (`solid_semantic::Calls::narrowed`: its
-//! setter has uses, none of which can run and write another value) against Solid 2.0.4, through
+//! Whether a plain signal nothing writes is answered so (`solid_semantic::Calls::never`,
+//! `Never::Inert`: its setter has uses, none of which can run and write another value) against
+//! Solid 2.0.4, through
 //! the two diagnostics that ask it of a lone read: `solid/components-return-once`'s early return
 //! whose whole test is one read of such a signal (`if (s()) return …`, #160, #162) and
 //! `solid/reactivity`'s snapshot of exactly that read (`const x = s()`). Every other reader
-//! keeps `Calls::changes`, `main`'s answer (a setter with any use changes), so a source that
+//! keeps `Calls::changes`, `main`'s answer (a setter with any use is `Changes::Shown`), so a source that
 //! never changes never hides a changing read beside or behind it (the reviews of #166).
 //!
 //! Each probe is a module whose `App` either returns early on a condition (side A) against
@@ -670,7 +671,7 @@ const n = createMemo(() => { a(); return false ? b() : 0; });"#,
         reported: false,
         stale: false,
     },
-    // #166 round 4: the lone reads that ask `Calls::narrowed`.
+    // #166 round 4: the lone reads that ask `Calls::never`.
     Probe {
         name: "lone-not-uncalled",
         declarations: r#""#,

@@ -123,7 +123,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-use crate::calls::{Calls, Data, SolidPrimitive, Tracked};
+use crate::calls::{Calls, Changes, Data, SolidPrimitive, Tracked};
 use crate::imports::{ImportKind, Imports};
 use crate::origins::Origins;
 use crate::values::{Value, Values};
@@ -222,7 +222,8 @@ pub enum Undecided {
     /// argument after a `?.` of its optional chain): it may never run.
     Conditional,
     /// A proven tracked read of a source the module does not show can change
-    /// ([`Calls::changes`]): a signal or a store whose setter is not bound or never used, a
+    /// ([`Calls::changes`]: [`Changes::NotShown`] or [`Changes::Never`], never told apart
+    /// here): a signal or a store whose setter is not bound or never used, a
     /// memo whose function has no proven read of a changing accessor that runs whenever it
     /// does (`createMemo(() => true)`, `createMemo(() => untrack(on))`), a deferred value, a
     /// projection. The expression subscribes, and nothing is seen to notify it.
@@ -1200,10 +1201,13 @@ impl Walk<'_, '_> {
                 }),
                 Data::Open(kind @ Tracked::Store) if self.own_key(&link) => {
                     let span = Span::new(identifier.span.start, span.end);
-                    if inputs.calls.changes(symbol) {
-                        Reruns::Yes(Evidence { span, kind, symbol })
-                    } else {
-                        unknown(span, Undecided::Unchanging)
+                    // Silence tier: neither a write not shown nor a proof it never changes
+                    // grants anything here; both are an unknown leaf.
+                    match inputs.calls.changes(symbol) {
+                        Changes::Shown(_) => Reruns::Yes(Evidence { span, kind, symbol }),
+                        Changes::NotShown(_) | Changes::Never(_) => {
+                            unknown(span, Undecided::Unchanging)
+                        }
                     }
                 }
                 // A prop is a getter only where the parent passes an expression the compiler
@@ -1322,11 +1326,15 @@ impl Walk<'_, '_> {
                 if let Some(kind @ (Tracked::Accessor | Tracked::Memo)) =
                     self.inputs.calls.tracked(symbol)
                 {
-                    // Subscribed, but run again only if the source can change.
-                    if !self.inputs.calls.changes(symbol) {
-                        return Some(unknown(span, Undecided::Unchanging));
-                    }
-                    return Some(Reruns::Yes(Evidence { span, kind, symbol }));
+                    // Subscribed, but run again only if the source can change. Silence tier:
+                    // a write not shown and a proof it never changes are both an unknown leaf,
+                    // never `No` (a sibling's answer must not move: #166).
+                    return Some(match self.inputs.calls.changes(symbol) {
+                        Changes::Shown(_) => Reruns::Yes(Evidence { span, kind, symbol }),
+                        Changes::NotShown(_) | Changes::Never(_) => {
+                            unknown(span, Undecided::Unchanging)
+                        }
+                    });
                 }
                 if self
                     .inputs

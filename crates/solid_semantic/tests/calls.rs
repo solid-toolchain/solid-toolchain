@@ -4,7 +4,8 @@
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::calls::{
-    Calls, Escape, FnId, Host, Reach, Rendered, Role, SolidPrimitive, UseKind,
+    Calls, Changes, Escape, FnId, Host, Never, Reach, Rendered, Role, SolidPrimitive, Unshown,
+    UseKind, Writer,
 };
 use solid_semantic::{Imports, Scoping, build_scoping};
 
@@ -3780,18 +3781,23 @@ fn function_uses_are_linear() {
 
 // ---- Plain signals nothing writes (#160, #162, #166) ---------------------------------------------
 
-/// `Calls::narrowed`: a plain `createSignal` (given a value, never a function) whose setter has
-/// uses, none of which can run and write another value. `Calls::changes` keeps `main`'s answer
-/// for it (a setter with a use changes), so every reader but the few that ask `narrowed` of a
-/// lone read stays as on `main` (#166 round 4).
+/// `Never::Inert` (`Calls::never`): a plain `createSignal` (given a value, never a function)
+/// whose setter has uses, none of which can run and write another value. `Calls::changes` keeps
+/// `main`'s answer for it (a setter with a use: `Shown`), so every reader but the few that ask
+/// `never` of a lone read stays as on `main` (#166 round 4). Answered as `(shown, never)`.
 #[test]
-fn a_plain_signal_is_narrowed_only_when_no_write_can_run() {
+fn a_plain_signal_is_inert_only_when_no_write_can_run() {
     let answer = |source: &str| {
         let f = facts(&format!(
             "import {{ createSignal, createStore, createOptimistic, createOptimisticStore }} from 'solid-js';\n{source}"
         ));
         let s = f.symbol("s");
-        (f.calls.changes(s), f.calls.narrowed(s))
+        let changes = f.calls.changes(s);
+        // A setter with a use is the only write a signal or a store shows.
+        if let Changes::Shown(writer) = changes {
+            assert!(matches!(writer, Writer::Setter(_)), "{source}");
+        }
+        (matches!(changes, Changes::Shown(_)), f.calls.never(s))
     };
     for source in [
         // Used only in a function nothing runs: a declaration, an arrow in a `const`, a chain
@@ -3813,14 +3819,15 @@ fn a_plain_signal_is_narrowed_only_when_no_write_can_run() {
         // Both at once.
         "const [s, set] = createSignal(false);\nfunction never() { set(true); }\nset(false);",
     ] {
-        assert_eq!(answer(source), (true, true), "{source}");
+        assert_eq!(answer(source), (true, Some(Never::Inert)), "{source}");
     }
-    // `main`'s answer, unchanged: never changes (no setter, a setter nothing names).
+    // `main`'s answer, unchanged (not shown to change), now a proof: no setter, a setter
+    // nothing names.
     for source in [
         "const [s] = createSignal(false);",
         "const [s, set] = createSignal(false);",
     ] {
-        assert_eq!(answer(source), (false, false), "{source}");
+        assert_eq!(answer(source), (false, Some(Never::Setterless)), "{source}");
     }
     for source in [
         // A write of another value that runs: at the top level, in a timer, in a function
@@ -3873,7 +3880,167 @@ fn a_plain_signal_is_narrowed_only_when_no_write_can_run() {
         "const [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [s, set] = createStore((d) => { d.on = b() > 0; }, { on: false });\nfunction never() { set((d) => { d.on = true; }); }",
         "const [s, set] = createOptimisticStore({ on: false });\nfunction never() { set((d) => { d.on = true; }); }",
     ] {
-        assert_eq!(answer(source), (true, false), "{source}");
+        assert_eq!(answer(source), (true, None), "{source}");
+    }
+}
+
+/// `Calls::changes`'s three answers (research 2.2): `Shown` with the write seen, `NotShown` with
+/// why, `Never` with the proof. Only `Never` may grant; `NotShown` is the silent answer.
+#[test]
+fn changes_answers_shown_not_shown_or_never() {
+    let at = |source: &str, text: &str| {
+        let start = source.find(text).unwrap_or_else(|| panic!("no {text}")) as u32;
+        oxc_span::Span::new(start, start + text.len() as u32)
+    };
+    let header = "import { createSignal, createMemo, createDeferred, createStore, createOptimistic, createProjection } from 'solid-js';\n";
+    let answer = |body: &str, name: &str| {
+        let source = format!("{header}{body}");
+        let f = facts(&source);
+        (
+            source,
+            f.calls.changes(f.symbol(name)),
+            f.calls.never(f.symbol(name)),
+        )
+    };
+
+    // Shown: a setter's first use, in the walk's order (a signal, an optimistic one, a store).
+    for (body, first) in [
+        (
+            "const [s, set] = createSignal(0);\nfunction w() { set(1); }\nset(2);",
+            "set(1)",
+        ),
+        (
+            "const [s, set] = createOptimistic(0);\nregister(set);",
+            "set);",
+        ),
+        (
+            "const [s, set] = createStore({ a: 1 });\nexport { set };",
+            "set }",
+        ),
+        ("const [s, set] = createSignal(() => 0);\nset(1);", "set(1)"),
+    ] {
+        let (source, changes, never) = answer(body, "s");
+        let first = at(&source, first);
+        assert_eq!(
+            changes,
+            Changes::Shown(Writer::Setter(oxc_span::Span::new(
+                first.start,
+                first.start + 3
+            ))),
+            "{body}"
+        );
+        assert_eq!(never, None, "{body}");
+    }
+    // Shown: a memo's certain read of a changing source, through a chain of memos.
+    let body = "const [b, setB] = createSignal(0);\nsetB(1);\nconst m = createMemo(() => b() + 1);\nconst n = createMemo(() => m());";
+    let (source, m, _) = answer(body, "m");
+    let read = at(&source, "b() + 1");
+    assert_eq!(
+        m,
+        Changes::Shown(Writer::Read(oxc_span::Span::new(
+            read.start,
+            read.start + 1
+        )))
+    );
+    let (source, n, never) = answer(body, "n");
+    let read = at(&source, "m())");
+    assert_eq!(
+        n,
+        Changes::Shown(Writer::Read(oxc_span::Span::new(
+            read.start,
+            read.start + 1
+        )))
+    );
+    assert_eq!(never, None);
+
+    // Never: a plain signal whose setter nothing names.
+    for body in [
+        "const [s] = createSignal(0);",
+        "const [s, set] = createSignal('a');",
+        "const [s] = createSignal();",
+        "const [s] = createSignal(0, { equals: false });",
+        "function C() { const [s] = createSignal(0); return s(); }",
+    ] {
+        let (_, changes, never) = answer(body, "s");
+        assert_eq!(changes, Changes::Never(Never::Setterless), "{body}");
+        assert_eq!(never, Some(Never::Setterless), "{body}");
+    }
+
+    // NotShown: not proven either way, and why.
+    for (body, name, why) in [
+        // A derived signal, an optimistic one, a store, a projection: what their function or
+        // the runtime writes is not followed.
+        (
+            "const [b, setB] = createSignal(0);\nsetB(1);\nconst [s] = createSignal(() => b());",
+            "s",
+            Unshown::Unwritten,
+        ),
+        (
+            "const f = () => 0;\nconst [s] = createSignal(f);",
+            "s",
+            Unshown::Unwritten,
+        ),
+        ("const [s] = createOptimistic(0);", "s", Unshown::Unwritten),
+        (
+            "const [s, set] = createOptimistic(0);",
+            "s",
+            Unshown::Unwritten,
+        ),
+        (
+            "const [s] = createStore({ a: 1 });",
+            "s",
+            Unshown::Unwritten,
+        ),
+        (
+            "const s = createProjection((d) => { d.a = 1; }, { a: 0 });",
+            "s",
+            Unshown::Unwritten,
+        ),
+        // A memo no certain changing read is seen in: none, untracked, conditional, by name,
+        // over a source not shown to change, a deferred value.
+        ("const s = createMemo(() => true);", "s", Unshown::Unread),
+        (
+            "const [b, setB] = createSignal(0);\nsetB(1);\nconst s = createMemo(() => flag && b());",
+            "s",
+            Unshown::Unread,
+        ),
+        (
+            "const [b, setB] = createSignal(0);\nsetB(1);\nconst f = () => b();\nconst s = createMemo(f);",
+            "s",
+            Unshown::Unread,
+        ),
+        (
+            "const [b] = createSignal(0);\nconst s = createMemo(() => b());",
+            "s",
+            Unshown::Unread,
+        ),
+        (
+            "const [b, setB] = createSignal(0);\nsetB(1);\nconst s = createDeferred(() => b());",
+            "s",
+            Unshown::Unread,
+        ),
+        // Not a source the module creates.
+        ("import { s } from './x';", "s", Unshown::Untracked),
+        ("const s = () => 0;", "s", Unshown::Untracked),
+        (
+            "function C(s) { return s.a; }\nexport const App = () => <C a={1} />;",
+            "s",
+            Unshown::Untracked,
+        ),
+    ] {
+        let (_, changes, never) = answer(body, name);
+        assert_eq!(changes, Changes::NotShown(why), "{body}");
+        assert_eq!(never, None, "{body}");
+    }
+
+    // An opaque module shows and proves nothing.
+    for body in [
+        "const [s] = createSignal(0);\neval('');",
+        "const [s, set] = createSignal(0);\nset(1);\neval('');",
+    ] {
+        let (_, changes, never) = answer(body, "s");
+        assert_eq!(changes, Changes::NotShown(Unshown::Opaque), "{body}");
+        assert_eq!(never, None, "{body}");
     }
 }
 
@@ -3895,10 +4062,15 @@ fn a_narrowed_signal_still_changes_for_memos() {
             let f = facts(&format!(
                 "import {{ createSignal, createMemo }} from 'solid-js';\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({body});"
             ));
-            assert!(f.calls.narrowed(f.symbol("a")), "{guard} {body}");
-            assert!(f.calls.changes(f.symbol("a")), "{guard} {body}");
-            assert!(f.calls.changes(f.symbol("n")), "{guard} {body}");
-            assert!(!f.calls.narrowed(f.symbol("n")), "{guard} {body}");
+            assert_eq!(
+                f.calls.never(f.symbol("a")),
+                Some(Never::Inert),
+                "{guard} {body}"
+            );
+            let shown = |name: &str| matches!(f.calls.changes(f.symbol(name)), Changes::Shown(_));
+            assert!(shown("a"), "{guard} {body}");
+            assert!(shown("n"), "{guard} {body}");
+            assert_eq!(f.calls.never(f.symbol("n")), None, "{guard} {body}");
         }
     }
 }
@@ -3909,7 +4081,7 @@ fn a_narrowed_signal_still_changes_for_memos() {
 #[test]
 fn what_is_narrowed_is_linear() {
     scaling::assert_linear(
-        "Calls::narrowed, many setters in functions run or not",
+        "Calls::never, many setters in functions run or not",
         1_000,
         |count| {
             let mut source = String::from("import { createSignal, createMemo } from 'solid-js';\n");
@@ -3924,9 +4096,9 @@ fn what_is_narrowed_is_linear() {
         },
         |source| {
             let f = facts(source);
-            assert!(f.calls.changes(f.symbol("s0")));
-            assert!(f.calls.narrowed(f.symbol("s0")));
-            assert!(!f.calls.narrowed(f.symbol("t0")));
+            assert!(matches!(f.calls.changes(f.symbol("s0")), Changes::Shown(_)));
+            assert_eq!(f.calls.never(f.symbol("s0")), Some(Never::Inert));
+            assert_eq!(f.calls.never(f.symbol("t0")), None);
         },
     );
 }
@@ -3945,8 +4117,13 @@ fn what_is_narrowed_is_found_only_when_asked() {
     };
     let f = facts(&source(200));
     // The work is done at the first question, and only then.
-    let (first, _) = solid_kernel::work::counted(|| f.calls.narrowed(f.symbol("s0")));
-    let (again, _) = solid_kernel::work::counted(|| f.calls.narrowed(f.symbol("s1")));
+    // `Calls::changes` never asks it.
+    let (cheap, changes) = solid_kernel::work::counted(|| f.calls.changes(f.symbol("s0")));
+    assert!(matches!(changes, Changes::Shown(_)));
+    assert!(cheap < 10, "{cheap}");
+    let (first, s0) = solid_kernel::work::counted(|| f.calls.never(f.symbol("s0")));
+    let (again, s1) = solid_kernel::work::counted(|| f.calls.never(f.symbol("s1")));
+    assert_eq!((s0, s1), (Some(Never::Inert), Some(Never::Inert)));
     assert!(first > 200, "{first}");
     assert!(again < 10, "{again}");
 }

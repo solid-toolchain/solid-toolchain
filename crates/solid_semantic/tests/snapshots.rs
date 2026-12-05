@@ -232,6 +232,37 @@ impl Facts {
     }
 }
 
+/// Research 2.2: only a write `Calls::changes` shows (`Changes::Shown`) seeds what changes
+/// (`Timing::changes`); a source not shown to change and one proven never to seed nothing, so a
+/// memo over only them is not shown to change either (silence). A signal `Calls::never` proves
+/// inert seeds as on `main`: the timing never asks that proof (#166).
+#[test]
+fn only_a_shown_write_seeds_what_changes() {
+    for (declaration, changes) in [
+        (
+            "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(1));",
+            true,
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+            true,
+        ),
+        ("const [a] = createSignal(0);", false),
+        ("const [a, setA] = createSignal(0);", false),
+        ("const [a] = createOptimistic(0);", false),
+        ("const [a] = createSignal(() => 0);", false),
+    ] {
+        let f = facts(&format!(
+            "import {{ createSignal, createOptimistic, createMemo }} from 'solid-js';\n{declaration}\nconst m = createMemo(() => a() + 1);"
+        ));
+        assert_eq!(
+            f.timing().changes(&f.settled, f.symbol("m")),
+            changes,
+            "{declaration}"
+        );
+    }
+}
+
 #[test]
 fn sources() {
     let f = facts(
