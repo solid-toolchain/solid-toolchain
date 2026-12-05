@@ -16,7 +16,9 @@
 //!   a file marks the answers of its transitive importers stale, and the next batch asks the
 //!   oracle whether the edited file's declarations changed (its `.d.ts`, what `tsc --build`
 //!   compares); when they did not, the stale answers are kept as they are and nothing is
-//!   asked again (a body edit), when they did, the importers ask again,
+//!   asked again (a body edit), when they did, the importers ask again (an
+//!   [`Ask::Declared`] answer also when the edit changed the file's leading comments or its
+//!   `declare`s, which the signature does not show: `coverage_token`),
 //! - the environment ([`crate::Project::set_type_env`]: the host's hash of the configuration
 //!   files, the lockfile, the `.d.ts` files, the set of project file paths, and the oracle's
 //!   identity) is unchanged; an edited script (a file with no import or export: its
@@ -349,8 +351,9 @@ pub(crate) fn carry(old: &str, new: &str, answers: &Answers) -> Answers {
     answers
         .iter()
         // An edited text's typing depends on the whole file: an edit anywhere may make a fix
-        // break, so no verdict survives one.
-        .filter(|(question, _)| !matches!(question.ask, Ask::Verify(_)))
+        // break, so no verdict survives one; nor a declaration's coverage, which a pragma or a
+        // `declare` anywhere in the file changes.
+        .filter(|(question, _)| !matches!(question.ask, Ask::Verify(_) | Ask::Declared))
         .filter_map(|(question, answer)| {
             let span = question.span;
             let span = if span.end <= prefix {
@@ -379,6 +382,11 @@ pub(crate) struct TypeState {
     pub changed: FxHashSet<String>,
     /// The files whose text changed since the last propagation of staleness.
     pub edited: Vec<FileId>,
+    /// The files an edit ever changed the [`coverage_token`] of in this process (an old text
+    /// not read counts): a stale file asking [`Ask::Declared`] for one of their edits asks
+    /// again whatever their signatures. Never cleared: such edits are rare, and a later edit
+    /// that changes no token may follow one the file did not ask again for yet.
+    pub coverage_edited: FxHashSet<FileId>,
     /// Of `edited`, the files loaded for the first time: not edits of what the oracle read
     /// (it read the same disk), so a script among them leaves the other answers alone (a file
     /// a host adds while running changes its environment's set of paths instead).
@@ -466,6 +474,97 @@ fn call_follows(rest: &[u8]) -> bool {
     }
 }
 
+/// Whether `text` may hold TypeScript's `declare` keyword (an ambient declaration: `declare
+/// const`, `declare global`, `declare module`, a class's `declare` field), each of its letters
+/// written as itself or as a `\u` escape (TypeScript's scanner reads an escaped keyword as the
+/// keyword), not inside a longer ASCII identifier. Comments and strings are not told apart:
+/// a word there is a doubt, which only silences. One pass, bounded work per position.
+pub fn mentions_declare(text: &str) -> bool {
+    const WORD: &[u8] = b"declare";
+    let bytes = text.as_bytes();
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    // The letter at `at`, as itself or a `\uXXXX` / `\u{X…}` escape: its end.
+    let letter = |at: usize, expected: u8| -> Option<usize> {
+        match *bytes.get(at)? {
+            byte if byte == expected => Some(at + 1),
+            b'\\' if bytes.get(at + 1) == Some(&b'u') => {
+                let (digits, end) = if bytes.get(at + 2) == Some(&b'{') {
+                    let close = bytes[at + 3..].iter().take(9).position(|&b| b == b'}')?;
+                    (&bytes[at + 3..at + 3 + close], at + 4 + close)
+                } else {
+                    (bytes.get(at + 2..at + 6)?, at + 6)
+                };
+                let digits = std::str::from_utf8(digits).ok()?;
+                (u32::from_str_radix(digits, 16).ok()? == u32::from(expected)).then_some(end)
+            }
+            _ => None,
+        }
+    };
+    solid_kernel::work::add(bytes.len());
+    (0..bytes.len()).any(|start| {
+        if !matches!(bytes[start], b'd' | b'\\') || (start > 0 && ident(bytes[start - 1])) {
+            return false;
+        }
+        let mut at = start;
+        for &expected in WORD {
+            match letter(at, expected) {
+                Some(end) => at = end,
+                None => return false,
+            }
+        }
+        bytes.get(at).is_none_or(|&byte| !ident(byte))
+    })
+}
+
+/// What [`Ask::Declared`] reads of a file's text beyond its declaration signature, hashed: the
+/// text before its first token (a BOM, a `#!` line, the spaces and comments where TypeScript
+/// reads `// @ts-check` and `// @ts-nocheck`, raw: any change there counts) and whether it
+/// may hold a `declare` ([`mentions_declare`]). An edit that changes it makes the files asking
+/// [`Ask::Declared`] that recorded the edited file ask again whatever its signature
+/// (`TypeState::coverage_edited`). Linear in the text.
+pub(crate) fn coverage_token(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    if bytes.starts_with("\u{feff}".as_bytes()) {
+        at = 3;
+    }
+    if bytes[at..].starts_with(b"#!") {
+        at += bytes[at..]
+            .iter()
+            .position(|&byte| byte == b'\n' || byte == b'\r')
+            .unwrap_or(bytes.len() - at);
+    }
+    solid_kernel::work::add(bytes.len());
+    loop {
+        let rest = &text[at..];
+        if let Some(body) = rest.strip_prefix("//") {
+            at += 2 + body
+                .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                .unwrap_or(body.len());
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            match body.find("*/") {
+                Some(end) => at += 2 + end + 2,
+                None => {
+                    at = text.len();
+                    break;
+                }
+            }
+        } else if let Some(c) = rest
+            .chars()
+            .next()
+            .filter(|c| c.is_whitespace() || *c == '\u{feff}')
+        {
+            at += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut hasher = Xxh3::new();
+    hasher.update(&text.as_bytes()[..at]);
+    hasher.update(&[u8::from(mentions_declare(text))]);
+    hasher.digest()
+}
+
 /// Whether the questions' answers depend on the programs holding the file ([`Ask::Checked`],
 /// and [`Ask::Rejected`], read in every program holding it): they carry the membership key and
 /// go provisional when an edit can move files into or out of programs.
@@ -476,9 +575,20 @@ pub(crate) fn asks_checked(questions: &[Question]) -> bool {
 }
 
 /// Whether an answer to `ask` depends on the programs holding the file ([`asks_checked`]): the
-/// membership ([`Ask::Checked`]) or their diagnostics ([`Ask::reads_diagnostics`]).
+/// membership ([`Ask::Checked`], and [`Ask::Declared`]'s of the declaring files) or their
+/// diagnostics ([`Ask::reads_diagnostics`]).
 pub(crate) fn reads_programs(ask: Ask) -> bool {
-    ask == Ask::Checked || ask.reads_diagnostics()
+    matches!(ask, Ask::Checked | Ask::Declared) || ask.reads_diagnostics()
+}
+
+/// Whether an answer to `ask` reads another file's text beyond its declaration signature: an
+/// [`Ask::Declared`] answer reads the declaring file's pragmas and whether it holds a
+/// `declare`, which its declaration emit does not show (a `// @ts-check` added to a
+/// JavaScript file, `const` made `declare const`). A stale file asking it asks again whatever
+/// the signature of an edited file whose [`coverage_token`] changed (*What a file's answers
+/// depend on*).
+pub(crate) fn reads_texts(ask: Ask) -> bool {
+    ask == Ask::Declared
 }
 
 /// The disk-cache key of a file's answers: see the module documentation.
@@ -623,5 +733,52 @@ mod tests {
                 .count();
             assert_eq!(common_suffix(a.as_bytes(), b.as_bytes()), suffix, "{a} {b}");
         }
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{coverage_token, mentions_declare};
+
+    /// [`mentions_declare`]: the keyword anywhere, escaped or not, but not inside a longer
+    /// identifier.
+    #[test]
+    fn a_declare_keyword_is_found_whatever_its_spelling() {
+        assert!(mentions_declare("declare const rows: string[];"));
+        assert!(mentions_declare("export declare const rows: string[];"));
+        assert!(mentions_declare("declare global { var rows: string[] }"));
+        assert!(mentions_declare("class A { declare rows: string[]; }"));
+        assert!(mentions_declare("\\u0064eclare const rows: string[];"));
+        assert!(mentions_declare("decl\\u{61}re const rows: string[];"));
+        assert!(mentions_declare("decl\\u{0061}re const rows: string[];"));
+        assert!(mentions_declare("x;declare"));
+        // Prose: a doubt, which only silences.
+        assert!(mentions_declare("// we declare it here\nconst rows = [];"));
+        assert!(!mentions_declare(
+            "const declared = 1; const undeclare = 2;"
+        ));
+        assert!(!mentions_declare("const $declare = 1, declare_ = 2;"));
+        assert!(!mentions_declare("const rows: string[] = [];"));
+        assert!(!mentions_declare("\\u{"));
+        assert!(!mentions_declare("decl\\u006"));
+    }
+
+    /// [`coverage_token`]: the leading comments and the `declare`s, nothing else.
+    #[test]
+    fn the_coverage_token_reads_the_leading_comments_and_declare() {
+        let rows = "/** @type {string[]} */\nexport const rows = [];\n";
+        let base = coverage_token(rows);
+        assert_eq!(base, coverage_token(&rows.replace("= [];", "= [1];")));
+        for changed in [
+            format!("// @ts-check\n{rows}"),
+            format!("// @ts-nocheck\n{rows}"),
+            format!("\u{b}// @ts-check\n{rows}"),
+            format!("#!/usr/bin/env node\n{rows}"),
+            rows.replace("export const", "export declare const"),
+            rows.replace("@type {string[]}", "@type {number[]}"),
+        ] {
+            assert_ne!(coverage_token(&changed), base, "{changed:?}");
+        }
+        assert_ne!(coverage_token("/* open"), coverage_token("/* open "));
     }
 }

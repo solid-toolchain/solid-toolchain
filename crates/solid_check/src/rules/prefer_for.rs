@@ -67,9 +67,12 @@
 //! versions read apart): when the facts prove it an array (`Origins::is_array`: a `const`
 //! holding one, `Array(n)`, an array-typed assertion, ...), unasked; otherwise when the type
 //! layer (ARCHITECTURE.md D12) answers that the `.map` is the standard library's `Array` (or
-//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token) and that a project checks
+//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token), that a project checks
 //! the module (`Ask::Checked`, asked with it: no `noCheck`, `checkJs` for JavaScript, which the
-//! module's own canonical `// @ts-check` stands for, #188). Without a
+//! module's own canonical `// @ts-check` stands for, #188), and that every name the receiver is
+//! read through is declared where TypeScript checks it (`Ask::Declared` at each, research T3's
+//! declaration form: not in a declaration file, under `declare`, or in JavaScript TypeScript
+//! does not check, whose JSDoc `@type` states what nothing checked; `declared_tokens`). Without a
 //! type layer, in a file TypeScript does not check, or one whose coverage is unknowable, such a
 //! receiver is not reported (`props.items.map(...)`, `items().map(...)`: a miss, never a broken
 //! fix).
@@ -147,13 +150,17 @@ impl Check for PreferFor {
             }
             if cx.origins().is_array(&cx.facts.scoping, array) {
                 cx.report(diagnostic.span, diagnostic.message, Vec::new());
-            } else {
-                cx.ask(
-                    vec![Question::new(Ask::ArrayMap, method), Question::checked()],
-                    Some(diagnostic),
-                    None,
-                    None,
+            } else if let Some(tokens) = declared_tokens(array) {
+                // Each name the receiver is read through declared where TypeScript checks it
+                // (`Ask::Declared`, #171): an array type JSDoc states in unchecked JavaScript,
+                // or a declaration file states, is no proof.
+                let mut questions = vec![Question::new(Ask::ArrayMap, method), Question::checked()];
+                questions.extend(
+                    tokens
+                        .into_iter()
+                        .map(|token| Question::new(Ask::Declared, token)),
                 );
+                cx.ask(questions, Some(diagnostic), None, None);
             }
         };
         let Some(body) = callback_for(cx, array, callback) else {
@@ -207,15 +214,77 @@ impl Check for PreferFor {
 /// pragmas leave TypeScript checking it (no `// @ts-nocheck`, no pragma TypeScript versions read
 /// apart: `CheckCx::file_type_scope`). A report on the type layer's answer asks `Ask::Checked`
 /// with it besides (a project holds the module and checks it: no `noCheck`, `checkJs` for
-/// JavaScript). The report only: a declared `string[]` may still be a value TypeScript never
-/// checked against what runs (an import from unchecked JavaScript, an ambient declaration, a
-/// cast, `JSON.parse`), a custom collection whose own `.map` renders where `<For>` renders
-/// nothing, so no fix rests on it.
+/// JavaScript), and `Ask::Declared` at each name the receiver is read through (an import from
+/// unchecked JavaScript, a declaration file, an ambient `declare`: not reported, #171). The
+/// report only: a declared `string[]` may still be a value TypeScript never checked against
+/// what runs (a cast, `JSON.parse`, a binding declared here whose value came from elsewhere), a
+/// custom collection whose own `.map` renders where `<For>` renders nothing, so no fix rests
+/// on it.
 fn checked(cx: &CheckCx<'_, '_>) -> bool {
     !matches!(
         cx.file_type_scope(),
         Some(crate::types::TypeScope::Unchecked | crate::types::TypeScope::Unknown)
     )
+}
+
+/// The most names a receiver is read through for its report (`declared_tokens`): one
+/// question each.
+const MAX_DECLARED: usize = 16;
+
+/// The name tokens the receiver's value is read through, for `Ask::Declared` (#171): each
+/// identifier, member name and private name along its spine (`props.items` gives `props` and
+/// `items`; `rows().filter(f)` gives `rows` and `filter`; `a ?? b` and `c ? a : b` both values),
+/// through parentheses, `!`, optional chains and calls (the callee: what declares the call's
+/// result). An array literal or `this` adds none. `None` (no report) for any other shape: a
+/// computed member (its key names no token), a cast (`as`, `satisfies`: the type is the cast's,
+/// declared nowhere), `await`, `new`, an assignment, a sequence, or more than
+/// [`MAX_DECLARED`] names. A worklist: no recursion on the input's nesting.
+fn declared_tokens(receiver: &Expression<'_>) -> Option<Vec<Span>> {
+    let mut tokens = Vec::new();
+    let mut work = vec![receiver];
+    while let Some(expression) = work.pop() {
+        solid_kernel::work::tick();
+        if tokens.len() > MAX_DECLARED {
+            return None;
+        }
+        match expression.without_parentheses() {
+            Expression::Identifier(identifier) => tokens.push(identifier.span),
+            Expression::StaticMemberExpression(member) => {
+                tokens.push(member.property.span);
+                work.push(&member.object);
+            }
+            Expression::PrivateFieldExpression(member) => {
+                tokens.push(member.field.span);
+                work.push(&member.object);
+            }
+            Expression::CallExpression(call) => work.push(&call.callee),
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => work.push(&call.callee),
+                ChainElement::StaticMemberExpression(member) => {
+                    tokens.push(member.property.span);
+                    work.push(&member.object);
+                }
+                ChainElement::PrivateFieldExpression(member) => {
+                    tokens.push(member.field.span);
+                    work.push(&member.object);
+                }
+                ChainElement::TSNonNullExpression(non_null) => work.push(&non_null.expression),
+                _ => return None,
+            },
+            Expression::TSNonNullExpression(non_null) => work.push(&non_null.expression),
+            Expression::LogicalExpression(logical) => {
+                work.push(&logical.left);
+                work.push(&logical.right);
+            }
+            Expression::ConditionalExpression(conditional) => {
+                work.push(&conditional.consequent);
+                work.push(&conditional.alternate);
+            }
+            Expression::ArrayExpression(_) | Expression::ThisExpression(_) => {}
+            _ => return None,
+        }
+    }
+    (tokens.len() <= MAX_DECLARED).then_some(tokens)
 }
 
 /// Whether the compiler re-evaluates the child and it holds JSX: only then does a re-run create

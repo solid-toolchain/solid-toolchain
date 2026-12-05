@@ -8,6 +8,7 @@ mod comments;
 mod component_props;
 mod components;
 mod depth;
+mod effects;
 mod escapes;
 mod evaluation;
 mod guards;
@@ -29,6 +30,7 @@ mod values;
 mod written;
 
 pub use depth::TooDeep;
+pub use effects::Effects;
 pub use guards::{Guards, Place, Stabbed, at_or_before};
 pub use host::Loads;
 pub use prototypes::Extended;
@@ -59,6 +61,7 @@ pub struct Shared {
     types: types::Cells,
     values: values::Cells,
     depth: depth::Cells,
+    effects: effects::Cells,
     escapes: escapes::Cells,
     evaluation: evaluation::Cells,
     guards: guards::Cells,
