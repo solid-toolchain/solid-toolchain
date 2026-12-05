@@ -12,7 +12,8 @@ JSX types and runtime, this compiler, and `tsc` from `typescript@7.0.2`:
     "`on:click` on <div> uses the `on:` namespace, which was removed in Solid 2.0. Use a
     camelCase handler such as `onClick={handler}`…".
   - **solid-check and the LSP report it as `solid/removed-api`** (since PR #32's rebuild): the
-    compiler's own verdict under `solid-check.json`'s `render.generate` (`dom` or `ssr`), in a
+    compiler's own verdict under `solid-check.json`'s `render.generate` (`dom` or `ssr`), or the
+    root's Vite config read whole (each build its own: both must refuse), in a
     file TypeScript does not check or where TypeScript reports no TS2322 at the attribute
     (`on:unit-event`, which it admits). A compile reports its own `solid/removed-attribute`.
     So the plugin rule's broad report would be a second name for it: not shipped.

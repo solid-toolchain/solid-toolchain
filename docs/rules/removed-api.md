@@ -81,9 +81,13 @@ verdict (FACTS.md V): the compiler's own (`solid_plan::effective::Verdict::Remov
 read through `CheckCx::render`), with the compiler's message and no fix.
 
 - **The mode** (`CheckCx::host_modes`): what the host says the project builds,
-  `solid-check.json`'s `render.generate` (and `hydratable`) for the CLI and the language server,
-  the compile's own options in `check()`. `dom` and `ssr` read that backend's verdicts (both
-  hydration modes when `hydratable` is not given: reported where both refuse). `universal`:
+  `solid-check.json`'s `render.generate` (and `hydratable`), the command line's `--render` or
+  the editor's `render` setting, else what the root's Vite config proves of Solid's plugin
+  (`solid_project::builds::compile`), for the CLI and the language server; the compile's own
+  options in `check()`. `dom` and `ssr` read that backend's verdicts (both hydration modes when
+  `hydratable` is not given: reported where both refuse). A Vite config read whole, with
+  Solid's plugin compiling each build for itself, is both (`OutputMode::Web`): reported where
+  the DOM and the server refuse it. `universal`:
   nothing (a universal renderer's elements take the props as written: `<view classList>` sets
   classes with `@solidjs/universal` 2.0.4, gate-pr32 1). `dynamic`: the DOM's verdicts over
   plans built for that element list (`check()`), nothing over plans built otherwise (the

@@ -134,15 +134,29 @@ pub fn run(
         let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
         let mut take = |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
-                // The configuration file, or the root's Vite config (the output mode it
-                // declares to Solid's plugin, `Config::with_vite_output`).
+                // The configuration file, or a file that moves what the root's Vite config
+                // proves of Solid's compiles (`Config::with_vite`): a config of Vite or Vitest,
+                // a manifest, a workspace's marker, an ignore file, code naming Vite (a
+                // programmatic build); or a directory moved in or out (gone, one with no
+                // extension), which may bring one into the walk. (A directory created is empty:
+                // what is written in it comes as its own events.) What is reloaded rechecks
+                // nothing unless the checks it gives differ.
                 settings_changed |= event.paths.iter().any(|path| {
                     *path == settings.path
-                        || (path.parent() == Some(root)
-                            && path
+                        || (path.starts_with(root)
+                            && !path
+                                .components()
+                                .any(|part| part.as_os_str() == "node_modules")
+                            && (path
                                 .file_name()
                                 .and_then(|name| name.to_str())
-                                .is_some_and(solid_project::builds::is_vite_config_name))
+                                .is_some_and(solid_project::builds::compile::is_host_input)
+                                || solid_project::builds::compile::code_names_vite(path)
+                                || (matches!(
+                                    event.kind,
+                                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                                ) && (path.is_dir()
+                                    || (!path.exists() && path.extension().is_none())))))
                 });
                 for path in &event.paths {
                     let name = path.to_string_lossy();
@@ -262,28 +276,33 @@ pub fn run(
                         eprintln!("solid-check: warning: {warning}");
                     }
                     let update_start = Instant::now();
-                    let all: Vec<FileId> = loaded.project.graph().files().collect();
-                    if resolve != settings.resolve {
-                        let update = loaded.project.set_resolver(
-                            NodeResolver::new(resolve.clone()).with_observed_workspace(
-                                vec![root.to_owned()],
-                                vec![root.to_owned()],
-                            ),
-                        );
-                        settings.resolve = resolve;
-                        absorb(update, &mut dirty);
-                        // Any import may now name a file to load.
-                        reresolved.extend(all.iter().copied());
+                    let checks = config
+                        .checks()
+                        .resolved_with(resolve.platform, resolve.conditions.as_deref());
+                    // Nothing moved (a directory or a manifest written that says nothing new):
+                    // nothing to check again. The checks' equality covers every field, every
+                    // rule's options included.
+                    if resolve == settings.resolve && loaded.project.checks() == Some(&checks) {
+                        update_time += update_start.elapsed();
+                    } else {
+                        let all: Vec<FileId> = loaded.project.graph().files().collect();
+                        if resolve != settings.resolve {
+                            let update = loaded.project.set_resolver(
+                                NodeResolver::new(resolve.clone()).with_observed_workspace(
+                                    vec![root.to_owned()],
+                                    vec![root.to_owned()],
+                                ),
+                            );
+                            settings.resolve = resolve;
+                            absorb(update, &mut dirty);
+                            // Any import may now name a file to load.
+                            reresolved.extend(all.iter().copied());
+                        }
+                        loaded.project.set_checks(Some(checks));
+                        dirty.extend(all);
+                        update_time += update_start.elapsed();
+                        edited.push(report.display(&settings.path.to_string_lossy()).to_owned());
                     }
-                    loaded
-                        .project
-                        .set_checks(Some(config.checks().resolved_with(
-                            settings.resolve.platform,
-                            settings.resolve.conditions.as_deref(),
-                        )));
-                    dirty.extend(all);
-                    update_time += update_start.elapsed();
-                    edited.push(report.display(&settings.path.to_string_lossy()).to_owned());
                 }
                 Err(error) => {
                     let error = error.to_string();

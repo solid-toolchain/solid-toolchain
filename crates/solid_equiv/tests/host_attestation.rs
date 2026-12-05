@@ -1,0 +1,503 @@
+//! The host render configuration a project host reads off a Vite config
+//! (`solid_project::builds::compile`, H1) against what Solid's Vite plugin does with that config:
+//! each config is loaded by Vite 8 itself (`createServer` with the file as its `configFile`), and
+//! a module is transformed in the client and the SSR environments by `@solidjs/vite-plugin`
+//! 3.0.1 (the release this repository's plugin forks, with the same `getSolidOptions` and
+//! server-function pass), then rendered on the server. Every option the reader says is known
+//! must be what the plugin compiled with:
+//!
+//! - `hydratable`: the client output claims server markup (`getNextElement`) and the server's
+//!   HTML carries hydration keys (`_hk=`) exactly when it is `true`;
+//! - `generate`: `web` is a DOM client (`template(`) and a server compile (`ssr(`, no
+//!   `template(`); `dom` is the DOM's in both environments;
+//! - `effectWrapper`: the client binds a dynamic attribute in an effect (`effect(`) exactly when
+//!   it is `true` (the compiler's default where the reader says nothing);
+//! - the server-function pass: a `use server` function under `src/` becomes a client reference
+//!   (`createServerReference`), one outside `src/` is left as written, and one capturing an
+//!   enclosing binding fails the compile in both environments;
+//! - the reports the web output modes enable, in both builds: `draggable` as written, React's
+//!   `className` as the attribute `classname`, a removed 1.x form a compile error, and
+//!   `<mesh onclick={f}>`'s function written as an attribute;
+//! - a test runner's compile (Vite's `mode: "test"`, Vitest's): the client claims server markup
+//!   exactly as the runner's `hydratable` says where it is known.
+//!
+//! And where the reader proves nothing, the plugin compiles otherwise than a reading of the
+//! options it does read would say ([`REFUSED`]; and a config other than the root's
+//! `vite.config.*` loaded, as `vite --config` and Vitest do, where `root_compile` refuses).
+
+use std::path::{Path, PathBuf};
+
+use solid_project::builds::compile::{compile, root_compile, server_functions_hold};
+use solid_semantic::host::{Known, OutputMode};
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The installed package `name` at a version starting `version` (`pnpm install`'s store).
+fn package(name: &str, version: &str) -> PathBuf {
+    let store = workspace().join("node_modules/.pnpm");
+    let prefix = format!("{}@{version}", name.replace('/', "+"));
+    let entry = std::fs::read_dir(&store)
+        .expect("pnpm install")
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .unwrap_or_else(|| panic!("{prefix} in {}", store.display()));
+    std::fs::canonicalize(entry.path().join("node_modules").join(name)).unwrap()
+}
+
+/// What the plugin did with one config.
+#[derive(Debug)]
+struct Seen {
+    /// The client output claims server markup.
+    client_hydrates: bool,
+    /// The client output is the DOM's (`template(`).
+    client_dom: bool,
+    /// The client binds the dynamic attribute in an effect.
+    client_effect: bool,
+    /// The SSR environment's output is the server's (`ssr(`, no `template(`).
+    ssr_server: bool,
+    /// The server-rendered HTML, `None` when the SSR output does not render on the server.
+    html: Option<String>,
+    /// The client's template writes React's `className` as the attribute `classname` (any
+    /// case), not `class`.
+    client_classname: bool,
+    /// Whether each removed form's module failed to compile, in the client then the SSR
+    /// environment.
+    refused: Vec<bool>,
+    /// The client writes `<mesh onclick={f}>`'s function as the attribute `onclick`.
+    mesh_attribute: bool,
+    /// Whether a server function capturing an enclosing binding failed to compile, in the
+    /// client then the SSR environment.
+    capture: Vec<bool>,
+    /// The `use server` module under `src/` became a client reference.
+    src_extracted: bool,
+    /// The same module outside `src/` did.
+    lib_extracted: bool,
+    /// The client claims server markup in a test runner's compile (`mode: "test"`).
+    test_hydrates: bool,
+}
+
+impl Seen {
+    fn of(value: &serde_json::Value) -> Seen {
+        let flag = |name: &str| value[name].as_bool().expect(name);
+        Seen {
+            client_hydrates: flag("client_hydrates"),
+            client_dom: flag("client_dom"),
+            client_effect: flag("client_effect"),
+            ssr_server: flag("ssr_server"),
+            html: value["html"].as_str().map(str::to_owned),
+            client_classname: flag("client_classname"),
+            refused: value["refused"]
+                .as_array()
+                .expect("refused")
+                .iter()
+                .map(|refused| refused.as_bool().expect("a flag"))
+                .collect(),
+            mesh_attribute: flag("mesh_attribute"),
+            capture: value["capture"]
+                .as_array()
+                .expect("capture")
+                .iter()
+                .map(|refused| refused.as_bool().expect("a flag"))
+                .collect(),
+            src_extracted: flag("src_extracted"),
+            lib_extracted: flag("lib_extracted"),
+            test_hydrates: flag("test_hydrates"),
+        }
+    }
+}
+
+const CONFIGS: [&str; 11] = [
+    "solid()",
+    "solid({ start: true })",
+    "solid({ start: true, ssr: true, solid: { hydratable: true } })",
+    "solid({ ssr: true })",
+    "solid({ ssr: false, solid: { hydratable: true } })",
+    "solid({ ssr: true, solid: { hydratable: false } })",
+    "solid({ solid: { effectWrapper: false } })",
+    "solid({ solid: { effectWrapper: true }, ssr: true })",
+    "solid({ solid: { generate: 'dom' } })",
+    "solid({ serverFunctions: true })",
+    "solid({ serverFunctions: { directive: 'use server' }, ssr: true })",
+];
+
+/// Options the reader refuses, each with what a reading of only the options it does read
+/// would say, which the plugin's compile contradicts: `(plugin, solid's compiler compiles the
+/// page, the client hydrates)`.
+const REFUSED: [(&str, bool, bool); 2] = [
+    // A compiler option not read (B1): Solid's compiler skips a module with no
+    // `@jsxImportSource solid-js` pragma, and Vite compiles it as React's.
+    (
+        "solid({ solid: { requireImportSource: 'solid-js' } })",
+        true,
+        false,
+    ),
+    // Inherited options (B2): the plugin reads `ssr` through the prototype.
+    ("solid({ __proto__: { ssr: true } })", true, false),
+];
+
+const PAGE: &str = "export default function Page(props) { return <div draggable class={props.c}>Hello {props.name}<p className=\"r\" /></div>; }\n";
+
+/// A project at `dir` with the packages linked and the page written.
+fn project(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir.join("node_modules/@solidjs")).unwrap();
+    // A repository's root (`root_compile` reads only one).
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+    for (name, version) in [
+        ("@solidjs/vite-plugin", "3.0.1"),
+        ("solid-js", "2.0.4"),
+        ("@solidjs/web", "2.0.4"),
+        ("vite", "8."),
+    ] {
+        std::os::unix::fs::symlink(package(name, version), dir.join("node_modules").join(name))
+            .unwrap();
+    }
+    std::fs::write(dir.join("src/Page.jsx"), PAGE).unwrap();
+    // Start mode's app root.
+    std::fs::write(
+        dir.join("src/App.jsx"),
+        "export default function App() { return <main />; }\n",
+    )
+    .unwrap();
+}
+
+/// A config of Solid's plugin called as `plugin`.
+fn config(plugin: &str) -> String {
+    format!(
+        "import solid from '@solidjs/vite-plugin';\nexport default {{ plugins: [{plugin}] }};\n"
+    )
+}
+
+/// Runs `script` with Node in `dir`, and reads the JSON it prints last.
+fn node(dir: &Path, script: &str) -> Vec<serde_json::Value> {
+    let runner = dir.join("probe.mjs");
+    std::fs::write(&runner, script).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&runner)
+        .current_dir(dir)
+        .output()
+        .expect("node");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(stdout.lines().last().unwrap_or_default()).expect("the probe's JSON")
+}
+
+/// A script printing, for each `(config file, mode)`, whether Solid's compiler compiled the
+/// page for the client (`solid`) and whether the client claims server markup (`hydrates`).
+fn light(dir: &Path, jobs: &[(PathBuf, &str)]) -> String {
+    let jobs = serde_json::to_string(
+        &jobs
+            .iter()
+            .map(|(path, mode)| (path.display().to_string(), *mode))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    format!(
+        r#"import {{ createServer }} from "vite";
+const out = [];
+for (const [configFile, mode] of {jobs}) {{
+  const server = await createServer({{
+    root: {root:?}, configFile, mode, logLevel: "silent", appType: "custom",
+    server: {{ middlewareMode: true, hmr: false, watch: null }},
+    optimizeDeps: {{ noDiscovery: true, include: [] }},
+  }});
+  try {{
+    let client = null;
+    try {{
+      client = (await server.environments.client.transformRequest("/src/Page.jsx")).code;
+    }} catch {{}}
+    out.push({{
+      solid: client !== null && client.includes("template("),
+      hydrates: client !== null && client.includes("getNextElement"),
+    }});
+  }} finally {{
+    await server.close();
+  }}
+}}
+console.log(JSON.stringify(out));
+"#,
+        root = dir.display().to_string(),
+    )
+}
+
+/// What the light probe saw: `(solid, hydrates)`.
+fn lightly(value: &serde_json::Value) -> (bool, bool) {
+    (
+        value["solid"].as_bool().expect("solid"),
+        value["hydrates"].as_bool().expect("hydrates"),
+    )
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn the_attested_options_are_the_plugin_s() {
+    let dir = std::env::temp_dir().join(format!("solid-equiv-host-{}", std::process::id()));
+    project(&dir);
+    // The removed 1.x forms `solid/removed-api` reports (its JSX half).
+    for (index, element) in [
+        "<div classList={{ a: true }} />",
+        "<button on:click={() => 1}>x</button>",
+        "<input attr:x=\"1\" />",
+    ]
+    .iter()
+    .enumerate()
+    {
+        std::fs::write(
+            dir.join(format!("src/Removed{index}.jsx")),
+            format!("export default () => {element};\n"),
+        )
+        .unwrap();
+    }
+    // `solid/event-handlers`: a lower-case `on…` on an element no HTML names, and
+    // `solid/no-invalid-server-capture`: a server function capturing an enclosing binding.
+    std::fs::write(
+        dir.join("src/Mesh.jsx"),
+        "export default () => <mesh onclick={() => 1} />;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/capture.js"),
+        "export function outer() { const secret = 1; return async () => { 'use server'; return secret; }; }\n",
+    )
+    .unwrap();
+    let functions = "export async function save(x) { 'use server'; return x + 1; }\n";
+    std::fs::write(dir.join("src/fns.js"), functions).unwrap();
+    std::fs::write(dir.join("lib/fns.js"), functions).unwrap();
+    let mut configs = Vec::new();
+    for (index, plugin) in CONFIGS.iter().enumerate() {
+        let path = dir.join(format!("vite.config.{index}.js"));
+        let text = config(plugin);
+        std::fs::write(&path, &text).unwrap();
+        configs.push((path, text));
+    }
+    let script = format!(
+        r#"import {{ createServer }} from "vite";
+const out = [];
+for (const configFile of {configs}) {{
+  const server = await createServer({{
+    root: {root:?}, configFile, logLevel: "silent", appType: "custom",
+    server: {{ middlewareMode: true, hmr: false, watch: null }},
+    optimizeDeps: {{ noDiscovery: true, include: [] }},
+  }});
+  try {{
+    const client = (await server.environments.client.transformRequest("/src/Page.jsx")).code;
+    const ssr = (await server.environments.ssr.transformRequest("/src/Page.jsx")).code;
+    let html = null;
+    try {{
+      const {{ renderToString }} = await server.ssrLoadModule("@solidjs/web");
+      const {{ default: Page }} = await server.ssrLoadModule("/src/Page.jsx");
+      html = renderToString(() => Page({{ name: "x", c: "k" }}));
+    }} catch {{}}
+    const refused = [];
+    for (const index of [0, 1, 2]) {{
+      for (const environment of [server.environments.client, server.environments.ssr]) {{
+        try {{
+          await environment.transformRequest(`/src/Removed${{index}}.jsx`);
+          refused.push(false);
+        }} catch {{
+          refused.push(true);
+        }}
+      }}
+    }}
+    const mesh = (await server.environments.client.transformRequest("/src/Mesh.jsx")).code;
+    const capture = [];
+    for (const environment of [server.environments.client, server.environments.ssr]) {{
+      try {{
+        await environment.transformRequest("/src/capture.js");
+        capture.push(false);
+      }} catch {{
+        capture.push(true);
+      }}
+    }}
+    const src = (await server.environments.client.transformRequest("/src/fns.js")).code;
+    const lib = (await server.environments.client.transformRequest("/lib/fns.js")).code;
+    // A test runner's compile of the same config (Vitest's `mode`).
+    const tester = await createServer({{
+      root: {root:?}, configFile, mode: "test", logLevel: "silent", appType: "custom",
+      server: {{ middlewareMode: true, hmr: false, watch: null }},
+      optimizeDeps: {{ noDiscovery: true, include: [] }},
+    }});
+    let test_hydrates;
+    try {{
+      const test = (await tester.environments.client.transformRequest("/src/Page.jsx")).code;
+      test_hydrates = test.includes("getNextElement");
+    }} finally {{
+      await tester.close();
+    }}
+    out.push({{
+      client_hydrates: client.includes("getNextElement"),
+      client_dom: client.includes("template("),
+      client_effect: client.includes("effect("),
+      ssr_server: ssr.includes("ssr)(") && !ssr.includes("template("),
+      html,
+      client_classname: /<p classname[ =>]/i.test(client) && !/<p class[ =>]/.test(client),
+      refused,
+      mesh_attribute: /setAttribute\([^,]+, "onclick"/.test(mesh),
+      capture,
+      src_extracted: src.includes("createServerReference"),
+      lib_extracted: lib.includes("createServerReference"),
+      test_hydrates,
+    }});
+  }} finally {{
+    await server.close();
+  }}
+}}
+console.log(JSON.stringify(out));
+"#,
+        configs = serde_json::to_string(
+            &configs
+                .iter()
+                .map(|(path, _)| path.display().to_string())
+                .collect::<Vec<_>>()
+        )
+        .unwrap(),
+        root = dir.display().to_string(),
+    );
+    let seen: Vec<Seen> = node(&dir, &script).iter().map(Seen::of).collect();
+    assert_eq!(seen.len(), CONFIGS.len());
+    let root = dir.to_string_lossy();
+    for (((path, text), seen), plugin) in configs.iter().zip(&seen).zip(CONFIGS) {
+        let read = compile(&path.to_string_lossy(), text)
+            .unwrap_or_else(|| panic!("{plugin}: the reader proves nothing"));
+        let render = &read.render;
+        match render.hydratable {
+            Known::Known(hydratable) => {
+                assert_eq!(seen.client_hydrates, hydratable, "{plugin}: {seen:?}");
+                if let Some(html) = &seen.html {
+                    assert_eq!(html.contains("_hk="), hydratable, "{plugin}: {html}");
+                }
+            }
+            Known::Unknown => panic!("{plugin}: `hydratable` is written in literals"),
+        }
+        match &render.generate {
+            Known::Known(OutputMode::Web) => {
+                assert!(seen.client_dom && seen.ssr_server, "{plugin}: {seen:?}");
+                // What the rules that need a web output report, in both builds: `draggable`
+                // as written (`draggable=""`), React's `className` as the attribute
+                // `classname`, and every removed form a compile error.
+                let html = seen.html.as_deref().expect("a server render");
+                assert!(html.contains(" draggable"), "{plugin}: {html}");
+                // (HTML attribute names are ASCII case-insensitive: the parser reads it as
+                // `classname`, never the `class` attribute.)
+                assert!(
+                    html.to_ascii_lowercase().contains("<p classname=\"r\">"),
+                    "{plugin}: {html}"
+                );
+                assert!(seen.client_classname, "{plugin}: {seen:?}");
+                assert_eq!(seen.refused, [true; 6], "{plugin}: {seen:?}");
+                assert!(seen.mesh_attribute, "{plugin}: {seen:?}");
+            }
+            Known::Known(OutputMode::Dom) => {
+                assert!(seen.client_dom && !seen.ssr_server, "{plugin}: {seen:?}");
+            }
+            other => panic!("{plugin}: {other:?}"),
+        }
+        // The compiler's default where the reader says nothing (`Checks::default_render`).
+        let effect = render.effect_wrapper.known().copied().unwrap_or(true);
+        assert_eq!(seen.client_effect, effect, "{plugin}: {seen:?}");
+        assert_eq!(
+            read.server_functions, seen.src_extracted,
+            "{plugin}: {seen:?}"
+        );
+        assert!(server_functions_hold(&root, &format!("{root}/src/fns.js")));
+        assert!(!server_functions_hold(&root, &format!("{root}/lib/fns.js")));
+        assert!(!seen.lib_extracted, "{plugin}: {seen:?}");
+        // The pass rejects a capture in both builds wherever it runs.
+        assert_eq!(
+            seen.capture, [read.server_functions; 2],
+            "{plugin}: {seen:?}"
+        );
+        // A server render exists where the reader says so (`ssr`, or `start`, whose server
+        // entry renders the `Document` shell).
+        if render.server_render == Known::Known(true) {
+            assert!(
+                plugin.contains("ssr: true") || plugin.contains("start: true"),
+                "{plugin}"
+            );
+        }
+        // A test runner's compile, where the reader says what it is.
+        let runner = read.runner.as_ref().expect("no config of Vitest's here");
+        match runner.hydratable {
+            Known::Known(hydratable) => {
+                assert_eq!(seen.test_hydrates, hydratable, "{plugin}: {seen:?}");
+            }
+            // Vitest's posture: `hydratable: false` whatever `ssr` says (the reader keeps it
+            // unknown: Vitest may read another config, and `mode` is its).
+            Known::Unknown => assert!(!seen.test_hydrates, "{plugin}: {seen:?}"),
+        }
+    }
+    // The configs the reader refuses: each one's compile contradicts a reading of the options
+    // it does read alone.
+    let refused: Vec<_> = REFUSED
+        .iter()
+        .enumerate()
+        .map(|(index, (plugin, ..))| {
+            let path = dir.join(format!("vite.refused.{index}.js"));
+            std::fs::write(&path, config(plugin)).unwrap();
+            (path, "development")
+        })
+        .collect();
+    let seen = node(&dir, &light(&dir, &refused));
+    for (((path, _), seen), (plugin, solid, hydrates)) in refused.iter().zip(&seen).zip(REFUSED) {
+        assert_eq!(
+            compile(&path.to_string_lossy(), &config(plugin)),
+            None,
+            "{plugin}"
+        );
+        assert_ne!(lightly(seen), (solid, hydrates), "{plugin}: {seen}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // A config other than the root's `vite.config.*` loaded: a build's `--config` (B4) and
+    // Vitest's own config (its test mode), where the root's says otherwise. `root_compile`
+    // refuses the app, or its test runner's modules.
+    let elsewhere =
+        std::env::temp_dir().join(format!("solid-equiv-elsewhere-{}", std::process::id()));
+    for (name, root, other, file, mode) in [
+        (
+            "config",
+            "solid()",
+            "solid({ ssr: true })",
+            "vite.ssr.config.js",
+            "development",
+        ),
+        (
+            "vitest",
+            "solid({ solid: { hydratable: false } })",
+            "solid({ solid: { hydratable: true } })",
+            "vitest.config.js",
+            "test",
+        ),
+    ] {
+        let dir = elsewhere.join(name);
+        project(&dir);
+        std::fs::write(dir.join("vite.config.js"), config(root)).unwrap();
+        std::fs::write(dir.join(file), config(other)).unwrap();
+        // (Read before the probe's script, which names Vite, is written beside it.)
+        let found = root_compile(&dir);
+        let seen = node(&dir, &light(&dir, &[(dir.join(file), mode)]));
+        let (solid, hydrates) = lightly(&seen[0]);
+        assert!(solid, "{name}");
+        let read = compile("/vite.config.js", &config(root)).unwrap();
+        let said = if mode == "test" {
+            read.runner.as_ref().unwrap().hydratable.clone()
+        } else {
+            read.render.hydratable.clone()
+        };
+        assert_eq!(said, Known::Known(!hydrates), "{name}");
+        if mode == "test" {
+            assert_eq!(found.expect("the app's").runner, None, "{name}");
+        } else {
+            assert_eq!(found, None, "{name}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&elsewhere);
+}

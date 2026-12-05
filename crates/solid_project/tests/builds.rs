@@ -1647,3 +1647,512 @@ export function render(url) { return renderToString(() => <Link0 who={url} />); 
         vec!["createSignal('')"]
     );
 }
+
+/// H1: what a Vite config proves of Solid's compiles (`builds::compile`), read only from
+/// literals: the options Solid's plugin passes its compiler in each build (held to
+/// `@solidjs/vite-plugin` 3.0.1 at runtime by `solid_equiv`'s `host_attestation`), and nothing
+/// from a config any part of which is not read, or which names an option not read.
+#[test]
+fn what_a_vite_config_proves_of_solid_s_compiles() {
+    use solid_project::builds::compile::compile;
+    use solid_semantic::host::{Known, OutputMode};
+    let read = |text: &str| compile("/app/vite.config.ts", text);
+    let plugin = |options: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nimport tailwind from '@tailwindcss/vite';\nexport default defineConfig({{ plugins: [tailwind(), solid({options})] }});"
+        )
+    };
+    let runner = |compile: &solid_project::builds::compile::Compile| {
+        compile
+            .runner
+            .as_ref()
+            .expect("a runner")
+            .hydratable
+            .clone()
+    };
+    // The plugin's posture.
+    let none = read(&plugin("")).unwrap();
+    assert_eq!(none.render.generate, Known::Known(OutputMode::Web));
+    assert_eq!(none.render.hydratable, Known::Known(false));
+    assert_eq!(none.render.server_render, Known::Unknown);
+    assert_eq!(none.render.effect_wrapper, Known::Unknown);
+    assert_eq!(runner(&none), Known::Unknown);
+    assert!(!none.server_functions);
+    let ssr = read(&plugin("{ ssr: true }")).unwrap();
+    assert_eq!(ssr.render.hydratable, Known::Known(true));
+    assert_eq!(ssr.render.server_render, Known::Known(true));
+    assert_eq!(runner(&ssr), Known::Unknown);
+    let start = read(&plugin("{ start: { ssr: false } }")).unwrap();
+    assert_eq!(start.render.hydratable, Known::Known(false));
+    assert_eq!(start.render.server_render, Known::Known(true));
+    // The compiler's options over it.
+    let written = read(&plugin(
+        "{ ssr: true, solid: { hydratable: false, effectWrapper: false, generate: 'dom' } }",
+    ))
+    .unwrap();
+    assert_eq!(written.render.hydratable, Known::Known(false));
+    assert_eq!(runner(&written), Known::Known(false));
+    assert_eq!(written.render.effect_wrapper, Known::Known(false));
+    assert_eq!(written.render.generate, Known::Known(OutputMode::Dom));
+    for (generate, mode) in [
+        ("'universal'", Known::Known(OutputMode::Universal)),
+        ("'ssr'", Known::Known(OutputMode::Ssr)),
+        ("'other'", Known::Unknown),
+        ("mode", Known::Unknown),
+    ] {
+        assert_eq!(
+            read(&plugin(&format!("{{ solid: {{ generate: {generate} }} }}")))
+                .unwrap()
+                .render
+                .generate,
+            mode,
+            "{generate}"
+        );
+    }
+    // A value not written as a literal: that option unknown. `start` only says whether the
+    // server renders (`hydratable` follows `ssr` either way).
+    for start in ["{ start: options }", "{ start: { __proto__: x } }"] {
+        let found = read(&plugin(start)).unwrap();
+        assert_eq!(found.render.server_render, Known::Unknown, "{start}");
+        assert_eq!(found.render.hydratable, Known::Known(false), "{start}");
+    }
+    let computed = read(&plugin("{ ssr: process.env.SSR === '1' }")).unwrap();
+    assert_eq!(computed.render.hydratable, Known::Unknown);
+    assert_eq!(computed.render.server_render, Known::Unknown);
+    assert_eq!(computed.render.generate, Known::Known(OutputMode::Web));
+    assert_eq!(
+        read(&plugin("{ solid: { hydratable: flag } }"))
+            .unwrap()
+            .render
+            .hydratable,
+        Known::Unknown
+    );
+    // The server-function pass, with its default filter and directive.
+    for options in [
+        "{ serverFunctions: true }",
+        "{ serverFunctions: {} }",
+        "{ serverFunctions: { directive: 'use server' } }",
+    ] {
+        assert!(
+            read(&plugin(options)).unwrap().server_functions,
+            "{options}"
+        );
+    }
+    assert!(
+        !read(&plugin("{ serverFunctions: false }"))
+            .unwrap()
+            .server_functions
+    );
+    assert!(
+        !read("import solid from '@solidjs/vite-plugin';\nexport default { root: 'web', plugins: [solid({ serverFunctions: true })] };")
+            .unwrap()
+            .server_functions
+    );
+    // Vitest may compile test modules under another config.
+    for (test, kept) in [
+        ("{ environment: 'jsdom' }", true),
+        ("{ projects: ['a'] }", false),
+        ("{ workspace: 'w' }", false),
+        ("{ ...shared }", false),
+        ("shared", false),
+    ] {
+        let text = format!(
+            "import solid from '@solidjs/vite-plugin';\nexport default {{ test: {test}, plugins: [solid()] }};"
+        );
+        assert_eq!(read(&text).unwrap().runner.is_some(), kept, "{test}");
+    }
+    // Nothing proven.
+    let refused = [
+        // Another plugin may compile the JSX, or hand Solid's other code.
+        "import solid from '@solidjs/vite-plugin';\nimport other from 'other';\nexport default { plugins: [other(), solid()] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid(), ...more] };".to_owned(),
+        // Options not read whole.
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ ...options })] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid(options)] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ get ssr() { return true; } })] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ [key]: true })] };".to_owned(),
+        // Inherited options (the plugin reads them; `__proto__` sets the prototype).
+        "import solid from '@solidjs/vite-plugin';\nexport default { __proto__: { root: 'web' }, plugins: [solid()] };".to_owned(),
+        // Vitest's posture.
+        "import solid from '@solidjs/vite-plugin';\nexport default { mode: 'test', plugins: [solid()] };".to_owned(),
+        // No Solid plugin, two, or another export of its package.
+        "export default { plugins: [] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid(), solid()] };".to_owned(),
+        "import { serverFunctions } from '@yumemi-thomas/solid-toolchain-vite-plugin';\nexport default { plugins: [serverFunctions()] };".to_owned(),
+        // A plugin whose posture is not checked here: another, and this repository's fork.
+        "import solid from 'vite-plugin-solid';\nexport default { plugins: [solid()] };".to_owned(),
+        "import solid from '@yumemi-thomas/solid-toolchain-vite-plugin';\nexport default { plugins: [solid({ ssr: true })] };".to_owned(),
+        // A config not read.
+        "export default ({ mode }) => ({ plugins: [] });".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nconst plugins = [solid()];\nexport default { plugins };".to_owned(),
+    ]
+    .into_iter()
+    .chain(
+        [
+            // Which modules the plugin compiles, which compiler, or what reaches it.
+            "{ include: ['src/**'] }",
+            "{ exclude: ['x'] }",
+            "{ babel: { plugins: [] } }",
+            "{ extensions: ['.mdx'] }",
+            "{ compiler: 'native' }",
+            "{ frontends: {} }",
+            "{ dev: false }",
+            // Inherited options, quoted or not.
+            "{ __proto__: { ssr: true } }",
+            "{ '__proto__': { ssr: true } }",
+            // The compiler's options not read: whether it compiles a module, and what the
+            // rules read of its output.
+            "{ solid: { requireImportSource: 'solid-js' } }",
+            "{ solid: { staticMarker: '@once' } }",
+            "{ solid: { builtIns: [] } }",
+            "{ solid: { moduleName: './r', generate: 'universal' } }",
+            "{ solid: { __proto__: { hydratable: true } } }",
+            "{ solid: compilerOptions }",
+            "{ solid: { ...base } }",
+            // The pass's options not read.
+            "{ serverFunctions: { directive: 'use api' } }",
+            "{ serverFunctions: { filter: { include: ['app/**'] } } }",
+            "{ serverFunctions: { components: true } }",
+            "{ serverFunctions: { endpoint: '/_fn' } }",
+            "{ serverFunctions: { __proto__: { directive: 'use api' } } }",
+            "{ serverFunctions: { ...more } }",
+            "{ serverFunctions: on }",
+        ]
+        .map(plugin),
+    );
+    for text in refused {
+        assert_eq!(read(&text), None, "{text}");
+    }
+}
+
+/// H1: what the files around the root's Vite config say of it (`builds::compile::root_compile`):
+/// it attests only as the one config compiling the project's modules, with the plugin read
+/// installed.
+#[test]
+fn the_root_s_vite_config_alone() {
+    use solid_project::builds::compile::{names_vite, root_compile, script_elsewhere};
+    const CONFIG: &str = "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ ssr: true })] };\n";
+    let installed =
+        |version: &str| format!(r#"{{ "name": "@solidjs/vite-plugin", "version": "{version}" }}"#);
+    let base = std::env::temp_dir().join(format!("solid-root-compile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let project = |name: &str, files: &[(&str, &str)]| {
+        let dir = base.join(name);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    };
+    let plugin = installed("3.0.1");
+    let app = |extra: &[(&'static str, &'static str)]| {
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("vite.config.js", CONFIG),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                plugin.as_str(),
+            ),
+            ("src/a.jsx", "export const A = () => <li />;\n"),
+        ];
+        files.extend_from_slice(extra);
+        files
+    };
+    let read = |name: &str, files: &[(&str, &str)]| root_compile(&project(name, files));
+    let found = read("plain", &app(&[])).expect("the root's config");
+    assert!(found.runner.is_some());
+    // Code that names Vite only as types, or Vitest: no build of its own.
+    for (name, extra) in [
+        (
+            "env-types",
+            (
+                "src/vite-env.d.ts",
+                "/// <reference types=\"vite/client\" />\n",
+            ),
+        ),
+        (
+            "vitest-import",
+            (
+                "src/a.test.ts",
+                "import { test } from 'vitest';\n/// <reference types=\"vite/client\" />\n",
+            ),
+        ),
+    ] {
+        assert!(read(name, &app(&[extra])).is_some(), "{name}");
+    }
+    // Vitest reads its own config, or the one a script names, for test modules.
+    for (name, extra) in [
+        ("vitest", ("vitest.config.ts", "export default {};\n")),
+        ("vitest-workspace", ("vitest.workspace.json", "[]\n")),
+        (
+            "vitest-script",
+            (
+                "package.json",
+                r#"{ "scripts": { "test": "vitest --config vitest.unit.ts" } }"#,
+            ),
+        ),
+    ] {
+        let found = read(name, &app(&[extra])).expect(name);
+        assert_eq!(found.runner, None, "{name}");
+    }
+    // Nothing proven.
+    let other = installed("3.1.0");
+    let prerelease = installed("3.0.2-beta.1");
+    let fork = r#"{ "name": "@yumemi-thomas/solid-toolchain-vite-plugin", "version": "0.0.0" }"#;
+    for (name, files) in [
+        // Another config the build may read.
+        ("ssr-config", app(&[("vite.ssr.config.js", CONFIG)])),
+        (
+            "script-config",
+            app(&[(
+                "package.json",
+                r#"{ "scripts": { "build": "vite build --config vite.ssr.config.js" } }"#,
+            )]),
+        ),
+        (
+            "script-root",
+            app(&[(
+                "package.json",
+                r#"{ "scripts": { "build": "vite build web" } }"#,
+            )]),
+        ),
+        ("unread-manifest", app(&[("package.json", "{")])),
+        // A mode the plugin compiles otherwise (`test`: no hydration), or a config reads.
+        (
+            "script-mode",
+            app(&[(
+                "package.json",
+                r#"{ "scripts": { "e2e": "vite --mode test" } }"#,
+            )]),
+        ),
+        // A programmatic build (N1): its own plugins, whatever the root's config says; and a
+        // tool's config compiling with Vite.
+        (
+            "programmatic",
+            app(&[(
+                "scripts/build.mjs",
+                "import { build } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nawait build({ configFile: false, plugins: [solid({ ssr: true })] });\n",
+            )]),
+        ),
+        (
+            "hidden-tool",
+            app(&[(
+                ".storybook/main.ts",
+                "export default { framework: '@storybook/solid-vite' };\n",
+            )]),
+        ),
+        // No one repository (N4): none, a submodule's or a worktree's `.git` file, or one
+        // nested in another; the walk would stop short of what may compile the modules.
+        (
+            "no-git",
+            vec![
+                ("vite.config.js", CONFIG),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    plugin.as_str(),
+                ),
+            ],
+        ),
+        (
+            "git-file",
+            vec![
+                (".git", "gitdir: ../.git/modules/app\n"),
+                ("vite.config.js", CONFIG),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    plugin.as_str(),
+                ),
+            ],
+        ),
+        // A prerelease of the plugin read.
+        (
+            "prerelease",
+            vec![
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("vite.config.js", CONFIG),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    prerelease.as_str(),
+                ),
+            ],
+        ),
+        // Another app in the project, or in a directory it does not walk to.
+        (
+            "nested",
+            app(&[("web/vite.config.ts", "export default {};\n")]),
+        ),
+        (
+            "nested-vitest",
+            app(&[("web/vitest.config.ts", "export default {};\n")]),
+        ),
+        // A workspace's package: another package's app may compile its sources.
+        (
+            "workspace",
+            app(&[("package.json", r#"{ "workspaces": ["packages/*"] }"#)]),
+        ),
+        ("turbo", app(&[("turbo.json", "{}")])),
+        // The plugin read, not installed or at another version.
+        (
+            "missing",
+            vec![
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("vite.config.js", CONFIG),
+            ],
+        ),
+        (
+            "other-version",
+            vec![
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("vite.config.js", CONFIG),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    other.as_str(),
+                ),
+            ],
+        ),
+        (
+            "fork",
+            vec![
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("vite.config.js", CONFIG),
+                ("node_modules/@solidjs/vite-plugin/package.json", fork),
+            ],
+        ),
+    ] {
+        assert_eq!(read(name, &files), None, "{name}");
+    }
+    // A monorepo's package (B3): the workspace's root above it, and a second app beside it
+    // in the repository.
+    let mono = project(
+        "mono",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "pnpm-workspace.yaml",
+                "packages: ['apps/*', 'packages/*']\n",
+            ),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                plugin.as_str(),
+            ),
+            ("apps/web/vite.config.js", CONFIG),
+            ("packages/ui/vite.config.js", CONFIG),
+            (
+                "packages/ui/src/index.jsx",
+                "export const A = () => <li />;\n",
+            ),
+        ],
+    );
+    assert_eq!(root_compile(&mono.join("packages/ui")), None);
+    let siblings = project(
+        "siblings",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                plugin.as_str(),
+            ),
+            ("apps/web/vite.config.js", CONFIG),
+            ("packages/ui/vite.config.js", CONFIG),
+        ],
+    );
+    assert_eq!(root_compile(&siblings.join("packages/ui")), None);
+    let above = project(
+        "above",
+        &[
+            ("vite.config.js", CONFIG),
+            ("ui/.git/HEAD", "ref: refs/heads/main\n"),
+            ("ui/vite.config.js", CONFIG),
+            (
+                "ui/node_modules/@solidjs/vite-plugin/package.json",
+                plugin.as_str(),
+            ),
+        ],
+    );
+    assert_eq!(root_compile(&above.join("ui")), None);
+    let nested = project(
+        "nested-repository",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("app/.git/HEAD", "ref: refs/heads/main\n"),
+            ("app/vite.config.js", CONFIG),
+            (
+                "app/node_modules/@solidjs/vite-plugin/package.json",
+                plugin.as_str(),
+            ),
+        ],
+    );
+    assert_eq!(root_compile(&nested.join("app")), None);
+    std::fs::remove_dir_all(&base).unwrap();
+    // A script's `vite` and `vitest`: `(vite reads another, vitest reads another)`.
+    for (script, elsewhere) in [
+        ("vite", (false, false)),
+        ("vite build", (false, false)),
+        ("vite build --outDir dist --base /app/", (false, false)),
+        ("vite build --mode staging --outDir dist", (true, false)),
+        ("pnpm exec vite preview --port 4000", (false, false)),
+        ("tsc && vite build", (false, false)),
+        ("vitest run src/a.test.ts", (false, false)),
+        ("vite build -c vite.ssr.config.ts", (true, false)),
+        ("vite build --config=vite.ssr.config.ts", (true, false)),
+        ("vite build web", (true, false)),
+        ("vite --mode test", (true, false)),
+        ("vite build -m=staging", (true, false)),
+        ("vitest --mode e2e", (false, true)),
+        ("vite web", (true, false)),
+        ("npx vite && vitest --root app", (false, true)),
+        (
+            "cross-env A=1 ./node_modules/.bin/vitest -c v.ts",
+            (false, true),
+        ),
+        ("vitest --workspace w.json", (false, true)),
+    ] {
+        assert_eq!(script_elsewhere(script), elsewhere, "{script}");
+    }
+    // What names Vite: a quoted token with a `vite` segment.
+    for (text, named) in [
+        ("import { build } from 'vite';", true),
+        ("const { createServer } = require(\"vite\");", true),
+        ("await import(`vite`);", true),
+        ("import solid from '@solidjs/vite-plugin';", true),
+        ("import solid from 'vite-plugin-solid';", true),
+        ("framework: '@storybook/solid-vite'", true),
+        ("import 'vite/client';", true),
+        ("import { test } from 'vitest';", false),
+        ("import react from '@vitejs/plugin-react';", false),
+        ("const logo = '/vite.svg';", false),
+        ("// built with vite", false),
+        ("/// <reference types=\"vite/client\" />", false),
+        ("const invite = 'invite-only';", false),
+    ] {
+        assert_eq!(names_vite(text), named, "{text}");
+    }
+}
+
+/// The server-function pass's default filter: `src/**/*.{jsx,tsx,tsrx,ts,js,mjs,cjs}` under the
+/// app's root, outside `node_modules`.
+#[test]
+fn the_server_function_pass_s_default_filter() {
+    use solid_project::builds::compile::server_functions_hold;
+    for path in [
+        "/app/src/a.ts",
+        "/app/src/deep/b.tsx",
+        "/app/src/c.mjs",
+        "/app/src/d.tsrx",
+    ] {
+        assert!(server_functions_hold("/app", path), "{path}");
+        assert!(server_functions_hold("/app/", path), "{path}");
+    }
+    for path in [
+        "/app/lib/a.ts",
+        "/app/a.ts",
+        "/apps/src/a.ts",
+        "/app/src/a.json",
+        "/app/src/node_modules/x/a.js",
+        "/app/src/.ts",
+        "/other/app/src/a.ts",
+    ] {
+        assert!(!server_functions_hold("/app", path), "{path}");
+    }
+}

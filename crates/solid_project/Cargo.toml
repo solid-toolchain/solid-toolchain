@@ -13,6 +13,7 @@ description = "The project host (ARCHITECTURE.md D10): the module graph, the rev
 tsrx = ["solid_frontend/tsrx", "solid_compile/tsrx"]
 
 [dependencies]
+ignore = "0.4.35"
 memchr.workspace = true
 oxc_allocator.workspace = true
 oxc_ast.workspace = true

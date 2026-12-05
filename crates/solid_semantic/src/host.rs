@@ -128,6 +128,12 @@ impl<T> From<Option<T>> for Known<T> {
 pub enum OutputMode {
     Dom,
     Ssr,
+    /// The DOM's in the client build and the server's in the server build: each build compiles
+    /// the module for itself, as Solid's Vite plugin does (a project host that read the plugin's
+    /// options in the project's Vite config; a compile always knows which one it is). Every
+    /// native element is the DOM's or the server's HTML; which of the two lays a module out
+    /// depends on the build that loads it.
+    Web,
     /// A custom renderer (`moduleName`) lays out every native element.
     Universal,
     /// The DOM renderer lays out the native tags listed (as written); the universal renderer
@@ -139,7 +145,7 @@ impl OutputMode {
     /// Whether `tag`, a native element, is the DOM's (or the server's HTML).
     pub fn dom_tag(&self, tag: &str) -> bool {
         match self {
-            OutputMode::Dom | OutputMode::Ssr => true,
+            OutputMode::Dom | OutputMode::Ssr | OutputMode::Web => true,
             OutputMode::Universal => false,
             OutputMode::Dynamic(elements) => elements.iter().any(|element| element == tag),
         }
@@ -551,7 +557,8 @@ impl RenderConfig {
     /// This project's configuration with the build its modules run in known where it follows
     /// from the project and what it resolves for (a project host's: `solid-check`, the
     /// language server): with no server render (`server_render` known `false`) and an output
-    /// mode that is the DOM's, every module runs in the one build the resolver's `platform`
+    /// mode that is the DOM's (or [`OutputMode::Web`]'s, whose one build is then the client's),
+    /// or unknown, every module runs in the one build the resolver's `platform`
     /// and listed `conditions` (`None`: the platform's defaults) pick
     /// ([`Build::of_resolution`]: `--platform node` is the server's, with or without
     /// `--conditions`). Otherwise the reason it is not known ([`Unbuilt`]). A build already

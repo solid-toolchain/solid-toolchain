@@ -35,6 +35,11 @@
 //! `generate` that is the DOM's or left out), the host adds the build its modules run in, from
 //! its resolver's platform and conditions (`Checks::resolved_with`: `--platform node` is
 //! Solid's server entry): `solid/no-single-arg-create-effect` needs it.
+//! The command line's `--render` and `--server-directive` (the language server's `render` and
+//! `serverDirective` settings) win over the file, field by field. Under both, the root's Vite
+//! config, where it proves what Solid's plugin compiles ([`Config::with_vite`],
+//! `crate::builds::compile`: only literals, only the project's one Vite config); then the
+//! defaults (`effectWrapper` on).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -147,8 +152,12 @@ pub struct Config {
     pub server_directive: Option<Option<String>>,
     /// The `resolve` section.
     pub resolve: ResolveConfig,
-    /// The `render` section.
+    /// The `render` section (and the command line's `--render`, the language server's
+    /// `render` setting, over it).
     pub render: RenderSettings,
+    /// What the project's Vite config proves of Solid's compiles, under `render`
+    /// ([`Config::with_vite`]), with the app's directory.
+    pub vite: Option<(String, crate::builds::compile::Compile)>,
 }
 
 /// The `render` section of `solid-check.json`: what the project builds, as a bundler plugin
@@ -379,19 +388,7 @@ impl Config {
                             .to_owned(),
                     );
                 }
-                "serverDirective" => {
-                    config.server_directive = Some(match value {
-                        Value::Bool(false) => None,
-                        Value::String(directive) if !directive.is_empty() => {
-                            Some(directive.clone())
-                        }
-                        _ => {
-                            return Err(at(
-                                "`serverDirective` must be a non-empty string or false".to_owned(),
-                            ));
-                        }
-                    });
-                }
+                "serverDirective" => config.set_server_directive_json(value).map_err(at)?,
                 "resolve" => {
                     config.resolve = ResolveConfig::from_json(value).map_err(at)?;
                 }
@@ -440,6 +437,43 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// `serverDirective`: a non-empty string, or `false` (no server-function pass). Replaces
+    /// any earlier one (the language server's setting over the file's).
+    pub fn set_server_directive_json(&mut self, value: &Value) -> Result<(), String> {
+        self.server_directive = Some(match value {
+            Value::Bool(false) => None,
+            Value::String(directive) if !directive.is_empty() => Some(directive.clone()),
+            _ => return Err("`serverDirective` must be a non-empty string or false".to_owned()),
+        });
+        Ok(())
+    }
+
+    /// A `render` object over this configuration's (the command line's `--render`, the
+    /// language server's `render` setting): each field it sets wins; the others stay.
+    pub fn set_render_json(&mut self, value: &Value) -> Result<(), String> {
+        let over = RenderSettings::from_json(value)?;
+        self.render = RenderSettings(over.0.over(std::mem::take(&mut self.render.0)));
+        Ok(())
+    }
+
+    /// `--server-directive <directive>`: the directive, or `false`.
+    pub fn set_server_directive_flag(&mut self, flag: &str) -> Result<(), String> {
+        let value = match flag {
+            "false" => Value::Bool(false),
+            directive => Value::String(directive.to_owned()),
+        };
+        self.set_server_directive_json(&value)
+            .map_err(|_| "--server-directive expects a directive or `false`".to_owned())
+    }
+
+    /// `--render <json>`: a `render` object (`solid-check.json`'s), over the file's.
+    pub fn set_render_flag(&mut self, flag: &str) -> Result<(), String> {
+        let value: Value =
+            serde_json::from_str(flag).map_err(|error| format!("--render: {error}"))?;
+        self.set_render_json(&value)
+            .map_err(|error| format!("--render: {error}"))
     }
 
     /// `extends`: a preset name or an array of them. Replaces any earlier `extends`.
@@ -618,17 +652,30 @@ impl Config {
             .collect()
     }
 
-    /// The output mode the Vite config at `root` declares to Solid's plugin, where `render`
-    /// leaves `generate` unset: universal when that config passes Solid's compiler a `generate`
-    /// other than `"dom"` or `"ssr"` (`solid({ solid: { generate: "universal" } })`,
-    /// [`crate::builds::declares_universal`]), which only silences the rules that read the
-    /// output mode (#147). Nothing else is taken from it: unset stays unset.
-    pub fn with_vite_output(&mut self, root: &Path) {
+    /// What the Vite config at the project's `root` says of Solid's compiles, where `render`
+    /// does not (`render` and the flags over it always win):
+    ///
+    /// - the output mode it declares to Solid's plugin when that is not the DOM's or the
+    ///   server's (`solid({ solid: { generate: "universal" } })`,
+    ///   [`crate::builds::declares_universal`]), which only silences the rules that read the
+    ///   output mode (#147), into `render` itself;
+    /// - what the config proves of the plugin's compiles ([`crate::builds::compile`]: the
+    ///   config is the project's one Vite config, every option a literal): `generate`,
+    ///   `hydratable`, `serverRender`, `effectWrapper` and the server-function pass's directive
+    ///   where it says so ([`Config::checks`] lays them under `render`). Nothing else is taken
+    ///   from it: unset stays unset.
+    pub fn with_vite(&mut self, root: &Path) {
         if self.render.0.generate.known().is_none()
             && crate::builds::directory_declares_universal(root)
         {
             self.render.0.generate = Known::Known(OutputMode::Universal);
         }
+        self.vite = crate::builds::compile::root_compile(root).map(|compile| {
+            (
+                crate::resolve::normalize_path(&root.to_string_lossy()),
+                compile,
+            )
+        });
     }
 
     /// Whether the project's server may run with DOM globals something installs
@@ -643,20 +690,51 @@ impl Config {
         }
     }
 
-    /// The project's checks.
+    /// The project's checks: `render` (and `serverDirective`), then what the Vite config
+    /// proves ([`Config::with_vite`]), then the defaults.
     pub fn checks(&self) -> Checks {
         let defaults = Checks::default();
+        let set = RenderConfig {
+            server_directive: self
+                .server_directive
+                .clone()
+                .map_or(Known::Unknown, Known::Known),
+            ..self.render.0.clone()
+        };
+        let (render, runner_render, server_functions) = match &self.vite {
+            None => (set.over(defaults.render), None, None),
+            Some((directory, compile)) => {
+                let under =
+                    |vite: RenderConfig| set.clone().over(vite).over(defaults.render.clone());
+                // A test runner's module: what is proven of its compile, or nothing.
+                let runner = compile
+                    .runner
+                    .clone()
+                    .map_or_else(|| set.clone().over(defaults.render.clone()), &under);
+                let server_functions = compile.server_functions.then(|| {
+                    (
+                        directory.clone(),
+                        under(RenderConfig {
+                            server_directive: Known::Known(Some(
+                                solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned(),
+                            )),
+                            ..compile.render.clone()
+                        }),
+                    )
+                });
+                (
+                    under(compile.render.clone()),
+                    Some(runner),
+                    server_functions,
+                )
+            }
+        };
         Checks {
             built_ins: self.built_ins.clone().unwrap_or(defaults.built_ins),
             static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
-            render: RenderConfig {
-                server_directive: self
-                    .server_directive
-                    .clone()
-                    .map_or(Known::Unknown, Known::Known),
-                ..self.render.0.clone()
-            }
-            .over(defaults.render),
+            render,
+            runner_render,
+            server_functions,
             rules: solid_compile::check::RULES
                 .iter()
                 .filter_map(|check| {
@@ -816,6 +894,132 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Two configurations differing only in a rule's options are two checks: their equality
+    /// and their `Debug` (the persistent cache's key) both tell them apart.
+    #[test]
+    fn a_rule_s_options_are_part_of_the_checks() {
+        let checks = |html: &str| {
+            parse(&format!(
+                r#"{{ "rules": {{ "solid/self-closing-comp": ["warn", {{ "html": "{html}" }}] }} }}"#
+            ))
+            .unwrap()
+            .checks()
+        };
+        let (all, none) = (checks("all"), checks("none"));
+        assert_ne!(all, none);
+        assert_ne!(format!("{all:?}"), format!("{none:?}"));
+        assert_eq!(all, checks("all"));
+        assert_eq!(format!("{all:?}"), format!("{:?}", checks("all")));
+    }
+
+    /// H1: the layers of the host render configuration: the command line's `--render` (and
+    /// the language server's `render` setting) over the file's, both over what the Vite config
+    /// proves, all over the defaults; a test runner's module and the server-function pass's
+    /// modules under their own.
+    #[test]
+    fn the_render_layers() {
+        use crate::builds::compile::Compile;
+        use solid_semantic::host::RenderConfig;
+        let render = RenderConfig {
+            generate: Known::Known(OutputMode::Web),
+            hydratable: Known::Known(true),
+            server_render: Known::Known(true),
+            ..RenderConfig::UNKNOWN
+        };
+        let vite = Compile {
+            runner: Some(RenderConfig {
+                hydratable: Known::Unknown,
+                ..render.clone()
+            }),
+            render,
+            server_functions: true,
+        };
+        let mut config = parse(r#"{ "render": { "hydratable": false } }"#).unwrap();
+        config.vite = Some(("/app".to_owned(), vite.clone()));
+        let checks = config.checks();
+        // The file over the Vite config, the default effect wrapper under both.
+        assert_eq!(checks.render.hydratable, Known::Known(false));
+        assert_eq!(checks.render.generate, Known::Known(OutputMode::Web));
+        assert_eq!(checks.render.server_render, Known::Known(true));
+        assert_eq!(checks.render.effect_wrapper, Known::Known(true));
+        assert_eq!(checks.render.server_directive, Known::Unknown);
+        // The server-function pass's modules, and no other.
+        let directive = Known::Known(Some("use server".to_owned()));
+        assert_eq!(
+            checks.render_of("/app/src/a.ts").server_directive,
+            directive
+        );
+        assert_eq!(
+            checks.render_of("/app/lib/a.ts").server_directive,
+            Known::Unknown
+        );
+        // A test runner's: Vitest compiles `hydratable: false` whatever `ssr` says, so only
+        // what the file (or the `solid` object) says stands; no pass's directive.
+        let runner = checks.render_of("/app/src/a.test.ts");
+        assert_eq!(runner.hydratable, Known::Known(false));
+        assert_eq!(runner.server_directive, Known::Unknown);
+        let unset = Config {
+            vite: Some(("/app".to_owned(), vite.clone())),
+            ..Config::default()
+        }
+        .checks();
+        assert_eq!(unset.render.hydratable, Known::Known(true));
+        assert_eq!(
+            unset.render_of("/app/src/a.test.ts").hydratable,
+            Known::Unknown
+        );
+        // Where Vitest may read another config, nothing of the Vite config reaches a test
+        // runner's module.
+        let elsewhere = Config {
+            vite: Some((
+                "/app".to_owned(),
+                Compile {
+                    runner: None,
+                    ..vite.clone()
+                },
+            )),
+            ..Config::default()
+        }
+        .checks();
+        assert_eq!(
+            elsewhere.render_of("/app/src/a.test.ts").generate,
+            Known::Unknown
+        );
+        assert_eq!(
+            elsewhere.render_of("/app/src/a.ts").hydratable,
+            Known::Known(true)
+        );
+        // A file's `serverDirective` wins over the pass's.
+        let mut named = parse(r#"{ "serverDirective": false }"#).unwrap();
+        named.vite = Some(("/app".to_owned(), vite));
+        assert_eq!(
+            named.checks().render_of("/app/src/a.ts").server_directive,
+            Known::Known(None)
+        );
+        // `--render` over the file, field by field; `--server-directive` replaces it.
+        let mut flags =
+            parse(r#"{ "render": { "hydratable": false, "serverRender": true } }"#).unwrap();
+        flags
+            .set_render_flag(r#"{ "hydratable": true, "generate": "dom" }"#)
+            .unwrap();
+        flags.set_server_directive_flag("use remote").unwrap();
+        let checks = flags.checks();
+        assert_eq!(checks.render.hydratable, Known::Known(true));
+        assert_eq!(checks.render.generate, Known::Known(OutputMode::Dom));
+        assert_eq!(checks.render.server_render, Known::Known(true));
+        assert_eq!(checks.server_directive(), Some("use remote"));
+        flags.set_server_directive_flag("false").unwrap();
+        assert_eq!(flags.checks().render.server_directive, Known::Known(None));
+        assert!(flags.set_render_flag(r#"{ "hydratable": "yes" }"#).is_err());
+        assert!(flags.set_render_flag("{").is_err());
+        assert!(flags.set_server_directive_flag("").is_err());
+        // With no Vite config read, nothing more than the file and the defaults.
+        let plain = parse("{}").unwrap().checks();
+        assert_eq!(plain.runner_render, None);
+        assert_eq!(plain.server_functions, None);
+        assert_eq!(plain.render.hydratable, Known::Unknown);
     }
 
     #[test]

@@ -496,7 +496,7 @@ impl Server {
                             || settings.tsrx_compile_errors != self.settings.tsrx_compile_errors;
                         self.settings = settings;
                         self.configure_cache();
-                        self.reload_checks();
+                        self.reload_checks(false);
                         if scope {
                             self.affected.extend(self.published.keys().cloned());
                         }
@@ -705,7 +705,9 @@ impl Server {
             self.absorb(&update);
         }
         if reload {
-            self.reload_checks();
+            // A file written that moves nothing (a manifest's other fields) checks nothing
+            // again.
+            self.reload_checks(true);
         }
         // A config edit alone dirties no file the flush publishes: the pass that gives the
         // project the new environment, or asks again what the edit made wait (an `extends` base
@@ -1181,12 +1183,22 @@ impl Server {
         self.prune = false;
     }
 
-    fn reload_checks(&mut self) {
+    /// Reads the configuration again; with `when_changed`, rechecks nothing when the checks and
+    /// the resolver it gives are the ones in use (the checks' equality covers every field,
+    /// every rule's options included).
+    fn reload_checks(&mut self, when_changed: bool) {
         let (checks, resolve, problems) = settings::configure(&self.roots, &self.settings);
         for problem in problems {
             self.show(MessageType::WARNING, problem);
         }
         let inferred = self.settings.inferred_project();
+        if when_changed
+            && resolve == self.resolve
+            && inferred == self.inferred
+            && self.project.checks() == Some(&checks)
+        {
+            return;
+        }
         if resolve != self.resolve || inferred != self.inferred {
             let update = self.project.set_resolver(
                 NodeResolver::new(resolve.clone())
@@ -1223,14 +1235,24 @@ impl Server {
         self.affected.extend(self.published.keys().cloned());
     }
 
-    /// The configuration files: the first root's `solid-check.json`, and its Vite config (the
-    /// output mode it declares to Solid's plugin, `Config::with_vite_output`).
+    /// The configuration files: the first root's `solid-check.json`, and any file in it that
+    /// moves what the root's Vite config proves of Solid's compiles (`Config::with_vite`): a
+    /// config of Vite or Vitest, a manifest, a workspace's marker, an ignore file, code naming
+    /// Vite (a programmatic build).
     fn is_config(&self, path: &str) -> bool {
         self.roots.first().is_some_and(|root| {
             path.strip_prefix(root.trim_end_matches('/'))
                 .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|name| {
-                    name == CONFIG_FILE || solid_project::builds::is_vite_config_name(name)
+                .is_some_and(|rest| {
+                    rest == CONFIG_FILE
+                        || (!in_node_modules(rest)
+                            && (rest
+                                .rsplit('/')
+                                .next()
+                                .is_some_and(solid_project::builds::compile::is_host_input)
+                                || solid_project::builds::compile::code_names_vite(
+                                    std::path::Path::new(path),
+                                )))
                 })
         })
     }

@@ -3143,3 +3143,456 @@ fn a_vite_config_s_universal_output() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// H1, the rules a host render option keeps silent until something attests it: each line of
+/// `app` (a component in `src/App.jsx`), of `fns` (server functions in `src/fns.js`) and of
+/// `class` (`src/Class.jsx`), and the rule it is reported by once the option holds.
+const ATTESTED_APP: &str = "// @ts-nocheck
+export function A() { return <div classList={{ a: true }} />; }
+export function B() { return <div className=\"x\" />; }
+export function C() { return <div style=\"color: red\" />; }
+export function D() { return <div draggable />; }
+export function E(props) { return <button on:click={props.f}>x</button>; }
+export function G() { return <mesh onclick={() => 1} />; }
+";
+const ATTESTED_FNS: &str = "// @ts-nocheck
+export async function save() { 'use server'; return document.title; }
+export const total = () => { 'use server'; return 1; };
+export function outer() { const secret = 1; return async () => { 'use server'; return secret; }; }
+";
+/// Three outcomes of a class string: reported only where nothing hydrates
+/// (`solid/prefer-structured-class`).
+const ATTESTED_CLASS: &str = "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [kind, setKind] = createSignal('a');
+export function F() { return <div class={`base ${kind() === 'a' ? 'x' : kind() === 'b' ? 'y' : 'z'}`} onClick={() => setKind('b')} />; }
+";
+
+/// The `(file, line, rule)` of every report of these rules in `out`.
+fn attested_reports(out: &str) -> Vec<(String, usize, String)> {
+    const RULES: [&str; 9] = [
+        "solid/prefer-structured-class",
+        "solid/event-handlers",
+        "solid/no-invalid-server-capture",
+        "solid/removed-api",
+        "solid/no-react-specific-props",
+        "solid/style-prop",
+        "solid/no-boolean-enumerated-attribute",
+        "solid/no-browser-globals-in-server-function",
+        "solid/require-async-server-function",
+    ];
+    let mut found: Vec<(String, usize, String)> = out
+        .lines()
+        .filter_map(|line| {
+            let rule = RULES.iter().find(|rule| line.ends_with(*rule))?;
+            let mut location = line.split_whitespace().next()?.split(':');
+            let file = location.next()?.to_owned();
+            let line = location.next()?.parse().ok()?;
+            Some((file, line, (*rule).to_owned()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A Vite app with Solid's plugin configured by `plugin` (`None`: no Vite config), and `extra`
+/// files beside it.
+fn attested_project(name: &str, plugin: Option<&str>, extra: &[(&str, &str)]) -> PathBuf {
+    let config = plugin.map(|plugin| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({{ plugins: [{plugin}] }});\n"
+        )
+    });
+    let mut files: Vec<(&str, &str)> = vec![
+        GIT,
+        (
+            "package.json",
+            r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+        ),
+        ("src/App.jsx", ATTESTED_APP),
+        ("src/fns.js", ATTESTED_FNS),
+        ("src/Class.jsx", ATTESTED_CLASS),
+        // The plugin Node resolves, at the version read.
+        (
+            "node_modules/@solidjs/vite-plugin/package.json",
+            r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+        ),
+    ];
+    if let Some(config) = &config {
+        files.push(("vite.config.js", config));
+    }
+    files.extend_from_slice(extra);
+    layout(name, &files)
+}
+
+/// A rule's options changed in `solid-check.json` (`solid/self-closing-comp`'s `html`): the
+/// checks differ, so the watch checks the files again (its reload's comparison covers every
+/// rule's options).
+#[test]
+fn watch_follows_a_rule_s_options() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let config = |html: &str| {
+        format!(
+            r#"{{ "rules": {{ "solid/self-closing-comp": ["warn", {{ "html": "{html}" }}] }} }}"#
+        )
+    };
+    let all = config("all");
+    let dir = layout(
+        "rule-options-watch",
+        &[
+            GIT,
+            ("solid-check.json", all.as_str()),
+            ("src/App.jsx", "export const A = () => <div></div>;\n"),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    watch.started("solid/self-closing-comp");
+    pause();
+    std::fs::write(dir.join("solid-check.json"), config("none")).unwrap();
+    let seen = watch.until("App.jsx: no problems");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("solid/self-closing-comp")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::write(dir.join("solid-check.json"), config("all")).unwrap();
+    watch.until("solid/self-closing-comp");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// H1, the watch's cost: a directory created (a build's `dist/`) or a manifest written that
+/// moves nothing checks nothing again; only what is edited is.
+#[test]
+fn watch_rechecks_nothing_a_reload_leaves_as_it_was() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let dir = attested_project("h1-watch-cost", Some("solid()"), &[]);
+    let watch = Watch::start(&dir, &["--timings"]);
+    watch.started("solid/style-prop");
+    pause();
+    std::fs::create_dir_all(dir.join("dist/assets")).unwrap();
+    std::fs::write(dir.join("dist/assets/a.txt"), "x\n").unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{ "type": "module", "private": true, "scripts": { "dev": "vite" } }"#,
+    )
+    .unwrap();
+    pause();
+    std::fs::write(
+        dir.join("src/fns.js"),
+        format!("{ATTESTED_FNS}export const more = 1;\n"),
+    )
+    .unwrap();
+    // Every batch until the edit's: no reload (`solid-check.json`), nothing but the edited
+    // file checked.
+    let seen = watch.until("src/fns.js (");
+    let timings: Vec<_> = seen
+        .iter()
+        .filter(|line| line.starts_with("stderr: timings:"))
+        .collect();
+    assert!(timings.last().unwrap().contains(" 1 dirty"), "{seen:#?}");
+    for line in &timings {
+        assert!(!line.contains("solid-check.json"), "{seen:#?}");
+        assert!(
+            line.contains(" 0 dirty") || line.contains(" 1 dirty"),
+            "{seen:#?}"
+        );
+    }
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// H1 end to end: what the project's Vite config proves of Solid's compiles (`--no-types`: the
+/// facts alone) reports what each rule's premise needs, and the same project with the option
+/// absent (no Vite config, one that does not say, one not read whole, a second Vite app) stays
+/// silent. Each report's runtime premise is held by the rule's `solid_equiv` suite under the
+/// option, and the option to `@solidjs/vite-plugin` by `solid_equiv`'s `host_attestation`.
+#[test]
+fn a_vite_config_attests_what_solid_compiles() {
+    let rows = |dir: &Path, args: &[&str]| {
+        let mut all = vec!["--no-types", "--no-cache"];
+        all.extend_from_slice(args);
+        let (_, out, err) = run(dir, &all);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+    };
+    let row = |file: &str, line: usize, rule: &str| {
+        (format!("src/{file}"), line, format!("solid/{rule}"))
+    };
+    // `generate` (each build its own: the DOM's or the server's) and `hydratable: false`; the
+    // server-function pass on `src/`, with no DOM installed on the server.
+    let web = vec![
+        row("App.jsx", 2, "removed-api"),
+        row("App.jsx", 3, "no-react-specific-props"),
+        row("App.jsx", 4, "style-prop"),
+        row("App.jsx", 5, "no-boolean-enumerated-attribute"),
+        row("App.jsx", 6, "removed-api"),
+        row("App.jsx", 7, "event-handlers"),
+        row("Class.jsx", 4, "prefer-structured-class"),
+        row("fns.js", 2, "no-browser-globals-in-server-function"),
+        row("fns.js", 3, "require-async-server-function"),
+        row("fns.js", 4, "no-invalid-server-capture"),
+    ];
+    let dir = attested_project("h1-web", Some("solid({ serverFunctions: true })"), &[]);
+    assert_eq!(rows(&dir, &[]), web);
+    std::fs::remove_dir_all(dir).unwrap();
+    // `ssr: true`: the client hydrates, so `draggable` may be the server's markup and a class
+    // the client rewrites must match it.
+    let dir = attested_project("h1-ssr", Some("solid({ ssr: true })"), &[]);
+    let pick = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&index| web[index].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 4, 5]));
+    std::fs::remove_dir_all(dir).unwrap();
+    // Absent, or not proven: silent.
+    for (name, plugin, extra) in [
+        ("h1-none", None, &[][..]),
+        // Every value read as a literal: an option computed here proves nothing.
+        ("h1-computed", Some("solid(options)"), &[][..]),
+        // Which modules Solid's plugin compiles is the config's to say.
+        (
+            "h1-include",
+            Some("solid({ include: ['src/**'] })"),
+            &[][..],
+        ),
+        // A second Vite app may compile the same modules with other options.
+        (
+            "h1-second-app",
+            Some("solid({ serverFunctions: true })"),
+            &[("web/vite.config.ts", "export default {};\n")][..],
+        ),
+        // A compiler option not read: here Solid's compiler skips every module without an
+        // `@jsxImportSource solid-js` pragma, and Vite compiles them as React's.
+        (
+            "h1-import-source",
+            Some("solid({ serverFunctions: true, solid: { requireImportSource: 'solid-js' } })"),
+            &[][..],
+        ),
+        // Inherited options: the plugin reads `ssr` through the prototype.
+        (
+            "h1-proto",
+            Some("solid({ serverFunctions: true, __proto__: { ssr: true } })"),
+            &[][..],
+        ),
+        // Another config the build may read: beside it, or named by a script.
+        (
+            "h1-ssr-config",
+            Some("solid({ serverFunctions: true })"),
+            &[("vite.ssr.config.js", "export default {};\n")][..],
+        ),
+        (
+            "h1-script-config",
+            Some("solid({ serverFunctions: true })"),
+            &[(
+                "package.json",
+                r#"{ "scripts": { "build": "vite build --config vite.ssr.config.js" } }"#,
+            )][..],
+        ),
+        // A workspace's package: another package's app may compile its sources.
+        (
+            "h1-workspace",
+            Some("solid({ serverFunctions: true })"),
+            &[("package.json", r#"{ "workspaces": ["packages/*"] }"#)][..],
+        ),
+        // A programmatic build (N1): `node scripts/build.mjs` builds with its own plugins,
+        // here hydrating, whatever the root's config says.
+        (
+            "h1-programmatic",
+            Some("solid({ serverFunctions: true })"),
+            &[(
+                "scripts/build.mjs",
+                "import { build } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nawait build({ configFile: false, plugins: [solid({ ssr: true })] });\n",
+            )][..],
+        ),
+        // A script's `--mode` (N2): `mode: \"test\"` compiles without hydration, and a config
+        // may read the mode.
+        (
+            "h1-mode",
+            Some("solid({ serverFunctions: true })"),
+            &[(
+                "package.json",
+                r#"{ "scripts": { "dev": "vite", "e2e": "vite --mode test" } }"#,
+            )][..],
+        ),
+        // A prerelease of the plugin read.
+        (
+            "h1-prerelease",
+            Some("solid({ serverFunctions: true })"),
+            &[(
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.2-rc.1" }"#,
+            )][..],
+        ),
+        // A version of the plugin not read.
+        (
+            "h1-other-version",
+            Some("solid({ serverFunctions: true })"),
+            &[(
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.1.0" }"#,
+            )][..],
+        ),
+    ] {
+        let dir = attested_project(name, plugin, extra);
+        assert_eq!(rows(&dir, &[]), Vec::new(), "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // A test runner's module: Vitest compiles `hydratable: false` whatever `ssr` says, and no
+    // pass's directive is assumed; a module outside the pass's filter (`lib/`) has none.
+    let dir = attested_project(
+        "h1-runner",
+        Some("solid({ ssr: true, serverFunctions: true })"),
+        &[
+            ("src/App.test.jsx", ATTESTED_APP),
+            ("lib/fns.js", ATTESTED_FNS),
+        ],
+    );
+    let found = rows(&dir, &[]);
+    let runner: Vec<_> = found
+        .iter()
+        .filter(|(file, ..)| file == "src/App.test.jsx")
+        .map(|(_, line, rule)| (*line, rule.as_str()))
+        .collect();
+    assert_eq!(
+        runner,
+        [
+            (2, "solid/removed-api"),
+            (3, "solid/no-react-specific-props"),
+            (4, "solid/style-prop"),
+            (6, "solid/removed-api"),
+            (7, "solid/event-handlers"),
+        ]
+    );
+    assert!(
+        !found.iter().any(|(file, ..)| file == "lib/fns.js"),
+        "{found:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    // Vitest reads its own config for test modules: nothing of Vite's reaches them, and the
+    // app's modules keep what Vite's proves.
+    let dir = attested_project(
+        "h1-vitest",
+        Some("solid({ serverFunctions: true })"),
+        &[
+            ("src/App.test.jsx", ATTESTED_APP),
+            ("vitest.config.js", "export default {};\n"),
+        ],
+    );
+    assert_eq!(rows(&dir, &[]), web);
+    std::fs::remove_dir_all(dir).unwrap();
+    // A monorepo's package (its own Vite config, a workspace above it, another app beside it
+    // that compiles its sources): nothing.
+    let mono = attested_project(
+        "h1-mono",
+        None,
+        &[
+            (
+                "pnpm-workspace.yaml",
+                "packages: ['apps/*', 'packages/*']\n",
+            ),
+            (
+                "apps/web/vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ ssr: true })] };\n",
+            ),
+            (
+                "packages/ui/vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ serverFunctions: true })] };\n",
+            ),
+            ("packages/ui/src/App.jsx", ATTESTED_APP),
+            ("packages/ui/src/fns.js", ATTESTED_FNS),
+        ],
+    );
+    assert_eq!(rows(&mono.join("packages/ui"), &[]), Vec::new());
+    std::fs::remove_dir_all(mono).unwrap();
+    // No one repository (N4): no `.git`, a `.git` file (a submodule's, a worktree's), or a
+    // repository nested in another. Where the project's walk stops is not where what may
+    // compile its modules does: nothing.
+    let dir = attested_project("h1-no-git", Some("solid({ serverFunctions: true })"), &[]);
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    assert_eq!(rows(&dir, &[]), Vec::new());
+    std::fs::write(dir.join(".git"), "gitdir: ../.git/modules/app\n").unwrap();
+    assert_eq!(rows(&dir, &[]), Vec::new());
+    std::fs::remove_dir_all(dir).unwrap();
+    let outer = attested_project("h1-nested-repository", None, &[]);
+    let inner = attested_project(
+        "h1-nested-inner",
+        Some("solid({ serverFunctions: true })"),
+        &[],
+    );
+    std::fs::rename(&inner, outer.join("app")).unwrap();
+    assert_eq!(rows(&outer.join("app"), &[]), Vec::new());
+    std::fs::remove_dir_all(outer).unwrap();
+    // The flags say it with no Vite config, and win over it field by field.
+    let dir = attested_project("h1-flags", None, &[]);
+    assert_eq!(
+        rows(
+            &dir,
+            &[
+                "--render",
+                r#"{"generate":"dom","hydratable":false}"#,
+                "--server-directive",
+                "use server",
+            ]
+        ),
+        web
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    let dir = attested_project("h1-flags-over", Some("solid({ ssr: true })"), &[]);
+    assert_eq!(
+        rows(&dir, &["--render", r#"{"hydratable":false}"#]),
+        web[..7]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    // `solid-check.json`'s `render` and `serverDirective` win over the Vite config.
+    let dir = attested_project(
+        "h1-file-over",
+        Some("solid({ serverFunctions: true })"),
+        &[(
+            "solid-check.json",
+            r#"{ "render": { "hydratable": true }, "serverDirective": false }"#,
+        )],
+    );
+    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 4, 5]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// H1 in `--watch`: creating a second Vite app in the project withdraws what the root's
+/// config proved, and removing it brings it back.
+#[test]
+fn watch_follows_a_second_vite_app() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let dir = attested_project("h1-watch", Some("solid()"), &[]);
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started("solid/style-prop");
+    assert!(
+        seen.iter().any(|line| line.contains("solid/style-prop")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::create_dir_all(dir.join("web")).unwrap();
+    std::fs::write(dir.join("web/vite.config.ts"), "export default {};\n").unwrap();
+    let seen = watch.until("App.jsx: no problems");
+    assert!(
+        !seen.iter().any(|line| line.contains("solid/style-prop")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::remove_file(dir.join("web/vite.config.ts")).unwrap();
+    let seen = watch.until("solid/style-prop");
+    assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    // An ignore file moves which configs the walk sees: one hiding the second app's.
+    pause();
+    std::fs::write(dir.join("web/vite.config.ts"), "export default {};\n").unwrap();
+    watch.until("App.jsx: no problems");
+    pause();
+    std::fs::write(dir.join(".gitignore"), "web/\n").unwrap();
+    let seen = watch.until("solid/style-prop");
+    assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -30,6 +30,10 @@
 //!
 //! `resolve` takes `solid-check.json`'s `resolve` fields (`enabled`, `platform`, `conditions`,
 //! `packages`, `workspaceSources`), each over the file's.
+//!
+//! `render` takes `solid-check.json`'s `render` fields (`generate`, `hydratable`,
+//! `serverRender`, ...), each over the file's and over what the project's Vite config proves
+//! (`Config::with_vite`); `serverDirective` (a directive, or `false`) replaces the file's.
 
 use std::path::Path;
 
@@ -52,6 +56,11 @@ pub struct Settings {
     /// Module resolution, over `solid-check.json`'s `resolve`; `Err` keeps the problem to
     /// report.
     pub resolve: Result<ResolveConfig, String>,
+    /// What the project builds (`solid-check.json`'s `render` object), each field over the
+    /// file's and the Vite config's.
+    pub render: Option<Value>,
+    /// The server-function directive (a string, or `false`), over the file's.
+    pub server_directive: Option<Value>,
     /// Keep each file's results and the packages' summaries in the persistent cache
     /// (`solid_cache`, the first workspace folder's pack), so the next start skips the
     /// analyses of unchanged files. On by default.
@@ -78,6 +87,8 @@ impl Default for Settings {
             workspace_diagnostics: false,
             inlay_hints: false,
             resolve: Ok(ResolveConfig::default()),
+            render: None,
+            server_directive: None,
             cache: true,
             tsrx_compile_errors: false,
             types: true,
@@ -109,6 +120,14 @@ impl Settings {
             resolve: section
                 .get("resolve")
                 .map_or(Ok(ResolveConfig::default()), ResolveConfig::from_json),
+            render: section
+                .get("render")
+                .filter(|value| !value.is_null())
+                .cloned(),
+            server_directive: section
+                .get("serverDirective")
+                .filter(|value| !value.is_null())
+                .cloned(),
             cache: section
                 .get("cache")
                 .and_then(Value::as_bool)
@@ -190,10 +209,21 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         None => {}
     }
     config.overlay(over);
-    // `render.generate` unset: the first root's Vite config may declare Solid's output mode.
-    // Whether the server may run with DOM globals installed: the first root's manifests.
+    if let Some(render) = &settings.render
+        && let Err(error) = config.set_render_json(render)
+    {
+        problems.push(format!("solid.{error}"));
+    }
+    if let Some(directive) = &settings.server_directive
+        && let Err(error) = config.set_server_directive_json(directive)
+    {
+        problems.push(format!("solid.{error}"));
+    }
+    // What the first root's Vite config proves of Solid's compiles, where the file and the
+    // settings do not say. Whether the server may run with DOM globals installed: the first
+    // root's manifests.
     if let Some(root) = roots.first() {
-        config.with_vite_output(Path::new(root));
+        config.with_vite(Path::new(root));
         config.with_server_installs(Path::new(root));
     }
     problems.append(&mut config.warnings);
@@ -327,6 +357,75 @@ mod tests {
             ),
             Err(Unbuilt::Universal)
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// H1: the render configuration the server checks under: the root's Vite config where
+    /// nothing else says (each option it proves, the server-function pass on `src/`), the
+    /// file's `render` over it, the settings' `render` and `serverDirective` over both.
+    #[test]
+    fn the_render_follows_the_vite_config_the_file_and_the_settings() {
+        use solid_semantic::host::{Known, OutputMode};
+        let root = std::env::temp_dir().join(format!("solid-lsp-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("node_modules/@solidjs/vite-plugin")).unwrap();
+        // A repository's root: the walk for a second app stops there.
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(
+            root.join("node_modules/@solidjs/vite-plugin/package.json"),
+            r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vite.config.ts"),
+            "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ ssr: true, serverFunctions: true })] };\n",
+        )
+        .unwrap();
+        let roots = [root.to_string_lossy().into_owned()];
+        let app = format!("{}/src/app.ts", roots[0]);
+        let configure = |settings: Value| {
+            let (checks, _, problems) = configure(&roots, &Settings::from_json(&settings));
+            (checks, problems)
+        };
+        let (vite, problems) = configure(serde_json::json!({}));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(vite.render.generate, Known::Known(OutputMode::Web));
+        assert_eq!(vite.render.hydratable, Known::Known(true));
+        assert_eq!(vite.render.server_render, Known::Known(true));
+        assert_eq!(
+            vite.render_of(&app).server_directive,
+            Known::Known(Some("use server".to_owned()))
+        );
+        std::fs::write(
+            root.join(CONFIG_FILE),
+            r#"{ "render": { "hydratable": false, "serverRender": true } }"#,
+        )
+        .unwrap();
+        let (file, _) = configure(serde_json::json!({}));
+        assert_eq!(file.render.hydratable, Known::Known(false));
+        let (set, problems) = configure(serde_json::json!({
+            "render": { "hydratable": true, "generate": "dom" },
+            "serverDirective": false,
+        }));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(set.render.hydratable, Known::Known(true));
+        assert_eq!(set.render.generate, Known::Known(OutputMode::Dom));
+        assert_eq!(set.render.server_render, Known::Known(true));
+        assert_eq!(set.render_of(&app).server_directive, Known::Known(None));
+        let (bad, problems) = configure(serde_json::json!({
+            "render": { "hydratable": "yes" },
+            "serverDirective": 1,
+        }));
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(bad.render.hydratable, Known::Known(false));
+        // A second Vite app in the workspace: the root's config proves nothing.
+        std::fs::remove_file(root.join(CONFIG_FILE)).unwrap();
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/vite.config.js"), "export default {};\n").unwrap();
+        let (second, _) = configure(serde_json::json!({}));
+        assert_eq!(second.render.hydratable, Known::Unknown);
+        assert_eq!(second.render.generate, Known::Unknown);
+        assert_eq!(second.render_of(&app).server_directive, Known::Unknown);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

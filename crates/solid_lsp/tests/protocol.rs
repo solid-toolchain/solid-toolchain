@@ -1859,6 +1859,102 @@ fn a_page_or_public_file_change_republishes() {
     client.shutdown();
 }
 
+/// A rule's options changed in `solid-check.json` (`solid/self-closing-comp`'s `html`): the
+/// checks differ, so the file is checked again (the reload's comparison covers every rule's
+/// options).
+#[test]
+fn a_rule_s_options_changed_check_again() {
+    const RULE: &str = "solid/self-closing-comp";
+    let app = "export const A = () => <div></div>;\n";
+    let config =
+        |html: &str| format!(r#"{{ "rules": {{ "{RULE}": ["warn", {{ "html": "{html}" }}] }} }}"#);
+    let all = config("all");
+    let project = Project::new(
+        "rule-options",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("solid-check.json", all.as_str()),
+            ("src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&RULE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    // Only the rule's options change: the checks differ, so every file is checked again.
+    project.write("solid-check.json", &config("none"));
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("solid-check.json")), "type": 2 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    client.shutdown();
+}
+
+/// H1 in the editor: the root's Vite config attests what Solid's plugin compiles
+/// (`solid/style-prop` needs the output mode), and a second Vite config created anywhere in
+/// the workspace withdraws it (another app may compile the same modules otherwise), as removing
+/// it brings it back.
+#[test]
+fn a_second_vite_app_withdraws_what_the_root_s_config_proves() {
+    const STYLE: &str = "solid/style-prop";
+    let app = "// @ts-nocheck\nexport const A = () => <div style=\"color: red\" />;\n";
+    let project = Project::new(
+        "vite-attests",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "type": "module" }"#),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+            ),
+            ("src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&STYLE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    project.write("web/vite.config.ts", "export default {};\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web/vite.config.ts")), "type": 1 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    std::fs::remove_file(project.path("web/vite.config.ts")).unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web/vite.config.ts")), "type": 3 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    client.shutdown();
+}
+
 /// #148: a folder no repository holds (an extracted archive): `solid/no-unassigned-vars` stays
 /// silent in its JavaScript (a config beside it may check the file), and one
 /// `window/showMessage` says why, names the rule and says what lifts it. Once per session:
