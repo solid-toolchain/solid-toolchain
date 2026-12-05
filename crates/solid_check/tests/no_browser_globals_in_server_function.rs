@@ -31,6 +31,8 @@ fn reads_that_run_whenever_the_function_is_called() {
         r#"export async function f() { "use server"; const d = document; return d; }"#,
         r#"export async function f() { "use server"; await 0; return document.body; }"#,
         r#"export function make() { return async () => { "use server"; return document.title; }; }"#,
+        // #204: an anonymous default export's function is extracted.
+        r#"export default async function () { "use server"; return document.title; }"#,
         r#"import { isServer } from "@solidjs/web";
 export async function f() { "use server"; if (!isServer) return 1; return document.title; }"#,
         r#"export async function f() { "use server"; if (false) return 1; return document.title; }"#,

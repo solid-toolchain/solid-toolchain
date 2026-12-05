@@ -407,6 +407,12 @@ ids;
 binding only a server function reads, in every pattern position beside a helper the client still
 calls, built for the client and the server, in production and development, as JavaScript and
 TypeScript; each build behaves as written and the client build never loads the server-only module;
+`tests/server_extraction.rs`: the default-exported server functions (#204: an anonymous
+`export default async function () {}` among them) through `transformDirectives` then the JSX
+transform in all four modes, production and development, via `runner/server_results.cjs`: no
+server body in any client output, the client's ids are the server's, and a client call goes
+over the wire to the registered function; the shapes it cannot extract (a default export's
+method, #205's CommonJS exports) are errors in both builds;
 `tests/style_prop.rs`: `solid/style-prop`'s verdicts against what the DOM, SSR and hydration
 leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, which reads the
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real

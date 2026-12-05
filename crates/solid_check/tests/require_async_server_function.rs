@@ -42,6 +42,11 @@ fn reports_value_returns() {
             "export function nested() { \"use server\"; const f = () => Promise.resolve(1); class C { m() { return Promise.resolve(); } } return (f, 1); }",
             "function nested() ",
         ),
+        // #204: an anonymous default export's function is extracted (as its expression).
+        (
+            "export default function (n: number) { \"use server\"; return n + 1; }",
+            "function (n: number) ",
+        ),
         // A site written as a returned expression: not read (only declarations and declarators).
         (
             "export function make() { return function inner() { \"use server\"; return 1; }; }",

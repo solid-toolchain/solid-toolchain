@@ -24,8 +24,8 @@ use oxc_syntax::{node::NodeId, reference::ReferenceId, scope::ScopeFlags, symbol
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::server::{
-    BodyPlans, Cases, Hoist, List, ServerFacts, bubbled, case_plan, cases, dropped_signature,
-    hoist, overload_signature, plan,
+    BodyPlans, Cases, Hoist, List, ServerFacts, anonymous_default, bubbled, case_plan, cases,
+    default_signature, dropped_signature, hoist, overload_signature, plan,
 };
 
 pub struct DceFacts {
@@ -173,7 +173,21 @@ impl Walker<'_> {
 
     /// A statement list as the pass leaves it, under its plan.
     fn list<'a>(&mut self, statements: &[Statement<'a>], plan: Option<&[Hoist]>) {
+        self.list_dropping(statements, plan, false);
+    }
+
+    /// [`Walker::list`]; `default_signatures`: the anonymous default export's overload
+    /// signatures go with its extracted implementation (the program's list only).
+    fn list_dropping<'a>(
+        &mut self,
+        statements: &[Statement<'a>],
+        plan: Option<&[Hoist]>,
+        default_signatures: bool,
+    ) {
         for (index, statement) in statements.iter().enumerate() {
+            if default_signatures && default_signature(statement) {
+                continue;
+            }
             match (hoist(plan, index, statement), bubbled(statement)) {
                 // A `const`, `var` or `let` that binds the declaration's symbol (a `let`
                 // above the `switch` for a case's).
@@ -255,7 +269,12 @@ impl<'a> Visit<'a> for Walker<'_> {
 
     fn visit_program(&mut self, program: &Program<'a>) {
         let plan = plan(&program.body, List::Scope, None, self.is_site());
-        self.list(&program.body, plan.as_deref());
+        let default_signatures = program
+            .body
+            .iter()
+            .filter_map(anonymous_default)
+            .any(|function| self.sites.contains(&function.node_id()));
+        self.list_dropping(&program.body, plan.as_deref(), default_signatures);
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {

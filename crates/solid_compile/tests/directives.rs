@@ -912,3 +912,222 @@ fn written_server_functions_are_found_once() {
         });
     }
 }
+
+/// #204: an anonymous default export's server function is extracted as the expression it then
+/// is, named `anonymous` (as `export default async () => {}` is): the client build holds the
+/// reference alone, without the body or what only it used; the server build registers it.
+/// Development builds pass no devtools name for it.
+#[test]
+fn an_anonymous_default_export_is_extracted() {
+    for (source, registered) in [
+        (
+            "import { db } from \"./db.server\";\nexport default async function () { \"use server\"; return db.secret(); }\n",
+            "registerServerReference_1(\"anonymous-",
+        ),
+        (
+            "import { db } from \"./db.server\";\nexport default async function* () { \"use server\"; yield db.secret(); }\n",
+            "async function* () {",
+        ),
+        // Beside other server functions: ids in source order, the default's first.
+        (
+            "import { db } from \"./db.server\";\nexport default async function () { \"use server\"; return db.secret(); }\nexport const other = async () => { \"use server\"; return db.secret(); };\n",
+            "export const other = createServerReference_1(serverFunction_2);",
+        ),
+    ] {
+        for dev in [false, true] {
+            let [server, client] = [false, true].map(|client| {
+                transform_directives(source, &options(client, dev))
+                    .unwrap_or_else(|error| panic!("{}: {source}", error.message))
+                    .code
+            });
+            assert!(server.contains(registered), "{server}");
+            assert!(
+                server.contains("export default createServerReference_1(serverFunction_1);"),
+                "{server}"
+            );
+            assert!(
+                !server.contains("\"anonymous\")"),
+                "no devtools name: {server}"
+            );
+            assert!(
+                client.contains("export default createServerReference_1(\"anonymous-"),
+                "{client}"
+            );
+            for leaked in ["db.server", "secret", "async"] {
+                assert!(!client.contains(leaked), "{leaked}: {client}");
+            }
+        }
+    }
+}
+
+/// The overload signatures of an extracted anonymous default export go with it (left in place,
+/// each would be a second default export), so what the server function read leaves the client
+/// build even where a signature read it too.
+#[test]
+fn an_anonymous_default_export_drops_its_signatures() {
+    let source = "import { db } from \"./db.server\";\nexport default function (a?: number): Promise<void>;\nexport default function (a = db): Promise<void>;\nexport default async function (a: any) { \"use server\"; return db.run(a); }\n";
+    let [server, client] = both_typescript_builds(source);
+    for code in [&server, &client] {
+        assert_eq!(code.matches("export default").count(), 1, "{code}");
+    }
+    assert!(!client.contains("db.server"), "{client}");
+}
+
+/// #205: a module-level directive file that exports through CommonJS (`module.exports`,
+/// `exports`, TypeScript's `export =`) registered nothing while its client build exported
+/// nothing. Both builds are an error, at the first such export.
+#[test]
+fn a_commonjs_export_of_a_module_level_file_bails() {
+    for (source, file, at, name) in [
+        (
+            "\"use server\";\nasync function save() {}\nmodule.exports = { save };\n",
+            "/project/src/module.cjs",
+            "3:1",
+            "module.exports",
+        ),
+        (
+            "\"use server\";\nexports.save = async function () {};\nmodule.exports.other = 1;\n",
+            "/project/src/module.cjs",
+            "2:1",
+            "exports",
+        ),
+        // A script: no `import`, no `export`.
+        (
+            "\"use server\";\nasync function save() {}\nObject.assign(module[\"exports\"], { save });\n",
+            "/project/src/module.js",
+            "3:15",
+            "module.exports",
+        ),
+        (
+            "\"use server\";\nasync function save(): Promise<void> {}\nexport = { save };\n",
+            "/project/src/module.cts",
+            "3:1",
+            "export =",
+        ),
+        (
+            "\"use server\";\nasync function save(): Promise<void> {}\nexport = { save };\n",
+            "/project/src/module.ts",
+            "3:1",
+            "export =",
+        ),
+        // An ambient declaration is how TypeScript types CommonJS's own `module` and `exports`.
+        (
+            "\"use server\";\ndeclare const module: any;\nasync function save(): Promise<void> {}\nmodule.exports = { save };\n",
+            "/project/src/module.cts",
+            "4:1",
+            "module.exports",
+        ),
+        (
+            "\"use server\";\ndeclare var exports: any;\nexports.save = async function (): Promise<void> {};\n",
+            "/project/src/module.cts",
+            "3:1",
+            "exports",
+        ),
+        // A UMD guard's `typeof` is no export; the write after it is.
+        (
+            "\"use server\";\nasync function save() {}\nif (typeof exports === \"object\") module.exports = { save };\n",
+            "/project/src/module.js",
+            "3:34",
+            "module.exports",
+        ),
+        (
+            "\"use server\";\nasync function save() {}\nexports = { save };\n",
+            "/project/src/module.cjs",
+            "3:1",
+            "exports",
+        ),
+        (
+            "\"use server\";\nasync function save() {}\nObject.defineProperty(exports, \"save\", { value: save });\n",
+            "/project/src/module.cjs",
+            "3:23",
+            "exports",
+        ),
+    ] {
+        let message = bails(source, file);
+        assert!(
+            message.starts_with(&format!(
+                "{file}:{at}: a \"use server\" module must export its server functions as an ES module, and this file exports through CommonJS (`{name}`)"
+            )),
+            "{message}"
+        );
+    }
+}
+
+/// Neither name is CommonJS's in a file with ES module syntax (its ES exports register), nor
+/// where the file binds it (a parameter, a `catch` parameter, a local, an import, `import x =
+/// require()`), nor as a property, a key or text, nor in a `typeof` test alone; a script that
+/// exports nothing registers nothing and is left a script (its client build empty).
+#[test]
+fn other_mentions_of_exports_compile() {
+    for (source, file) in [
+        // The review's: a `.cts` (not an ES module to the parser) with ES exports.
+        (
+            "\"use server\";\nfunction keys(exports: object) { return Object.keys(exports); }\nexport async function save(n: number) { return keys({ n }); }\n",
+            "/project/src/module.cts",
+        ),
+        (
+            "\"use server\";\nimport { module } from \"./m\";\nexport async function save() { return module.exports; }\n",
+            "/project/src/module.cts",
+        ),
+        // ES exports beside a global `exports` (a runtime error as written, not a lost export).
+        (
+            "\"use server\";\nexport async function save() { return 1; }\nexports.x = 1;\n",
+            "/project/src/module.cts",
+        ),
+        (
+            "\"use server\";\nexport async function save() { return 1; }\nmodule.exports.x = 1;\n",
+            "/project/src/module.mts",
+        ),
+        (
+            "\"use server\";\nexport async function save() { return 1; }\nexports.x = 1;\n",
+            "/project/src/module.js",
+        ),
+        // Bound by the file, in a script.
+        (
+            "\"use server\";\nfunction f(exports) { exports.x = 1; }\nasync function save() {}\n",
+            "/project/src/module.cjs",
+        ),
+        (
+            "\"use server\";\ntry { f(); } catch (exports) { exports.x = 1; }\n",
+            "/project/src/module.cjs",
+        ),
+        (
+            "\"use server\";\n{ const module = { exports: {} }; module.exports.x = 1; }\n",
+            "/project/src/module.js",
+        ),
+        (
+            "\"use server\";\nfunction g() { var exports = {}; exports.x = 1; return exports; }\n",
+            "/project/src/module.js",
+        ),
+        (
+            "\"use server\";\nimport exports = require(\"./x\");\nexports.run();\n",
+            "/project/src/module.cts",
+        ),
+        // A feature test alone.
+        (
+            "\"use server\";\nconst cjs = typeof exports === \"object\" && typeof module.exports;\n",
+            "/project/src/module.cjs",
+        ),
+        (
+            "\"use server\";\nconst exports = { n: 1 };\nexport async function save() { return exports.n; }\n",
+            "/project/src/module.js",
+        ),
+        (
+            "\"use server\";\nconst o = { exports: 1, module: 2 };\nasync function save() { return o.exports + \"exports\"; }\n",
+            "/project/src/module.js",
+        ),
+        (
+            "\"use server\";\nasync function save() {}\n",
+            "/project/src/module.cjs",
+        ),
+    ] {
+        for client in [false, true] {
+            let options = DirectivesOptions {
+                filename: Some(file),
+                ..options(client, false)
+            };
+            transform_directives(source, &options)
+                .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        }
+    }
+}
