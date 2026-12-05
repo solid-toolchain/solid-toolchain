@@ -77,8 +77,10 @@ impl<'c> CheckCx<'c, '_> {
     /// and a capture there is still the pass's error, so its capture check must not read them.
     /// Where the host answers for none of the module's imports (no module summaries, or no
     /// import they prove a constant: [`solid_semantic::Values::answered_outside`]) the two views
-    /// are one, and this is [`CheckCx::modes`]'s slot. Computed on first use; opaque above the
-    /// depth gate.
+    /// are one, and this is [`CheckCx::modes`]'s slot, unless the constants fold a possible
+    /// classic script as the module Solid's compile makes of it
+    /// ([`solid_semantic::Values::compiled`]): the pass, which does not take that premise,
+    /// finds them opaque there. Computed on first use; opaque above the depth gate.
     ///
     /// Debug builds check that claim once per module that takes the shortcut with a host that
     /// could have answered: the slot equals the mode facts found from the module alone. A mode
@@ -87,7 +89,8 @@ impl<'c> CheckCx<'c, '_> {
     /// never walk twice; `solid_project`'s `server_captures_match_the_pass_on_generated_modules`
     /// keeps the same claim on generated capture shapes, against the pass itself.
     pub fn pass_modes(&self) -> &Modes {
-        if self.outside().is_none() || !self.values().answered_outside() {
+        let values = self.values();
+        if (self.outside().is_none() || !values.answered_outside()) && !values.compiled() {
             let modes = self.modes();
             #[cfg(debug_assertions)]
             self.shared

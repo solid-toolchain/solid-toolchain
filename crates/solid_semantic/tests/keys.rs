@@ -48,7 +48,7 @@ fn answers(source: &str) -> (Vec<Keys>, Vec<(String, Value)>) {
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let mut objects = Objects {
         values: &values,
         scoping: &scoping,

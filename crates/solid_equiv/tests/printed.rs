@@ -159,7 +159,7 @@ fn value(source: &str) -> Value {
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     struct Find<'v> {
         values: &'v Values,
         scoping: &'v solid_semantic::Scoping,

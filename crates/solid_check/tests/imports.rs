@@ -671,3 +671,58 @@ fn imports_the_module_does_not_keep_are_left_alone() {
         assert_eq!(diagnostics.len(), 1, "{source}");
     }
 }
+
+/// #185: a use in a component's props or children is a use: Solid's transform hands it to the
+/// component (`createComponent`'s props), which no build sees through, even where the module's
+/// environment reads make its data conditions entangled (`isServer` reaching JSX). Any other
+/// condition on the way still decides.
+#[test]
+fn a_use_handed_to_a_component_keeps_the_import() {
+    let run = Run {
+        unused: true,
+        ..Run::default()
+    };
+    let answer = |ask: Ask, token: &str| match ask {
+        Ask::MissingExport if token == "isServer" => Answer::Yes,
+        _ => solid_2_0_4(ask, token),
+    };
+    // The file imports `@solidjs/web` already: the move adds no module (#72).
+    let import =
+        "import { Dynamic } from \"@solidjs/web\";\nimport { isServer } from \"solid-js\";\n";
+    for rest in [
+        "export const App = () => <Dynamic component=\"div\">{isServer ? <i /> : <b />}</Dynamic>;\n",
+        "export const App = () => <Tabs active={1}>{isServer ? \"s\" : \"c\"}</Tabs>;\n",
+        "export const App = () => <Foo x={isServer} />;\n",
+        "export const App = () => <Foo render={() => isServer} />;\n",
+        "export const App = () => <Foo><Bar>{[isServer]}</Bar></Foo>;\n",
+    ] {
+        let source = format!("{import}{rest}");
+        let (diagnostics, asked, _) = run.go(&source, answer);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{asked:?}");
+        let fixed = diagnostics[0].suggestions[0].apply(&source);
+        assert!(
+            fixed.contains("\nimport { isServer } from \"@solidjs/web\";\n"),
+            "{fixed}"
+        );
+    }
+    for rest in [
+        // A condition the build may fold, inside the element or around it; a `<Show>`
+        // `lowerShow` may rewrite into `when ? children : fallback` (`true ? "x" : isServer`
+        // folds to `"x"`, and the import is dropped).
+        "export const App = () => <Show when={true} fallback={isServer}>x</Show>;\n",
+        "export const App = () => <Show when={1}>{isServer ? \"s\" : \"c\"}</Show>;\n",
+        "export const App = () => <Foo>{import.meta.env.SSR ? null : isServer}</Foo>;\n",
+        "export const App = () => import.meta.env.SSR || <Foo>{isServer}</Foo>;\n",
+        // Runtime data in a module where the environment reaches JSX: entangled.
+        "export const App = (props) => <Foo>{props.on && isServer}</Foo>;\n",
+        "export const App = (props) => props.on && <Foo>{isServer}</Foo>;\n",
+        // In code the module shows unused.
+        "const view = <Foo>{isServer}</Foo>;\n",
+        "export const App = () => <Dynamic component=\"div\" />;\n",
+    ] {
+        let source = format!("{import}{rest}");
+        let (diagnostics, asked, _) = run.go(&source, answer);
+        assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+        assert!(asked.is_empty(), "{source}");
+    }
+}

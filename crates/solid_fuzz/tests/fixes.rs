@@ -2075,6 +2075,12 @@ const HOST_OFFERS: &[(&str, &str, &str)] = &[
         "solid/imports",
         "Import it from \"@solidjs/web\"",
     ),
+    // #185: used only in a component's children, in a module whose `isServer` reaches JSX.
+    (
+        "imports-component-children.jsx",
+        "solid/imports",
+        "Import it from \"@solidjs/web\"",
+    ),
     (
         "imports-join.jsx",
         "solid/imports",
@@ -2106,6 +2112,12 @@ const HOST_OFFERS: &[(&str, &str, &str)] = &[
     // `equalFn as same`, and `equalFn` written alone (`isEqual as equalFn`).
     (
         "removed-api-alias.jsx",
+        "solid/removed-api",
+        "Rename 'equalFn' to 'isEqual'",
+    ),
+    // #185: used only in a component's children, in a module whose `isServer` reaches a `let`.
+    (
+        "removed-api-component-children.jsx",
         "solid/removed-api",
         "Rename 'equalFn' to 'isEqual'",
     ),

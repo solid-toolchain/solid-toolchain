@@ -33,7 +33,10 @@
 //!   top-level bindings with every other script of the realm, never is). Otherwise the module
 //!   is **opaque** ([`Values::opaque`]) and every answer is `Unknown`. A file with no `import`
 //!   and no `export` may be a classic script ([`crate::script::is_script`]): opaque, even when
-//!   only a top-level `await` or `import.meta` makes it a module (conservative). A module
+//!   only a top-level `await` or `import.meta` makes it a module (conservative), unless Solid's
+//!   JSX transform compiles it into one ([`crate::script::compiled_module`]: a native element,
+//!   no `with`, no function a sloppy block also binds in its function, nothing the script grammar
+//!   reads apart from the module grammar). A module
 //!   nested deeper than [`MAX_DEPTH`] is opaque too: the walk stops descending there, so it
 //!   cannot overflow the stack of a small thread where the parser did not.
 //! - **Primitives**: `undefined`, `null`, booleans, numbers and strings (a string holding a lone
@@ -732,6 +735,9 @@ pub enum Global {
 #[derive(Debug, Default)]
 pub struct Values {
     opaque: bool,
+    /// Folded as the module Solid's compile makes of a possible classic script
+    /// ([`Values::compiled`]).
+    compiled: bool,
     /// The candidate `const`s, folded, by symbol (failures included).
     bindings: FxHashMap<SymbolId, Fold>,
     /// The reads of a `const` that run before its declaration in their own function.
@@ -781,12 +787,14 @@ impl Values {
     }
 
     /// The constants of `program` (with its `scoping` and `imports`). `outside`, when given,
-    /// answers for imported bindings and globals.
+    /// answers for imported bindings and globals. `solid_jsx`: Solid's JSX transform compiles
+    /// the module ([`crate::script::compiled_module`]).
     pub fn find(
         program: &Program<'_>,
         scoping: &Scoping,
         imports: &Imports,
         outside: Option<&dyn Outside>,
+        solid_jsx: bool,
     ) -> Values {
         let strict = scoping
             .scope_flags(scoping.root_scope_id())
@@ -834,7 +842,15 @@ impl Values {
             walk = Walk::new(scoping, &globals);
             walk.visit_program(program);
         }
-        if walk.eval || walk.deeper || !strict || crate::script::is_script(program) {
+        // A module Solid's transform compiles is one, and strict, whatever its text says.
+        let compiled = crate::script::is_script(program)
+            && crate::script::compiled_module(
+                solid_jsx,
+                walk.native,
+                walk.script_only || crate::script::read_apart(program, scoping),
+            );
+        if walk.eval || walk.deeper || !(compiled || (strict && !crate::script::is_script(program)))
+        {
             return Values {
                 opaque: true,
                 ..Values::default()
@@ -842,6 +858,7 @@ impl Values {
         }
         let mut values = Values {
             opaque: false,
+            compiled,
             bindings: FxHashMap::default(),
             early: walk.early,
             parameters: walk.parameters,
@@ -918,6 +935,13 @@ impl Values {
     /// The module is opaque (see the module documentation): every answer is `Unknown`.
     pub fn opaque(&self) -> bool {
         self.opaque
+    }
+
+    /// Whether these constants fold a possible classic script ([`crate::script::is_script`]) as
+    /// the module Solid's compile makes of it ([`crate::script::compiled_module`]): found with no
+    /// `solid_jsx`, as a pass of the compile finds them, they are opaque.
+    pub fn compiled(&self) -> bool {
+        self.compiled
     }
 
     /// The value of `expression`, an expression of the module the facts were found on (with
@@ -1381,6 +1405,12 @@ struct Walk<'s> {
     depth: usize,
     /// The module is deeper than [`MAX_DEPTH`]: the walk descends no further.
     deeper: bool,
+    /// A native element (`<div>`, not a component's tag): [`crate::script::compiled_module`].
+    native: bool,
+    /// A `with` statement, or a plain function declared in a block of sloppy code, which Annex B
+    /// also binds in its function: the scopes differ from the module's
+    /// ([`crate::script::compiled_module`]'s `script_only`).
+    script_only: bool,
 }
 
 /// Whether the walk stops descending ([`Walk::deeper`]).
@@ -1441,6 +1471,8 @@ impl<'s> Walk<'s> {
             builtins: false,
             depth: 0,
             deeper: false,
+            native: false,
+            script_only: false,
         }
     }
 }
@@ -1482,10 +1514,17 @@ impl Walk<'_> {
 }
 
 impl<'a> Visit<'a> for Walk<'_> {
-    fn enter_node(&mut self, _: AstKind<'a>) {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
         // The scaling gate's work counter (`solid_kernel::work`).
         solid_kernel::work::tick();
         self.descend();
+        match kind {
+            AstKind::JSXElement(element) => {
+                self.native |= !crate::jsx::is_component_tag(&element.opening_element.name);
+            }
+            AstKind::WithStatement(_) => self.script_only = true,
+            _ => {}
+        }
     }
 
     fn leave_node(&mut self, _: AstKind<'a>) {
@@ -1635,6 +1674,19 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        // Annex B (B.3.2): a plain function declared in a block of sloppy code is also a `var`
+        // of its function.
+        if function.r#type == FunctionType::FunctionDeclaration
+            && !function.r#async
+            && !function.generator
+            && let Some(declared) = function
+                .scope_id
+                .get()
+                .and_then(|scope| self.scoping.scope_parent_id(scope))
+        {
+            let flags = self.scoping.scope_flags(declared);
+            self.script_only |= !flags.is_var() && !flags.is_strict_mode();
+        }
         self.enter_function(function.scope_id.get());
         walk::walk_function(self, function, flags);
         self.functions.pop();

@@ -1,7 +1,8 @@
 //! Mode reachability (`solid_semantic::modes`): each probe marks nodes with `m("name")` and
 //! states each one's answer in both builds as two letters (client, server): `R` runs, `N`
-//! never, `D` unknown for runtime data, `E` unknown for the environment, `X` entangled, `B` a fold
-//! through a built-in, `T` too deep. The runtime's own agreement is `solid_equiv`'s `tests/modes.rs`.
+//! never, `D` unknown for runtime data, `E` unknown for the environment, `X` entangled, `C` a
+//! component's props or children (`Y` in an entangled module), `B` a fold through a built-in, `T`
+//! too deep. The runtime's own agreement is `solid_equiv`'s `tests/modes.rs`.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{CallExpression, Expression};
@@ -18,6 +19,12 @@ fn letter(run: Run) -> char {
         Run::Unknown(Why::Data(_)) => 'D',
         Run::Unknown(Why::Environment(_)) => 'E',
         Run::Unknown(Why::Entangled(_)) => 'X',
+        Run::Unknown(Why::Component {
+            entangled: false, ..
+        }) => 'C',
+        Run::Unknown(Why::Component {
+            entangled: true, ..
+        }) => 'Y',
         Run::Unknown(Why::Builtins(_)) => 'B',
         Run::Unknown(Why::TooDeep) => 'T',
     }
@@ -604,12 +611,60 @@ fn component_props_and_children_are_data() {
             m(\"e\");"
         ),
         &[
-            ("a", "NX"),
+            ("a", "NY"),
             ("b", "RR"),
             ("c", "RR"),
-            ("d", "XX"),
+            ("d", "YY"),
             ("e", "RR"),
         ],
+    );
+    // #185: any other condition on the way, outside the element or inside it, wins over the
+    // component's: only a use every undecided condition of which is a component's is `C`.
+    check(
+        &format!(
+            "{PLAIN}declare const Show: any;
+            const a = <Show>{{m(\"a\")}}<b>{{m(\"b\")}}</b><Show x={{m(\"c\")}} /></Show>;
+            const d = data && <Show>{{m(\"d\")}}</Show>;
+            const e = <Show>{{data ? m(\"e\") : null}}</Show>;
+            const f = <Show>{{() => {{ if (data) return; m(\"f\"); }}}}</Show>;"
+        ),
+        &[
+            ("a", "CC"),
+            ("b", "CC"),
+            ("c", "CC"),
+            ("d", "DD"),
+            ("e", "DD"),
+            ("f", "DD"),
+        ],
+    );
+    check(
+        &format!(
+            "{PLAIN}declare const Show: any;\nexport const g = <Show>{{import.meta.env.SSR || m(\"g\")}}</Show>;"
+        ),
+        &[("g", "EE")],
+    );
+    // An entangled module: the component's stay `Y`, data in it `X`.
+    check(
+        &format!(
+            "{WEB}declare const Show: any;
+            let on = isServer;
+            const a = <Show>{{m(\"a\")}}</Show>;
+            const b = <Show>{{on && m(\"b\")}}</Show>;
+            const c = on && <Show>{{m(\"c\")}}</Show>;"
+        ),
+        &[("a", "YY"), ("b", "XX"), ("c", "XX")],
+    );
+    // A `<Show>` `lowerShow` may rewrite (an import of `Show`, an unresolved one) is a ternary
+    // on `when` in the output: data, as written.
+    check(
+        "import { Show } from \"solid-js\";\ndeclare function m(name: string): void;
+            const a = <Show when={1}>{m(\"a\")}</Show>;
+            const b = <Show.X>{m(\"b\")}</Show.X>;",
+        &[("a", "DD"), ("b", "CC")],
+    );
+    check(
+        "declare function m(name: string): void;\nexport const a = <Show fallback={m(\"a\")} />;",
+        &[("a", "DD")],
     );
 }
 

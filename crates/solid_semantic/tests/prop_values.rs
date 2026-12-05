@@ -24,7 +24,7 @@ fn with_fact<T>(source: &str, ask: impl FnOnce(&PropConstancy, FnId) -> T) -> T 
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let inputs = Inputs {
         scoping: &scoping,

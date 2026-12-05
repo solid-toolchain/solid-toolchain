@@ -80,7 +80,7 @@ fn held(source: &str, order: Order, check: &mut dyn FnMut(&Value)) -> (usize, us
     let imports = Imports::find(&module.program);
     let before = LIVE.load(Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     if order != Order::Nothing {
         let mut all = All {
             values: &values,
