@@ -135,8 +135,10 @@
 //! # Expected function
 //!
 //! A second message kind: a value passed where Solid takes a function. Reported when the call
-//! is one of Solid 2.0.4's primitives, proven by the call graph ([`CheckCx::calls`],
-//! `PrimitiveCall::proven`: the import binding itself, its specifier attested Solid's), whose
+//! is one of Solid 2.0.4's primitives, identified by the call graph ([`CheckCx::calls`],
+//! `PrimitiveCall::identified`: the import binding itself, or a chain of `const` aliases of it
+//! read where each holds its value, its specifier attested Solid's), with its arguments at run
+//! time known (`PrimitiveCall::arity`: a spread array literal counts its elements), whose
 //! first argument Solid 2.0.4 calls as a function in every build (client and server,
 //! development and production): `createMemo`, `createDeferred`, `mapArray` (when the result is
 //! read), `createEffect`/`createRenderEffect` (the compute function, with the effect function
@@ -262,7 +264,7 @@ fn expected_function(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     let Some(primitive) = cx.calls().primitive(call.node_id()) else {
         return;
     };
-    if !primitive.proven || !primitive.value_first || primitive.arity.is_none() {
+    if !primitive.identified() || !primitive.value_first || primitive.arity.is_none() {
         return;
     }
     let name = match primitive.primitive {

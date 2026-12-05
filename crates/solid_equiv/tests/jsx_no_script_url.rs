@@ -67,6 +67,11 @@ const PROBES: &[Probe] = &[
         r#"const Inner = () => <a href="JaVaScRiPt:void(0)">x</a>;"#,
         Reported(1),
     ),
+    // C10a (#92): `@jsxImportSource @solidjs/web` names Solid's own runtime.
+    probe(
+        "/** @jsxImportSource @solidjs/web */\nconst Inner = () => <a href=\"javascript:void(0)\">x</a>;",
+        Reported(1),
+    ),
     // Leading spaces and C0 controls, tabs and newlines inside the scheme.
     probe(
         r#"const Inner = () => <a href={" \u0001\t java\tscr\nipt:void(0)"}>x</a>;"#,

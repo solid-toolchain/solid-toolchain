@@ -10,13 +10,15 @@
 //! effect. `solid-js`'s server entry (`dist/server.js`) does not: its `serverEffect` runs the
 //! compute and calls the effect optionally. Every decision is a fact:
 //!
-//! - **Identity** (`CheckCx::calls`, built with `CheckCx::solid_host`): a proven primitive call
-//!   (`Calls::primitive`: the callee is the import binding itself or a namespace import's
-//!   member, from `solid-js` or `@solidjs/signals`, and neither a bundler alias the host
-//!   forwarded nor the host's own resolver redirects it: a `tsconfig.json` `paths` pattern, a
-//!   workspace package of that name), with one argument and no spread
-//!   (`PrimitiveCall::arity`). Its package
-//!   (`PrimitiveCall::package`) says which implementation runs in which build.
+//! - **Identity** (`CheckCx::calls`, built with `CheckCx::solid_host`): an identified primitive
+//!   call (`Calls::primitive`, `PrimitiveCall::identified`: the callee is the import binding
+//!   itself, a namespace import's member, or a chain of `const` aliases of the binding read
+//!   where each holds its value, `const effect = createEffect`; from `solid-js` or
+//!   `@solidjs/signals`, and neither a bundler alias the host forwarded nor the host's own
+//!   resolver redirects it: a `tsconfig.json` `paths` pattern, a workspace package of that
+//!   name), with one argument at run time (`PrimitiveCall::arity`: one written, or spread from
+//!   an array literal, `createEffect(...[fn])`). Its package (`PrimitiveCall::package`) says
+//!   which implementation runs in which build.
 //! - **Which build runs the module** (`CheckCx::module_build`, the host's): the compile's own
 //!   (`dom`: the client build, `ssr`: the server build), or a project's that has no server
 //!   render (`render.serverRender: false`), where the resolver's platform and conditions pick
@@ -48,12 +50,12 @@
 //!
 //! No fix: the split between what to track and what to do is the author's.
 //!
-//! Cost: one argument and no spread first; then the file's own pragma and dialect (a TypeScript
-//! file returns); then a hash lookup in the call graph (computed once per module); only a
+//! Cost: one argument written, or a spread, first; then the file's own pragma and dialect (a
+//! TypeScript file returns); then a hash lookup in the call graph (computed once per module); only a
 //! proven candidate asks the host's build (a field), the mode facts (computed once per module,
 //! then a binary search) and, last, the file's coverage.
 
-use oxc_ast::ast::CallExpression;
+use oxc_ast::ast::{Argument, CallExpression};
 use solid_semantic::Needs;
 use solid_semantic::calls::{SolidPackage, SolidPrimitive, Unrun, When};
 use solid_semantic::host::Build;
@@ -93,18 +95,19 @@ impl Check for NoSingleArgCreateEffect {
     }
 
     fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
-        // Cheap first: one argument, not a spread; a file TypeScript checks by its own pragma
-        // or dialect (TypeScript reports TS2554 there).
-        let [argument] = call.arguments.as_slice() else {
+        // Cheap first: one argument written, or a spread (an array literal's elements count:
+        // `PrimitiveCall::arity`); a file TypeScript checks by its own pragma or dialect
+        // (TypeScript reports TS2554 there, TS2556 for a spread).
+        if call.arguments.len() != 1 && !call.arguments.iter().any(Argument::is_spread) {
             return;
-        };
-        if argument.is_spread() || cx.file_type_scope() == Some(TypeScope::Checked) {
+        }
+        if cx.file_type_scope() == Some(TypeScope::Checked) {
             return;
         }
         let calls = cx.calls();
         let Some(primitive) = calls
             .primitive(call.node_id())
-            .filter(|primitive| primitive.proven && primitive.arity == Some(1))
+            .filter(|primitive| primitive.identified() && primitive.arity == Some(1))
         else {
             return;
         };

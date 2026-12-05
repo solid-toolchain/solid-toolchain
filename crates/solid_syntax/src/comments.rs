@@ -474,6 +474,39 @@ pub fn jsx_import_source(body: &str) -> Option<&str> {
     }
 }
 
+/// The import source Solid 2.0.4's JSX runtime is named by (its `jsxImportSource`, and the
+/// compiler's default `moduleName`).
+pub const SOLID_JSX_IMPORT_SOURCE: &str = "@solidjs/web";
+
+/// Whether a comment's body (delimiters removed) names a JSX transform or runtime other than
+/// Solid's own: any `@jsx…` pragma (`@jsx`, `@jsxFrag`, `@jsxRuntime`, `@jsxImportSource`
+/// with any other source, or more than once), unless the comment's one `@jsx` is
+/// `@jsxImportSource @solidjs/web` ([`SOLID_JSX_IMPORT_SOURCE`]), with nothing after the
+/// source ([`jsx_import_source`]'s reading, which Babel's `[^\s]+` and TypeScript's agree with
+/// then). A configured `moduleName` does not reach the facts, so any other source names
+/// another runtime here (conservative). Wherever the comment sits: Babel and the compiler read
+/// a pragma in any comment.
+pub fn names_other_jsx(body: &str) -> bool {
+    if !body.contains("@jsx") {
+        return false;
+    }
+    let Some((before, _)) = body.split_once("@jsxImportSource") else {
+        return true;
+    };
+    before.contains("@jsx") || jsx_import_source(body) != Some(SOLID_JSX_IMPORT_SOURCE)
+}
+
+/// Whether any of `comments` (sorted by position, as a program holds them) names another JSX
+/// transform or runtime than Solid's ([`names_other_jsx`]): Solid's transform is then not
+/// taken to compile the module's JSX. The one reading of the facts (`Calls::solid_jsx`), the
+/// constants and the module summaries share.
+pub fn other_jsx_runtime(comments: &[Comment], source: &str) -> bool {
+    comments.iter().any(|comment| {
+        text_of(source, comment.span)
+            .is_some_and(|text| names_other_jsx(body(text, comment.is_line())))
+    })
+}
+
 /// The refresh pass's file pragma in a comment's body (delimiters removed): `@refresh skip` or
 /// `@refresh reload`, the whole body with whitespace trimmed.
 pub fn refresh_file_mode(body: &str) -> Option<FileRefresh> {

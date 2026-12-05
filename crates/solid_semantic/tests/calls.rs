@@ -1141,9 +1141,203 @@ function ctx2() { set(...[() => 1], () => { "S"; }); }"#,
     let mut calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
     calls.sort_by_key(|call| call.span.start);
     assert_eq!(calls[0].arguments, 2);
-    assert_eq!(calls[0].arity, None);
+    // A spread array literal's elements count (C9), yet the positions as written still give no
+    // role.
+    assert_eq!(calls[0].arity, Some(3));
     assert!(calls[0].callbacks.is_empty());
+    assert_eq!(calls[1].arity, Some(1));
+    assert!(calls[1].callbacks.is_empty());
     assert_eq!(calls[2].arity, Some(1));
+}
+
+/// C9 (#77 item 5): a spread array literal passes its elements, counted through the literals
+/// spread in it; any other spread, or a hole, leaves the arity unknown.
+#[test]
+fn literal_spreads_have_an_arity() {
+    let f = facts(
+        r#"import { createEffect } from "solid-js";
+const rest = [];
+const arr = [() => 1];
+createEffect(...[() => 1]);
+createEffect(...[() => 1, () => 2]);
+createEffect(...([() => 1] as const));
+createEffect(...[...[() => 1]], () => 2);
+createEffect(...[], () => 1);
+createEffect(...[() => 1], ...rest);
+createEffect(...[, () => 1]);
+createEffect(...arr);
+arr.push(() => 2);
+createEffect(...[...arr]);
+createEffect(..."ab");
+createEffect(() => 1);"#,
+    );
+    let mut calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
+    calls.sort_by_key(|call| call.span.start);
+    let arities: Vec<_> = calls.iter().map(|call| call.arity).collect();
+    assert_eq!(
+        arities,
+        [
+            Some(1),
+            Some(2),
+            Some(1),
+            Some(2),
+            Some(1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(1)
+        ]
+    );
+    // The literal's elements are no callbacks: roles read the positions as written, which are
+    // the run time's only without a spread (`PrimitiveCall::spread`).
+    assert!(calls.iter().take(5).all(|call| call.callbacks.is_empty()));
+    let spread: Vec<_> = calls.iter().map(|call| call.spread).collect();
+    assert_eq!(
+        spread,
+        [
+            true, true, true, true, true, true, true, true, true, true, false
+        ]
+    );
+}
+
+/// C9 (#77 item 4): a chain of `const` aliases of a proven import, each read where it holds its
+/// value, identifies the primitive (`PrimitiveCall::aliased`); never `proven`, and no role.
+#[test]
+fn const_aliases_identify_primitives() {
+    let aliased = |source: &str| -> Vec<(bool, bool)> {
+        let f = facts(source);
+        let mut calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
+        calls.sort_by_key(|call| call.span.start);
+        calls
+            .iter()
+            .map(|call| (call.proven, call.aliased))
+            .collect()
+    };
+    for source in [
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\neffect(() => 1);",
+        "import { createEffect } from \"solid-js\";\nconst a = createEffect, b = (a), c = b as typeof a;\nc(() => 1);",
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\nconst App = () => { effect(() => 1); };",
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\nexport const f = function () { effect(() => 1); };",
+    ] {
+        assert_eq!(aliased(source), [(false, true)], "{source}");
+    }
+    // A direct call stays `proven`, never `aliased`.
+    assert_eq!(
+        aliased("import { createEffect } from \"solid-js\";\ncreateEffect(() => 1);"),
+        [(true, false)]
+    );
+    for source in [
+        // `let` and `var`, or a `let` link in the chain.
+        "import { createEffect } from \"solid-js\";\nlet effect = createEffect;\neffect(() => 1);",
+        "import { createEffect } from \"solid-js\";\nvar effect = createEffect;\neffect(() => 1);",
+        "import { createEffect } from \"solid-js\";\nlet a = createEffect;\nconst effect = a;\neffect(() => 1);",
+        // Read before its declarator ran: a hoisted function, a call before it, a function
+        // expression created before it.
+        "import { createEffect } from \"solid-js\";\nfunction App() { effect(() => 1); }\nconst effect = createEffect;\nexport { App };",
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\nfunction App() { effect(() => 1); }\nexport { App };",
+        "import { createEffect } from \"solid-js\";\nconst f = () => effect(() => 1);\nconst effect = createEffect;\nexport { f };",
+        // A link read before it holds its value.
+        "import { createEffect } from \"solid-js\";\nconst f = () => { const b = a; b(() => 1); };\nconst a = createEffect;\nexport { f };",
+        // Declared in a branch: not certain where it is read.
+        "import { createEffect } from \"solid-js\";\nif (globalThis.x) { const effect = createEffect; effect(() => 1); }",
+        // Not an alias: a conditional, a destructuring, a member, another module's binding.
+        "import { createEffect, createMemo } from \"solid-js\";\nconst effect = globalThis.x ? createEffect : createMemo;\neffect(() => 1);",
+        "import * as S from \"solid-js\";\nconst { createEffect: effect } = S;\neffect(() => 1);",
+        "import * as S from \"solid-js\";\nconst effect = S.createEffect;\neffect(() => 1);",
+        "import { effect } from \"./aliases\";\neffect(() => 1);",
+    ] {
+        assert!(
+            aliased(source)
+                .iter()
+                .all(|&(proven, aliased)| !proven && !aliased),
+            "{source}"
+        );
+    }
+    // Shadowed in an inner scope: the inner binding is another symbol.
+    assert_eq!(
+        aliased(
+            "import { createEffect, createMemo } from \"solid-js\";\nconst effect = createEffect;\nconst g = () => { const effect = createMemo; effect(() => 1); };\neffect(() => 1, () => 2);"
+        ),
+        [(false, true), (false, true)]
+    );
+    let f = facts(
+        "import { createEffect, createMemo } from \"solid-js\";\nconst effect = createEffect;\nconst g = () => { const effect = createMemo; effect(() => 1); };",
+    );
+    let only: Vec<_> = f
+        .calls
+        .primitive_calls()
+        .map(|(_, call)| call.primitive)
+        .collect();
+    assert_eq!(only, [SolidPrimitive::CreateMemo]);
+    // Nothing is proven in an opaque module, nor through an unattested specifier.
+    let f = facts_at(
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\neval(\"\");\neffect(() => 1);",
+        "test.js",
+        Host::SOLID,
+    );
+    assert!(
+        f.calls
+            .primitive_calls()
+            .all(|(_, call)| !call.identified())
+    );
+    let f = facts_in(
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\neffect(() => 1);",
+        Host::SOLID.aliased(["solid-js"]),
+    );
+    assert!(
+        f.calls
+            .primitive_calls()
+            .all(|(_, call)| !call.identified())
+    );
+    // No role for an aliased call's functions.
+    let f = facts(
+        "import { createEffect } from \"solid-js\";\nconst effect = createEffect;\neffect(() => { 'C'; }, () => { 'E'; });",
+    );
+    assert!(f.calls.callbacks().next().is_none());
+}
+
+/// C10a (#92): `@jsxImportSource @solidjs/web` names Solid's own runtime; any other `@jsx…`
+/// pragma, anywhere in the module, names another.
+#[test]
+fn solid_import_source_is_solids_jsx() {
+    let solid_jsx = |pragma: &str| facts(&format!("{pragma}\nconst x = 1;")).calls.solid_jsx();
+    for pragma in [
+        "/** @jsxImportSource @solidjs/web */",
+        "/* @jsxImportSource @solidjs/web */",
+        "// @jsxImportSource @solidjs/web",
+        "/**\n * Solid.\n * @jsxImportSource @solidjs/web\n */",
+        "",
+    ] {
+        assert!(solid_jsx(pragma), "{pragma}");
+    }
+    for pragma in [
+        "/** @jsxImportSource react */",
+        "/** @jsxImportSource solid-js */",
+        "/** @jsxImportSource @solidjs/web/extra */",
+        "/** @jsxImportSource @solidjs/web extra */",
+        "/** @jsxImportSource */",
+        "/** @jsx h */",
+        "/** @jsx h @jsxImportSource @solidjs/web */",
+        "/** @jsxImportSource @solidjs/web @jsxImportSource @solidjs/web */",
+        "/** @jsxImportSource @solidjs/web */\n/** @jsx h */",
+        "/** @jsxImportSource @solidjs/web */\n// @jsxRuntime classic",
+        "/** @jsxImportSource @solidjs/web */\n/** @jsxFrag Fragment */",
+    ] {
+        assert!(!solid_jsx(pragma), "{pragma}");
+    }
+    // A pragma after the code (not leading) counts the same.
+    let f = facts("const x = 1;\n/* @jsxImportSource preact */");
+    assert!(!f.calls.solid_jsx());
+    let f = facts("const x = 1;\n/* @jsxImportSource @solidjs/web */");
+    assert!(f.calls.solid_jsx());
+    // A redirected `@solidjs/web` still overrides it.
+    let f = facts_in(
+        "/** @jsxImportSource @solidjs/web */\nconst x = 1;",
+        Host::SOLID.aliased(["@solidjs/web"]),
+    );
+    assert!(!f.calls.solid_jsx());
 }
 
 /// Review §3: an optimistic setter runs its updater on the client and not on the server: no
