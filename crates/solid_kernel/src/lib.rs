@@ -84,6 +84,11 @@ pub struct Suggestion {
     pub message: String,
     /// Non-overlapping, in source order.
     pub edits: Vec<Edit>,
+    /// Offered only where the edited file type-checks as the original does
+    /// ([`Suggestion::verified`]): a request of the rule that made it, which `solid_check`'s
+    /// context turns into a question for the host's type layer (`Ask::Verify`) and clears. A
+    /// suggestion a host shows never holds it.
+    pub verify: bool,
 }
 
 /// Replace the source text in `span` (byte offsets of the source) with `replacement`; an empty
@@ -110,7 +115,20 @@ impl Suggestion {
         Self {
             message: message.into(),
             edits,
+            verify: false,
         }
+    }
+
+    /// The suggestion, offered only where TypeScript reports nothing new in the edited file
+    /// (research 2.3, T1): its semantic diagnostics with the edits applied are, as a multiset,
+    /// among the original's. A file TypeScript does not check offers it unasked; one it may
+    /// check asks the host's type layer, and without one (or without an answer) withholds it.
+    /// It proves the fix type-checks, never that it behaves the same: that is the rule's own
+    /// proof.
+    #[must_use]
+    pub fn verified(mut self) -> Self {
+        self.verify = true;
+        self
     }
 
     /// `source` with the edits applied.

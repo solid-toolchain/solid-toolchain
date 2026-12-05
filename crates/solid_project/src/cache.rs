@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 14;
+pub const FORMAT: u32 = 15;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -208,12 +208,7 @@ impl Writer {
         self.str(&diagnostic.message);
         self.uint(diagnostic.suggestions.len() as u64);
         for suggestion in &diagnostic.suggestions {
-            self.str(&suggestion.message);
-            self.uint(suggestion.edits.len() as u64);
-            for edit in &suggestion.edits {
-                self.span(edit.span);
-                self.str(&edit.replacement);
-            }
+            self.suggestion(suggestion);
         }
     }
 
@@ -224,17 +219,36 @@ impl Writer {
         }
     }
 
+    fn questions(&mut self, questions: &[Question]) {
+        self.uint(questions.len() as u64);
+        for question in questions {
+            self.str(&question.ask.as_str());
+            self.span(question.span);
+        }
+    }
+
+    fn suggestion(&mut self, suggestion: &Suggestion) {
+        self.str(&suggestion.message);
+        self.uint(suggestion.edits.len() as u64);
+        for edit in &suggestion.edits {
+            self.span(edit.span);
+            self.str(&edit.replacement);
+        }
+    }
+
     fn pending(&mut self, pending: &[Pending]) {
         self.uint(pending.len() as u64);
         for case in pending {
-            self.uint(case.questions.len() as u64);
-            for question in &case.questions {
-                self.str(&question.ask.as_str());
-                self.span(question.span);
-            }
+            // The case's own questions; its fix gates' after its diagnostics.
+            self.questions(case.own());
             self.diagnostics(&case.yes);
             self.diagnostics(&case.no);
             self.diagnostics(&case.unknown);
+            self.uint(case.fixes.len() as u64);
+            for gate in &case.fixes {
+                self.suggestion(&gate.suggestion);
+                self.questions(&gate.questions);
+            }
         }
     }
 }
@@ -296,16 +310,7 @@ impl<'b> Reader<'b> {
         let count = self.len()?;
         let mut suggestions = Vec::with_capacity(count);
         for _ in 0..count {
-            let message = self.str()?.to_owned();
-            let count = self.len()?;
-            let mut edits = Vec::with_capacity(count);
-            for _ in 0..count {
-                edits.push(Edit {
-                    span: self.span()?,
-                    replacement: self.str()?.to_owned(),
-                });
-            }
-            suggestions.push(Suggestion { message, edits });
+            suggestions.push(self.suggestion()?);
         }
         Some(Diagnostic {
             code,
@@ -321,20 +326,50 @@ impl<'b> Reader<'b> {
         (0..count).map(|_| self.diagnostic()).collect()
     }
 
+    fn suggestion(&mut self) -> Option<Suggestion> {
+        let message = self.str()?.to_owned();
+        let count = self.len()?;
+        let mut edits = Vec::with_capacity(count);
+        for _ in 0..count {
+            edits.push(Edit {
+                span: self.span()?,
+                replacement: self.str()?.to_owned(),
+            });
+        }
+        // As written: the edits were sorted when it was made.
+        let mut suggestion = Suggestion::new(message, Vec::new());
+        suggestion.edits = edits;
+        Some(suggestion)
+    }
+
+    fn questions(&mut self) -> Option<Vec<Question>> {
+        let count = self.len()?;
+        (0..count)
+            .map(|_| Some(Question::new(Ask::parse(self.str()?)?, self.span()?)))
+            .collect()
+    }
+
     fn pending(&mut self) -> Option<Vec<Pending>> {
         let count = self.len()?;
         let mut pending = Vec::with_capacity(count);
         for _ in 0..count {
-            let questions = self.len()?;
-            let questions = (0..questions)
-                .map(|_| Some(Question::new(Ask::parse(self.str()?)?, self.span()?)))
-                .collect::<Option<Vec<_>>>()?;
-            pending.push(Pending {
+            let questions = self.questions()?;
+            let mut case = Pending::new(
                 questions,
-                yes: self.diagnostics()?,
-                no: self.diagnostics()?,
-                unknown: self.diagnostics()?,
-            });
+                self.diagnostics()?,
+                self.diagnostics()?,
+                self.diagnostics()?,
+            );
+            let fixes = self.len()?;
+            for _ in 0..fixes {
+                let suggestion = self.suggestion()?;
+                let questions = self.questions()?;
+                if questions.is_empty() {
+                    return None;
+                }
+                case.gate(suggestion, questions);
+            }
+            pending.push(case);
         }
         Some(pending)
     }

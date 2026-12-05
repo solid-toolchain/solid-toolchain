@@ -640,3 +640,31 @@ export function App(props) {{
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
 }
+
+/// #188, opus-23 B3: `Ask::Checked` is asked whatever the file's pragma: a `// @ts-check`
+/// makes TypeScript check the file only in a program that holds it, without `noCheck` (the
+/// type layer reads the pragma as an effective `checkJs`).
+#[test]
+fn checked_is_asked_under_a_ts_check_pragma_too() {
+    let body = "/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <ul>{rows.map((r) => <li>{r}</li>)}</ul>;\n";
+    let asked = |source: &str, dialect| {
+        let (diagnostics, pending) = check_typed_as(RULE, source, dialect, |_, _| Answer::Yes);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let mut asks: Vec<Ask> = pending
+            .iter()
+            .flat_map(|case| case.questions.iter().map(|question| question.ask))
+            .collect();
+        asks.sort();
+        asks
+    };
+    let jsx = solid_kernel::SourceType::jsx();
+    assert_eq!(
+        asked(&format!("// @ts-check\n{body}"), jsx),
+        [Ask::ArrayMap, Ask::Checked]
+    );
+    assert_eq!(asked(body, jsx), [Ask::ArrayMap, Ask::Checked]);
+    assert_eq!(
+        asked(body, solid_kernel::SourceType::tsx()),
+        [Ask::ArrayMap, Ask::Checked]
+    );
+}

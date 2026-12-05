@@ -14,7 +14,9 @@
 //! [`CheckCx::ask`]: crate::CheckCx::ask
 //! [`CheckCx::report`]: crate::CheckCx::report
 
-use solid_kernel::{Diagnostic, Span};
+use std::sync::OnceLock;
+
+use solid_kernel::{Diagnostic, Span, Suggestion};
 use solid_semantic::host::Build;
 
 /// What a check wants to know about the token at a span.
@@ -60,6 +62,29 @@ pub enum Ask {
     /// proved accepted) or the gate `CheckCx::report_where_accepted` (reports only on no, and
     /// unasked in a file TypeScript does not check: any other form).
     Rejected(Codes),
+    /// Whether TypeScript reports anything on the span (research T2): [`Ask::Rejected`] with
+    /// no code filter, answered the same way (a semantic diagnostic of any code starting in the
+    /// span, in any program holding the file; no only when every such program was asked).
+    /// **Silence tier only**: a rule may drop a report on yes, never add one on no that it would
+    /// not make without a type layer, unless it reports only on no
+    /// ([`crate::CheckCx::report_where_unreported`], a gate form that never duplicates a
+    /// TypeScript error whatever its code).
+    Reported,
+    /// Whether the file, with a suggestion's edits applied, type-checks as the original does
+    /// (research 2.3, T1), asked by the context for a [`Suggestion::verified`] suggestion in a
+    /// file TypeScript may check ([`Question::verify`]: the key hashes the edits, the span covers
+    /// them). Yes (*clean*): in every program holding the file, the semantic diagnostics of the
+    /// edited text are, as a multiset of (code, message, anchor), among the original's, where
+    /// the anchor is a diagnostic's start outside the edits (the original's moved by the edits'
+    /// lengths) or the edit it starts in. No (*breaks*): a program reports one the original
+    /// lacks. Unknown: no type layer, a program not asked, a request failed, a `.tsrx` file, or
+    /// the case that holds the suggestion does not report it under the other answers (the host
+    /// does not pay for an overlay nobody sees). Only a **fix gate** ([`Gated`]): it never
+    /// decides whether the case reports. It proves the fix type-checks under TypeScript 7 (the
+    /// type layer), never that it behaves the same.
+    ///
+    /// [`Suggestion::verified`]: solid_kernel::Suggestion::verified
+    Verify(u64),
     /// Whether TypeScript checks the file (the span is not read: ask at
     /// [`Question::checked`]): a TypeScript program of the workspace holds it and checks it.
     /// Yes: a project of a `tsconfig*`/`jsconfig*` (or any config whose `extends` chain sets
@@ -155,6 +180,8 @@ impl Ask {
             Ask::Loaded(Build::Client) => "loaded:client",
             Ask::Loaded(Build::Server) => "loaded:server",
             Ask::Rendered => "rendered",
+            Ask::Reported => "reported",
+            Ask::Verify(key) => return std::borrow::Cow::Owned(format!("verify:{key:016x}")),
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
@@ -189,6 +216,13 @@ impl Ask {
         )
     }
 
+    /// Whether TypeScript's semantic diagnostics of the file answer the question
+    /// ([`Ask::Rejected`], [`Ask::Reported`], [`Ask::Verify`]): read in every program holding
+    /// the file.
+    pub fn reads_diagnostics(self) -> bool {
+        matches!(self, Ask::Rejected(_) | Ask::Reported | Ask::Verify(_))
+    }
+
     /// Whether the project's build fact answers the question ([`Ask::Loaded`],
     /// [`Ask::Rendered`]), never the type layer.
     pub fn reads_builds(self) -> bool {
@@ -214,6 +248,16 @@ impl Ask {
             "loaded:client" => Some(Ask::Loaded(Build::Client)),
             "loaded:server" => Some(Ask::Loaded(Build::Server)),
             "rendered" => Some(Ask::Rendered),
+            "reported" => Some(Ask::Reported),
+            _ if name.starts_with("verify:") => {
+                let key = &name["verify:".len()..];
+                (key.len() == 16
+                    && key
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+                .then(|| u64::from_str_radix(key, 16).ok().map(Ask::Verify))
+                .flatten()
+            }
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -350,6 +394,25 @@ impl Question {
     pub fn rejected(codes: &[u32], span: Span) -> Option<Self> {
         Some(Self::new(Ask::rejected(codes)?, span))
     }
+
+    /// [`Ask::Verify`] for `suggestion`'s edits: the key hashes each edit's span and
+    /// replacement, the span covers them (from the first edit's start to the last one's end).
+    /// `None` for a suggestion with no edit.
+    pub fn verify(suggestion: &Suggestion) -> Option<Self> {
+        let first = suggestion.edits.first()?;
+        let last = suggestion.edits.last()?;
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        for edit in &suggestion.edits {
+            hasher.update(&edit.span.start.to_le_bytes());
+            hasher.update(&edit.span.end.to_le_bytes());
+            hasher.update(&(edit.replacement.len() as u64).to_le_bytes());
+            hasher.update(edit.replacement.as_bytes());
+        }
+        Some(Self::new(
+            Ask::Verify(hasher.digest()),
+            Span::new(first.span.start, last.span.end.max(first.span.start)),
+        ))
+    }
 }
 
 /// The type layer's answer to a [`Question`].
@@ -393,52 +456,250 @@ impl Answer {
 /// the same questions share one case ([`CheckCx::ask_shared`]), so the questions are asked,
 /// stored and settled once, not once per diagnostic.
 ///
+/// **Fix gates** (research T4): a suggestion of the case's diagnostics may have questions of
+/// its own ([`Gated`]), apart from the case's: it is offered only when each of them answers
+/// yes, whatever the case's outcome, and withheld otherwise (with no type layer, too). The
+/// diagnostic keeps its own outcome. [`Ask::Verify`] is one ([`CheckCx`] adds it for a
+/// [`Suggestion::verified`] suggestion); a rule can gate a suggestion on any question.
+/// `questions` lists every question the case asks, its own first ([`Pending::own`]) then those
+/// only its fixes ask, so a host asks them all as one list.
+///
 /// [`CheckCx::ask_shared`]: crate::CheckCx::ask_shared
+/// [`CheckCx`]: crate::CheckCx
+/// [`Suggestion::verified`]: solid_kernel::Suggestion::verified
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
+    /// Every question asked: the case's own ([`Pending::own`]), then the fixes' others.
     pub questions: Vec<Question>,
     pub yes: Vec<Diagnostic>,
     pub no: Vec<Diagnostic>,
     pub unknown: Vec<Diagnostic>,
+    /// The suggestions gated on questions of their own (at most [`Pending::MAX_GATED`]).
+    pub fixes: Vec<Gated>,
+    /// How many of `questions` are the case's own.
+    own: usize,
+    /// Each outcome's diagnostics without the suggestions a set of fix gates withholds, made
+    /// on first use (after a host's filters of the outcomes), so [`Pending::resolve`] lends
+    /// them as it lends an outcome.
+    withheld: Withheld,
+}
+
+/// A suggestion offered only where every one of `questions` answers yes ([`Pending`]'s fix
+/// gates).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gated {
+    /// The suggestion, as the case's diagnostics hold it.
+    pub suggestion: Suggestion,
+    pub questions: Vec<Question>,
+}
+
+/// [`Pending`]'s variants of its outcomes, by outcome and set of withheld fixes (`3 *
+/// 2^fixes` slots, none without fixes: an empty slice, no allocation). Invisible to the case's
+/// value: a clone starts empty, and any two compare equal. Behind the box, so the case stays
+/// `Freeze`: with a cell inline, std's stable sort sorts a host's cases by its insertion-sort
+/// fallback instead of its general small sort (the scaling gate's counters saw it on every
+/// check).
+#[derive(Default)]
+struct Withheld(Box<[OnceLock<Vec<Diagnostic>>]>);
+
+impl Withheld {
+    fn new(fixes: usize) -> Self {
+        if fixes == 0 {
+            return Withheld::default();
+        }
+        Withheld((0..3usize << fixes).map(|_| OnceLock::new()).collect())
+    }
+}
+
+impl Clone for Withheld {
+    fn clone(&self) -> Self {
+        // `3 << fixes` slots: the fixes are the length's trailing zeros (none: no slot).
+        match self.0.len() {
+            0 => Withheld::default(),
+            slots => Withheld::new(slots.trailing_zeros() as usize),
+        }
+    }
+}
+
+impl PartialEq for Withheld {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Withheld {}
+
+impl std::fmt::Debug for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Withheld")
+    }
 }
 
 impl Pending {
+    /// The most suggestions of one case gated on questions of their own: a further one is
+    /// withheld outright ([`Pending::gate`]), so each outcome has at most `2^MAX_GATED`
+    /// variants.
+    pub const MAX_GATED: usize = 6;
+
+    /// A case asking `questions`, reporting `yes`, `no` or `unknown` by their answers.
+    pub fn new(
+        questions: Vec<Question>,
+        yes: Vec<Diagnostic>,
+        no: Vec<Diagnostic>,
+        unknown: Vec<Diagnostic>,
+    ) -> Self {
+        Self {
+            own: questions.len(),
+            questions,
+            yes,
+            no,
+            unknown,
+            fixes: Vec::new(),
+            withheld: Withheld::default(),
+        }
+    }
+
+    /// The case's own questions: those that decide what it reports.
+    pub fn own(&self) -> &[Question] {
+        &self.questions[..self.own]
+    }
+
+    /// Gates `suggestion` (as the case's diagnostics hold it) on `questions`: offered only when
+    /// each answers yes. Past [`Pending::MAX_GATED`] gates, or with no question, it is withheld
+    /// outright.
+    pub fn gate(&mut self, suggestion: Suggestion, questions: Vec<Question>) {
+        if questions.is_empty() || self.fixes.len() == Self::MAX_GATED {
+            self.withheld = Withheld::new(self.fixes.len());
+            for diagnostic in self
+                .yes
+                .iter_mut()
+                .chain(&mut self.no)
+                .chain(&mut self.unknown)
+            {
+                diagnostic.suggestions.retain(|held| *held != suggestion);
+            }
+            return;
+        }
+        for question in &questions {
+            if !self.questions.contains(question) {
+                self.questions.push(*question);
+            }
+        }
+        self.fixes.push(Gated {
+            suggestion,
+            questions,
+        });
+        self.withheld = Withheld::new(self.fixes.len());
+    }
+
     /// The outcome of the questions under `answer`.
     pub fn outcome(&self, mut answer: impl FnMut(&Question) -> Answer) -> Answer {
         let mut all_yes = true;
-        for question in self
-            .questions
-            .iter()
-            .filter(|question| !question.ask.is_gate())
-        {
+        for question in self.own().iter().filter(|question| !question.ask.is_gate()) {
             match answer(question) {
                 Answer::No => return Answer::No,
                 Answer::Unknown => all_yes = false,
                 Answer::Yes => {}
             }
         }
-        if all_yes && !self.questions.is_empty() {
+        if all_yes && self.own != 0 {
             Answer::Yes
         } else {
             Answer::Unknown
         }
     }
 
-    /// The diagnostics to report under `answer` (see [`Pending`]).
-    pub fn resolve(&self, mut answer: impl FnMut(&Question) -> Answer) -> &[Diagnostic] {
+    /// What the case reports under `answer`, its fixes' gates aside: the index of the outcome
+    /// (`yes`, `no`, `unknown`), `None` when a gate holds it back.
+    fn case(&self, answer: &mut impl FnMut(&Question) -> Answer) -> Option<usize> {
         let gated = self
-            .questions
+            .own()
             .iter()
             .filter(|question| question.ask.is_gate())
             .any(|question| answer(question) != Answer::Yes);
         if gated {
+            return None;
+        }
+        Some(match self.outcome(&mut *answer) {
+            Answer::Yes => 0,
+            Answer::No => 1,
+            Answer::Unknown => 2,
+        })
+    }
+
+    fn list(&self, outcome: usize) -> &[Diagnostic] {
+        match outcome {
+            0 => &self.yes,
+            1 => &self.no,
+            _ => &self.unknown,
+        }
+    }
+
+    /// The diagnostics to report under `answer` (see [`Pending`]): the outcome's, without the
+    /// suggestions whose fix gate a question does not answer yes.
+    pub fn resolve(&self, mut answer: impl FnMut(&Question) -> Answer) -> &[Diagnostic] {
+        let Some(outcome) = self.case(&mut answer) else {
             return &[];
+        };
+        let list = self.list(outcome);
+        if self.fixes.is_empty() || list.is_empty() {
+            return list;
         }
-        match self.outcome(answer) {
-            Answer::Yes => &self.yes,
-            Answer::No => &self.no,
-            Answer::Unknown => &self.unknown,
+        let mut mask = 0usize;
+        for (index, gate) in self.fixes.iter().enumerate() {
+            if gate
+                .questions
+                .iter()
+                .any(|question| answer(question) != Answer::Yes)
+            {
+                mask |= 1 << index;
+            }
         }
+        if mask == 0 {
+            return list;
+        }
+        let variants = 1usize << self.fixes.len();
+        self.withheld.0[outcome * variants + mask].get_or_init(|| {
+            let withheld: Vec<&Suggestion> = self
+                .fixes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, gate)| &gate.suggestion)
+                .collect();
+            list.iter()
+                .map(|diagnostic| {
+                    let mut diagnostic = diagnostic.clone();
+                    diagnostic
+                        .suggestions
+                        .retain(|suggestion| !withheld.contains(&suggestion));
+                    diagnostic
+                })
+                .collect()
+        })
+    }
+
+    /// Whether the case, under `answer` for its own questions, reports a diagnostic holding a
+    /// suggestion gated on `fix`: only then is `fix` worth asking (a host answers an
+    /// [`Ask::Verify`] it is not, unknown, without building the edited text).
+    pub fn offers(&self, fix: &Question, mut answer: impl FnMut(&Question) -> Answer) -> bool {
+        let gated: Vec<&Suggestion> = self
+            .fixes
+            .iter()
+            .filter(|gate| gate.questions.contains(fix))
+            .map(|gate| &gate.suggestion)
+            .collect();
+        if gated.is_empty() {
+            return false;
+        }
+        self.case(&mut answer).is_some_and(|outcome| {
+            self.list(outcome).iter().any(|diagnostic| {
+                diagnostic
+                    .suggestions
+                    .iter()
+                    .any(|suggestion| gated.contains(&suggestion))
+            })
+        })
     }
 
     /// The fast-facts result: every answer unknown.
@@ -459,8 +720,79 @@ impl Pending {
     /// summaries'), before any type layer: [`Settled::Decided`] with what it reports when they
     /// settle it, [`Settled::Open`] with the case holding only the questions left to ask
     /// otherwise. Resolving the open case with any answers to those gives what resolving
-    /// `self` with the known answers and the same others gives.
+    /// `self` with the known answers and the same others gives. A fix gate is settled alike:
+    /// its suggestion withheld once a question is known not to answer yes, offered outright
+    /// once every one is known to, and open with its unknown questions otherwise.
     pub fn settle(&self, mut known: impl FnMut(&Question) -> Option<Answer>) -> Settled {
+        // The fix gates first: what they withhold leaves every outcome.
+        let mut withheld: Vec<&Suggestion> = Vec::new();
+        let mut open: Vec<Gated> = Vec::new();
+        for gate in &self.fixes {
+            let mut left = Vec::new();
+            let mut refused = false;
+            for question in &gate.questions {
+                match known(question) {
+                    Some(Answer::Yes) => {}
+                    Some(_) => refused = true,
+                    None => left.push(*question),
+                }
+            }
+            if refused {
+                withheld.push(&gate.suggestion);
+            } else if !left.is_empty() {
+                open.push(Gated {
+                    suggestion: gate.suggestion.clone(),
+                    questions: left,
+                });
+            }
+        }
+        let strip = |list: &[Diagnostic]| -> Vec<Diagnostic> {
+            list.iter()
+                .map(|diagnostic| {
+                    let mut diagnostic = diagnostic.clone();
+                    diagnostic
+                        .suggestions
+                        .retain(|suggestion| !withheld.contains(&suggestion));
+                    diagnostic
+                })
+                .collect()
+        };
+        let case = Pending::new(
+            self.own().to_vec(),
+            strip(&self.yes),
+            strip(&self.no),
+            strip(&self.unknown),
+        );
+        let settled = case.settle_own(known);
+        if open.is_empty() {
+            return settled;
+        }
+        let mut case = match settled {
+            Settled::Open(case) => case,
+            Settled::Decided(reported) => {
+                let offers = reported.iter().any(|diagnostic| {
+                    diagnostic
+                        .suggestions
+                        .iter()
+                        .any(|suggestion| open.iter().any(|gate| gate.suggestion == *suggestion))
+                });
+                if !offers {
+                    return Settled::Decided(reported);
+                }
+                // No question of its own: it reports `unknown` (and every outcome holds the
+                // same, whatever reads it).
+                Pending::new(Vec::new(), reported.clone(), reported.clone(), reported)
+            }
+        };
+        for gate in open {
+            case.gate(gate.suggestion, gate.questions);
+        }
+        Settled::Open(case)
+    }
+
+    /// [`Pending::settle`] for a case with no fix gate.
+    fn settle_own(&self, mut known: impl FnMut(&Question) -> Option<Answer>) -> Settled {
+        debug_assert!(self.fixes.is_empty());
         let answers: Vec<Option<Answer>> = self.questions.iter().map(&mut known).collect();
         if answers.iter().all(Option::is_some) {
             return Settled::Decided(
@@ -490,31 +822,26 @@ impl Pending {
             if gates.is_empty() {
                 return Settled::Decided(self.no.clone());
             }
-            return Settled::Open(Pending {
-                questions: gates,
-                yes: self.no.clone(),
-                no: Vec::new(),
-                unknown: Vec::new(),
-            });
+            return Settled::Open(Pending::new(gates, self.no.clone(), Vec::new(), Vec::new()));
         }
         // Known answers are yes or unknown here; a known unknown keeps the outcome from being
         // yes: what the rest answer yes then reports what unknown does.
         let unproven = questions
             .clone()
             .any(|(question, answer)| !question.ask.is_gate() && *answer == Some(Answer::Unknown));
-        Settled::Open(Pending {
-            questions: questions
+        Settled::Open(Pending::new(
+            questions
                 .filter(|(_, answer)| answer.is_none())
                 .map(|(question, _)| *question)
                 .collect(),
-            yes: if unproven {
+            if unproven {
                 self.unknown.clone()
             } else {
                 self.yes.clone()
             },
-            no: self.no.clone(),
-            unknown: self.unknown.clone(),
-        })
+            self.no.clone(),
+            self.unknown.clone(),
+        ))
     }
 
     /// Where the case is reported, for ordering: the first diagnostic of its first outcome
@@ -581,6 +908,10 @@ mod tests {
             Ask::ExportedBy(super::SolidModule::Web),
             Ask::MissingModule,
             Ask::Renamed(super::Rename::IsEqual),
+            Ask::Reported,
+            Ask::Verify(0),
+            Ask::Verify(0x0123_4567_89ab_cdef),
+            Ask::Verify(u64::MAX),
             Ask::rejected(&[2683]).unwrap(),
             Ask::rejected(&[7005, 2454, 2454, 18048]).unwrap(),
             Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 80_001]).unwrap(),
@@ -603,6 +934,11 @@ mod tests {
             "rejected:2454,",
             "rejected 2454",
             "this-accepted",
+            "verify:",
+            "verify:0",
+            "verify:0123456789ABCDEF",
+            "verify:+123456789abcdef",
+            "verify:00123456789abcdef",
         ] {
             assert_eq!(Ask::parse(spelling), None, "{spelling}");
         }

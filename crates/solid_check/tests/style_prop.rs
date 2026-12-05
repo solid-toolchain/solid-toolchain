@@ -17,13 +17,15 @@ use support::{BUILT_INS, dom_render, spans};
 const RULE: &str = "solid/style-prop";
 
 /// Where the rule runs: the file's dialect, what the host knows of TypeScript's coverage and of
-/// the output mode, and the type layer's answer to a `Rejected` question (`None`: no layer).
+/// the output mode, and the type layer's answers to a `Rejected` question and to a fix's
+/// `Verify` (`None`: no layer).
 #[derive(Clone)]
 struct Setup {
     dialect: SourceType,
     programs: TypeScope,
     generate: Option<OutputMode>,
     rejected: Option<Answer>,
+    verify: Option<Answer>,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM.
@@ -32,6 +34,7 @@ const JSX: Setup = Setup {
     programs: TypeScope::Unchecked,
     generate: Some(OutputMode::Dom),
     rejected: None,
+    verify: None,
 };
 
 /// A `.tsx` file, compiled for the DOM, with no type layer.
@@ -40,6 +43,7 @@ const TSX: Setup = Setup {
     programs: TypeScope::Unknown,
     generate: Some(OutputMode::Dom),
     rejected: None,
+    verify: None,
 };
 
 fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
@@ -81,6 +85,7 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
                 assert_eq!(codes.as_slice(), [2353, 2561]);
                 setup.rejected.unwrap_or(Answer::Unknown)
             }
+            Ask::Verify(_) => setup.verify.unwrap_or(Answer::Unknown),
             other => panic!("asked {other:?}"),
         });
         diagnostics.extend(resolved.iter().cloned());
@@ -509,8 +514,88 @@ fn typescript() {
     ] {
         assert_eq!(fix_of(&TSX, &module(body)), None, "{body}");
     }
-    // The same in a JavaScript file no program checks: fixed.
+    // A property whose type takes only keywords (#69 item 2): its object form is offered only
+    // where the type layer finds the edited file type-checks (research 2.3, T1): clean,
+    // offered; breaks or unknown (no layer, above), withheld. Not a name no table knows.
+    let keyword = module(r#"<p style="position: fixed; color: red" />"#);
+    let verified = |verify| Setup {
+        verify: Some(verify),
+        ..TSX
+    };
+    assert_eq!(
+        fix_of(&verified(Answer::Yes), &keyword).unwrap(),
+        module(r#"<p style={{"position":"fixed","color":"red"}} />"#)
+    );
+    for verify in [Answer::No, Answer::Unknown] {
+        assert_eq!(fix_of(&verified(verify), &keyword), None);
+    }
+    assert_eq!(
+        fix_of(
+            &verified(Answer::Yes),
+            &module(r#"<p style="colour: red" />"#)
+        ),
+        None
+    );
+    // A fix that needs no verdict asks none.
+    let plain = run(&TSX, &module(r#"<p style="color: red" />"#));
+    assert_eq!(plain[0].suggestions.len(), 1);
+    // The same in a JavaScript file no program checks: fixed, unasked.
     assert!(fix_of(&JSX, &module(r#"<p style="position: fixed" />"#)).is_some());
+}
+
+/// The verified fix is asked as one `Ask::Verify` question, a fix gate of the report's own case
+/// (research T4), whose span covers the edit; the report itself hangs on no question.
+#[test]
+fn verified_fix_question() {
+    let source = module(r#"<p style="position: fixed" />"#);
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = dom_render();
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        host: Host {
+            programs: TypeScope::Unknown,
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("the rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    assert!(checked.diagnostics.is_empty());
+    let [case] = &checked.pending[..] else {
+        panic!("{:#?}", checked.pending);
+    };
+    assert!(case.own().is_empty());
+    let [question] = &case.questions[..] else {
+        panic!("{case:#?}");
+    };
+    assert!(matches!(question.ask, Ask::Verify(_)));
+    let value = source.find("\"position").unwrap() as u32;
+    assert_eq!(question.span, solid_kernel::Span::new(value, value + 17));
+    let [gate] = &case.fixes[..] else {
+        panic!("{case:#?}");
+    };
+    assert!(!gate.suggestion.verify, "the mark is cleared");
+    // Reported whatever the answer; the fix only on yes.
+    for answer in [Answer::Yes, Answer::No, Answer::Unknown] {
+        let resolved = case.resolve(|_| answer);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            resolved[0].suggestions.len(),
+            usize::from(answer == Answer::Yes)
+        );
+    }
+    assert!(case.unknown()[0].suggestions.is_empty());
 }
 
 /// The rule's work grows linearly with keys, elements, string length and spreads.

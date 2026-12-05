@@ -519,22 +519,22 @@ impl UseCandidates {
                 let diagnostic = self.local_diagnostic(local, "a signal");
                 match gate {
                     None => found.push(diagnostic),
-                    Some(gate) => asked.push(Pending {
-                        questions: vec![gate],
-                        yes: vec![diagnostic],
-                        no: Vec::new(),
-                        unknown: Vec::new(),
-                    }),
+                    Some(gate) => asked.push(Pending::new(
+                        vec![gate],
+                        vec![diagnostic],
+                        Vec::new(),
+                        Vec::new(),
+                    )),
                 }
             } else if accessor == Accessor::Unknown && !scoping.symbol_flags(symbol).is_import() {
-                asked.push(Pending {
-                    questions: std::iter::once(Question::new(Ask::Accessor, local.span))
+                asked.push(Pending::new(
+                    std::iter::once(Question::new(Ask::Accessor, local.span))
                         .chain(gate)
                         .collect(),
-                    yes: vec![self.local_diagnostic(local, "an accessor")],
-                    no: Vec::new(),
-                    unknown: Vec::new(),
-                });
+                    vec![self.local_diagnostic(local, "an accessor")],
+                    Vec::new(),
+                    Vec::new(),
+                ));
             }
         }
         (found, asked)
@@ -675,12 +675,12 @@ pub fn check_uses<R: Resolver>(
                     ),
                 );
                 diagnostic.severity = setting.severity;
-                pending.push(Pending {
-                    questions: question,
-                    yes: vec![with_fix(diagnostic)],
-                    no: Vec::new(),
-                    unknown: Vec::new(),
-                });
+                pending.push(Pending::new(
+                    question,
+                    vec![with_fix(diagnostic)],
+                    Vec::new(),
+                    Vec::new(),
+                ));
                 continue;
             }
             _ => continue,
@@ -718,12 +718,12 @@ pub fn check_uses<R: Resolver>(
         );
         diagnostic.severity = setting.severity;
         // Reported whatever the answer; the fix only when the type proves an accessor.
-        pending.push(Pending {
-            questions: question,
-            yes: vec![with_fix(diagnostic.clone())],
-            no: vec![diagnostic.clone()],
-            unknown: vec![diagnostic],
-        });
+        pending.push(Pending::new(
+            question,
+            vec![with_fix(diagnostic.clone())],
+            vec![diagnostic.clone()],
+            vec![diagnostic],
+        ));
     }
     (diagnostics, pending)
 }

@@ -2340,7 +2340,48 @@ answered by tsrs linked into the binary.
     identifier or member name) is `any` (`getTypesAtPositions`, the `any` flag): TypeScript
     then checks none of the element's attributes. Another type: no; no type: unknown.
   - `Ask::Checked` and `Ask::Rejected`: the coverage questions (*Host facts*, *Coverage
-    through the type layer*).
+    through the type layer*). `Ask::Reported` (research T2): `Ask::Rejected` with no code
+    filter, the gate `CheckCx::report_where_unreported` (silence tier: never repeats a
+    TypeScript *semantic* error, whatever its code; syntactic errors are not read). A file's
+    own canonical `// @ts-check` is an effective `checkJs` for it in `Ask::Checked` (T3, #188:
+    the type layer reads it from the text; `noCheck`, config errors and membership still
+    decide, and such a file is never proven unchecked); a `// @ts-nocheck` or an ambiguous
+    spelling: unknown.
+  - **Fix gates and `Ask::Verify`** (research 2.3, T1 and T4). A case's suggestion may hang on
+    questions of its own (`Pending::gate`): offered only when each answers yes, withheld
+    otherwise and with no type layer; the diagnostic keeps its own outcome. A rule marks a fix
+    `Suggestion::verified` (`solid_kernel`); the runner (`solid_check::run_typed`) clears the
+    mark and gates it on `Ask::Verify` (the key hashes the edits) in a file TypeScript may
+    check, offers it unasked in one it does not, and withholds it where TypeScript versions may
+    read the pragmas apart. The oracle answers it last, and only where a case reports that
+    suggestion under the file's other answers (`Pending::offers`, from the request's
+    `TypeRequest::verify`): it layers the edited text over the snapshot (`updateSnapshot`, a
+    `layer` file system, released after) and compares, in every program judging the file
+    (`Ask::Rejected`'s), the edited text's syntactic and semantic diagnostics with the
+    original's as a multiset of (code, message with its chain, anchor): the anchor is a start
+    outside the edits (the original's moved by them), so an error the fix moves is not new and
+    one it makes elsewhere with the same text as one it removes is; one starting inside an edit
+    is always new (opus-23 B2: within an edit nothing tells an error kept from one moved).
+    tsrs lists a file's diagnostics by position and merges only exact repeats (same position,
+    text and related information). Other files are not checked: the edited file's declaration
+    emit (`getDeclarationEmit`: exports, `declare global`/`declare module`, a script's
+    globals, with the emit's own diagnostics) and the program's source files must be the
+    original's, or the answer is unknown (opus-23 B1: an importer's TS2322, a global clash's
+    TS2403 land in another file). The emit stands for what other files read except where it
+    drops a type they still observe, which answers unknown outright: a `private` member
+    (`new A()["x"]` is typed; the `.d.ts` prints `private x;`), an `@internal` declaration
+    (`stripInternal`), any diagnostic of the emit's own (a type it cannot print; round 2).
+    Same declarations and files: no other file's diagnostics can change, and the snapshot read nothing the base's did not (the disk cache's outside
+    inputs stay complete). Clean in every program, all of them asked: yes; new in one: no;
+    otherwise unknown. It decides that a fix type-checks under TypeScript 7, never that it
+    behaves the same (the rule's proof); a fix clean under 7 and rejected under 6 is the fix
+    gate's to catch. An edit drops the file's verdicts (`carry`), and a live project drops
+    every file's verdicts on any edit of any file (opus-23 B5: a `declare global` in a module
+    is neither an import nor a script, so the staleness cutoff does not see it). Cost: one
+    snapshot per verified fix a case shows, at most `solid_types::MAX_VERIFIED` per file (the
+    rest withheld), and per program two diagnostics requests, a declaration emit and a source
+    listing; a host whose output shows no suggestion (the human CLI) asks none
+    (`Project::set_verify_fixes`).
   <!-- imports:begin -->
   - `Ask::MissingExport` (a **gate**) and `Ask::ExportedBy(module)` (rule: imports), asked of
     no type layer (it answers unknown), at an imported name's token: whether the import of the
