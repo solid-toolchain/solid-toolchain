@@ -27,7 +27,9 @@
 //!   [`MAX_DEPTH`].
 //!
 //! A rule that needs "runs" is silent on `Unknown`; one whose premise is "not excluded by the
-//! build" may read [`Run::possible`], which counts [`Why::Data`] as possible.
+//! build" may read [`Run::possible`], which counts [`Why::Data`] as possible. Whether a function
+//! is called at all is the call graph's: [`crate::called`] adds `Never` where every site that
+//! runs a function never runs in a build (`solid_check`'s `CheckCx::reach` composes the two).
 //!
 //! # The confident core
 //!
@@ -51,14 +53,20 @@
 //!
 //! - `isServer` imported (by name) from `@solidjs/web`: `false` in the client build, `true` in
 //!   the server build (Solid 2.0.4's `web.js` and `server.js`, chosen by the package's `browser`
-//!   and server conditions). From any other module, or through a namespace, it is not folded.
+//!   and server conditions). So is `web.isServer` of a namespace import of `@solidjs/web` (no
+//!   optional link), and an import the host proves is that `isServer` re-exported through named
+//!   re-exports ([`Outside::reexports_is_server`]). From any other module it is not folded.
 //! - `window` and `document`, read where no binding declares them: objects in the client
 //!   build, which renders into a browser document. Not folded in the server build: the
 //!   runtime may define them (a DOM shim, Deno 1's `window`), and the compile, whose
 //!   server-function check reads these answers, does not know the runtime.
-//! - Nothing else: `import.meta.env.*`, `process.env.*` and the other host globals are not
-//!   folded (the bundler that would replace them is not known), and a condition reading them is
-//!   [`Why::Environment`].
+//! - `import.meta.env.SSR` (`true` in the server build, `false` in the client build) only
+//!   where the host attests Vite replaces it so ([`MetaEnv`]: `RenderConfig::vite_env`), and
+//!   `import.meta.env.DEV`/`PROD` only where it also knows `dev`; written as a static member
+//!   with no optional link (research 2.10: an unattested flag is never a default).
+//! - Nothing else: any other `import.meta.env.*`, `process.env.*` and the other host globals
+//!   are not folded (the bundler that would replace them is not known), and a condition reading
+//!   them is [`Why::Environment`].
 //!
 //! **Control flow.** Statement lists in order: after a statement that completes abruptly in a
 //! build (`return`, `throw`, `break`, `continue`, a block or `if` whose every way out does, a
@@ -76,8 +84,9 @@
 //! whether and when it reads them), while a native element's run where the element is created.
 //!
 //! **Environment reach.** A first walk follows where the module's environment reads go
-//! (`isServer` from any Solid module, a namespace member of one, `typeof` or a read of a host
-//! global, `import.meta.env`, `process`), through operators and `const` bindings: a condition
+//! (`isServer` from any Solid module or re-exported, a namespace member of one, static or
+//! computed, `typeof` or a read of a host global, `import.meta.env`, `process`), through
+//! operators and `const` bindings: a condition
 //! they reach is [`Why::Environment`] when it does not fold. If one reaches anything else (an
 //! argument, a `let`, a return, a property, JSX), or code whose reach differs between the builds
 //! writes a binding or a property (an assignment, an update, a `delete`, a `var` initialized),
@@ -260,12 +269,33 @@ pub enum Mode {
     Server,
 }
 
+/// What the host attests the bundler replaces `import.meta.env`'s flags with (research 2.10:
+/// none is assumed; a flag the host does not attest stays an environment read).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MetaEnv {
+    /// `import.meta.env.SSR` is `true` in the server build and `false` in the client build
+    /// (Vite's, in the builds that load Solid's server and browser entries).
+    pub ssr: bool,
+    /// `import.meta.env.DEV` in both builds (`PROD` is its negation).
+    pub dev: Option<bool>,
+}
+
+impl MetaEnv {
+    /// Whether the host attests any flag.
+    fn any(self) -> bool {
+        self.ssr || self.dev.is_some()
+    }
+}
+
 /// The module's mode reachability (see the module documentation).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Modes {
     /// Where each answer starts, sorted; the first at 0.
     starts: Vec<u32>,
     answers: Vec<Reach>,
+    /// Each function's start and its body's (its parameters'), sorted by start: the part
+    /// between (`async function name`) runs where the function is created, with no call.
+    heads: Vec<(u32, u32)>,
 }
 
 impl Modes {
@@ -278,22 +308,38 @@ impl Modes {
         imports: &Imports,
         values: Option<&Values>,
     ) -> Modes {
-        Modes::find_with(program, scoping, imports, values, None)
+        Modes::find_with(program, scoping, imports, values, None, MetaEnv::default())
     }
 
     /// [`Modes::find`], with `outside` answering for the module's other imports (a project
-    /// host's exported constants, [`crate::values::Exported`]) in both builds: `values`, when
-    /// given, must have been found with the same `outside`.
+    /// host's exported constants, [`crate::values::Exported`], and a re-exported `isServer`,
+    /// [`Outside::reexports_is_server`]) in both builds, and `env` the flags of
+    /// `import.meta.env` the host attests: `values`, when given, must have been found with the
+    /// same `outside`.
     pub fn find_with(
         program: &Program<'_>,
         scoping: &Scoping,
         imports: &Imports,
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
+        env: MetaEnv,
     ) -> Modes {
-        let environment = reads_environment(program, scoping, imports);
+        // The imports another module's `isServer` is re-exported to, asked once.
+        let reexported: FxHashSet<SymbolId> = match outside {
+            Some(outside) => imports
+                .iter()
+                .filter(|(_, import)| {
+                    !import.is_namespace()
+                        && !is_solid_module(&import.source)
+                        && outside.reexports_is_server(import)
+                })
+                .map(|(symbol, _)| symbol)
+                .collect(),
+            None => FxHashSet::default(),
+        };
+        let environment = !reexported.is_empty() || reads_environment(program, scoping, imports);
         let flow = if environment {
-            let mut flow = Flow::new(scoping, imports);
+            let mut flow = Flow::new(scoping, imports, &reexported);
             walk::walk_program(&mut flow, program);
             if flow.deeper {
                 return Modes::opaque();
@@ -302,17 +348,22 @@ impl Modes {
         } else {
             Environment::default()
         };
-        let bound = environment && binds_per_build(scoping, imports);
+        let bound = environment
+            && (!reexported.is_empty()
+                || (env.any() && program.source_text.contains("import.meta"))
+                || binds_per_build(scoping, imports));
         let own;
         let per_build;
         let tables = if bound {
             let client = Bound {
                 server: false,
                 outside,
+                env,
             };
             let server = Bound {
                 server: true,
                 outside,
+                env,
             };
             per_build = [
                 Values::find(program, scoping, imports, Some(&client)),
@@ -341,6 +392,7 @@ impl Modes {
             pending: Vec::new(),
             optional: None,
             components: Vec::new(),
+            heads: Vec::new(),
             entangled: flow.entangled,
             cuts: 0,
             depth: 0,
@@ -351,7 +403,10 @@ impl Modes {
             return Modes::opaque();
         }
         let entangled = walk.entangled;
+        let mut heads = std::mem::take(&mut walk.heads);
+        heads.sort_unstable();
         let mut modes = flatten(walk.intervals);
+        modes.heads = heads;
         if entangled {
             for answer in &mut modes.answers {
                 answer.client = entangle(answer.client);
@@ -366,6 +421,25 @@ impl Modes {
         Modes {
             starts: vec![0],
             answers: vec![Reach::TOO_DEEP],
+            heads: Vec::new(),
+        }
+    }
+
+    /// Whether an answer is [`Run::Never`] in some build.
+    pub fn any_never(&self) -> bool {
+        self.answers
+            .iter()
+            .any(|reach| reach.client == Run::Never || reach.server == Run::Never)
+    }
+
+    /// Whether `offset` lies in the body of the function that starts at `start` (its
+    /// parameters on): past the head (`async function name`, an arrow's start), which runs
+    /// where the function is created. `true` for a start no function of the walk has.
+    pub fn in_body(&self, start: u32, offset: u32) -> bool {
+        let index = self.heads.partition_point(|(head, _)| *head < start);
+        match self.heads.get(index) {
+            Some(&(head, body)) if head == start => offset >= body,
+            _ => true,
         }
     }
 
@@ -401,6 +475,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
     let mut modes = Modes {
         starts: vec![0],
         answers: vec![Reach::RUNS],
+        heads: Vec::new(),
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
         if *modes.starts.last().expect("one range") == at {
@@ -442,10 +517,12 @@ fn reads_environment(program: &Program<'_>, scoping: &Scoping, imports: &Imports
         || program.source_text.contains("import.meta")
 }
 
-/// Whether a read of the module is bound per build: `isServer` from [`IS_SERVER_MODULE`], or
-/// `window`/`document` as globals.
+/// Whether a read of the module is bound per build: `isServer` from [`IS_SERVER_MODULE`] (by
+/// name or as a member of its namespace), or `window`/`document` as globals.
 fn binds_per_build(scoping: &Scoping, imports: &Imports) -> bool {
-    imports.iter().any(|(_, import)| bound_is_server(import))
+    imports
+        .iter()
+        .any(|(_, import)| bound_is_server(import) || is_server_namespace(import))
         || ["window", "document"]
             .iter()
             .any(|name| scoping.root_unresolved_references().contains_key(*name))
@@ -455,20 +532,28 @@ fn bound_is_server(import: &Import) -> bool {
     !import.is_namespace() && import.imported == "isServer" && &*import.source == IS_SERVER_MODULE
 }
 
+fn is_server_namespace(import: &Import) -> bool {
+    import.is_namespace() && &*import.source == IS_SERVER_MODULE
+}
+
 /// What one build binds ([`Outside`]), with the host's answers for the other imports (an
 /// exported constant is the same in every build: its exporting module folded it with no
-/// build bound).
+/// build bound) and the flags of `import.meta.env` it attests.
 struct Bound<'o> {
     server: bool,
     outside: Option<&'o dyn Outside>,
+    env: MetaEnv,
 }
 
 impl Outside for Bound<'_> {
     fn import(&self, import: &Import) -> Option<Value> {
-        if bound_is_server(import) {
+        let outside = self.outside;
+        if bound_is_server(import)
+            || outside.is_some_and(|outside| outside.reexports_is_server(import))
+        {
             return Some(Value::Known(Const::Bool(self.server)));
         }
-        self.outside.and_then(|outside| outside.import(import))
+        outside.and_then(|outside| outside.import(import))
     }
 
     fn global(&self, name: &str) -> Option<Global> {
@@ -476,6 +561,21 @@ impl Outside for Bound<'_> {
             "window" | "document" if !self.server => Some(Global::Object),
             _ => None,
         }
+    }
+
+    fn meta_env(&self, name: &str) -> Option<Value> {
+        let flag = match name {
+            "SSR" if self.env.ssr => self.server,
+            "DEV" => self.env.dev?,
+            "PROD" => !self.env.dev?,
+            _ => return None,
+        };
+        Some(Value::Known(Const::Bool(flag)))
+    }
+
+    fn member(&self, import: &Import, name: &str) -> Option<Value> {
+        (is_server_namespace(import) && name == "isServer")
+            .then_some(Value::Known(Const::Bool(self.server)))
     }
 }
 
@@ -530,6 +630,8 @@ struct Frame {
 struct Flow<'s> {
     scoping: &'s Scoping,
     imports: &'s Imports,
+    /// The imports of another module's re-exported `isServer`.
+    reexported: &'s FxHashSet<SymbolId>,
     frames: Vec<Frame>,
     next: Option<Role>,
     nodes: u32,
@@ -543,10 +645,15 @@ struct Flow<'s> {
 }
 
 impl<'s> Flow<'s> {
-    fn new(scoping: &'s Scoping, imports: &'s Imports) -> Self {
+    fn new(
+        scoping: &'s Scoping,
+        imports: &'s Imports,
+        reexported: &'s FxHashSet<SymbolId>,
+    ) -> Self {
         Flow {
             scoping,
             imports,
+            reexported,
             frames: Vec::new(),
             next: None,
             nodes: 1,
@@ -717,6 +824,28 @@ impl<'s> Flow<'s> {
     }
 }
 
+impl Flow<'_> {
+    /// Whether the member `name` of `object` reads the environment: `import.meta.env`, or
+    /// `isServer` of a Solid module's namespace.
+    fn reads_environment(&self, object: &Expression<'_>, name: &str) -> bool {
+        match object {
+            Expression::ImportMeta(_) => name == "env",
+            Expression::Identifier(identifier) => {
+                name == "isServer"
+                    && identifier
+                        .reference_id
+                        .get()
+                        .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                        .and_then(|symbol| self.imports.get(symbol))
+                        .is_some_and(|import| {
+                            import.is_namespace() && is_solid_module(&import.source)
+                        })
+            }
+            _ => false,
+        }
+    }
+}
+
 fn transparent(expression: &Expression<'_>) -> bool {
     matches!(
         expression,
@@ -789,7 +918,7 @@ impl<'a> Visit<'a> for Flow<'_> {
         };
         match self.scoping.get_reference(reference).symbol_id() {
             Some(symbol) => {
-                if self.imports.is_solid(symbol, "isServer") {
+                if self.imports.is_solid(symbol, "isServer") || self.reexported.contains(&symbol) {
                     self.environment();
                 } else if self.scoping.symbol_flags(symbol).is_const_variable() {
                     let binding = self.const_node(symbol);
@@ -811,22 +940,7 @@ impl<'a> Visit<'a> for Flow<'_> {
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        let environment = match &member.object {
-            Expression::ImportMeta(_) => member.property.name == "env",
-            Expression::Identifier(identifier) => {
-                member.property.name == "isServer"
-                    && identifier
-                        .reference_id
-                        .get()
-                        .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-                        .and_then(|symbol| self.imports.get(symbol))
-                        .is_some_and(|import| {
-                            import.is_namespace() && is_solid_module(&import.source)
-                        })
-            }
-            _ => false,
-        };
-        if environment {
+        if self.reads_environment(&member.object, &member.property.name) {
             self.environment();
         }
         if member.optional {
@@ -842,6 +956,12 @@ impl<'a> Visit<'a> for Flow<'_> {
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        if let Some(name) = member.static_property_name()
+            && let Some(name) = name.as_str()
+            && self.reads_environment(&member.object, name)
+        {
+            self.environment();
+        }
         if member.optional {
             if !self.descend() {
                 self.depth -= 1;
@@ -1102,6 +1222,8 @@ struct Walk<'s> {
     optional: Option<Reach>,
     /// The reach and the recorded answer around each component element the walk is in.
     components: Vec<(Reach, Reach)>,
+    /// Each function's start and its body's ([`Modes::in_body`]).
+    heads: Vec<(u32, u32)>,
     entangled: bool,
     /// How many times control flow was cut short so far in the current function: a jump, or a
     /// statement that ends with less reach than it starts with. A branch that adds none ends
@@ -1965,6 +2087,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             self.reach
         };
         let span = Span::new(function.params.span.start, function.span.end);
+        self.heads.push((function.span.start, span.start));
         self.function(start, span, |walk| {
             walk::walk_function(walk, function, flags);
         });
@@ -1972,6 +2095,10 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         let start = self.reach;
+        // Its own start is the expression's, created where it is written (`async x => …`: up
+        // to the parameters).
+        let body = arrow.params.span.start.max(arrow.span.start + 1);
+        self.heads.push((arrow.span.start, body));
         self.function(start, arrow.span, |walk| {
             walk::walk_arrow_function_expression(walk, arrow);
         });

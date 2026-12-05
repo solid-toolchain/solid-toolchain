@@ -20,8 +20,11 @@ use oxc_ast::ast::{CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
 use solid_equiv::{Backend, Mode, runner_dir};
 use solid_kernel::Document;
-use solid_semantic::modes::{Modes, Reach, Run};
-use solid_semantic::{Imports, build_scoping};
+use solid_semantic::called::Called;
+use solid_semantic::calls::{Calls, Host};
+use solid_semantic::modes::{MetaEnv, Modes, Reach, Run};
+use solid_semantic::values::{Outside, Value};
+use solid_semantic::{Import, Imports, build_scoping};
 
 const HEADER: &str = r#"import { isServer } from "@solidjs/web";
 import { flush } from "solid-js";
@@ -127,6 +130,43 @@ const client = <p>{!isServer && m("client only")}</p>;"#,
   m("after return");
 }
 function unused() { m("unused?"); }
+f();"#,
+    ),
+    // C3 (a): reach through the call graph.
+    (
+        "C3 helpers called on one side",
+        r#"function server() { m("server helper"); }
+const client = () => { m("client helper"); };
+function both() { m("both helper"); }
+function chain() { m("chain"); leaf(); }
+function leaf() { m("leaf"); }
+function nested() { const inner = () => m("inner"); inner(); }
+function recursive(n: number) { m("recursive?"); if (n) recursive(n - 1); }
+const unused = () => { m("unused helper?"); };
+if (isServer) { server(); chain(); nested(); recursive(1); } else client();
+both();"#,
+    ),
+    (
+        "C3 a component rendered on the server only",
+        r#"function Row() { m("row"); return <i />; }
+function Cell() { m("cell"); return <b />; }
+const view = <div>{isServer ? <Row /> : <Cell />}</div>;"#,
+    ),
+    (
+        "C3 a site behind an early return",
+        r#"function helper() { m("after the return"); }
+function main() { if (!isServer) return; helper(); }
+main();"#,
+    ),
+    // C3 (b): `isServer` through `@solidjs/web`'s namespace.
+    (
+        "C3 namespace isServer",
+        r#"import * as web from "@solidjs/web";
+function f() {
+  if (web.isServer) m("ns server"); else m("ns client");
+  const s = web.isServer;
+  if (!s) m("ns const client");
+}
 f();"#,
     ),
     // sol-pr76 and the shapes that share its findings' causes.
@@ -436,16 +476,45 @@ fn generated() -> Vec<(String, String)> {
     probes
 }
 
-/// The facts' answer at each `m(name)` of `source`.
+/// A project host's answer for the review matrix's re-exporting module
+/// (`modes-review-bridge.ts`: `export { isServer } from "@solidjs/web"`): its `isServer` is the
+/// import itself (`Outside::reexports_is_server`, what `solid_project`'s query proves of a
+/// chain of named re-exports).
+struct Bridge;
+
+impl Outside for Bridge {
+    fn import(&self, _: &Import) -> Option<Value> {
+        None
+    }
+
+    fn reexports_is_server(&self, import: &Import) -> bool {
+        import.source.ends_with("/modes-review-bridge.ts") && import.imported == "isServer"
+    }
+}
+
+/// The facts' answer at each `m(name)` of `source`: the mode facts (with [`Bridge`]), and
+/// `Never` in a build where the function holding it is never run (`solid_semantic::called`,
+/// C3 (a)), as `CheckCx::reach` composes them.
 fn answers(source: &str) -> Vec<(String, Reach)> {
     let allocator = Allocator::default();
     let document = Document::new(source, "probe.tsx");
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let modes = Modes::find(&module.program, &scoping, &imports, None);
+    let modes = Modes::find_with(
+        &module.program,
+        &scoping,
+        &imports,
+        None,
+        Some(&Bridge),
+        MetaEnv::default(),
+    );
+    let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+    let called = Called::find(source, &modes, &calls, None);
     struct Find<'m> {
         modes: &'m Modes,
+        calls: &'m Calls,
+        called: Option<&'m Called>,
         found: Vec<(String, Reach)>,
     }
     impl<'a> Visit<'a> for Find<'_> {
@@ -457,14 +526,20 @@ fn answers(source: &str) -> Vec<(String, Reach)> {
                     .first()
                     .and_then(|argument| argument.as_expression())
             {
-                self.found
-                    .push((name.value.display().to_string(), self.modes.of(call.span)));
+                let reach = self.modes.of(call.span);
+                let reach = match self.called {
+                    Some(called) => called.reach(self.modes, self.calls, call.span.start, reach),
+                    None => reach,
+                };
+                self.found.push((name.value.display().to_string(), reach));
             }
             walk::walk_call_expression(self, call);
         }
     }
     let mut find = Find {
         modes: &modes,
+        calls: &calls,
+        called: called.as_ref(),
         found: Vec::new(),
     };
     find.visit_program(&module.program);

@@ -99,6 +99,10 @@
 //!   `"undefined"`, and a read that produces a value does not exist: it throws) or an object
 //!   (`typeof` gives `"object"`, truthy). The mode facts bind `window` and `document` in the
 //!   client build through it.
+//! - **Two member reads** an [`Outside`] may answer, with no optional link: a flag of
+//!   [`META_ENV`] (`import.meta.env.SSR`, [`Outside::meta_env`]) and a member of
+//!   [`NAMESPACE_MEMBERS`] of a namespace import (`web.isServer`, [`Outside::member`]): the
+//!   mode facts answer them per build where the host attests it.
 //!
 //! Everything else is `Dynamic` with its [`Source`]: a `let`, a `var`, a parameter, any other
 //! binding; `this`; a member read, a call, `new`, a tagged template, `await`, `yield`; JSX
@@ -645,6 +649,41 @@ pub trait Outside {
     fn global(&self, _name: &str) -> Option<Global> {
         None
     }
+
+    /// What `import.meta.env.<name>` holds in the build, for a `name` of [`META_ENV`] (the
+    /// bundler replaces each read with its value); `None`: not known.
+    fn meta_env(&self, _name: &str) -> Option<Value> {
+        None
+    }
+
+    /// What the member `name` (one of [`NAMESPACE_MEMBERS`]) of the namespace import `import`
+    /// holds in the build; `None`: not known.
+    fn member(&self, _import: &Import, _name: &str) -> Option<Value> {
+        None
+    }
+
+    /// Whether `import` (never a namespace import) is `isServer` of
+    /// [`crate::modes::IS_SERVER_MODULE`] that another module re-exports as it is: a value
+    /// that differs per build, which [`Outside::import`] cannot answer.
+    fn reexports_is_server(&self, _import: &Import) -> bool {
+        false
+    }
+}
+
+/// The flags of `import.meta.env` an [`Outside`] is asked for ([`Outside::meta_env`]).
+pub const META_ENV: [&str; 3] = ["SSR", "DEV", "PROD"];
+
+/// The namespace members an [`Outside`] is asked for ([`Outside::member`]).
+pub const NAMESPACE_MEMBERS: [&str; 1] = ["isServer"];
+
+/// The key an answered member is kept under among the answered globals: `import.meta.env.NAME`,
+/// or `<symbol>.NAME` for a namespace import's member. No identifier holds a `.`, so no global
+/// shares one.
+fn member_key(namespace: Option<SymbolId>, name: &str) -> String {
+    match namespace {
+        None => format!("import.meta.env.{name}"),
+        Some(symbol) => format!("{}.{name}", symbol.index()),
+    }
 }
 
 /// What a module summary (D8) proves of one export, as a project host hands it to an importer
@@ -665,6 +704,10 @@ pub enum Exported {
     /// [`crate::origins::environment_read`]): the same at every read of one build, not known
     /// at compile time ([`crate::origins::Origins::environment`]'s import counterpart).
     Environment,
+    /// `isServer` of [`crate::modes::IS_SERVER_MODULE`], re-exported as it is (`export {
+    /// isServer } from "@solidjs/web"`, through named re-exports only): `false` in the client
+    /// build and `true` in the server build, as the import itself ([`Outside::reexports_is_server`]).
+    IsServer,
     /// A component that inserts these props in place ([`crate::in_place`], #134): the
     /// exporting module's proof, by that rule with its own functions only (a tag there that
     /// names an import proves nothing). An importer's tag that names it, with no spread,
@@ -698,7 +741,8 @@ pub struct Values {
     /// The candidate `const`s whose initializer is a text written in place that the facts do
     /// not hold ([`Values::long_text`]).
     long_texts: FxHashSet<SymbolId>,
-    /// Globals an [`Outside`] answered for, by name.
+    /// Globals an [`Outside`] answered for, by name, and the members it answered for
+    /// ([`member_key`]).
     globals: FxHashMap<String, Fold>,
     /// Answers given, by node: every node of every expression asked (its parts included).
     asked: RefCell<FxHashMap<NodeId, Fold>>,
@@ -751,6 +795,23 @@ impl Values {
                 let name = name.as_str();
                 if let Some(global) = hook.global(name) {
                     globals.insert(name.to_owned(), Fold::global(global));
+                }
+            }
+            // The members an outside answers, kept with the globals ([`member_key`]).
+            if program.source_text.contains("import.meta") {
+                for name in META_ENV {
+                    if let Some(value) = hook.meta_env(name) {
+                        globals.insert(member_key(None, name), Fold::from_value(value));
+                    }
+                }
+            }
+            for (symbol, import) in imports.iter() {
+                if import.is_namespace() {
+                    for name in NAMESPACE_MEMBERS {
+                        if let Some(value) = hook.member(import, name) {
+                            globals.insert(member_key(Some(symbol), name), Fold::from_value(value));
+                        }
+                    }
                 }
             }
         }
@@ -1291,7 +1352,7 @@ fn is_long_text(expression: &Expression<'_>) -> bool {
 
 struct Walk<'s> {
     scoping: &'s Scoping,
-    /// The globals an [`Outside`] answered for.
+    /// The globals an [`Outside`] answered for, and the members ([`member_key`]).
     globals: &'s FxHashMap<String, Fold>,
     eval: bool,
     /// The scopes of the functions and arrows the walk is in, innermost last (the module's
@@ -1578,7 +1639,7 @@ enum Node {
 
 struct Translate<'t> {
     scoping: &'t Scoping,
-    /// The globals an [`Outside`] answered for.
+    /// The globals an [`Outside`] answered for, and the members ([`member_key`]).
     globals: &'t FxHashMap<String, Fold>,
     early: &'t FxHashSet<ReferenceId>,
     parameters: &'t FxHashSet<SymbolId>,
@@ -1900,8 +1961,10 @@ impl Translate<'_> {
             Expression::StaticMemberExpression(member) if member.property.name == "length" => {
                 return children(Shape::Length, &[&member.object]);
             }
-            Expression::StaticMemberExpression(_)
-            | Expression::ComputedMemberExpression(_)
+            Expression::StaticMemberExpression(member) => self
+                .answered_member(member)
+                .unwrap_or(Fold::Dynamic(Source::Member)),
+            Expression::ComputedMemberExpression(_)
             | Expression::PrivateFieldExpression(_)
             | Expression::Super(_) => Fold::Dynamic(Source::Member),
             Expression::ChainExpression(chain) => Fold::Dynamic(match chain.expression {
@@ -1973,6 +2036,36 @@ impl Translate<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The answer an [`Outside`] gave for `member` ([`Outside::meta_env`],
+    /// [`Outside::member`]): `import.meta.env.NAME`, or `ns.NAME` of a namespace import, with
+    /// no optional link.
+    fn answered_member(&self, member: &StaticMemberExpression<'_>) -> Option<Fold> {
+        if member.optional || self.globals.is_empty() {
+            return None;
+        }
+        let namespace = match &member.object {
+            Expression::StaticMemberExpression(env)
+                if !env.optional
+                    && env.property.name == "env"
+                    && matches!(env.object, Expression::ImportMeta(_)) =>
+            {
+                None
+            }
+            Expression::Identifier(identifier) => {
+                let reference = identifier.reference_id.get()?;
+                let symbol = self.scoping.get_reference(reference).symbol_id()?;
+                if !self.scoping.symbol_flags(symbol).is_import() {
+                    return None;
+                }
+                Some(symbol)
+            }
+            _ => return None,
+        };
+        self.globals
+            .get(&member_key(namespace, &member.property.name))
+            .cloned()
     }
 
     fn identifier(&self, identifier: &IdentifierReference<'_>) -> Node {

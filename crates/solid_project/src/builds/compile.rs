@@ -70,6 +70,10 @@
 //!   filter (`src/**/*.{jsx,tsx,tsrx,ts,js,mjs,cjs}` under the Vite root, which is the config's
 //!   directory when the config names no `root`), with `use server`
 //!   ([`Compile::server_functions`]). Nothing is said of any other module.
+//! - **`vite_env`**: Vite replaces `import.meta.env.SSR` with the environment's own flag, `true`
+//!   in the SSR environment (which loads Solid's server entries) and `false` in the client's,
+//!   when the config names nothing that may replace a flag or move Solid's resolution in one of
+//!   them ([`ENV_KEYS`], [`env_aligned`]). Never for a test runner's compile.
 //!
 //! A test runner's compile (Vitest) passes `hydratable: false` whatever `ssr` says:
 //! [`Compile::runner`] keeps only what the `solid` object says of it, and nothing at all where
@@ -136,6 +140,72 @@ const WORKSPACE_MARKERS: [&str; 5] = [
 
 /// `vite`'s commands: the first argument, when one of them, names no root.
 const VITE_COMMANDS: [&str; 5] = ["dev", "serve", "build", "preview", "optimize"];
+
+/// The config's keys that leave Vite's `import.meta.env.SSR` the flag of the builds that load
+/// Solid's server and browser entries (`RenderConfig::vite_env`): any other may replace a flag
+/// (`define`, `envPrefix`) or move Solid's resolution in one environment (`ssr`,
+/// `environments`, `optimizeDeps`, `worker`, `experimental`, …). `resolve` and `build` are
+/// read further ([`env_aligned`]).
+const ENV_KEYS: [&str; 15] = [
+    "plugins",
+    "server",
+    "preview",
+    "base",
+    "publicDir",
+    "clearScreen",
+    "logLevel",
+    "envDir",
+    "cacheDir",
+    "appType",
+    "css",
+    "json",
+    "test",
+    "resolve",
+    "build",
+];
+
+/// The `build` keys [`env_aligned`] reads past: what is written where, never how a module
+/// resolves or is transformed (`rollupOptions` only with its `input`).
+const BUILD_ENV_KEYS: [&str; 12] = [
+    "ssr",
+    "outDir",
+    "emptyOutDir",
+    "assetsDir",
+    "sourcemap",
+    "minify",
+    "target",
+    "manifest",
+    "ssrManifest",
+    "cssCodeSplit",
+    "rollupOptions",
+    "rolldownOptions",
+];
+
+/// Whether `config` leaves `import.meta.env.SSR` the server build's flag (see [`ENV_KEYS`]):
+/// its `resolve` holds only `dedupe` and aliases that match no Solid specifier, and its
+/// `build` only keys of [`BUILD_ENV_KEYS`], its bundler options only an `input`.
+fn env_aligned(config: &ObjectExpression<'_>) -> bool {
+    let only =
+        |name: &str, check: &dyn Fn(&ObjectExpression<'_>) -> bool| match property(config, name) {
+            Property::Absent => true,
+            Property::Value(Expression::ObjectExpression(object)) => check(object),
+            Property::Value(_) | Property::Unknown => false,
+        };
+    plain_properties(config, Some(&ENV_KEYS))
+        && only("resolve", &|resolve| super::resolve_clear(resolve))
+        && only("build", &|build| {
+            plain_properties(build, Some(&BUILD_ENV_KEYS))
+                && ["rollupOptions", "rolldownOptions"].iter().all(|name| {
+                    match property(build, name) {
+                        Property::Absent => true,
+                        Property::Value(Expression::ObjectExpression(options)) => {
+                            plain_properties(options, Some(&["input"]))
+                        }
+                        Property::Value(_) | Property::Unknown => false,
+                    }
+                })
+        })
+}
 
 /// What a Vite config proves of Solid's compiles (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -329,8 +399,13 @@ pub fn compile(path: &str, text: &str) -> Option<Compile> {
         Some(solid) => boolean(solid, "effectWrapper", Some(true)),
     }
     .into();
+    if env_aligned(config) {
+        render.vite_env = Known::Known(true);
+    }
+    // A test runner picks the environment a module is transformed in.
     let runner = (!test_elsewhere(config)).then(|| RenderConfig {
         hydratable: written.flatten().into(),
+        vite_env: Known::Unknown,
         ..render.clone()
     });
     Some(Compile {

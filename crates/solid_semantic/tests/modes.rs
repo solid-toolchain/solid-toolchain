@@ -7,8 +7,9 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
 use solid_kernel::Document;
-use solid_semantic::modes::{Modes, Reach, Run, Why};
-use solid_semantic::{Imports, build_scoping};
+use solid_semantic::modes::{MetaEnv, Modes, Reach, Run, Why};
+use solid_semantic::values::{Outside, Value};
+use solid_semantic::{Import, Imports, build_scoping};
 
 fn letter(run: Run) -> char {
     match run {
@@ -28,12 +29,17 @@ fn code(reach: Reach) -> String {
 
 /// The answers at each `m("name")` call of `source` (a `.tsx` module), in source order.
 pub fn marks(source: &str) -> Vec<(String, String)> {
+    marks_with(source, None, MetaEnv::default())
+}
+
+/// [`marks`], with `outside` answering for the imports and `env` the flags the host attests.
+fn marks_with(source: &str, outside: Option<&dyn Outside>, env: MetaEnv) -> Vec<(String, String)> {
     let allocator = Allocator::default();
     let document = Document::new(source, "probe.tsx");
     let module = solid_syntax::parse(&allocator, &document).expect("parses");
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let modes = Modes::find(&module.program, &scoping, &imports, None);
+    let modes = Modes::find_with(&module.program, &scoping, &imports, None, outside, env);
     struct Find<'m> {
         modes: &'m Modes,
         found: Vec<(String, String)>,
@@ -218,7 +224,139 @@ fn is_server_elsewhere_is_environment() {
             declare function m(name: string): void;
             if (isServer) m(\"a\");
             if (web.isServer) m(\"b\");",
-        &[("a", "EE"), ("b", "EE")],
+        &[("a", "EE"), ("b", "NR")],
+    );
+}
+
+#[test]
+fn is_server_through_the_namespace_folds_as_the_import() {
+    check(
+        "import * as web from \"@solidjs/web\";
+            import * as solid from \"solid-js\";
+            declare function m(name: string): void;
+            if (web.isServer) m(\"a\"); else m(\"b\");
+            const server = web.isServer;
+            if (!server) m(\"c\");
+            if (web?.isServer) m(\"d\");
+            if (web[\"isServer\"]) m(\"e\");
+            if (solid.isServer) m(\"f\");",
+        &[
+            ("a", "NR"),
+            ("b", "RN"),
+            ("c", "RN"),
+            ("d", "EE"),
+            ("e", "EE"),
+            ("f", "EE"),
+        ],
+    );
+}
+
+/// An outside whose imports from `./env` re-export `isServer`.
+struct Reexports;
+
+impl Outside for Reexports {
+    fn import(&self, _: &Import) -> Option<Value> {
+        None
+    }
+
+    fn reexports_is_server(&self, import: &Import) -> bool {
+        &*import.source == "./env"
+    }
+}
+
+#[test]
+fn a_reexported_is_server_folds_as_the_import() {
+    let source = "import { onServer } from \"./env\";
+        import { other } from \"./other\";
+        declare function m(name: string): void;
+        if (onServer) m(\"a\"); else m(\"b\");
+        if (other) m(\"c\");";
+    let found = marks_with(source, Some(&Reexports), MetaEnv::default());
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    assert_eq!(found, [("a", "NR"), ("b", "RN"), ("c", "DD")]);
+    // Without the host's answer: an import like any other (data, not the environment).
+    let found = marks(source);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    assert_eq!(found, [("a", "DD"), ("b", "DD"), ("c", "DD")]);
+}
+
+#[test]
+fn import_meta_env_folds_only_as_the_host_attests() {
+    let source = format!(
+        "{PLAIN}if (import.meta.env.SSR) m(\"ssr\"); else m(\"client\");
+        if (import.meta.env.DEV) m(\"dev\");
+        if (import.meta.env.PROD) m(\"prod\");
+        const ssr = import.meta.env.SSR;
+        ssr || m(\"const\");
+        if (import.meta.env?.SSR) m(\"optional\");
+        if (import.meta.env[\"SSR\"]) m(\"computed\");
+        if (import.meta.env.MODE === \"production\") m(\"mode\");"
+    );
+    let run = |env: MetaEnv| -> Vec<String> {
+        marks_with(&source, None, env)
+            .into_iter()
+            .map(|(name, code)| format!("{name} {code}"))
+            .collect()
+    };
+    // Not attested (research 2.10): every flag the environment's.
+    assert_eq!(
+        run(MetaEnv::default()),
+        [
+            "ssr EE",
+            "client EE",
+            "dev EE",
+            "prod EE",
+            "const EE",
+            "optional EE",
+            "computed EE",
+            "mode EE"
+        ]
+    );
+    // Vite's `SSR` per build; `DEV` and `PROD` unknown without `dev`.
+    assert_eq!(
+        run(MetaEnv {
+            ssr: true,
+            dev: None
+        }),
+        [
+            "ssr NR",
+            "client RN",
+            "dev EE",
+            "prod EE",
+            "const RN",
+            "optional EE",
+            "computed EE",
+            "mode EE"
+        ]
+    );
+    assert_eq!(
+        run(MetaEnv {
+            ssr: true,
+            dev: Some(false)
+        }),
+        [
+            "ssr NR",
+            "client RN",
+            "dev NN",
+            "prod RR",
+            "const RN",
+            "optional EE",
+            "computed EE",
+            "mode EE"
+        ]
+    );
+    assert_eq!(
+        run(MetaEnv {
+            ssr: true,
+            dev: Some(true)
+        })[2..4],
+        ["dev RR", "prod NN"]
     );
 }
 

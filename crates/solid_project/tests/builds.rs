@@ -2207,3 +2207,62 @@ fn the_server_function_pass_s_default_filter() {
         assert!(!server_functions_hold("/app", path), "{path}");
     }
 }
+
+/// C3 (b): the config proves Vite's `import.meta.env.SSR` the server build's flag only where
+/// nothing in it may replace a flag or move Solid's resolution in one environment; a test
+/// runner's compile never.
+#[test]
+fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
+    use solid_project::builds::compile::compile;
+    use solid_semantic::host::Known;
+    let read = |rest: &str| {
+        compile(
+            "/app/vite.config.ts",
+            &format!(
+                "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({{ plugins: [solid({{ ssr: true }})]{rest} }});"
+            ),
+        )
+        .expect("read")
+    };
+    for rest in [
+        "",
+        ", server: { port: 3000 }",
+        ", resolve: { alias: { '~': '/src' }, dedupe: ['solid-js'] }",
+        ", build: { ssr: 'src/entry-server.tsx', outDir: 'dist' }",
+        ", build: { rollupOptions: { input: 'index.html' } }",
+        ", test: { environment: 'node' }",
+    ] {
+        let found = read(rest);
+        assert_eq!(found.render.vite_env, Known::Known(true), "{rest}");
+        assert_eq!(
+            found.runner.expect("a runner").vite_env,
+            Known::Unknown,
+            "{rest}"
+        );
+    }
+    for rest in [
+        ", define: { 'import.meta.env.SSR': 'true' }",
+        ", envPrefix: ['VITE_', 'SSR']",
+        ", ssr: { resolve: { conditions: ['browser'] } }",
+        ", ssr: { target: 'webworker' }",
+        ", environments: { ssr: {} }",
+        ", resolve: { conditions: ['browser'] }",
+        ", resolve: { alias: { '@solidjs/web': '/src/web.js' } }",
+        ", optimizeDeps: { esbuildOptions: { conditions: ['node'] } }",
+        ", build: { rollupOptions: { plugins: [] } }",
+        ", build: { lib: { entry: 'x' } }",
+        ", worker: { format: 'es' }",
+        ", resolve: shared",
+    ] {
+        let text = format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nconst shared = {{}};\nexport default defineConfig({{ plugins: [solid({{ ssr: true }})]{rest} }});"
+        );
+        let found = compile("/app/vite.config.ts", &text);
+        assert!(
+            found
+                .as_ref()
+                .is_none_or(|found| found.render.vite_env == Known::Unknown),
+            "{rest}"
+        );
+    }
+}
