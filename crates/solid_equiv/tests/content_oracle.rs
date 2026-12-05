@@ -861,6 +861,9 @@ fn built() -> Vec<Owned> {
             spans(511 - depth)
         )
     };
+    let fostered = |repeats: usize, last: &str| {
+        format!("{}{last}", "<template><tbody><tr><div>".repeat(repeats))
+    };
     // Two formatting elements, each with a block below: `</i>` moves the second block up into
     // the first, `</b>` the first to the top.
     let twice_adopted = |last: &str| {
@@ -919,6 +922,37 @@ fn built() -> Vec<Owned> {
             "div",
             twice_adopted("<span></span><span>x</i></b>"),
             twice_adopted("<span><span>x</i></b>"),
+            unknown(Unsure::Deep),
+        ),
+        // A template's content fostered past an open `tbody` and `tr`: four open elements per
+        // two levels of depth. Blink caps the stack first at 128 repeats (1 + 4 x 128 = 513);
+        // the oracle stops answering well before.
+        (
+            "html",
+            "div",
+            fostered(124, "<p></p>"),
+            fostered(123, "<template><tbody><tr></tr></tbody><div></div><p></p>"),
+            DIFFERS,
+        ),
+        (
+            "html",
+            "div",
+            fostered(125, "<p></p>"),
+            fostered(124, "<template><tbody><tr></tr></tbody><div></div><p></p>"),
+            unknown(Unsure::Deep),
+        ),
+        (
+            "html",
+            "div",
+            fostered(127, "<p></p>"),
+            fostered(126, "<template><tbody><tr></tr></tbody><div></div><p></p>"),
+            unknown(Unsure::Deep),
+        ),
+        (
+            "html",
+            "div",
+            fostered(128, "<p></p>"),
+            fostered(127, "<template><tbody><tr></tr></tbody><div></div><p></p>"),
             unknown(Unsure::Deep),
         ),
         // No browser limits attributes: thousands are kept, the first of a duplicate.

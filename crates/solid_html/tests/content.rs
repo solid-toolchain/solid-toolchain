@@ -65,7 +65,7 @@ fn deep_nesting_is_bounded() {
     assert_eq!(div(&deep, &format!("{deep}y")), Tree::Unknown(Unsure::Deep));
     // Within the bound, each `</p>` looks for a `<p>` through every open element: past the
     // budget.
-    let searched = format!("{}{}", "<div>".repeat(250), "</p>".repeat(3000));
+    let searched = format!("{}{}", "<div>".repeat(240), "</p>".repeat(3000));
     assert_eq!(
         div(&searched, &format!("{searched}y")),
         Tree::Unknown(Unsure::Long)

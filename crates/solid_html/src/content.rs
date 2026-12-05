@@ -62,7 +62,9 @@
 //!   ([`Unsure::Deep`]: Blink and WebKit cap the tree builder's stack of open elements at 512
 //!   and insert a deeper node one level up, html5ever and parse5 do not; the adoption agency
 //!   moves a block up with its subtree, so the tree left can be far shallower than the stack
-//!   was, and the depth is measured at each insertion);
+//!   was, and the depth is measured at each insertion; a template's content fostered past an
+//!   open `tbody` and `tr` makes the stack up to twice that depth, which [`MAX_DEPTH`] allows
+//!   for);
 //! - either text holds both a `<p` and a `<table` start tag ([`Unsure::Quirks`]: the fragment
 //!   parser takes the document mode of the context element's document, and in quirks mode a
 //!   `<table>` does not close an open `<p>`; that is the only rule the mode changes, and limited
@@ -172,10 +174,13 @@ pub const STEPS_PER_BYTE: usize = 16;
 /// The deepest node (counted from the content's top level, a template's content included) a
 /// parse may insert, and a tree hold, for an answer: Blink's and WebKit's parsers attach a node
 /// inserted past 512 open elements to its parent's parent (`kMaximumHTMLParserDOMTreeDepth`),
-/// where html5ever and parse5 nest it. The open elements are the inserted node's ancestors (a
-/// fostered node is [`Unsure::Foster`]), so the depth at insertion is the stack's; half the
-/// cap, a factor of two for what the engines count in it (the document, the root, the context).
-pub const MAX_DEPTH: usize = 256;
+/// where html5ever and parse5 nest it. The open elements are the inserted node's ancestors but
+/// in foster parenting: before a table ([`Unsure::Foster`]), or into a template's content past
+/// an open `tbody` and `tr` (`<template><tbody><tr><div>`: four open elements per two levels,
+/// the most the stack can outrun the depth). So the stack is at most twice the depth, and one
+/// more for the fragment's root: 250 leaves 12 entries of slack below the cap (Blink first caps
+/// that shape at 128 repeats, a depth of 256) for what an engine may count besides.
+pub const MAX_DEPTH: usize = 250;
 
 /// The text is fed to the parser in chunks of this many bytes (at most), the budget checked
 /// between them.
@@ -594,14 +599,21 @@ impl Watched {
     /// The depth of `node` in the content (0 for the fragment's root, 1 for the content's top
     /// level), through a template's content as through its children: the elements the tree
     /// builder has open when it inserts below `node`, which Blink and WebKit cap. Memoized until
-    /// a node moves; each node walked is a step.
+    /// a node moves; each node walked is a step, and a walk stops past [`MAX_DEPTH`] (one more
+    /// is all an insertion needs to know).
     fn depth(&self, node: &Handle) -> usize {
         let generation = self.generation.get();
         // Up to a node measured in this generation, or the document.
         let mut path = Vec::new();
+        let mut hops = 0;
         let mut current = Rc::clone(node);
         let mut above = loop {
             self.step();
+            if hops > MAX_DEPTH + 1 {
+                // `node` is below `hops` ancestors and the fragment's root: deeper than the
+                // bound, whatever is above (nothing kept).
+                return MAX_DEPTH + 1;
+            }
             if let Some(&(_, depth, measured)) = self.depths.borrow().get(&Rc::as_ptr(&current))
                 && measured == generation
             {
@@ -616,6 +628,7 @@ impl Watched {
                 // The document: the fragment's root is one below it, at 0.
                 break 0;
             };
+            hops += hop;
             path.push((current, hop));
             current = next;
         };
