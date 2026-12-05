@@ -361,6 +361,58 @@ fn import_meta_env_folds_only_as_the_host_attests() {
 }
 
 #[test]
+fn import_meta_env_is_not_folded_where_the_module_may_change_it() {
+    let attested = MetaEnv {
+        ssr: true,
+        dev: Some(false),
+    };
+    for (setup, why) in [
+        ("import.meta.env.SSR = true;", "a write"),
+        (
+            "(import.meta.env as any).SSR = true;",
+            "a write through a cast",
+        ),
+        ("(import.meta.env.SSR as any) = true;", "a cast target"),
+        ("import.meta.env[\"SSR\"] = true;", "a computed write"),
+        ("delete import.meta.env.SSR;", "a delete"),
+        ("const env = import.meta.env; env.SSR = true;", "an alias"),
+        (
+            "Object.assign(import.meta.env, { SSR: true });",
+            "handed out",
+        ),
+        (
+            "const meta = import.meta; meta.env.SSR = true;",
+            "import.meta handed out",
+        ),
+        (
+            "const env = import.meta[\"env\"]; env.SSR = true;",
+            "a computed env",
+        ),
+        (
+            "({ SSR: import.meta.env.SSR } = { SSR: true });",
+            "a destructuring target",
+        ),
+        ("for (import.meta.env.SSR of [true]);", "a loop target"),
+    ] {
+        let source = format!("{PLAIN}{setup}\nif (!import.meta.env.SSR) m(\"client\");");
+        let found = marks_with(&source, None, attested);
+        assert_eq!(
+            found,
+            [("client".to_owned(), "EE".to_owned())],
+            "{why}\n{source}"
+        );
+    }
+    // Other reads leave the flags answered.
+    let source = format!(
+        "{PLAIN}const url = import.meta.url;\nconst name = import.meta.env[\"MODE\"];\nconst ssr = {{ SSR: false }}.SSR || import.meta.env.SSR;\nif (!import.meta.env.SSR) m(\"client\");"
+    );
+    assert_eq!(
+        marks_with(&source, None, attested),
+        [("client".to_owned(), "RN".to_owned())]
+    );
+}
+
+#[test]
 fn entangled_modules() {
     // The environment reaches a `let`: data conditions may depend on the build.
     check(

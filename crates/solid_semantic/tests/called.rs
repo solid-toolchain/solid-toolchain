@@ -188,6 +188,78 @@ fn an_unseen_site_claims_nothing() {
             "function f() { m(\"x\"); }\nfunction g() { return f; }\ng();\n",
             "returned",
         ),
+        // A use at the top that runs it in both builds, a site or not.
+        ("function f(...a: any[]) { m(\"x\"); }\nf`t`;\n", "a tag"),
+        ("function f() { m(\"x\"); }\nf?.();\n", "an optional call"),
+        ("function f() { m(\"x\"); }\n(0, f)();\n", "a sequence"),
+        ("function f() { m(\"x\"); }\n(f as any)();\n", "a cast"),
+        ("function f() { m(\"x\"); }\n(f!)();\n", "a non-null"),
+        ("function f() { m(\"x\"); }\n[f][0]();\n", "an element"),
+        (
+            "function f(...a: any[]): any { m(\"x\"); }\n@f class C {}\n",
+            "a decorator",
+        ),
+        (
+            "function f(...a: any[]): any { m(\"x\"); }\nclass C { @f method() {} }\n",
+            "a member decorator",
+        ),
+        (
+            "function f() { m(\"x\"); }\nclass C { static { f(); } }\n",
+            "a static block",
+        ),
+        (
+            "function f() { m(\"x\"); }\nclass C { static x = f(); }\n",
+            "a static field",
+        ),
+        (
+            "function f() { m(\"x\"); }\nconst o = { get x() { return f(); } };\no.x;\n",
+            "a getter",
+        ),
+        (
+            "function f() { m(\"x\"); }\nconst g = { [f()]: 1 };\n",
+            "a computed key",
+        ),
+        (
+            "function f(): any { m(\"x\"); }\nconst { a = f() } = {} as any;\n",
+            "a default",
+        ),
+        (
+            "function f(): any { m(\"x\"); }\nfunction g(a = f()) {}\ng();\n",
+            "a parameter default",
+        ),
+        (
+            "function f() { m(\"x\"); }\nconst e = <div onClick={f} />;\n",
+            "a handler",
+        ),
+        (
+            "function f() { m(\"x\"); }\nconst e = <div ref={f} />;\n",
+            "a ref",
+        ),
+        ("function f() { m(\"x\"); }\nawait f;\n", "awaited"),
+        (
+            "function f() { m(\"x\"); }\nconst g = `${f}`;\n",
+            "a template",
+        ),
+        (
+            "function f() { m(\"x\"); }\nconst o = { valueOf: f };\n+o;\n",
+            "valueOf",
+        ),
+        (
+            "function f() { m(\"x\"); }\nlabel: { f(); }\n",
+            "a labelled block",
+        ),
+        (
+            "function f() { m(\"x\"); }\nfunction h() { return f(); }\nh.call(null);\n",
+            "a caller run by .call",
+        ),
+        (
+            "function f() { m(\"x\"); }\nfunction h() { f(); }\nexport default h;\n",
+            "a caller exported",
+        ),
+        (
+            "function f() { m(\"x\"); }\nconst h = () => f();\nsetTimeout(h);\n",
+            "a caller passed",
+        ),
     ] {
         let source = format!("{WEB}{setup}{server_only}");
         let found = marks_in(&source, "probe.tsx", None);

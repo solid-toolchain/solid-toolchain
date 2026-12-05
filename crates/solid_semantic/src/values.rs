@@ -102,7 +102,9 @@
 //! - **Two member reads** an [`Outside`] may answer, with no optional link: a flag of
 //!   [`META_ENV`] (`import.meta.env.SSR`, [`Outside::meta_env`]) and a member of
 //!   [`NAMESPACE_MEMBERS`] of a namespace import (`web.isServer`, [`Outside::member`]): the
-//!   mode facts answer them per build where the host attests it.
+//!   mode facts answer them per build where the host attests it. A module that writes through
+//!   `import.meta`, deletes through it, or hands out `import.meta` or `import.meta.env` (Vite's
+//!   dev server gives each module an object) has its flags unanswered.
 //!
 //! Everything else is `Dynamic` with its [`Source`]: a `let`, a `var`, a parameter, any other
 //! binding; `this`; a member read, a call, `new`, a tagged template, `await`, `yield`; JSX
@@ -815,24 +817,20 @@ impl Values {
                 }
             }
         }
-        let mut walk = Walk {
-            scoping,
-            globals: &globals,
-            eval: false,
-            functions: vec![scoping.root_scope_id()],
-            namespaces: 0,
-            switched: FxHashSet::default(),
-            ended: FxHashMap::default(),
-            early: FxHashSet::default(),
-            parameters: FxHashSet::default(),
-            ir: Vec::new(),
-            roots: Vec::new(),
-            long_texts: FxHashSet::default(),
-            builtins: false,
-            depth: 0,
-            deeper: false,
-        };
+        let mut walk = Walk::new(scoping, &globals);
         walk.visit_program(program);
+        // A module that writes `import.meta.env` or hands it (or `import.meta`) out reads its
+        // flags from an object it may have changed (Vite's dev server gives the module one): the
+        // flags are not answered, and the walk that translated with them is redone without.
+        let flags: Vec<String> = META_ENV.iter().map(|name| member_key(None, name)).collect();
+        if walk.meta.exposed() && flags.iter().any(|key| globals.contains_key(key)) {
+            drop(walk);
+            for key in &flags {
+                globals.remove(key);
+            }
+            walk = Walk::new(scoping, &globals);
+            walk.visit_program(program);
+        }
         if walk.eval || walk.deeper || !strict || crate::script::is_script(program) {
             return Values {
                 opaque: true,
@@ -1354,6 +1352,8 @@ struct Walk<'s> {
     scoping: &'s Scoping,
     /// The globals an [`Outside`] answered for, and the members ([`member_key`]).
     globals: &'s FxHashMap<String, Fold>,
+    /// How the module uses `import.meta`.
+    meta: MetaUse,
     eval: bool,
     /// The scopes of the functions and arrows the walk is in, innermost last (the module's
     /// first).
@@ -1383,6 +1383,63 @@ struct Walk<'s> {
 /// Whether the walk stops descending ([`Walk::deeper`]).
 fn stop(walk: &mut Walk<'_>) -> bool {
     walk.deeper
+}
+
+/// How a module uses `import.meta`: whether each `import.meta.env.NAME` it reads is the value
+/// the bundler gives it ([`Outside::meta_env`]), the object never written nor handed out.
+#[derive(Default)]
+struct MetaUse {
+    /// `import.meta` read anywhere.
+    metas: u32,
+    /// `import.meta` read as the object of a static member (`import.meta.url`).
+    members: u32,
+    /// `import.meta.env` read anywhere.
+    envs: u32,
+    /// `import.meta.env` read as the object of a member (`import.meta.env.SSR`, `[name]`).
+    env_members: u32,
+    /// How many write targets and `delete` operands the walk is in.
+    writing: u32,
+    /// `import.meta` read in a write target or a `delete` operand.
+    written: bool,
+}
+
+impl MetaUse {
+    /// Whether the module may change what one of its `import.meta.env.NAME` reads gives: it
+    /// writes or deletes through `import.meta`, or hands out `import.meta` (an alias, an
+    /// argument, a computed member, a cast) or `import.meta.env` (but as a member's object).
+    fn exposed(&self) -> bool {
+        self.written || self.metas > self.members || self.envs > self.env_members
+    }
+}
+
+/// Whether `expression` is `import.meta.env`.
+fn is_import_meta_env(expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::StaticMemberExpression(env)
+        if env.property.name == "env"
+            && matches!(env.object, Expression::ImportMeta(_)))
+}
+
+impl<'s> Walk<'s> {
+    fn new(scoping: &'s Scoping, globals: &'s FxHashMap<String, Fold>) -> Self {
+        Walk {
+            scoping,
+            globals,
+            meta: MetaUse::default(),
+            eval: false,
+            functions: vec![scoping.root_scope_id()],
+            namespaces: 0,
+            switched: FxHashSet::default(),
+            ended: FxHashMap::default(),
+            early: FxHashSet::default(),
+            parameters: FxHashSet::default(),
+            ir: Vec::new(),
+            roots: Vec::new(),
+            long_texts: FxHashSet::default(),
+            builtins: false,
+            depth: 0,
+            deeper: false,
+        }
+    }
 }
 
 impl Walk<'_> {
@@ -1584,6 +1641,46 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.enter_function(arrow.scope_id.get());
         walk::walk_arrow_function_expression(self, arrow);
         self.functions.pop();
+    }
+
+    fn visit_import_meta(&mut self, meta: &ImportMeta) {
+        self.meta.metas += 1;
+        self.meta.written |= self.meta.writing > 0;
+        walk::walk_import_meta(self, meta);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        match &member.object {
+            Expression::ImportMeta(_) => {
+                self.meta.members += 1;
+                if member.property.name == "env" {
+                    self.meta.envs += 1;
+                }
+            }
+            object if is_import_meta_env(object) => self.meta.env_members += 1,
+            _ => {}
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        if is_import_meta_env(&member.object) {
+            self.meta.env_members += 1;
+        }
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        self.meta.writing += 1;
+        walk::walk_simple_assignment_target(self, target);
+        self.meta.writing -= 1;
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        let delete = unary.operator == UnaryOperator::Delete;
+        self.meta.writing += u32::from(delete);
+        walk::walk_unary_expression(self, unary);
+        self.meta.writing -= u32::from(delete);
     }
 }
 
