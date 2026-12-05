@@ -38,10 +38,9 @@
 //! makes. Nor with a pattern (but of names over plain data the list makes: an array literal of
 //! array or object literals, `Object.entries(…)`) or a default for the item (it reads the
 //! item's members once, a store item's included), a
-//! type written on the index (`i: number`: TypeScript rejects the accessor `<For>` passes), a
-//! `function` reading `this` (`.map` passes none), or a hole in a literal receiver (`.map`
-//! skips it, `<For>` renders it). A classic script proves nothing constant (a `with` may rebind
-//! a name). The report stays, with the same message.
+//! type written on the index (`i: number`: TypeScript rejects the accessor `<For>` passes), or a
+//! `function` reading `this` (`.map` passes none). A classic script proves nothing constant (a
+//! `with` may rebind a name). The report stays, with the same message.
 //! Not inside JSX a user component is handed (its children or an attribute's value, at any
 //! depth: [`CheckCx::in_props_not_in_place`]): the component may read its children without
 //! inserting them, and during hydration `.map` creates its rows when the children are read,
@@ -52,15 +51,27 @@
 //! insert that prop in place (#118: `<div>{props.children}</div>`, read nowhere else): the
 //! getter is then read only inside the compiler's insertion, where both forms create their rows.
 //!
-//! Only over a receiver proven an array: `<For>` over anything else (a custom collection's own
-//! `.map`, an observable, a typed array) renders nothing, so the fix would break the page and
-//! the advice is wrong. The facts prove it unasked (`Origins::is_array`: a literal,
-//! `Array.from`/`of`, `Object.keys`/`values`/`entries`, an array method's result, a `const`
-//! holding one, an array-typed assertion); any other receiver is reported only when the type
+//! The fix only over a receiver the facts prove a **dense** array made where it is written
+//! (`Origins::dense_array`, #171): an array literal without a hole (spreads leave none),
+//! `Array.from(…)`, `Object.keys`/`values`/`entries(…)`, `Array(a, b)`/`Array.of(a, b)` (not one
+//! argument: `Array(3)` is three holes), or an array method of one (`[...items()].filter(f)`).
+//! `<For>` over anything else (a custom collection's own `.map`, an observable, a typed array)
+//! renders nothing, and over a sparse array renders a row for each hole `.map` skips (Solid
+//! 2.0.4's `<For>` calls the child for a missing index). No type is trusted for the fix, nor any
+//! binding followed: a value declared `string[]` may come through a local function, a cast, an
+//! ambient declaration, `JSON.parse`, a namespace import or an unchecked caller, and a local
+//! array may be made sparse (`rows.length = 1`).
+//!
+//! Any other receiver is reported **without a fix**, and only where the file's canonical
+//! pragmas leave TypeScript checking it ([`checked`]: no `// @ts-nocheck`, no pragma TypeScript
+//! versions read apart): when the facts prove it an array (`Origins::is_array`: a `const`
+//! holding one, `Array(n)`, an array-typed assertion, ...), unasked; otherwise when the type
 //! layer (ARCHITECTURE.md D12) answers that the `.map` is the standard library's `Array` (or
-//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token). Without a type layer,
-//! or for a file it cannot type, such a receiver is not reported (`props.items.map(...)`,
-//! `items().map(...)`: a miss, never a broken fix).
+//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token) and that a project checks
+//! the module (`Ask::Checked`, asked with it: no `noCheck`, `checkJs` for JavaScript). Without a
+//! type layer, in a file TypeScript does not check, or one whose coverage is unknowable, such a
+//! receiver is not reported (`props.items.map(...)`, `items().map(...)`: a miss, never a broken
+//! fix).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -69,6 +80,7 @@ use solid_kernel::{Edit, Span, Suggestion};
 
 use oxc_semantic::SymbolId;
 use solid_semantic::jsx::is_component_tag;
+use solid_semantic::origins::Origins;
 
 use super::static_key;
 use crate::types::{Ask, Question};
@@ -113,18 +125,30 @@ impl Check for PreferFor {
         if !re_evaluated_with_jsx(cx, expression) || plain_list(cx, array) {
             return;
         }
-        // The report and its fix need the receiver proven an array: `<For>` over anything else
-        // (a custom collection's own `.map`, an observable) renders nothing, and the advice is
-        // wrong there. Proven by the facts (`solid_semantic::origins`: a literal, `Array.from`,
-        // a `const` holding one, ...) unasked; otherwise only by the type layer (`Ask::ArrayMap`
-        // yes). Disproven or unknown: nothing.
-        let known_array = cx.origins().is_array(&cx.facts.scoping, array);
+        // The fix needs the receiver proven a dense array by the facts alone
+        // (`Origins::dense_array`: made where it is written, no hole): `<For>` over anything
+        // else (a custom collection's own `.map`, an observable) renders nothing, and over a
+        // sparse array renders a row for each hole `.map` skips. Any other receiver is reported
+        // without a fix, and only in a file TypeScript may check as its canonical pragmas say
+        // ([`checked`], #171): an array the facts prove (`Origins::is_array`), unasked; else
+        // on the type layer's `Ask::ArrayMap` yes, with `Ask::Checked` yes. Disproven or
+        // unknown: nothing.
+        let dense = Origins::dense_array(&cx.facts.scoping, array);
         let report = |cx: &mut CheckCx<'_, '_>, diagnostic: solid_kernel::Diagnostic| {
-            if known_array {
+            if dense {
                 cx.report(diagnostic.span, diagnostic.message, diagnostic.suggestions);
+                return;
+            }
+            // No fix here: it is offered only over a dense array (`in_place` below).
+            debug_assert!(diagnostic.suggestions.is_empty());
+            if !checked(cx) {
+                return;
+            }
+            if cx.origins().is_array(&cx.facts.scoping, array) {
+                cx.report(diagnostic.span, diagnostic.message, Vec::new());
             } else {
                 cx.ask(
-                    vec![Question::new(Ask::ArrayMap, method)],
+                    vec![Question::new(Ask::ArrayMap, method), Question::checked()],
                     Some(diagnostic),
                     None,
                     None,
@@ -146,7 +170,7 @@ impl Check for PreferFor {
         // accessor is, so the module's later elements claim other hydration keys. Not when the
         // component is proven to insert that prop in place (#118). Asked last: one walk of the
         // module, only once a fix is otherwise offered.
-        let in_place = body.proven && !cx.in_props_not_in_place(call);
+        let in_place = dense && body.proven && !cx.in_props_not_in_place(call);
         let fix = in_place
             .then(|| cx.built_ins_for_fix(scope, &["For"]))
             .flatten()
@@ -176,6 +200,21 @@ impl Check for PreferFor {
         );
         report(cx, diagnostic);
     }
+}
+
+/// Whether a report over a receiver not proven dense (#171) may stand: the file's canonical
+/// pragmas leave TypeScript checking it (no `// @ts-nocheck`, no pragma TypeScript versions read
+/// apart: `CheckCx::file_type_scope`). A report on the type layer's answer asks `Ask::Checked`
+/// with it besides (a project holds the module and checks it: no `noCheck`, `checkJs` for
+/// JavaScript). The report only: a declared `string[]` may still be a value TypeScript never
+/// checked against what runs (an import from unchecked JavaScript, an ambient declaration, a
+/// cast, `JSON.parse`), a custom collection whose own `.map` renders where `<For>` renders
+/// nothing, so no fix rests on it.
+fn checked(cx: &CheckCx<'_, '_>) -> bool {
+    !matches!(
+        cx.file_type_scope(),
+        Some(crate::types::TypeScope::Unchecked | crate::types::TypeScope::Unknown)
+    )
 }
 
 /// Whether the compiler re-evaluates the child and it holds JSX: only then does a re-run create
@@ -364,15 +403,6 @@ fn callback_for(
         // Past the depth gate the evaluation fact proves nothing, and the walks below are not
         // run on its nesting.
         if cx.depth().is_err() {
-            return None;
-        }
-        // A hole: `.map` skips it (no row), `<For>` renders a row for it.
-        if let Expression::ArrayExpression(literal) = array.without_parentheses()
-            && literal
-                .elements
-                .iter()
-                .any(|element| matches!(element, ArrayExpressionElement::Elision(_)))
-        {
             return None;
         }
         // The item as a plain binding: a pattern or a default reads it once, where the callback

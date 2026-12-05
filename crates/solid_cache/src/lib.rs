@@ -31,7 +31,8 @@
 //!
 //! Where: [`cache_dir`] (`node_modules/.cache/solid-check` under the project root when it has
 //! `node_modules`, the platform's cache directory otherwise, `SOLID_CHECK_CACHE_DIR` over
-//! both), one pack per project root ([`pack_path`]).
+//! both), one pack per project root ([`pack_path`]). A directory the cache creates is tagged a
+//! cache (`CACHEDIR.TAG`), which the type layer's program search skips.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -298,7 +299,7 @@ impl DiskCache {
         }
         let evicted = evict(&mut pack.entries, now, self.max_bytes);
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
+            create_cache_dir(dir)?;
         }
         let bytes = encode_pack(&pack.entries);
         write_atomically(&self.path, &bytes)?;
@@ -492,6 +493,27 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+/// The signature a `CACHEDIR.TAG` file starts with (<https://bford.info/cachedir/>).
+const CACHEDIR_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n\
+# This file is a cache directory tag created by solid-check.\n\
+# For information about cache directory tags see https://bford.info/cachedir/\n";
+
+/// Creates the cache directory `dir` when it is missing, tagged as a cache (`CACHEDIR.TAG`).
+/// The tag keeps the packs out of what the type layer's program search reads
+/// (`solid_resolve::programs::is_cache_directory`): a cache directory inside the project (a
+/// `SOLID_CHECK_CACHE_DIR` there) would otherwise change, by its own pack, the membership key
+/// the answers it keeps were written under, and the next run would miss them. A directory
+/// that already exists is not tagged: it may be one the user keeps other files in.
+fn create_cache_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    // Best effort: an untagged cache only costs a miss.
+    let _ = write_atomically(&dir.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    Ok(())
 }
 
 /// Deletes other packs in `dir` unused for [`MAX_AGE`] and temporary files over an hour old

@@ -38,7 +38,11 @@ fn known(finding: &fixes::Finding) -> bool {
 /// whether they check the file (`fixes::pragmas`): `<key> ts6=<checks> ts7=<checks>`. Exact: a
 /// new one fails the gate (a rule that relies on TypeScript checking such a file must answer
 /// Unknown there), and so does a listed one that no longer disagrees.
-const KNOWN_PRAGMAS: &[&str] = &[];
+const KNOWN_PRAGMAS: &[&str] = &[
+    // #170 review: `// @ts-nocheck2`, written to disagree. no-destructure answers Unknown on
+    // the pragma there and withholds its fix (the reproduction's contract).
+    "crates/solid_fuzz/fixes/no-destructure-nocheck-digit.tsx ts6=true ts7=false",
+];
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, usize::from)
@@ -2046,4 +2050,620 @@ fn a_snapshot_condition_fix_would_change_nothing() {
         "moved into JSX: {:?}",
         results[1].differences
     );
+}
+
+// #138: the fixes only a project host offers.
+
+/// The host-only rules: their fixes are gated on questions only a project host answers from
+/// the installed packages' link facts (`Ask::MissingExport`, `Ask::ExportedBy`,
+/// `Ask::Renamed`), so the binding's `check` never offers them and
+/// `every_fix_keeps_its_contract` never reaches them.
+const HOST_RULES: &[&str] = &["solid/imports", "solid/removed-api"];
+
+/// Every fix the host offers on the fixture project (`crates/solid_fuzz/host/src`), by file,
+/// rule and message: exact, under the browser conditions and the node ones, so a fix that
+/// silently stops being offered (or a new one) fails the gate.
+const HOST_OFFERS: &[(&str, &str, &str)] = &[
+    // Joins the other module's braces: a trailing comma, an alias, a multi-line list.
+    (
+        "imports-alias.jsx",
+        "solid/imports",
+        "Import it from \"@solidjs/web\"",
+    ),
+    (
+        "imports-join.jsx",
+        "solid/imports",
+        "Import it from \"@solidjs/web\"",
+    ),
+    // Alone in its declaration: the module rewritten.
+    (
+        "imports-module-rewritten.jsx",
+        "solid/imports",
+        "Import it from \"solid-js\"",
+    ),
+    // The preferred module imported only as a namespace: a declaration of its own.
+    (
+        "imports-new-declaration.jsx",
+        "solid/imports",
+        "Import it from \"solid-js\"",
+    ),
+    // Two broken names in one declaration: each fix alone.
+    (
+        "imports-two-names.jsx",
+        "solid/imports",
+        "Import it from \"@solidjs/web\"",
+    ),
+    (
+        "imports-two-names.jsx",
+        "solid/imports",
+        "Import it from \"@solidjs/web\"",
+    ),
+    // `equalFn as same`, and `equalFn` written alone (`isEqual as equalFn`).
+    (
+        "removed-api-alias.jsx",
+        "solid/removed-api",
+        "Rename 'equalFn' to 'isEqual'",
+    ),
+    (
+        "removed-api-equalfn.jsx",
+        "solid/removed-api",
+        "Rename 'equalFn' to 'isEqual'",
+    ),
+];
+
+/// The fixture project (`crates/solid_fuzz/host`) as a project of its own: its `package.json`
+/// and sources copied to a directory outside the repository (the checker skips `target/`),
+/// a `.git` so the search of its configs ends there (its JavaScript runs as written: no
+/// TypeScript program can emit it), and `node_modules` linked to the workspace's installed
+/// Solid 2.0.4 packages (`pnpm install --frozen-lockfile`, the lockfile's store: offline in CI
+/// as the other Node gates). Returns the directory and the sources, by file name, sorted.
+fn host_project(tag: &str) -> (std::path::PathBuf, Vec<(String, String)>) {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("host");
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("solid-fuzz-host-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("the project's directory");
+    std::fs::create_dir_all(dir.join("node_modules/@solidjs")).expect("its node_modules");
+    std::fs::create_dir_all(dir.join(".git")).expect("its repository");
+    std::fs::copy(fixture.join("package.json"), dir.join("package.json")).expect("package.json");
+    let store = workspace.join("node_modules/.pnpm");
+    for name in ["solid-js", "@solidjs/web", "@solidjs/signals"] {
+        let prefix = format!("{}@2.0.4", name.replace('/', "+"));
+        let entry = std::fs::read_dir(&store)
+            .expect("the workspace's packages (`pnpm install`)")
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .unwrap_or_else(|| panic!("{prefix} in {}", store.display()));
+        let package = std::fs::canonicalize(entry.path().join("node_modules").join(name))
+            .expect("an installed package");
+        std::os::unix::fs::symlink(package, dir.join("node_modules").join(name))
+            .expect("a package link");
+    }
+    let mut sources: Vec<(String, String)> = std::fs::read_dir(fixture.join("src"))
+        .expect("the fixture's sources")
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(entry.path()).expect("a fixture source");
+            (name, text)
+        })
+        .collect();
+    sources.sort();
+    for (name, text) in &sources {
+        std::fs::write(dir.join("src").join(name), text).expect("a fixture source");
+    }
+    (std::fs::canonicalize(dir).expect("the project"), sources)
+}
+
+/// The host-only rules' reports on `texts` (`src/<name>`), each with the fixes the project
+/// offers for it (`Project::fixes`): the project host over the installed packages, resolved
+/// under `platform` and loaded as `solid-check` loads them.
+fn host_reports(
+    dir: &std::path::Path,
+    platform: solid_resolve::Platform,
+    texts: &[(String, String)],
+) -> Vec<Vec<(solid_kernel::Diagnostic, Vec<solid_kernel::Suggestion>)>> {
+    let options = solid_resolve::ResolveOptions {
+        platform,
+        lazy: true,
+        ..solid_resolve::ResolveOptions::default()
+    };
+    let checks = solid_project::Checks {
+        rules: HOST_RULES
+            .iter()
+            .map(|id| {
+                solid_compile::RuleSetting::new(
+                    solid_compile::check::rule(id).expect("a host-only rule"),
+                    solid_kernel::Severity::Warning,
+                )
+            })
+            .collect(),
+        project_rules: Vec::new(),
+        ..solid_project::Checks::default()
+    };
+    let resolver = solid_resolve::NodeResolver::new(options).with_workspace(vec![dir.to_owned()]);
+    let mut project = solid_project::Project::with_checks(resolver, checks);
+    let paths: Vec<String> = texts
+        .iter()
+        .map(|(name, _)| dir.join("src").join(name).display().to_string())
+        .collect();
+    project.update_many(
+        paths
+            .iter()
+            .map(String::as_str)
+            .zip(texts.iter().map(|(_, text)| text.as_str())),
+    );
+    let files: Vec<_> = project.graph().files().collect();
+    solid_resolve::Packages::new()
+        .load_lazy(&mut project, files, |_| solid_resolve::Source::Library);
+    paths
+        .iter()
+        .map(|path| {
+            let file = project.graph().file(path).expect("a fixture module");
+            project
+                .diagnostics(file)
+                .into_iter()
+                .filter(|diagnostic| HOST_RULES.contains(&diagnostic.code))
+                .map(|diagnostic| {
+                    let fixes = project
+                        .fixes(file, diagnostic)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    (diagnostic.clone(), fixes)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A host offer as the fix check's [`Offer`]: offered for a web app (the project's builds),
+/// first under the DOM task, with the rule's report count before it.
+fn host_offer(
+    diagnostic: &solid_kernel::Diagnostic,
+    suggestion: &solid_kernel::Suggestion,
+    reports: usize,
+) -> Offer {
+    Offer {
+        rule: diagnostic.code.to_owned(),
+        diagnostic: diagnostic.message.clone(),
+        fix: suggestion.message.clone(),
+        edits: suggestion
+            .edits
+            .iter()
+            .map(|edit| fixes::Edit {
+                start: edit.span.start as usize,
+                end: edit.span.end as usize,
+                replacement: edit.replacement.clone(),
+            })
+            .collect(),
+        families: [fixes::Family::Web].into_iter().collect(),
+        task: "jsx/dom".to_owned(),
+        reports,
+    }
+}
+
+/// #138: every fix `solid/imports` and `solid/removed-api` offer on the fixture project (a
+/// project host over the installed Solid 2.0.4 packages), as many as [`HOST_OFFERS`] lists
+/// under both platforms' conditions, applied as the project offers it
+/// (`Suggestion::apply`), keeps its contract (`fixes::DECLARED`, `Renames::Imports`):
+///
+/// - the project, checking the fixed source, reports that rule less;
+/// - the fixed source compiles wherever the original did, and no directive moves (the static
+///   half, `check_offer`);
+/// - run under Solid 2.0.4 (`run_pairs`: client, SSR, hydration, every event), the original
+///   read as the import meant behaves as the fix, every pair rendered and compared;
+/// - TypeScript (the type half's own `typecheck.cjs`, `strict`, Solid's JSX types) accepts
+///   the fixed source with its `@ts-nocheck` removed, as a `.tsx`, and rejects the original so
+///   for the very name the fix moved (TS2305, TS2724): the rules report only where TypeScript
+///   does not check the file, so this is the type half's view of what the fix imports.
+#[test]
+#[ignore = "runs solid-equiv's Node workers and the installed packages (`pnpm install`): CI's solid-equiv job"]
+fn host_only_fixes_keep_their_contract() {
+    let (dir, sources) = host_project("gate");
+    let mut offered: Vec<(String, String, String)> = Vec::new();
+    let mut pairs: Vec<fixes::Pair> = Vec::new();
+    let mut by_platform = Vec::new();
+    for platform in [
+        solid_resolve::Platform::Browser,
+        solid_resolve::Platform::Node,
+    ] {
+        let reports = host_reports(&dir, platform, &sources);
+        let mut here = Vec::new();
+        for ((name, source), reports) in sources.iter().zip(&reports) {
+            for (diagnostic, suggestions) in reports {
+                for suggestion in suggestions {
+                    here.push((
+                        name.clone(),
+                        diagnostic.code.to_owned(),
+                        suggestion.message.clone(),
+                        suggestion.apply(source),
+                    ));
+                }
+            }
+        }
+        by_platform.push(here);
+        if platform != solid_resolve::Platform::Browser {
+            continue;
+        }
+        for ((name, source), reports) in sources.iter().zip(&reports) {
+            let case = Case {
+                key: format!("host/{name}"),
+                check_js: Some(false),
+                input: Input {
+                    path: dir.join("src").join(name),
+                    filename: name.clone(),
+                    source: source.clone(),
+                    kind: InputKind::Jsx,
+                },
+            };
+            for (diagnostic, suggestions) in reports {
+                let count = reports
+                    .iter()
+                    .filter(|(other, _)| other.code == diagnostic.code)
+                    .count();
+                for suggestion in suggestions {
+                    let offer = host_offer(diagnostic, suggestion, count);
+                    // The project's own application is the check's.
+                    assert_eq!(offer.apply(source), suggestion.apply(source), "{name}");
+                    offered.push((name.clone(), offer.rule.clone(), offer.fix.clone()));
+                    pairs.push(fixes::Pair {
+                        case: case.clone(),
+                        offer,
+                    });
+                }
+            }
+        }
+    }
+    // The same fixes under the node conditions (a server build's resolution).
+    assert_eq!(by_platform[0], by_platform[1], "browser vs node offers");
+    let mut expected: Vec<(String, String, String)> = HOST_OFFERS
+        .iter()
+        .map(|(file, rule, fix)| ((*file).to_owned(), (*rule).to_owned(), (*fix).to_owned()))
+        .collect();
+    expected.sort();
+    let mut sorted = offered.clone();
+    sorted.sort();
+    assert_eq!(sorted, expected, "the fixes the host offers (HOST_OFFERS)");
+    for rule in HOST_RULES {
+        assert!(
+            offered.iter().any(|(_, offered, _)| offered == rule),
+            "{rule}"
+        );
+    }
+    // The project checks each fixed source again (each beside the fixture's other modules, at
+    // a path of its own): the rule reports less.
+    let fixed: Vec<(String, String)> = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, pair)| {
+            (
+                format!("fixed{index}-{}", pair.case.input.filename),
+                pair.offer.apply(&pair.case.input.source),
+            )
+        })
+        .collect();
+    // The names each fixed source still imports broken (its other reports), and the source with
+    // every fix applied, a pass at a time, as a user applies the project's fixes again.
+    let mut broken: Vec<Vec<String>> = Vec::new();
+    let mut settled: Vec<String> = Vec::new();
+    for ((pair, (name, text)), again) in
+        pairs
+            .iter()
+            .zip(&fixed)
+            .zip(host_reports(&dir, solid_resolve::Platform::Browser, &fixed))
+    {
+        let left = again
+            .iter()
+            .filter(|(diagnostic, _)| diagnostic.code == pair.offer.rule)
+            .count();
+        assert!(
+            left < pair.offer.reports,
+            "{name}: {} reports {left} after `{}` (before: {})\n{text}",
+            pair.offer.rule,
+            pair.offer.fix,
+            pair.offer.reports
+        );
+        broken.push(
+            again
+                .iter()
+                .map(|(diagnostic, _)| {
+                    let at = &text[diagnostic.span.start as usize..diagnostic.span.end as usize];
+                    at.trim_matches('"')
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect(),
+        );
+        let mut text = text.clone();
+        for _ in 0..8 {
+            let reports = host_reports(
+                &dir,
+                solid_resolve::Platform::Browser,
+                &[(name.clone(), text.clone())],
+            );
+            let Some(fix) = reports[0].iter().find_map(|(_, fixes)| fixes.first()) else {
+                break;
+            };
+            text = fix.apply(&text);
+        }
+        settled.push(text);
+    }
+    // The static half, then the runtime half.
+    let tasks = fixes::fix_tasks();
+    let mut run = Vec::new();
+    for pair in &pairs {
+        let before = Before::new(&pair.case.input, &tasks);
+        match fixes::check_offer(&pair.case, &pair.offer, &before) {
+            Verdict::Run => run.push(pair.clone()),
+            verdict => panic!(
+                "{} ({}): {verdict:?}\n{}",
+                pair.case.key,
+                pair.offer.fix,
+                pair.offer.apply(&pair.case.input.source)
+            ),
+        }
+    }
+    let (failures, stats) = fixes::run_pairs(&run, threads());
+    for (pair, failure) in run.iter().zip(failures) {
+        if let Some(failure) = failure {
+            panic!(
+                "{} ({}): {}\n--- fixed\n{}",
+                pair.case.key,
+                pair.offer.fix,
+                failure.describe(),
+                pair.offer.apply(&pair.case.input.source)
+            );
+        }
+    }
+    assert_eq!(stats.pairs, run.len(), "{stats:?}");
+    assert_eq!(stats.rendered, run.len(), "every pair renders: {stats:?}");
+    assert_eq!(stats.not_comparable, 0, "{stats:?}");
+    // The type half on each fixed source, and on its original, unchecked no more.
+    let checked = |source: &str| source.replacen("// @ts-nocheck\n", "", 1);
+    let accepted = Case {
+        key: "host/accepted".to_owned(),
+        check_js: Some(false),
+        input: Input {
+            path: "accepted.tsx".into(),
+            filename: "accepted.tsx".to_owned(),
+            source: "export {};\n".to_owned(),
+            kind: InputKind::Jsx,
+        },
+    };
+    let missing = |error: &str| error.starts_with("TS2305 ") || error.starts_with("TS2724 ");
+    let sources: Vec<String> = pairs
+        .iter()
+        .zip(&settled)
+        .flat_map(|(pair, settled)| {
+            [
+                checked(&pair.offer.apply(&pair.case.input.source)),
+                checked(settled),
+                checked(&pair.case.input.source),
+            ]
+        })
+        .collect();
+    let answers = fixes::typecheck(&[(&accepted, sources.clone())]).remove(0);
+    for (((pair, answers), sources), broken) in pairs
+        .iter()
+        .zip(answers.chunks(3))
+        .zip(sources.chunks(3))
+        .zip(&broken)
+    {
+        let what = format!("{} ({})", pair.case.key, pair.offer.fix);
+        // The fix alone: accepted, or rejected only for a name the project still reports.
+        match &answers[0] {
+            fixes::Typed::Accepted => {}
+            fixes::Typed::Rejected(error)
+                if missing(error)
+                    && broken
+                        .iter()
+                        .any(|name| error.contains(&format!("'{name}'"))) => {}
+            answer => panic!(
+                "{what}: TypeScript rejects the fix: {answer:?}\n{}",
+                sources[0]
+            ),
+        }
+        assert_eq!(
+            answers[1],
+            fixes::Typed::Accepted,
+            "{what}: TypeScript rejects every fix applied\n{}",
+            sources[1]
+        );
+        assert!(
+            matches!(&answers[2], fixes::Typed::Rejected(error) if missing(error)),
+            "{what}: the original, checked: {:?}",
+            answers[2]
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first fix the host offers on the fixture `file` (browser conditions), as a case and
+/// an offer of the fix check.
+fn host_fix(dir: &std::path::Path, sources: &[(String, String)], file: &str) -> (Case, Offer) {
+    let at = sources
+        .iter()
+        .position(|(name, _)| name == file)
+        .expect("a fixture");
+    let reports = host_reports(dir, solid_resolve::Platform::Browser, sources).remove(at);
+    let (diagnostic, suggestion) = reports
+        .iter()
+        .find_map(|(diagnostic, fixes)| Some((diagnostic, fixes.first()?)))
+        .unwrap_or_else(|| panic!("no fix offered on {file}"));
+    let count = reports
+        .iter()
+        .filter(|(other, _)| other.code == diagnostic.code)
+        .count();
+    let case = Case {
+        key: format!("host/{file}"),
+        check_js: Some(false),
+        input: Input {
+            path: dir.join("src").join(file),
+            filename: file.to_owned(),
+            source: sources[at].1.clone(),
+            kind: InputKind::Jsx,
+        },
+    };
+    (case, host_offer(diagnostic, suggestion, count))
+}
+
+/// #138: the host-only fixes' runtime check is no formality. The original runs with the
+/// import it does not link read as meant (`Renames::Imports`), and nothing else is excused: a
+/// fix that also changes what renders, drops the specifier instead of moving it, moves another
+/// name, or binds another function to the local name fails. Read as written instead (an
+/// undefined binding, as the runner loads the unlinked original), the right fix differs too:
+/// the reading as meant is what makes the comparison hold.
+#[test]
+#[ignore = "runs solid-equiv's Node workers and the installed packages (`pnpm install`): CI's solid-equiv job"]
+fn a_host_fix_that_changes_more_than_its_import_fails() {
+    let (dir, sources) = host_project("probes");
+    let (case, offer) = host_fix(&dir, &sources, "imports-join.jsx");
+    assert_eq!(offer.fix, "Import it from \"@solidjs/web\"");
+    assert!(runtime(&case, &offer).is_none(), "the fix itself");
+    behaviour_fails(
+        &case,
+        &rewritten(&case, &offer, "\"client\"", "\"browser\""),
+        "dom",
+    );
+    // `isServer` left free (the runner's stub for a free name: truthy).
+    let dropped = with_edits(
+        &case,
+        &offer,
+        &[("createSignal, isServer }", "createSignal }")],
+    );
+    assert!(runtime(&case, &dropped).is_some(), "dropped");
+    // `createSignal` too, which `@solidjs/web` does not export.
+    let both = rewritten(
+        &case,
+        &offer,
+        "import { Dynamic, isServer } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";",
+        "import { Dynamic, isServer, createSignal } from \"@solidjs/web\";",
+    );
+    assert!(runtime(&case, &both).is_some(), "both");
+    // The same edits under a contract that reads nothing as meant.
+    let unmapped = Offer {
+        rule: "solid/no-restated-default-options".to_owned(),
+        fix: String::new(),
+        ..offer.clone()
+    };
+    assert!(runtime(&case, &unmapped).is_some(), "unmapped");
+    let (case, offer) = host_fix(&dir, &sources, "removed-api-equalfn.jsx");
+    assert_eq!(offer.fix, "Rename 'equalFn' to 'isEqual'");
+    assert!(runtime(&case, &offer).is_none(), "the rename itself");
+    let other = rewritten(&case, &offer, "isEqual as equalFn", "untrack as equalFn");
+    assert!(runtime(&case, &other).is_some(), "another function");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #170: the reproductions whose locals TypeScript narrows where the fix's property read would
+/// not be (a handler, an aliased condition, a type): `solid/no-destructure` (and
+/// `solid/reactivity`, which never had the gap) offer no fix there. The old fixes are in the type
+/// half's probe below; the gate runs whatever the rules offer on these files.
+const NARROWED: &[&str] = &[
+    "fixes/no-destructure-narrowed-in-closure.tsx",
+    "fixes/no-destructure-aliased-condition.tsx",
+    "fixes/no-destructure-typeof-in-type.tsx",
+    "fixes/no-destructure-member-narrowed-in-closure.tsx",
+    "fixes/reactivity-narrowed-in-closure.tsx",
+    // The pre-PR review's: an assertion given a condition, an optional call, a destructured
+    // discriminant or an `in` test; a test before a loop's own (a `do`'s body, a `for`'s
+    // initializer); an assignment under the source, before or after the destructuring; a
+    // destructured discriminant; a pragma TypeScript 7 reads and 6 does not.
+    "fixes/no-destructure-assertion-condition.tsx",
+    "fixes/no-destructure-loop-test.tsx",
+    "fixes/no-destructure-assigned-source.tsx",
+    "fixes/no-destructure-nocheck-digit.tsx",
+    // The round 2 review's: a `for…of`/`for…in` head's write (TS2339, TS2551), a prop written
+    // under `// @ts-nocheck`, and a write through an alias of a props member (both render
+    // "after" where the original rendered "before").
+    "fixes/no-destructure-for-head.tsx",
+    "fixes/no-destructure-write-nocheck.tsx",
+    "fixes/no-destructure-write-alias.tsx",
+];
+
+#[test]
+fn a_narrowing_the_fix_would_lose_gets_no_fix() {
+    for path in NARROWED {
+        let source =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .expect("the reproduction");
+        for rule in ["solid/no-destructure", "solid/reactivity"] {
+            let offers = fixes::offers(&case(&source), &fixes::fix_tasks(), &fixes::one_rule(rule));
+            assert!(
+                offers.is_empty(),
+                "{path}: {rule} {:?}",
+                offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// #171 round 2 review: a binding the facts prove an array may be sparse (`rows.length = 2`):
+/// `.map` skips the hole, `<For>` renders a row for it. `solid/prefer-for` reports it, and
+/// offers `<For>` only over a dense array made where it is written.
+#[test]
+fn a_sparse_array_gets_no_for() {
+    let path = "fixes/prefer-for-sparse-binding.tsx";
+    let source =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+            .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/prefer-for"),
+    );
+    assert!(
+        offers.is_empty(),
+        "{path}: {:?}",
+        offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+    );
+}
+
+/// #170: the type half runs under `noUncheckedIndexedAccess`, with `strictNullChecks` and
+/// without, so it sees what a lost narrowing does: the fix `solid/no-destructure` used to offer
+/// on an index signature's member is rejected only under `noUncheckedIndexedAccess` (TS18048),
+/// and a fix accepted with `strictNullChecks` but rejected without is rejected too.
+#[test]
+#[ignore = "runs the type half's Node script (`pnpm install`): CI's solid-equiv job"]
+fn the_type_half_sees_a_lost_narrowing() {
+    let source = "export function Indexed(props: { labels: Record<string, string> }) {\n  const { title } = props.labels;\n  if (!title) return null;\n  return <b onClick={() => console.log(title.length)}>{title}</b>;\n}\n";
+    let old_fix = "export function Indexed(props: { labels: Record<string, string> }) {\n  if (!props.labels.title) return null;\n  return <b onClick={() => console.log(props.labels.title.length)}>{props.labels.title}</b>;\n}\n";
+    let indexed = case(source);
+    let answers = fixes::typecheck(&[(&indexed, vec![old_fix.to_owned()])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.starts_with("TS18048 ")),
+        "{answers:?}"
+    );
+    // Accepted with `strictNullChecks`, rejected without it (an `undefined` discriminant
+    // narrows nothing there): only the second configuration sees it, and says so.
+    let original = "export const n = 1;\n";
+    let fixed = "type A = { k: undefined; a: number } | { k: string; b: number };\nexport function f(x: A) {\n  return x.k === undefined ? x.a : x.b;\n}\n";
+    let answers = fixes::typecheck(&[(&case(original), vec![fixed.to_owned()])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.ends_with("strictNullChecks off)")),
+        "{answers:?}"
+    );
+}
+
+/// #170 review: a `this is` predicate on a props object proven not a union narrows it, so
+/// `components-return-once` offers no `<Show>` whose child reads what it narrowed (the
+/// fragment, which keeps the conditional, stays), however many aliases the test reads first.
+#[test]
+fn a_predicate_on_union_free_props_gets_no_show() {
+    let path = "fixes/components-return-once-predicate.tsx";
+    let source =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+            .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/components-return-once"),
+    );
+    assert!(!offers.is_empty(), "the fragment's fix stays");
+    for offer in &offers {
+        assert!(!offer.fix.contains("<Show>"), "{}", offer.apply(&source));
+    }
 }

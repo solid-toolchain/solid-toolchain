@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Whether a commit on main was already tested green as its pull request's head: prints
-# `tested=true` or `tested=false`, and the reason on stderr. Never fails: any lookup error
-# prints `tested=false`, and the caller runs everything.
+# Whether a commit on main was already tested green (by the merge queue, or as its pull
+# request's head): prints `tested=true` or `tested=false`, and the reason on stderr. Never
+# fails: any lookup error prints `tested=false`, and the caller runs everything.
 #
 #   .github/scripts/main-tested.sh <owner/repo> <sha> [<before>]
 #
 # <before> is main before the push (the push event's `before`; default: <sha>'s first parent).
-# Tested means all of:
+# Tested means either:
+#   - a ci.yml run of the merge queue (`merge_group`) on <sha> itself concluded successfully
+#     (the queue tests the commit it then puts on main); or all of:
 #   - <sha> is the merge commit of a merged pull request (GitHub's `merge_commit_sha`);
 #   - <before> is an ancestor of (or equal to) that pull request's head: the branch was up to
 #     date with main, so every pull_request run's merge ref had the head's tree;
@@ -24,6 +26,14 @@ untested() {
   echo "tested=false"
   exit 0
 }
+
+queued=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$sha&event=merge_group&status=success&per_page=1" \
+  --jq '.workflow_runs[0].html_url // empty') || queued=""
+if [ -n "$queued" ]; then
+  echo "main-tested: the merge queue tested $sha and passed: $queued" >&2
+  echo "tested=true"
+  exit 0
+fi
 
 tree=$(gh api "repos/$repo/git/commits/$sha" --jq .tree.sha) || untested "cannot read $sha"
 if [ -z "$before" ] || [ "$before" = 0000000000000000000000000000000000000000 ]; then

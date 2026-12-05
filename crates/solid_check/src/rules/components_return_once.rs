@@ -60,7 +60,6 @@ use oxc_ast::ast::*;
 use oxc_ast::match_member_expression;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use oxc_syntax::node::NodeId;
 use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
@@ -69,6 +68,7 @@ use solid_semantic::calls::{SolidPrimitive, Tracked};
 use solid_semantic::evaluation::Reruns;
 use solid_semantic::snapshots::Captures;
 
+use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
 
@@ -91,7 +91,7 @@ impl Check for ComponentsReturnOnce {
     }
 
     /// The coverage: whether TypeScript checks the file decides whether a props type may be a
-    /// union a `<Show>` fix would lose the narrowing of ([`not_a_union`]), asked only for a fix.
+    /// union a `<Show>` fix would lose the narrowing of (`narrowing::union_free_props`), asked only for a fix.
     fn needs(&self) -> Needs {
         Needs::COVERAGE
     }
@@ -112,7 +112,7 @@ impl Check for ComponentsReturnOnce {
             cx: &*cx,
             found: &mut found,
             body: component.statements(),
-            props: Vec::new(),
+            props: Props::default(),
             props_read: false,
         }
         .component(component, component.statements(), component.scope());
@@ -130,7 +130,7 @@ struct Scan<'s, 'c, 'a> {
     /// The component's props objects (the parameter, an alias, `merge`/`omit` of it), sorted:
     /// [`narrowed_in`]'s exception, when their type is proven not a union. Read once there is a
     /// return to fix ([`Scan::props`]).
-    props: Vec<SymbolId>,
+    props: Props,
     props_read: bool,
 }
 
@@ -221,29 +221,15 @@ impl<'a> Scan<'_, '_, 'a> {
     }
 
     /// Reads the component's props objects into [`Scan::props`], once a fix is to be built:
-    /// only when the props' type is proven not a union ([`not_a_union`]). A union's members are
-    /// told apart by testing one prop (`props.ok ? props.value : props.error`), which narrows
-    /// the props object, so then it is narrowed like any other object (#124).
+    /// only when the props' type is proven not a union (`narrowing::union_free_props`; in a file
+    /// TypeScript does not check, always).
     fn props(&mut self, component: ComponentFn<'_, 'a>) {
         if self.props_read {
             return;
         }
         self.props_read = true;
-        if !not_a_union(self.cx, component) {
-            return;
-        }
-        // The props premise's objects, not the captures' (`CheckCx::captures`): those are
-        // empty where the module may be opaque, which changes nothing about types.
-        let mut props: Vec<SymbolId> = solid_semantic::snapshots::props_objects(
-            component.params(),
-            component.statements(),
-            self.cx,
-        )
-        .iter()
-        .map(|object| object.symbol)
-        .collect();
-        props.sort_unstable();
-        self.props = props;
+        let unchecked = self.cx.type_scope() == crate::types::TypeScope::Unchecked;
+        self.props = union_free_props(self.cx, component, unchecked);
     }
 
     /// The fixes of a guard, the one early return: `if (test) return a;` (no `else`, the
@@ -852,6 +838,65 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         }
     }
 
+    /// Whether `test`, an `if`'s test, is as a whole one direct read of a plain signal that
+    /// never changes though its setter is named ([`solid_semantic::calls::Calls::narrowed`]:
+    /// no use of the setter that can run may write another value, #162): `a()`, `!a()`, or
+    /// `a() === literal` / `a() !== literal` (strict: no coercion runs code), through
+    /// parentheses and TypeScript's wrappers. Nothing else is read beside or behind it, so
+    /// the test decides the same way on every run. Only the test as a whole: an operand of a
+    /// larger test keeps the evaluation fact's answer, since a read it decides may change
+    /// (#166).
+    fn narrowed_read(&self, test: &Expression<'_>) -> bool {
+        let cx = self.cx;
+        let mut node = super::unwrap_ts(test);
+        loop {
+            match node {
+                Expression::UnaryExpression(unary)
+                    if unary.operator == UnaryOperator::LogicalNot =>
+                {
+                    node = super::unwrap_ts(&unary.argument);
+                }
+                Expression::BinaryExpression(binary)
+                    if matches!(
+                        binary.operator,
+                        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                    ) =>
+                {
+                    let (left, right) = (
+                        super::unwrap_ts(&binary.left),
+                        super::unwrap_ts(&binary.right),
+                    );
+                    node = if primitive_literal(right) {
+                        left
+                    } else if primitive_literal(left) {
+                        right
+                    } else {
+                        return false;
+                    };
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let Expression::CallExpression(call) = node else {
+            return false;
+        };
+        if call.optional || !call.arguments.is_empty() {
+            return false;
+        }
+        let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
+            return false;
+        };
+        let calls = cx.calls();
+        callee
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| {
+                calls.tracked(symbol) == Some(Tracked::Accessor) && calls.narrowed(symbol)
+            })
+    }
+
     /// Whether the value of the memo `symbol` changes (`Timing::changes`: its function re-runs
     /// on a read its result is computed from).
     fn memo_changes(&self, symbol: SymbolId) -> bool {
@@ -1312,92 +1357,6 @@ fn expression_link<'b, 'a>(node: &'b Expression<'a>) -> Option<(bool, &'b Expres
     }
 }
 
-/// Whether the type of `component`'s props is proven not a union, so that testing a prop's
-/// truthiness narrows only that prop (`props.open && …props.children`): a file TypeScript does
-/// not check (`CheckCx::type_scope`), or the props parameter's written type is an object type
-/// literal, an interface of the module, or an intersection of these; with no type written, a
-/// `function` declaration in a TypeScript file (no contextual type: `any`). Anything else (a
-/// type alias, an imported or generic type, `Component<P>` typing an arrow) may be a union.
-fn not_a_union(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> bool {
-    let Some(parameter) = component.params().items.first() else {
-        return true;
-    };
-    let proven = match &parameter.type_annotation {
-        Some(annotation) => object_type(cx, &annotation.type_annotation),
-        // No type written: `any` for a plain parameter of a `function` declaration (no
-        // contextual type). A default gives the parameter the default's type, a union maybe.
-        None => {
-            cx.module.program.source_type.is_typescript()
-                && matches!(parameter.pattern, BindingPattern::BindingIdentifier(_))
-                && parameter.initializer.is_none()
-                && matches!(component, ComponentFn::Function(function) if function.is_declaration())
-        }
-    };
-    proven || cx.type_scope() == crate::types::TypeScope::Unchecked
-}
-
-/// The type aliases [`object_type`] follows for one answer, at most (an alias chain, or a
-/// cycle, longer than that is not followed).
-const ALIAS_STEPS: usize = 8;
-
-/// `ty` is an object type: a type literal, an interface of the module (by its binding), a type
-/// alias written at the module's top level whose type is one, or an intersection of these.
-fn object_type(cx: &CheckCx<'_, '_>, ty: &TSType<'_>) -> bool {
-    let program = &cx.module.program;
-    let scoping = &cx.facts.scoping;
-    let mut aliases = 0;
-    let mut work = vec![ty];
-    while let Some(ty) = work.pop() {
-        solid_kernel::work::tick();
-        match ty {
-            TSType::TSTypeLiteral(_) => {}
-            TSType::TSParenthesizedType(inner) => work.push(&inner.type_annotation),
-            TSType::TSIntersectionType(intersection) => work.extend(intersection.types.iter()),
-            TSType::TSTypeReference(reference) if reference.type_arguments.is_none() => {
-                let TSTypeName::IdentifierReference(name) = &reference.type_name else {
-                    return false;
-                };
-                let Some(symbol) = name
-                    .reference_id
-                    .get()
-                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
-                else {
-                    return false;
-                };
-                let flags = scoping.symbol_flags(symbol);
-                if flags.is_interface() {
-                    continue;
-                }
-                if !flags.is_type_alias() || aliases == ALIAS_STEPS {
-                    return false;
-                }
-                aliases += 1;
-                // The top-level statement holding the alias's name, found by its span (the
-                // statements are in source order): no walk of the module.
-                let span = scoping.symbol_span(symbol);
-                let body = &program.body;
-                let at = body.partition_point(|statement| statement.span().end <= span.start);
-                let alias = match body.get(at) {
-                    Some(Statement::TSTypeAliasDeclaration(alias)) => Some(&**alias),
-                    Some(Statement::ExportDeclaration(export)) => match &export.declaration {
-                        Declaration::TSTypeAliasDeclaration(alias) => Some(&**alias),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                match alias {
-                    Some(alias) if alias.id.span == span && alias.type_parameters.is_none() => {
-                        work.push(&alias.type_annotation);
-                    }
-                    _ => return false,
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
 /// Whether `node`'s value is never a function: JSX, a literal, an array or object literal, an
 /// operator's primitive result, or a conditional of these. A function as `<Show>`'s or
 /// `<Match>`'s child is a render callback, called with the condition's accessor, where the
@@ -1449,6 +1408,40 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
 }
 
 impl Returns<'_, '_, '_, '_, '_> {
+    /// Whether a return of `statement` (not of a function inside it) returns a conditional or
+    /// logical expression (`?:`, `&&`, `||`, `??`) that [`Evidence::changes`] holds.
+    fn changing_choice(&self, statement: &Statement<'_>) -> bool {
+        struct Choices<'n, 's, 'c, 'a, 'f> {
+            evidence: &'n Evidence<'s, 'c, 'a, 'f>,
+            found: bool,
+        }
+        impl<'a> Visit<'a> for Choices<'_, '_, '_, '_, '_> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+            fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+                if let Some(argument) = &statement.argument
+                    && matches!(
+                        super::unwrap_ts(argument.without_parentheses()),
+                        Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
+                    )
+                    && self.evidence.changes(argument)
+                {
+                    self.found = true;
+                }
+            }
+            fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+            fn visit_class(&mut self, _: &Class<'a>) {}
+        }
+        let mut choices = Choices {
+            evidence: self.evidence,
+            found: false,
+        };
+        choices.visit_statement(statement);
+        choices.found
+    }
+
     fn condition(&mut self, changes: bool, walk: impl FnOnce(&mut Self)) {
         self.conditions.push(changes);
         walk(self);
@@ -1470,7 +1463,17 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
         self.visit_expression(&statement.test);
         let truthy = self.evidence.settled(&statement.test);
-        let changes = truthy.is_none() && self.evidence.changes(&statement.test);
+        // A narrowed test decides the same way on every run, so its branch runs as plain code,
+        // unless a return there is itself a conditional or logical choice that may change:
+        // only the early return's report covers that stale choice (review of #166, round 4).
+        let changes = truthy.is_none()
+            && self.evidence.changes(&statement.test)
+            && !(self.evidence.narrowed_read(&statement.test)
+                && !self.changing_choice(&statement.consequent)
+                && !statement
+                    .alternate
+                    .as_ref()
+                    .is_some_and(|alternate| self.changing_choice(alternate)));
         self.condition(changes, |this| {
             if truthy != Some(false) {
                 this.visit_statement(&statement.consequent);
@@ -1543,429 +1546,15 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_class(&mut self, _: &Class<'a>) {}
 }
 
-/// What a reference names: a binding, a global by name, or `this`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Root<'a> {
-    Symbol(SymbolId),
-    Global(&'a str),
-    This,
-}
-
-/// A reference TypeScript can narrow: an identifier or `this`, then static members
-/// (`props.icon`, `a?.["b"]`).
-#[derive(Clone, PartialEq, Eq)]
-struct Path<'a> {
-    root: Root<'a>,
-    members: Vec<&'a str>,
-}
-
-fn root<'a>(cx: &CheckCx<'_, 'a>, identifier: &IdentifierReference<'a>) -> Root<'a> {
-    match identifier
-        .reference_id
-        .get()
-        .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
-    {
-        Some(symbol) => Root::Symbol(symbol),
-        None => Root::Global(identifier.name.as_str()),
-    }
-}
-
-/// `node` as a [`Path`], when it is one. One step per member, no recursion.
-fn path<'a>(cx: &CheckCx<'_, 'a>, node: &Expression<'a>) -> Option<Path<'a>> {
-    let mut members = Vec::new();
-    let mut node = node;
-    loop {
-        solid_kernel::work::tick();
-        let member = match super::unwrap_ts(node) {
-            Expression::Identifier(identifier) => {
-                members.reverse();
-                return Some(Path {
-                    root: root(cx, identifier),
-                    members,
-                });
-            }
-            Expression::ThisExpression(_) => {
-                members.reverse();
-                return Some(Path {
-                    root: Root::This,
-                    members,
-                });
-            }
-            Expression::ChainExpression(chain) => chain.expression.member_expression()?,
-            node => node.as_member_expression()?,
-        };
-        members.push(member.static_property_name()?.as_str()?);
-        node = member.object();
-    }
-}
-
-/// The [`Path`]s an expression reads, each at its longest (`a.b.c`, not `a` and `a.b` too),
-/// functions inside it included.
-struct Reads<'s, 'c, 'a> {
-    cx: &'s CheckCx<'c, 'a>,
-    found: Vec<Path<'a>>,
-    /// Reading a test: a call's result is never narrowed (it is no reference), only its
-    /// arguments (a type guard's, `isX(x)`) and a method's object (`this is X`:
-    /// `shape.isCircle()` narrows `shape`).
-    test: bool,
-    /// In a test, the members compared with a literal (`x.kind === "a"`): a discriminant.
-    compared: Vec<Path<'a>>,
-    /// The component's props objects whose type is proven not a union ([`narrowed_in`]).
-    props: &'s [SymbolId],
-}
-
-impl<'a> Reads<'_, '_, 'a> {
-    fn jsx_member(&mut self, member: &JSXMemberExpression<'a>) -> Option<Path<'a>> {
-        let mut members = vec![member.property.name.as_str()];
-        let mut object = &member.object;
-        let root = loop {
-            solid_kernel::work::tick();
-            match object {
-                JSXMemberExpressionObject::IdentifierReference(identifier) => {
-                    break root(self.cx, identifier);
-                }
-                JSXMemberExpressionObject::MemberExpression(inner) => {
-                    members.push(inner.property.name.as_str());
-                    object = &inner.object;
-                }
-                JSXMemberExpressionObject::ThisExpression(_) => break Root::This,
-            }
-        };
-        members.reverse();
-        Some(Path { root, members })
-    }
-}
-
-impl<'a> Visit<'a> for Reads<'_, '_, 'a> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-        solid_kernel::work::tick();
-    }
-
-    fn visit_expression(&mut self, node: &Expression<'a>) {
-        match path(self.cx, node) {
-            Some(path) => self.found.push(path),
-            None => walk::walk_expression(self, node),
-        }
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if !self.test {
-            return walk::walk_call_expression(self, call);
-        }
-        match path(self.cx, &call.callee) {
-            // A method may be a `this is X` guard: its object is narrowed.
-            Some(mut method) if !method.members.is_empty() => {
-                method.members.pop();
-                // Not a props object proven not a union: a guard narrows a union only.
-                if !(method.members.is_empty()
-                    && matches!(method.root, Root::Symbol(symbol)
-                        if self.props.binary_search(&symbol).is_ok()))
-                {
-                    self.found.push(method);
-                }
-            }
-            Some(_) => {}
-            None => self.visit_expression(&call.callee),
-        }
-        for argument in &call.arguments {
-            self.visit_argument(argument);
-        }
-    }
-
-    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
-        if self.test && binary.operator.is_equality() {
-            for (side, other) in [(&binary.left, &binary.right), (&binary.right, &binary.left)] {
-                if literal(other)
-                    && let Some(path) = path(self.cx, side)
-                    && !path.members.is_empty()
-                {
-                    self.compared.push(path);
-                }
-            }
-        }
-        walk::walk_binary_expression(self, binary);
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        self.found.push(Path {
-            root: root(self.cx, identifier),
-            members: Vec::new(),
-        });
-    }
-
-    fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
-        match self.jsx_member(member) {
-            Some(path) => self.found.push(path),
-            None => walk::walk_jsx_member_expression(self, member),
-        }
-    }
-}
-
-/// The paths a set of tests narrows, as a trie of their members by root: a read overlaps a
-/// narrowed path (one is the other or a member of it) when its walk down the trie meets the
-/// end of a narrowed path, or ends on a node some narrowed path goes through. Each insertion
-/// and each question costs the path's length (no comparison with every narrowed path: #161
-/// S6). The locals narrowed whole, by their declaration, for [`Narrowed::reads`]' destructured
-/// siblings.
-#[derive(Default)]
-struct Narrowed<'a> {
-    roots: FxHashMap<Root<'a>, u32>,
-    children: FxHashMap<(u32, &'a str), u32>,
-    /// Whether each node ends a narrowed path.
-    ends: Vec<bool>,
-    /// For each declaration holding a narrowed local: one such local, and whether another one
-    /// of the same declaration is narrowed too.
-    locals: FxHashMap<NodeId, (SymbolId, bool)>,
-}
-
-impl<'a> Narrowed<'a> {
-    fn node(&mut self) -> u32 {
-        self.ends.push(false);
-        u32::try_from(self.ends.len() - 1).expect("fewer nodes than u32::MAX")
-    }
-
-    fn insert(&mut self, cx: &CheckCx<'_, 'a>, path: &Path<'a>) {
-        let mut node = match self.roots.get(&path.root) {
-            Some(&node) => node,
-            None => {
-                let node = self.node();
-                self.roots.insert(path.root, node);
-                node
-            }
-        };
-        for member in &path.members {
-            solid_kernel::work::tick();
-            node = match self.children.get(&(node, *member)) {
-                Some(&child) => child,
-                None => {
-                    let child = self.node();
-                    self.children.insert((node, *member), child);
-                    child
-                }
-            };
-        }
-        self.ends[node as usize] = true;
-        if let (Root::Symbol(symbol), true) = (path.root, path.members.is_empty()) {
-            let declaration = cx.facts.scoping.symbol_declaration(symbol);
-            self.locals
-                .entry(declaration)
-                .and_modify(|(first, more)| *more |= *first != symbol)
-                .or_insert((symbol, false));
-        }
-    }
-
-    /// Whether `read` overlaps a narrowed path, or is rooted at another local of the
-    /// declaration that holds a narrowed one (`const { kind, payload } = action`: TypeScript
-    /// narrows every local of a destructured discriminated union by a test of one of them).
-    fn reads(&self, cx: &CheckCx<'_, 'a>, read: &Path<'a>) -> bool {
-        if let Root::Symbol(symbol) = read.root
-            && let Some(&(first, more)) = self
-                .locals
-                .get(&cx.facts.scoping.symbol_declaration(symbol))
-            && (more || first != symbol)
-        {
-            return true;
-        }
-        let Some(&(mut node)) = self.roots.get(&read.root) else {
-            return false;
-        };
-        for member in &read.members {
-            solid_kernel::work::tick();
-            if self.ends[node as usize] {
-                return true;
-            }
-            match self.children.get(&(node, *member)) {
-                Some(&child) => node = child,
-                None => return false,
-            }
-        }
-        // The read's whole path is in the trie: a narrowed path ends there or goes through it.
-        true
-    }
-}
-
-/// The aliases a test is followed through ([`narrowed_in`]), at most: TypeScript follows five.
-const ALIASES: usize = 8;
-
-/// What a `const` a test reads holds, for TypeScript's narrowing through an aliased condition
-/// (`const none = !props.user; none ? … : props.user.name`, TS 4.4).
-enum Alias<'b, 'a> {
-    /// Not a `const` declared by a plain name: nothing aliased (a destructured local is
-    /// [`Narrowed`]'s sibling case).
-    None,
-    Init(&'b Expression<'a>),
-    /// A `const` declared where it is not looked for: it may alias a condition.
-    Unknown,
-}
-
-/// The initializer of the `const` `symbol`, found by its span among the component's own
-/// statements (`body`) or the module's: the statement holding it by binary search (statements
-/// are in source order), then its declarators. No walk.
-fn alias<'b, 'a>(
-    cx: &CheckCx<'_, 'a>,
-    body: &'b [Statement<'a>],
-    module: &'b [Statement<'a>],
-    symbol: SymbolId,
-) -> Alias<'b, 'a> {
-    let scoping = &cx.facts.scoping;
-    if !scoping.symbol_flags(symbol).is_const_variable() {
-        return Alias::None;
-    }
-    let span = scoping.symbol_span(symbol);
-    for statements in [body, module] {
-        let at = statements.partition_point(|statement| statement.span().end <= span.start);
-        let declaration = match statements.get(at) {
-            Some(Statement::VariableDeclaration(declaration)) => &**declaration,
-            Some(Statement::ExportDeclaration(export)) => match &export.declaration {
-                Declaration::VariableDeclaration(declaration) => &**declaration,
-                _ => continue,
-            },
-            _ => continue,
-        };
-        for declarator in &declaration.declarations {
-            solid_kernel::work::tick();
-            if declarator.span.start > span.start || declarator.span.end < span.end {
-                continue;
-            }
-            return match (&declarator.id, &declarator.init) {
-                (BindingPattern::BindingIdentifier(id), Some(init)) if id.span == span => {
-                    Alias::Init(init)
-                }
-                _ => Alias::None,
-            };
-        }
-    }
-    Alias::Unknown
-}
-
-/// Whether TypeScript's narrowing by `tests` may reach a read in `branches`. In
-/// `<Show when={x}>{x.y}</Show>` the child is no longer behind the condition for TypeScript (it
-/// is a JSX child of a component, typed alone), so `x` is no longer narrowed there, where the
-/// conditional kept in a fragment, `<>{x ? x.y : null}</>`, still narrows it (#124).
-///
-/// A test narrows each reference it reads ([`Path`]: `x`, `props.icon`, `r.kind`; a call's result
-/// is none, its arguments are: a type guard's; a method's object: a `this is X` guard's), and
-/// the object holding a member it reads when that member may be a discriminant: compared with
-/// a literal (`r.kind === "a"`), or tested at all, except on the component's props objects
-/// (`props`: those whose type is proven not a union, [`not_a_union`]; `props.open &&
-/// …props.children`). A `const` the test reads is followed to its initializer, which
-/// narrows as the test would (TypeScript's aliased conditions); one not found among the
-/// component's or the module's statements, or past [`ALIASES`], withholds the fix. A branch that
-/// reads one of these, a member of it or what holds it (`<C {...props} />`), or another local
-/// of the destructuring that declared a narrowed one ([`Narrowed::reads`]), is narrowed there;
-/// so is a later test of a chain (each `<Match when>` is typed alone). Linear in what the tests
-/// and branches read.
-fn narrowed_in<'a>(
-    cx: &CheckCx<'_, 'a>,
-    props: &[SymbolId],
-    body: &[Statement<'a>],
-    tests: &[&Expression<'a>],
-    branches: &[&Expression<'a>],
-) -> bool {
-    let module = &cx.module.program.body[..];
-    let mut reads = Reads {
-        cx,
-        found: Vec::new(),
-        test: true,
-        compared: Vec::new(),
-        props,
-    };
-    let mut narrowed = Narrowed::default();
-    let mut followed: Vec<SymbolId> = Vec::new();
-    for (at, test) in tests.iter().enumerate() {
-        // Each `<Match when>` is typed alone too: a later test loses what the earlier ones
-        // narrowed (`!props.user ? … : props.user.admin ? …`).
-        if at > 0 && reads_narrowed(cx, &mut reads, &narrowed, test) {
-            return true;
-        }
-        reads.test = true;
-        reads.found.clear();
-        reads.compared.clear();
-        let mut pending = vec![*test];
-        while let Some(expression) = pending.pop() {
-            let start = reads.found.len();
-            reads.visit_expression(expression);
-            for read in &reads.found[start..] {
-                let Root::Symbol(symbol) = read.root else {
-                    continue;
-                };
-                if !read.members.is_empty() || followed.contains(&symbol) {
-                    continue;
-                }
-                match alias(cx, body, module, symbol) {
-                    Alias::None => {}
-                    Alias::Unknown => return true,
-                    Alias::Init(init) => {
-                        if followed.len() == ALIASES {
-                            return true;
-                        }
-                        followed.push(symbol);
-                        pending.push(init);
-                    }
-                }
-            }
-        }
-        let found = std::mem::take(&mut reads.found);
-        let compared = std::mem::take(&mut reads.compared);
-        let object = |path: &Path<'a>| Path {
-            root: path.root,
-            members: path.members[..path.members.len() - 1].to_vec(),
-        };
-        for path in &found {
-            solid_kernel::work::tick();
-            // `x !== undefined` narrows `x`, not `undefined`.
-            if !(path.members.is_empty()
-                && matches!(path.root, Root::Global("undefined" | "NaN" | "Infinity")))
-            {
-                narrowed.insert(cx, path);
-            }
-            // The object of a member tested may be told apart by it (not the props objects').
-            if !path.members.is_empty()
-                && !matches!(path.root, Root::Symbol(symbol)
-                    if path.members.len() == 1 && props.binary_search(&symbol).is_ok())
-            {
-                narrowed.insert(cx, &object(path));
-            }
-        }
-        // A member compared with a literal is a discriminant, on the props objects too.
-        for path in &compared {
-            solid_kernel::work::tick();
-            narrowed.insert(cx, &object(path));
-        }
-    }
-    branches
-        .iter()
-        .any(|branch| reads_narrowed(cx, &mut reads, &narrowed, branch))
-}
-
-/// Whether `node` reads what is [`Narrowed`].
-fn reads_narrowed<'a>(
-    cx: &CheckCx<'_, 'a>,
-    reads: &mut Reads<'_, '_, 'a>,
-    narrowed: &Narrowed<'a>,
-    node: &Expression<'a>,
-) -> bool {
-    reads.test = false;
-    reads.found.clear();
-    reads.visit_expression(node);
-    let found = reads.found.iter().any(|read| narrowed.reads(cx, read));
-    reads.found.clear();
-    found
-}
-
-/// A literal a discriminant is compared with: a string, number, boolean, `null` or `undefined`.
-fn literal(node: &Expression<'_>) -> bool {
-    match super::unwrap_ts(node) {
-        Expression::StringLiteral(_)
-        | Expression::NumericLiteral(_)
-        | Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_) => true,
-        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
-        Expression::Identifier(identifier) => identifier.name == "undefined",
-        Expression::UnaryExpression(unary) => {
-            unary.operator == UnaryOperator::UnaryNegation
-                && matches!(unary.argument, Expression::NumericLiteral(_))
-        }
-        _ => false,
-    }
+/// Whether `node` is a primitive literal written as such: a boolean, a number, a string,
+/// `null`, a big integer (no template: its expressions run).
+fn primitive_literal(node: &Expression<'_>) -> bool {
+    matches!(
+        node,
+        Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+    )
 }

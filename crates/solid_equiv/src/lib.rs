@@ -154,6 +154,12 @@ pub struct FixRename {
     /// every CSSOM write of the run is compared with the key under its new name. A style
     /// string's object form declares none: its `style` is compared as written.
     pub style_renames: Vec<(String, String)>,
+    /// An import the original does not link, read on the original's side (side A) as the rule
+    /// says it means: `(module, name, meant module, meant name)`, the original's `name` from
+    /// `module` is the runtime's `meant name` from `meant module` (`solid/imports`: `useHead`
+    /// from `solid-js` is `@solidjs/web`'s; `solid/removed-api`: 1.x's `equalFn` is
+    /// `isEqual`). Only the runtime's own modules (`solid-js`, `@solidjs/web`, ...).
+    pub imports: Vec<(String, String, String, String)>,
 }
 
 impl FixRename {
@@ -162,6 +168,7 @@ impl FixRename {
             && self.handlers.is_empty()
             && self.constants.is_empty()
             && self.style_renames.is_empty()
+            && self.imports.is_empty()
     }
 
     fn to_json(&self) -> serde_json::Value {
@@ -170,6 +177,7 @@ impl FixRename {
             "handlers": self.handlers,
             "constants": self.constants,
             "styleRenames": self.style_renames,
+            "imports": self.imports,
         })
     }
 }

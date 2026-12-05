@@ -39,7 +39,9 @@
 //!     operand is, by these same rules, a constant: the text is made of texts the module
 //!     writes;
 //! - [`Written::Dynamic`] with the first other leaf (its span) and its [`Source`] (a parameter, a
-//!   member read, a call, an import, a `let`...): the constants do not know its value. It says
+//!   member read, a call, an import, a `let`...): the constants do not know its value. A `+`
+//!   or a template the constants call dynamic is looked into: the first such operand is the
+//!   leaf (`ICONS.home + H` is a constant, `H + props.html` is `props.html`'s). It says
 //!   where the value comes from, not that it varies (`f()` may always return the same text).
 //!   An operand of a `+` or a template the constants do not fold is looked at too, so a text
 //!   too long to hold never hides the dynamic operand beside it (`LONG + read()`);
@@ -49,7 +51,10 @@
 //!   result operators over them), or one leaf is not folded
 //!   ([`Unwritten::Unfolded`], its span: a read that can only throw, a `const` whose
 //!   initializer is not folded). Not a proof of anything: a rule that must not miss treats it
-//!   as it treats `Dynamic`.
+//!   as it treats `Dynamic`. A member of the module's own data literal that is exported,
+//!   passed on (`Unknown(Escapes)`) or written (`Unknown(Written)`) is a member read the
+//!   constants call dynamic, as on main: another module, or code of this one through what it
+//!   is given, may write it.
 //!
 //! Cost: one walk of the operator spine (the constants' own, kept by node), per leaf that
 //! is a member read one walk up its chain of objects (and once over an array literal's
@@ -113,11 +118,10 @@ pub fn written(
                 _ if leaf.admits.and(Admits::TEXT).is_empty()
                     && leaf.admits.and(Admits::OTHER).is_empty() => {}
                 Value::Unknown => parts.push(leaf_expression),
-                Value::Dynamic(source) => {
-                    if !(source == Source::Member && closed_read(calls, scoping, leaf_expression)) {
-                        dynamic = Some((leaf.span, source));
-                    }
-                }
+                // A `+` or a template: its operands say where its text comes from.
+                Value::Dynamic(_) if concatenation(leaf_expression) => parts.push(leaf_expression),
+                Value::Dynamic(Source::Member) if closed_read(calls, scoping, leaf_expression) => {}
+                Value::Dynamic(source) => dynamic = Some((leaf.span, source)),
             }
         });
         for part in parts.drain(..) {
@@ -140,6 +144,26 @@ pub fn written(
         (None, Some(_)) if values.opaque() => Written::Unknown(Unwritten::Opaque),
         (None, Some(span)) => Written::Unknown(Unwritten::Unfolded { span }),
         (None, None) => Written::Constant,
+    }
+}
+
+/// A `+` or a template with substitutions, through parentheses and TypeScript wrappers.
+fn concatenation(expression: &Expression<'_>) -> bool {
+    let mut current = expression;
+    loop {
+        solid_kernel::work::tick();
+        current = match current {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            Expression::BinaryExpression(binary) => {
+                return binary.operator == BinaryOperator::Addition;
+            }
+            Expression::TemplateLiteral(template) => return !template.expressions.is_empty(),
+            _ => return false,
+        };
     }
 }
 

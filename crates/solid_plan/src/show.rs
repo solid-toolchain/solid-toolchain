@@ -202,6 +202,7 @@ impl Builder<'_, '_> {
             function: false,
             bare_function: false,
             renders_nodes,
+            nothing: false,
             hole,
         })
     }

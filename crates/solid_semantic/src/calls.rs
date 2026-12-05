@@ -130,14 +130,27 @@
 //!   primitive, never an object that could be given a getter: sol3's `const alias = o.child`
 //!   is declined, and so is every chain passed on from a literal with a function or a method,
 //!   `const alias = o.f` or `o.f.prototype`: a function is an object whoever receives it can
-//!   define a getter on, frozen container or not); `typeof o`; or a member
+//!   define a getter on, frozen container or not); or, per key (#65 item 1), a chain whose
+//!   static keys (identifiers, strings, whole numbers up to 2^53, templates without
+//!   substitutions; at most eight, no optional link; a literal's object or function under any
+//!   other numeric key leaves the index unable to answer), followed through the literal,
+//!   leave its own objects and
+//!   functions before the chain ends (a primitive, a member of one, a key the literal does not
+//!   hold): `f(o.label)` beside `inner: {}` or `f() {}` hands out a primitive (`KeyIndex`,
+//!   built in the literal's own pass; only for a use after the declaration, else the depth
+//!   rule); `typeof o`; or a member
 //!   write at a static key other than `__proto__` whose value is always a primitive (a
 //!   literal, a template, a unary, binary or update operation; a compound arithmetic, bitwise
 //!   or shift assignment; `++`, `--`, `delete`), which changes what a chain reads but never
 //!   makes it reactive ([`Closed::written`]). Declined, with the reason ([`Undecided`]): any
 //!   other initializer (a getter, a setter, a spread, a computed or shorthand key), an export,
 //!   the object passed anywhere (`Object.defineProperty(o, …)` included), a nested object
-//!   passed on or written with a value that may be an object.
+//!   passed on or written with a value that may be an object. Every use is seen whatever
+//!   comes first: a write that may change what a chain reads ([`Undecided::Written`]) wins
+//!   over an escape ([`Undecided::Escapes`]), which wins over an export
+//!   ([`Undecided::Exported`]), so `Exported` says the module itself neither passes the
+//!   binding on nor writes any member of it (an exported binding written with a primitive
+//!   is `Written` too).
 //!   A second kind, from the import table: a binding imported from a stylesheet
 //!   ([`crate::imports::ImportKind::Stylesheet`]) is closed by the bundler's convention
 //!   ([`DataOrigin::Stylesheet`]), only when the host knows its bundler ([`Host::bundled`]),
@@ -1403,13 +1416,15 @@ pub enum Undecided {
     /// Not a plain `const` initialized with a data literal (nor a stylesheet import under a
     /// known bundler, nor a reactive source).
     NotData,
-    /// Exported: other modules may write it.
+    /// Exported, and neither passed on nor written by the module (a write or an escape wins,
+    /// whatever their order): other modules may write it.
     Exported,
     /// A member written at a computed key, at `__proto__`, or with a value that may be an
-    /// object (the use's span).
+    /// object (the first such use's span, whatever else the binding's uses are); or, for an
+    /// exported binding, any member written (the first plain write's span).
     Written(Span),
     /// Passed on, called, aliased, converted, or a member that may hold an object passed on
-    /// (the use's span).
+    /// (the first such use's span), and no member written as [`Undecided::Written`] says.
     Escapes(Span),
 }
 
@@ -1432,6 +1447,14 @@ pub struct Calls {
     tracked: FxHashMap<SymbolId, Tracked>,
     /// The tracked sources the module shows can change ([`Calls::changes`]).
     changing: FxHashSet<SymbolId>,
+    /// The accessors of the plain signals [`Calls::narrowed`] may answer for (a proven
+    /// `createSignal` given a value, with a setter that has a use), by the order found.
+    plain_signals: Vec<SymbolId>,
+    /// The setter uses that write the value their signal holds ([`Calls::narrowed`]), by start.
+    unchanged: FxHashSet<u32>,
+    /// [`Calls::narrowed`]'s answers, found when first asked: a module no reader asks (the
+    /// compiler's) never pays for them.
+    narrowed: std::sync::OnceLock<FxHashSet<SymbolId>>,
     /// A proven signal's accessor or store, to its setter, bound in the same tuple
     /// ([`Calls::setter`]).
     setters: FxHashMap<SymbolId, SymbolId>,
@@ -1515,6 +1538,8 @@ impl Calls {
             data: FxHashMap::default(),
             plain_writes: FxHashSet::default(),
             depths: FxHashMap::default(),
+            keyed: FxHashMap::default(),
+            keyed_safe: FxHashSet::default(),
             first_parameters: Vec::new(),
             tagged_quasi: None,
             eval: false,
@@ -1716,6 +1741,68 @@ impl Calls {
     /// (the setter may never run, a memo may compute an equal value). Constant time.
     pub fn changes(&self, symbol: SymbolId) -> bool {
         !self.opaque && self.changing.contains(&symbol)
+    }
+
+    /// Whether `symbol` is the accessor of a plain signal that [`Calls::changes`] answers
+    /// `true` for and that never changes all the same, because no use of its setter that can
+    /// run may write another value:
+    ///
+    /// - the signal is a proven `createSignal` given a value, never a function
+    ///   ([`PrimitiveCall::value_first`]: a derived signal changes with what its function
+    ///   reads, whatever its setter does), its setter bound in the tuple and named at least
+    ///   once; never `createOptimistic`, `createStore` or `createOptimisticStore`;
+    /// - every use of its setter (called, passed on, exported, aliased: any use, followed or not)
+    ///   sits in a function [`may_run`](self) rules out (the module's code and the creators of
+    ///   the signals and stores, then what escapes, what the host schedules, and what a site in
+    ///   a function that may run runs; never a function nothing reaches, nor one only such a
+    ///   function reaches), or is a direct call that writes the value the signal holds: the
+    ///   signal is given one primitive literal and no options, and the call gives the setter,
+    ///   as its only argument, a literal of the same text (`createSignal(false)`, `set(false)`;
+    ///   Solid's default `equals` is `===`).
+    ///
+    /// Only a reader whose whole subject is one direct read of the accessor may use it (an
+    /// early return whose test is `a()`, a snapshot of exactly `a()`): every other reader,
+    /// memos and evaluation included, keeps [`Calls::changes`], so a narrowed read never hides
+    /// a read beside or behind it (#166). Found on the first question (one pass over the
+    /// functions and sites, one over the plain signals' setters' uses: linear); constant time
+    /// after.
+    pub fn narrowed(&self, symbol: SymbolId) -> bool {
+        !self.opaque
+            && !self.plain_signals.is_empty()
+            && self
+                .narrowed
+                .get_or_init(|| self.find_narrowed())
+                .contains(&symbol)
+    }
+
+    /// [`Calls::narrowed`]'s answers.
+    fn find_narrowed(&self) -> FxHashSet<SymbolId> {
+        let creators = self
+            .primitives
+            .values()
+            .filter_map(|call| (call.proven && call.setter.is_some()).then_some(call.from));
+        let live = may_run(
+            &self.functions,
+            &self.runs,
+            &self.sites,
+            &self.out,
+            &self.out_at,
+            creators,
+        );
+        let mut narrowed = FxHashSet::default();
+        for &getter in &self.plain_signals {
+            solid_kernel::work::tick();
+            let Some(&setter) = self.setters.get(&getter) else {
+                continue;
+            };
+            if !self.uses(setter).iter().any(|(_, used)| {
+                solid_kernel::work::tick();
+                live[used.from.index()] && !self.unchanged.contains(&used.span.start)
+            }) {
+                narrowed.insert(getter);
+            }
+        }
+        narrowed
     }
 
     /// The setter bound beside `getter` in a proven signal's or store's tuple (`const [n, setN]
@@ -2134,6 +2221,10 @@ struct CallRecord {
     primitive: bool,
     /// The callee is `o.k`, `o` an identifier: `k`'s span.
     key: Option<Span>,
+    /// Its only argument, when that is a primitive literal written as such (a boolean, a
+    /// number, a string, `null`, a big integer; no parentheses): what an equal-value write
+    /// compares by its text ([`Calls::narrowed`]).
+    literal: Option<Span>,
 }
 
 struct RawUse {
@@ -2274,6 +2365,12 @@ struct Walk<'s> {
     /// ([`UseKind::MemberEscape`]) or whose method is called ([`UseKind::MethodCall`]: the
     /// receiver's), by the start of the chain's root identifier.
     depths: FxHashMap<u32, u32>,
+    /// The own objects and functions of each data literal that holds one ([`KeyIndex`]).
+    keyed: FxHashMap<SymbolId, KeyIndex>,
+    /// The chains passed on or whose method is called whose static keys, followed through
+    /// their root's data literal, reach none of its own objects or functions
+    /// ([`KeyIndex::hands_out_own`]), by the start of the chain's root identifier.
+    keyed_safe: FxHashSet<u32>,
     /// Each function's first parameter, when it is a plain identifier.
     first_parameters: Vec<(SymbolId, FnId)>,
     /// The template of the tagged template being walked.
@@ -2338,6 +2435,120 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
     }
 }
 
+/// The functions that may run ([`Calls::narrowed`]): the module's code, and each of `creators`
+/// (the functions that create a signal or a store with a setter, and the functions they are
+/// written in: whether a source changes is asked of a source that exists, so its creator ran);
+/// then, once the function a function is written in may run (it exists only after its holder's
+/// code reached it), one that escapes, that is scheduled ([`When::Scheduled`]: by the host or
+/// in a role of Solid's), that is no plain function (a class body), or that a site in a
+/// function that may run runs. A function no such path reaches (a declaration nothing uses, one
+/// called only from such a function, a component nothing renders) never runs. Code a branch the
+/// constants never take is not ruled out here. One pass over the functions and the sites:
+/// linear.
+fn may_run(
+    functions: &[FnInfo],
+    runs: &[Runs],
+    sites: &[Site],
+    out: &[u32],
+    out_at: &[u32],
+    creators: impl Iterator<Item = FnId>,
+) -> Vec<bool> {
+    let count = functions.len();
+    // The functions written in each (a counting sort by holder).
+    let mut children_at = vec![0u32; count + 1];
+    for function in functions {
+        solid_kernel::work::tick();
+        if let Some(parent) = function.parent {
+            children_at[parent.index() + 1] += 1;
+        }
+    }
+    for index in 0..count {
+        solid_kernel::work::tick();
+        children_at[index + 1] += children_at[index];
+    }
+    let mut fill = children_at.clone();
+    let mut children = vec![FnId::MODULE; children_at[count] as usize];
+    for (index, function) in functions.iter().enumerate() {
+        solid_kernel::work::tick();
+        if let Some(parent) = function.parent {
+            let slot = &mut fill[parent.index()];
+            children[*slot as usize] = FnId(index as u32);
+            *slot += 1;
+        }
+    }
+    let mut called: Vec<bool> = functions
+        .iter()
+        .zip(runs)
+        .map(|(function, runs)| {
+            function.kind != FunctionKind::Function
+                || function.escape.is_some()
+                || matches!(runs.when, When::Scheduled(_))
+        })
+        .collect();
+    // A creator and its holders, each once (the walk up stops at one already marked).
+    let mut created = vec![false; count];
+    for creator in creators {
+        solid_kernel::work::tick();
+        let mut at = Some(creator);
+        while let Some(id) = at
+            && !created[id.index()]
+        {
+            solid_kernel::work::tick();
+            created[id.index()] = true;
+            called[id.index()] = true;
+            at = functions[id.index()].parent;
+        }
+    }
+    let mut live = vec![false; count];
+    let mut queue: Vec<FnId> = Vec::new();
+    let activate = |id: FnId, called: &[bool], live: &mut [bool], queue: &mut Vec<FnId>| {
+        if !live[id.index()]
+            && called[id.index()]
+            && functions[id.index()]
+                .parent
+                .is_none_or(|holder| live[holder.index()])
+        {
+            live[id.index()] = true;
+            queue.push(id);
+        }
+    };
+    if count > 0 {
+        live[0] = true;
+        queue.push(FnId::MODULE);
+    }
+    while let Some(id) = queue.pop() {
+        solid_kernel::work::tick();
+        let index = id.index();
+        for &site in &out[out_at[index] as usize..out_at[index + 1] as usize] {
+            solid_kernel::work::tick();
+            let to = sites[site as usize].to;
+            if !called[to.index()] {
+                called[to.index()] = true;
+                activate(to, &called, &mut live, &mut queue);
+            }
+        }
+        for &child in &children[children_at[index] as usize..children_at[index + 1] as usize] {
+            solid_kernel::work::tick();
+            activate(child, &called, &mut live, &mut queue);
+        }
+    }
+    live
+}
+
+/// An argument that is a primitive literal written as such (a boolean, a number, a string,
+/// `null`, a big integer; no parentheses): what an equal-value write compares by its text
+/// ([`Calls::narrowed`]).
+fn primitive_literal(argument: &Argument<'_>) -> Option<Span> {
+    match argument {
+        Argument::BooleanLiteral(literal) => Some(literal.span),
+        Argument::NumericLiteral(literal) => Some(literal.span),
+        Argument::StringLiteral(literal) => Some(literal.span),
+        Argument::NullLiteral(literal) => Some(literal.span),
+        Argument::BigIntLiteral(literal) => Some(literal.span),
+        _ => None,
+    }
+}
+
 /// Whether `expression`'s value is provably not a function: a literal, a template, an object or
 /// array literal, or a unary or binary operation (whose result is a primitive).
 fn not_a_function(expression: &Expression<'_>) -> bool {
@@ -2386,6 +2597,155 @@ struct Shape {
     /// It holds a function (an arrow, a function expression, a method) at some level: an
     /// object of its own, whose members (`prototype`, anything defined on it) no level bounds.
     functions: bool,
+}
+
+/// A static property key, by its hash ([`Key::of`]): two different keys that collide only
+/// make [`KeyIndex::hands_out_own`] decline more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+struct Key(u64);
+
+impl Key {
+    fn of(name: &str) -> Key {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        name.hash(&mut hasher);
+        Key(hasher.finish())
+    }
+}
+
+/// An own object or function of a data literal ([`KeyIndex`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Own {
+    /// An object or array literal, by its id in the literal.
+    Object(u32),
+    Function,
+    /// Two members of one object under keys of the same hash (or the same key twice).
+    Ambiguous,
+}
+
+/// The own objects and functions a data literal holds, by their parent object (the root is 0)
+/// and key ([`Calls::data`] per key, issue #65 item 1). Only those: a key it does not list
+/// holds a primitive, or is no own key (what `Object.prototype` or `Array.prototype` gives,
+/// `undefined`). Built in the shape's own pass: one entry per nested object or function.
+#[derive(Debug, Default)]
+struct KeyIndex {
+    children: FxHashMap<(u32, Key), Own>,
+    /// An own object or function under a key the index cannot name (a number other than a
+    /// whole one up to 2^53, [`index_key`]).
+    unkeyed: bool,
+}
+
+/// The most static keys [`key_path`] follows: longer chains keep the depth rule.
+const MAX_KEY_PATH: usize = 8;
+
+/// A chain's static keys, root first ([`key_path`]).
+struct KeyPath {
+    keys: [Key; MAX_KEY_PATH],
+    len: usize,
+}
+
+impl KeyIndex {
+    fn insert(&mut self, parent: u32, key: Key, own: Own) {
+        solid_kernel::work::tick();
+        self.children
+            .entry((parent, key))
+            .and_modify(|seen| *seen = Own::Ambiguous)
+            .or_insert(own);
+    }
+
+    /// Whether the chain of static `keys` from the literal's root reads one of its own objects
+    /// or functions (`Some(true)`), or leaves them before its end (`Some(false)`: a
+    /// primitive, a member of one, a key the literal does not hold, whose value the realm's
+    /// intact built-ins give). A chain through a function is its own object at any depth
+    /// (`o.f.prototype`), and an ambiguous key is taken as one; `None` when the index cannot
+    /// answer. Linear in the keys.
+    fn hands_out_own(&self, keys: &[Key]) -> Option<bool> {
+        if self.unkeyed {
+            return None;
+        }
+        let mut parent = 0u32;
+        for (at, key) in keys.iter().enumerate() {
+            solid_kernel::work::tick();
+            match self.children.get(&(parent, *key)) {
+                None => return Some(false),
+                Some(Own::Function | Own::Ambiguous) => return Some(true),
+                Some(Own::Object(_)) if at + 1 == keys.len() => return Some(true),
+                Some(Own::Object(child)) => parent = *child,
+            }
+        }
+        // No key: the root itself.
+        Some(true)
+    }
+}
+
+/// A numeric key's name, only for a whole number from 0 to 2^53: its decimal digits, which
+/// is how JavaScript's `Number::toString` prints it. `None` for any other number (a fraction,
+/// an exponent past 2^53): its spelling is not computed here, and a wrong one would name
+/// another key (`1000000000000000.25` is the key `"1000000000000000.2"`), so neither a
+/// literal's member nor a lookup is keyed by it.
+fn index_key(value: f64) -> Option<Key> {
+    const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
+    (value.fract() == 0.0 && (0.0..=MAX_SAFE).contains(&value))
+        .then(|| Key::of(&(value as u64).to_string()))
+}
+
+/// A static property key, by its name as `Object.keys` gives it (an identifier, a string, a
+/// whole number, [`index_key`]); `None` for a computed key, any other number or a string no
+/// `&str` holds.
+fn property_key(key: &PropertyKey<'_>) -> Option<Key> {
+    match key {
+        PropertyKey::StaticIdentifier(key) => Some(Key::of(&key.name)),
+        PropertyKey::StaticStringLiteral(key) => key.value.as_str().map(Key::of),
+        PropertyKey::StaticNumericLiteral(key) => index_key(key.value),
+        _ => None,
+    }
+}
+
+/// A computed member's key when it is static: a string, a template without substitutions, a
+/// whole number ([`index_key`]).
+fn computed_key(expression: &Expression<'_>) -> Option<Key> {
+    match strip(expression) {
+        Expression::StringLiteral(key) => key.value.as_str().map(Key::of),
+        Expression::NumericLiteral(key) => index_key(key.value),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => template
+            .quasis
+            .first()
+            .and_then(|quasi| quasi.value.cooked)
+            .and_then(|cooked| cooked.as_str())
+            .map(Key::of),
+        _ => None,
+    }
+}
+
+/// The static keys from a member chain's root identifier to `expression` (the identifier
+/// itself: none), root first; `None` when a link is not a plain static or computed member
+/// with a static key (an optional chain, a private field, a computed key of unknown value)
+/// or the chain is longer than [`MAX_KEY_PATH`]. Iterative.
+fn key_path(expression: &Expression<'_>) -> Option<KeyPath> {
+    let mut keys = [Key::default(); MAX_KEY_PATH];
+    let mut len = 0;
+    let mut expression = strip(expression);
+    loop {
+        solid_kernel::work::tick();
+        let (key, object) = match expression {
+            Expression::Identifier(_) => break,
+            Expression::StaticMemberExpression(member) => {
+                (Key::of(&member.property.name), &member.object)
+            }
+            Expression::ComputedMemberExpression(member) => {
+                (computed_key(&member.expression)?, &member.object)
+            }
+            _ => return None,
+        };
+        if len == MAX_KEY_PATH {
+            return None;
+        }
+        keys[len] = key;
+        len += 1;
+        expression = strip(object);
+    }
+    keys[..len].reverse();
+    Some(KeyPath { keys, len })
 }
 
 /// How many member links lead from `expression` down to its chain's root (`o` 0, `o.a[k]` 2;
@@ -2501,7 +2861,7 @@ impl Walk<'_> {
     /// shorthand property, a `__proto__` key, a `toString` or `valueOf` key (a conversion of
     /// the object would run it), a regular expression, a class, any other value. One pass over
     /// the literal, iterative (an explicit stack, however deep it nests).
-    fn data_shape(&self, init: &Expression<'_>) -> Option<Shape> {
+    fn data_shape(&self, init: &Expression<'_>) -> Option<(Shape, KeyIndex)> {
         let mut root = strip(init);
         let mut frozen = false;
         if let Expression::CallExpression(call) = root
@@ -2534,9 +2894,36 @@ impl Walk<'_> {
         };
         let mut objects = 0;
         let mut functions = false;
-        let mut pending: Vec<(&Expression<'_>, u32)> = vec![(root, 0)];
-        while let Some((value, level)) = pending.pop() {
+        let mut index = KeyIndex::default();
+        // The literal's own objects by id (the root is 0), as they are found.
+        let mut next = 1u32;
+        let mut pending: Vec<(&Expression<'_>, u32, u32)> = vec![(root, 0, 0)];
+        while let Some((value, level, id)) = pending.pop() {
             solid_kernel::work::tick();
+            // A member's value: an entry for each own object or function (the others are
+            // primitives).
+            let mut child =
+                |index: &mut KeyIndex, key: &dyn Fn() -> Option<Key>, value: &Expression<'_>| {
+                    let entry = match strip(value) {
+                        Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => {
+                            next += 1;
+                            Some(Own::Object(next - 1))
+                        }
+                        Expression::FunctionExpression(_)
+                        | Expression::ArrowFunctionExpression(_) => Some(Own::Function),
+                        _ => None,
+                    };
+                    if let Some(entry) = entry {
+                        match key() {
+                            Some(key) => index.insert(id, key, entry),
+                            None => index.unkeyed = true,
+                        }
+                    }
+                    match entry {
+                        Some(Own::Object(child)) => child,
+                        _ => u32::MAX,
+                    }
+                };
             match strip(value) {
                 Expression::BooleanLiteral(_)
                 | Expression::NullLiteral(_)
@@ -2551,11 +2938,16 @@ impl Walk<'_> {
                     if identifier.name == "undefined" && global(identifier) => {}
                 Expression::ArrayExpression(array) => {
                     objects = objects.max(level);
-                    for element in &array.elements {
+                    for (at, element) in array.elements.iter().enumerate() {
                         match element {
                             ArrayExpressionElement::Elision(_) => {}
                             ArrayExpressionElement::SpreadElement(_) => return None,
-                            element => pending.push((element.as_expression()?, level + 1)),
+                            element => {
+                                let element = element.as_expression()?;
+                                let child =
+                                    child(&mut index, &|| Some(Key::of(&at.to_string())), element);
+                                pending.push((element, level + 1, child));
+                            }
                         }
                     }
                 }
@@ -2586,13 +2978,22 @@ impl Walk<'_> {
                                 if property.shorthand || !key(&property.key) {
                                     return None;
                                 }
-                                pending.push((&property.value, level + 1));
+                                let child = child(
+                                    &mut index,
+                                    &|| property_key(&property.key),
+                                    &property.value,
+                                );
+                                pending.push((&property.value, level + 1, child));
                             }
                             // A method is a data property holding a function.
                             ObjectPropertyKind::MethodProperty(method)
                                 if method.kind == ObjectMethodKind::Method && key(&method.key) =>
                             {
                                 functions = true;
+                                match property_key(&method.key) {
+                                    Some(key) => index.insert(id, key, Own::Function),
+                                    None => index.unkeyed = true,
+                                }
                             }
                             _ => return None,
                         }
@@ -2601,11 +3002,53 @@ impl Walk<'_> {
                 _ => return None,
             }
         }
-        Some(Shape {
-            objects,
-            frozen,
-            functions,
-        })
+        Some((
+            Shape {
+                objects,
+                frozen,
+                functions,
+            },
+            index,
+        ))
+    }
+
+    /// Records, for a chain rooted at `root` passed on (`object` and its outermost member's key
+    /// `last`) or whose method is called (`object` the receiver, `last` none), that it hands
+    /// out none of its root's own objects or functions ([`KeyIndex::hands_out_own`]). Only for
+    /// a root bound to a data literal that holds one, declared before; the others keep the
+    /// depth rule.
+    fn keyed_escape(
+        &mut self,
+        root: &IdentifierReference<'_>,
+        object: &Expression<'_>,
+        last: Option<Key>,
+    ) {
+        if self.keyed.is_empty() {
+            return;
+        }
+        let Some(symbol) = root
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        else {
+            return;
+        };
+        let Some(index) = self.keyed.get(&symbol) else {
+            return;
+        };
+        let Some(mut path) = key_path(object) else {
+            return;
+        };
+        if let Some(last) = last {
+            if path.len == MAX_KEY_PATH {
+                return;
+            }
+            path.keys[path.len] = last;
+            path.len += 1;
+        }
+        if index.hands_out_own(&path.keys[..path.len]) == Some(false) {
+            self.keyed_safe.insert(root.span.start);
+        }
     }
 
     /// Records a member write that keeps data closed ([`Calls::data`]): to a static key other
@@ -2745,8 +3188,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Classifies the root of the member chain `node` heads, by where its value ends.
-    fn member(&mut self, node: NodeId, object: &Expression<'_>) {
+    /// Classifies the root of the member chain `node` heads, by where its value ends (`last`:
+    /// the outermost member's static key, when it has one).
+    fn member(&mut self, node: NodeId, object: &Expression<'_>, last: Option<Key>) {
         let Some(root) = member_root(object) else {
             return;
         };
@@ -2765,6 +3209,9 @@ impl Walk<'_> {
         };
         if kind == UseKind::MemberEscape && self.unclassified(root) {
             self.depths.insert(root.span.start, 1 + chain_links(object));
+            if let Some(last) = last {
+                self.keyed_escape(root, object, Some(last));
+            }
         }
         self.operand = kind == UseKind::MemberEscape
             && !self.operands.is_empty()
@@ -2775,9 +3222,9 @@ impl Walk<'_> {
 
     /// Classifies the chain `node` heads unless it is inside a chain already, then walks its
     /// object as the chain's continuation.
-    fn member_object(&mut self, node: NodeId, object: &Expression<'_>) {
+    fn member_object(&mut self, node: NodeId, object: &Expression<'_>, last: Option<Key>) {
         if !self.in_chain {
-            self.member(node, object);
+            self.member(node, object, last);
         }
         let outer = self.in_chain;
         self.in_chain = continues_chain(object);
@@ -2987,6 +3434,8 @@ impl Walk<'_> {
                             if self.unclassified(root) {
                                 self.depths
                                     .insert(root.span.start, chain_links(&member.object));
+                                // The receiver: the chain without the method's key.
+                                self.keyed_escape(root, &member.object, None);
                             }
                             self.classify_reference(root, UseKind::MethodCall, None);
                         }
@@ -3068,6 +3517,10 @@ impl Walk<'_> {
             },
             primitive,
             key,
+            literal: match arguments {
+                [argument] => primitive_literal(argument),
+                _ => None,
+            },
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -3244,8 +3697,11 @@ impl<'a> Visit<'a> for Walk<'_> {
                         if self.scoping.symbol_flags(symbol).is_const_variable() {
                             self.recorder.object(symbol, init);
                         }
-                        if let Some(shape) = self.data_shape(init) {
+                        if let Some((shape, index)) = self.data_shape(init) {
                             self.data.insert(symbol, shape);
+                            if !index.children.is_empty() || index.unkeyed {
+                                self.keyed.insert(symbol, index);
+                            }
                         }
                         if let Expression::CallExpression(call) = strip(init) {
                             self.declared.push(Declared {
@@ -3384,19 +3840,25 @@ impl<'a> Visit<'a> for Walk<'_> {
     // A chain is classified once, at its outermost member (by where its value ends); the
     // members inside it skip that (`in_chain`): an N-link chain costs O(N), not O(N²).
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        self.member_object(member.node_id(), &member.object);
+        let last = (!self.keyed.is_empty()).then(|| Key::of(&member.property.name));
+        self.member_object(member.node_id(), &member.object, last);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         // The key is converted to a property key: its own `toString` runs (not a read).
-        self.member_object(member.node_id(), &member.object);
+        let last = if self.keyed.is_empty() {
+            None
+        } else {
+            computed_key(&member.expression)
+        };
+        self.member_object(member.node_id(), &member.object, last);
         let outer = std::mem::replace(&mut self.in_chain, false);
         self.visit_expression(&member.expression);
         self.in_chain = outer;
     }
 
     fn visit_private_field_expression(&mut self, member: &PrivateFieldExpression<'a>) {
-        self.member_object(member.node_id(), &member.object);
+        self.member_object(member.node_id(), &member.object, None);
     }
 
     // ---- Control flow: what makes a site uncertain ------------------------------------------
@@ -4132,9 +4594,16 @@ impl Walk<'_> {
             primitive_of.push(primitive);
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
+        // A `createSignal`'s only argument, when a primitive literal ([`Calls::narrowed`]).
+        let mut initials: FxHashMap<NodeId, Span> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
             solid_kernel::work::tick();
             if let Some((primitive, package, proven)) = primitive_of[index] {
+                if primitive == SolidPrimitive::CreateSignal
+                    && let Some(literal) = record.literal
+                {
+                    initials.insert(record.node, literal);
+                }
                 primitives.insert(
                     record.node,
                     PrimitiveCall {
@@ -4744,10 +5213,17 @@ impl Walk<'_> {
         // primitives, one over the uses, one over the edges.
         let mut changing: FxHashSet<SymbolId> = FxHashSet::default();
         let mut setters: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
+        // The plain signals [`Calls::narrowed`] may answer for, and, of those given one
+        // primitive literal and no options, each setter's text of it.
+        let mut plain_signals: Vec<SymbolId> = Vec::new();
+        let mut unchanged: FxHashSet<u32> = FxHashSet::default();
         if !opaque {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
-            for call in primitives.values().filter(|call| call.proven) {
+            let source = self.source;
+            let text = |span: Span| source.get(span.start as usize..span.end as usize);
+            let mut initial_of: FxHashMap<SymbolId, &str> = FxHashMap::default();
+            for (node, call) in primitives.iter().filter(|(_, call)| call.proven) {
                 solid_kernel::work::tick();
                 match call.primitive {
                     CreateSignal | CreateOptimistic | CreateStore | CreateOptimisticStore => {
@@ -4755,6 +5231,18 @@ impl Walk<'_> {
                             setters.insert(getter, setter);
                             if !uses_of(setter).is_empty() {
                                 changing.insert(getter);
+                                // A plain signal: `createSignal` given a value, never a
+                                // function (a derived signal changes with what its function
+                                // reads, whatever its setter does: #166 round 3, 1).
+                                if call.primitive == CreateSignal && call.value_first {
+                                    plain_signals.push(getter);
+                                    if call.arity == Some(1)
+                                        && let Some(initial) =
+                                            initials.get(node).and_then(|span| text(*span))
+                                    {
+                                        initial_of.insert(setter, initial);
+                                    }
+                                }
                             }
                         }
                     }
@@ -4794,8 +5282,27 @@ impl Walk<'_> {
                     }
                 }
             }
+            // The setter uses that write the value their plain signal was given ([`Calls::
+            // narrowed`]): a direct call of the setter (its recorded call, by the use's link)
+            // given, as its only argument, a literal of the same text as the signal's only
+            // argument (Solid's default `equals` is `===`). One pass over the uses.
+            if !initial_of.is_empty() {
+                for raw in &self.uses {
+                    solid_kernel::work::tick();
+                    if let UseKind::Call { .. } = raw.used.kind
+                        && let Some(initial) = initial_of.get(&raw.symbol)
+                        && let Some(record) = raw.link.map(|link| &self.calls[link as usize])
+                        && !record.plain
+                        && record.spread.is_none()
+                        && record.literal.and_then(text) == Some(*initial)
+                    {
+                        unchanged.insert(raw.used.span.start);
+                    }
+                }
+            }
         }
         let depths = &self.depths;
+        let keyed_safe = &self.keyed_safe;
         let plain_writes = &self.plain_writes;
         let closed = |symbol: SymbolId, shape: Shape, origin: DataOrigin| {
             let Shape {
@@ -4803,29 +5310,54 @@ impl Walk<'_> {
                 frozen,
                 functions,
             } = shape;
-            let mut written = false;
+            // Closure and write evidence are answered independently: every use is seen, and a
+            // member write that may change what a chain reads (`Written`) wins over an export or
+            // an escape seen before it, then an escape over an export (code of the module may
+            // write through what it is given: an alias, a call), so a reader can tell "no
+            // write of the module is seen, other modules may write it" (`Exported` alone).
+            let mut written: Option<Span> = None;
+            let mut escapes: Option<Span> = None;
+            let mut exported = false;
             for (_, used) in uses_of(symbol) {
                 solid_kernel::work::tick();
                 // A value passed on is no object only below the deepest level that may hold
                 // one, and a function is an object at any level (its own members, its
                 // `prototype`: whoever receives it can define a getter there), frozen or not.
-                let deeper =
-                    || !functions && depths.get(&used.span.start).copied().unwrap_or(0) > objects;
+                // Or, per key, one whose static keys lead out of the literal's own objects
+                // and functions (into a primitive, or what a primitive or `Object.prototype`
+                // gives).
+                let deeper = || {
+                    !functions && depths.get(&used.span.start).copied().unwrap_or(0) > objects
+                        || keyed_safe.contains(&used.span.start)
+                };
                 match used.kind {
                     UseKind::Member { write: false } | UseKind::Typeof => {}
                     UseKind::Member { write: true } if plain_writes.contains(&used.span.start) => {
-                        written = true;
+                        written.get_or_insert(used.span);
                     }
                     UseKind::MemberEscape | UseKind::MethodCall if deeper() => {}
-                    UseKind::Export => return Data::Unknown(Undecided::Exported),
+                    UseKind::Export => exported = true,
                     UseKind::Member { write: true } => {
                         return Data::Unknown(Undecided::Written(used.span));
                     }
-                    _ => return Data::Unknown(Undecided::Escapes(used.span)),
+                    _ => {
+                        escapes.get_or_insert(used.span);
+                    }
                 }
             }
+            if let Some(span) = escapes {
+                return Data::Unknown(Undecided::Escapes(span));
+            }
+            match (exported, written) {
+                // Exported and written by the module (with a primitive, from anywhere: a
+                // template of a prop is the prop's text): the module's write, never only
+                // another module's.
+                (true, Some(span)) => return Data::Unknown(Undecided::Written(span)),
+                (true, None) => return Data::Unknown(Undecided::Exported),
+                (false, _) => {}
+            }
             Data::Closed(Closed {
-                written,
+                written: written.is_some(),
                 frozen,
                 origin,
             })
@@ -4891,6 +5423,9 @@ impl Walk<'_> {
             data,
             tracked,
             changing,
+            plain_signals,
+            unchanged,
+            narrowed: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,
             uses,

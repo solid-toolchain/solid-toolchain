@@ -789,6 +789,7 @@ impl Builder<'_, '_> {
                         function: false,
                         bare_function: false,
                         renders_nodes: true,
+                        nothing: false,
                         hole: if dynamic { Hole::Thunk } else { Hole::Raw },
                     }));
                 }
@@ -989,6 +990,7 @@ impl Builder<'_, '_> {
                     function: false,
                     bare_function: false,
                     renders_nodes: false,
+                    nothing: false,
                     hole: Hole::Raw,
                 })
             }
@@ -1173,6 +1175,7 @@ impl Builder<'_, '_> {
                 Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
             ),
             renders_nodes: renders_nodes(expression),
+            nothing: renders_nothing(expression),
             hole,
         })
     }
@@ -1203,6 +1206,7 @@ impl Builder<'_, '_> {
             function: is_function_shaped(expression),
             bare_function: false,
             renders_nodes: renders_nodes(expression),
+            nothing: false,
             hole,
         })
     }
@@ -2293,6 +2297,23 @@ fn is_function_shaped(mut expression: &Expression<'_>) -> bool {
 
 /// Babel's `canChildSlotAllocateIds` for an expression: whether reading it can render nodes.
 /// Only a value that is a primitive by its shape cannot.
+/// A `null` or boolean literal, through parentheses and TypeScript wrappers ([`Insert::nothing`]).
+fn renders_nothing(expression: &Expression<'_>) -> bool {
+    let mut expression = expression;
+    loop {
+        solid_kernel::work::tick();
+        expression = match expression {
+            Expression::TSAsExpression(cast) => &cast.expression,
+            Expression::TSNonNullExpression(cast) => &cast.expression,
+            Expression::TSSatisfiesExpression(cast) => &cast.expression,
+            Expression::TSTypeAssertion(cast) => &cast.expression,
+            Expression::ParenthesizedExpression(paren) => &paren.expression,
+            Expression::NullLiteral(_) | Expression::BooleanLiteral(_) => return true,
+            _ => return false,
+        };
+    }
+}
+
 pub(crate) fn renders_nodes(expression: &Expression<'_>) -> bool {
     match expression {
         Expression::TSAsExpression(cast) => renders_nodes(&cast.expression),

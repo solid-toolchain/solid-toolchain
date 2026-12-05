@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The corpus gate of one change (crates/solid_scaling/README.md, "The corpus gate"): the sample
 # measured on the base commit, then on the checkout, by one meter, in this job, on this machine.
-# It fails when the checkout's total rises more than 1% over the base's.
+# It fails when the checkout's total rises more than 1% over the base's, or one workload's sum
+# more than 2% over its own (src/corpus.rs).
 #
 #   crates/solid_scaling/scripts/corpus-gate.sh counters|instructions [<base>] [<report.md>]
 #

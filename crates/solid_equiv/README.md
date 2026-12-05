@@ -237,6 +237,12 @@ What a fix may change is compared exactly otherwise:
   the attribute's text, `?name:value`, beside the block (not a camelCase key's text: no browser
   has that property). A style string's object form declares nothing: `style` is compared as
   written.
+  An import the original does not link (`FixRename::imports`: `(module, name, meant module,
+  meant name)`, `solid_fuzz`'s `Renames::Imports` for the host-only fixes of `solid/imports`
+  and `solid/removed-api`) is read as meant on the original's side only: its `require` of the
+  runtime's module gets that module with the name bound to the meant module's export
+  (`run.cjs`, `renamedModule`), every other name the module's own. Unread, the binding is
+  `undefined` (the runner loads modules as CommonJS, so the unlinked import runs).
 
 A scenario the original fails on its first render (an error logged before its first
 observation: the mount's DOM, the server's HTML, the hydrated DOM) is not compared (a note);

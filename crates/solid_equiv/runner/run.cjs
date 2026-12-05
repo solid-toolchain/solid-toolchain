@@ -303,6 +303,18 @@ class Run {
       if (this.attributeRenames.size === 0) this.attributeRenames = null;
       if (this.serverRenames.size === 0) this.serverRenames = null;
     }
+    // A fix check's imports read as meant (`FixRename::imports`): on the original's side only,
+    // `name` from the runtime's module `module` is `meantName` from `meantModule`; the module
+    // object is made once per run (`require`).
+    this.importRenames = null;
+    if (renames && this.options.side === "a" && (renames.imports ?? []).length > 0) {
+      this.importRenames = new Map();
+      for (const [module, name, meantModule, meantName] of renames.imports) {
+        if (!this.importRenames.has(module)) this.importRenames.set(module, []);
+        this.importRenames.get(module).push([name, meantModule, meantName]);
+      }
+    }
+    this.renamedModules = new Map();
     this.hydrating = false;
     this.dispatching = null;
     // The log positions a dispatched handler wrote synchronously (`dispatchAll`).
@@ -357,7 +369,7 @@ class Run {
 
   require(specifier, from) {
     const runtimeModule = this.runtime.modules[specifier];
-    if (runtimeModule) return runtimeModule;
+    if (runtimeModule) return this.importRenames?.has(specifier) ? this.renamedModule(specifier) : runtimeModule;
     if (specifier === "solid-equiv") {
       return { log: text => this.log("order", `log ${text}`) };
     }
@@ -372,6 +384,21 @@ class Run {
     if (target) return this.load(target);
     if (specifier.startsWith("node:") || nodeModule.isBuiltin(specifier)) return require(specifier);
     return stubModule(this.stubs, specifier);
+  }
+
+  // The runtime's module `specifier` with the names a fix check reads as meant
+  // (`importRenames`): the same object for every importer of the run, every other name the
+  // module's own.
+  renamedModule(specifier) {
+    let module = this.renamedModules.get(specifier);
+    if (!module) {
+      module = { ...this.runtime.modules[specifier] };
+      for (const [name, meantModule, meantName] of this.importRenames.get(specifier)) {
+        module[name] = this.runtime.modules[meantModule]?.[meantName];
+      }
+      this.renamedModules.set(specifier, module);
+    }
+    return module;
   }
 
   load(id) {

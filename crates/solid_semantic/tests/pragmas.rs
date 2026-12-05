@@ -2,7 +2,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use solid_kernel::Document;
 use solid_semantic::host::TypeScope;
-use solid_semantic::pragmas::ts_check;
+use solid_semantic::pragmas::{ambiguous, ts_check};
 
 /// Whether TypeScript checks the file when the host knows whether `checks_js` programs hold it.
 fn type_checked(program: &Program<'_>, checks_js: bool) -> bool {
@@ -136,6 +136,16 @@ fn agrees_with_tsc() {
             let allocator = Allocator::default();
             let document = Document::new(&source, name);
             let module = solid_syntax::parse(&allocator, &document).unwrap();
+            // A pragma spelled otherwise than canonically: unknown, whatever tsc 6 does (7 may
+            // read it otherwise).
+            if ambiguous(&module.program) {
+                assert_eq!(
+                    TypeScope::of(&module.program, TypeScope::from_option(Some(checks_js))),
+                    TypeScope::Unknown,
+                    "{header:?} as {name}"
+                );
+                continue;
+            }
             assert_eq!(
                 type_checked(&module.program, checks_js),
                 expected,
@@ -488,5 +498,115 @@ fn agrees_with_tsc_7_on_leading_and_trailing_characters() {
                 .unwrap_or_else(|_| panic!("{header:?} parses as {name}"));
             assert_eq!(ts_check(&module.program), expected, "{header:?} as {name}");
         }
+    }
+}
+
+/// #170 review: TypeScript 6 (`/^\/\/\/?\s*@([^\s:]+)/`, the name lower-cased) and 7 (ASCII
+/// spaces before `@`, a name of ASCII letters and `-`) read some pragmas apart: a file with one
+/// is neither checked nor unchecked ([`TypeScope::Unknown`]), whatever the host says. The
+/// canonical spellings, which both read alike, decide as before.
+#[test]
+fn a_pragma_typescript_versions_read_apart_is_unknown() {
+    let scope = |header: &str, name: &str| {
+        let source = format!("{header}\nexport const x = 1;\n");
+        let allocator = Allocator::default();
+        let document = Document::new(&source, name);
+        let module = solid_syntax::parse(&allocator, &document).unwrap();
+        (
+            ambiguous(&module.program),
+            TypeScope::of(&module.program, TypeScope::Checked),
+        )
+    };
+    for header in [
+        // 6 reads a Unicode space after `//`; 7 does not.
+        "//\u{a0}@ts-nocheck",
+        "//\u{2003}@ts-check",
+        // 7 ends the name at a digit or `.`; 6 at a space or `:` only.
+        "// @ts-nocheck2",
+        "// @ts-nocheck.",
+        "// @ts-check0",
+        // 6 lower-cases by Unicode rules (the Kelvin sign is `k`); 7 by ASCII.
+        "// @ts-nochec\u{212a}",
+        // Read by neither, but spelled like one.
+        "// @ts-nocheck-reason",
+        "// @ts-checked",
+        // After a canonical one: still unknown.
+        "// @ts-nocheck\n// @ts-nocheck2",
+    ] {
+        for name in ["a.ts", "a.tsx", "a.js"] {
+            assert_eq!(
+                scope(header, name),
+                (true, TypeScope::Unknown),
+                "{header:?} as {name}"
+            );
+        }
+    }
+    for (header, ts, js) in [
+        ("// @ts-nocheck", TypeScope::Unchecked, TypeScope::Unchecked),
+        ("///@ts-check", TypeScope::Checked, TypeScope::Checked),
+        (
+            "// @TS-NoCheck: legacy",
+            TypeScope::Unchecked,
+            TypeScope::Unchecked,
+        ),
+        (
+            "//\t@ts-nocheck reason",
+            TypeScope::Unchecked,
+            TypeScope::Unchecked,
+        ),
+        ("// a comment", TypeScope::Checked, TypeScope::Checked),
+        ("/* @ts-nocheck2 */", TypeScope::Checked, TypeScope::Checked),
+    ] {
+        assert_eq!(scope(header, "a.ts"), (false, ts), "{header:?}");
+        assert_eq!(scope(header, "a.js"), (false, js), "{header:?}");
+    }
+}
+
+/// #170 round 2 review: only a directive line, matched as a whole comment, is spelled like a
+/// pragma. Prose that mentions one (`ts-check` in a sentence, `@ts-nocheck` after other words)
+/// never changes the coverage: a canonical pragma before or after it decides, and JavaScript
+/// with neither is the host's.
+#[test]
+fn prose_that_mentions_a_pragma_changes_nothing() {
+    let scope = |header: &str, name: &str, programs: TypeScope| {
+        let source = format!("{header}\nexport const x = 1;\n");
+        let allocator = Allocator::default();
+        let document = Document::new(&source, name);
+        let module = solid_syntax::parse(&allocator, &document).unwrap();
+        (
+            ambiguous(&module.program),
+            TypeScope::of(&module.program, programs),
+        )
+    };
+    let prose = [
+        "// Documentation mentions ts-check here.",
+        "// TODO: drop @ts-nocheck once typed",
+        "// see ts-nocheck",
+        "// eslint-disable-next-line -- @ts-check is in the header",
+        "// ts-check",
+    ];
+    for line in prose {
+        for (pragma, expected) in [
+            ("// @ts-check", TypeScope::Checked),
+            ("// @ts-nocheck", TypeScope::Unchecked),
+        ] {
+            for header in [format!("{pragma}\n{line}"), format!("{line}\n{pragma}")] {
+                for programs in [TypeScope::Checked, TypeScope::Unchecked, TypeScope::Unknown] {
+                    assert_eq!(
+                        scope(&header, "a.js", programs),
+                        (false, expected),
+                        "{header:?}"
+                    );
+                }
+            }
+        }
+        for programs in [TypeScope::Checked, TypeScope::Unchecked, TypeScope::Unknown] {
+            assert_eq!(scope(line, "a.js", programs), (false, programs), "{line:?}");
+        }
+        assert_eq!(
+            scope(line, "a.ts", TypeScope::Unknown),
+            (false, TypeScope::Checked),
+            "{line:?}"
+        );
     }
 }

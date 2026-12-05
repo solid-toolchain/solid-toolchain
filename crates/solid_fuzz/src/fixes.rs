@@ -84,7 +84,19 @@ pub enum Renames {
     /// what the destination writes, the original must not write the destination already, the
     /// server's bytes differ by that one name, and every CSSOM write is the same but for it.
     Styles,
+    /// `solid/imports`' and `solid/removed-api`'s fixes, which only a project host offers (the
+    /// original does not link under Solid 2.0.4): each specifier an edit touches (or whose
+    /// declaration's module an edit rewrites) is read on the original's side as the rule's
+    /// table says it means ([`fix_renames`], `solid_equiv::FixRename::imports`): a name
+    /// `solid/imports` places in the other module from that module
+    /// (`solid_check::preferred_source`), 1.x's `equalFn` as `isEqual` from the same module
+    /// ([`REMOVED_API_RENAMES`]). Then nothing may differ.
+    Imports,
 }
+
+/// `solid/removed-api`'s one fix, by the rule's table (`Entry::Same`): a 1.x name and the
+/// Solid 2 name of the same function, from the same module.
+pub const REMOVED_API_RENAMES: &[(&str, &str)] = &[("equalFn", "isEqual")];
 
 impl Contract {
     pub const SAME_BEHAVIOUR: Contract = Contract::Runtime {
@@ -198,6 +210,33 @@ pub const DECLARED: &[Declared] = &[
         fix: "Use `textContent`",
         contract: Contract::SAME_BEHAVIOUR,
         why: "a constant with no markup (no `<` or `&`, no carriage return or NUL, truthy) in an element whose content is ordinary content leaves one text node holding its text as `innerHTML` and as `textContent`: the same DOM, the same server markup (raw, or escaped then parsed back), the same hydration; the attribute is the only content writer in both modes, its DOM write is final (a value known at compile time, written when the element is built) and the module has no `ref`, spread or custom element whose code could run with the element first and see which property is set",
+    },
+    // The host-only fixes (#138): offered only by a project host over installed packages, so
+    // the gate's `every_fix_keeps_its_contract` never reaches them; `tests/fixes.rs`'
+    // `host_only_fixes_keep_their_contract` does.
+    Declared {
+        rule: "solid/imports",
+        fix: "Import it from ",
+        contract: Contract::Runtime {
+            first_render_only: false,
+            changes: &[],
+            renames: Renames::Imports,
+            absent_props: true,
+            after_events: false,
+        },
+        why: "the original does not link (no module exports the name where it is written); read as the import meant, the name from the module eslint-plugin-solid's table places it in, it behaves as the fix: the specifier moves as written (its local name kept), and nothing else changes",
+    },
+    Declared {
+        rule: "solid/removed-api",
+        fix: "Rename 'equalFn' to 'isEqual'",
+        contract: Contract::Runtime {
+            first_render_only: false,
+            changes: &[],
+            renames: Renames::Imports,
+            absent_props: true,
+            after_events: false,
+        },
+        why: "the original does not link (Solid 2.0.4 exports no `equalFn`); read as 1.x's `equalFn`, which is Solid 2's `isEqual` (`a === b`), it behaves as the fix: only the imported name changes, the local name is kept",
     },
     Declared {
         rule: "solid/event-handlers",
@@ -1371,6 +1410,12 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
     let Contract::Runtime { renames, .. } = offer.contract() else {
         return solid_equiv::FixRename::default();
     };
+    if renames == Renames::Imports {
+        return solid_equiv::FixRename {
+            imports: import_renames(case, offer),
+            ..solid_equiv::FixRename::default()
+        };
+    }
     // Sets: a `--fix` of many edits stays linear.
     let mut attributes = BTreeSet::new();
     let mut handlers = BTreeSet::new();
@@ -1416,6 +1461,7 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
             Renames::Styles => {
                 style_renames.insert((name.to_owned(), kebab_case(name)));
             }
+            Renames::Imports => {}
         }
     }
     solid_equiv::FixRename {
@@ -1423,7 +1469,73 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
         handlers: handlers.into_iter().collect(),
         constants: constants.into_iter().collect(),
         style_renames: style_renames.into_iter().collect(),
+        imports: Vec::new(),
     }
+}
+
+/// [`Renames::Imports`]: the value specifiers of the original's imports of `solid-js` and
+/// `@solidjs/web` that an edit of `offer` touches (overlaps the specifier, or the declaration's
+/// module, which a move rewrites when the specifier is alone), each with what the rule's table
+/// says it means: `(module, name, meant module, meant name)`. Read from the original and the
+/// rule's table, never from what the edits write, so a fix that moves another name, or to
+/// another module, is not excused. One pass over the module's top-level statements.
+fn import_renames(case: &Case, offer: &Offer) -> Vec<(String, String, String, String)> {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+    let source = case.input.source.as_str();
+    let allocator = oxc_allocator::Allocator::default();
+    let document = solid_kernel::Document::new(source, &case.input.filename);
+    let Ok(module) = solid_syntax::parse(&allocator, &document) else {
+        return Vec::new();
+    };
+    let touched = |span: oxc_span::Span| {
+        let (start, end) = (span.start as usize, span.end as usize);
+        offer
+            .edits
+            .iter()
+            .any(|edit| edit.start < end && edit.end > start)
+    };
+    let mut found = BTreeSet::new();
+    for statement in &module.program.body {
+        let Statement::ImportDeclaration(declaration) = statement else {
+            continue;
+        };
+        let Some(written @ ("solid-js" | "@solidjs/web")) = declaration.source.value.as_str()
+        else {
+            continue;
+        };
+        if declaration.import_kind.is_type() {
+            continue;
+        }
+        let moved = touched(declaration.source.span);
+        for specifier in declaration.specifiers.iter().flatten() {
+            let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier else {
+                continue;
+            };
+            if specifier.import_kind.is_type() || !(moved || touched(specifier.span)) {
+                continue;
+            }
+            let name = specifier.imported.name();
+            let meant = match offer.rule.as_str() {
+                "solid/imports" => solid_check::preferred_source(&name)
+                    .filter(|preferred| *preferred != written)
+                    .map(|preferred| (preferred, name.as_str())),
+                "solid/removed-api" => REMOVED_API_RENAMES
+                    .iter()
+                    .find(|(old, _)| *old == name.as_str())
+                    .map(|(_, new)| (written, *new)),
+                _ => None,
+            };
+            if let Some((module, meant)) = meant {
+                found.insert((
+                    written.to_owned(),
+                    name.to_string(),
+                    module.to_owned(),
+                    meant.to_owned(),
+                ));
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// A camelCase name's kebab spelling, as `solid/style-prop` maps it: `-` and the lowercase
@@ -1455,7 +1567,7 @@ fn declared_name<'s>(source: &'s str, edit: &Edit, renames: Renames) -> Option<&
     // (an edit that rewrites `key="a"` as `key="b"` renames nothing), another `on` name.
     let replacement = edit.replacement.trim_start();
     let declared = match renames {
-        Renames::None => false,
+        Renames::None | Renames::Imports => false,
         Renames::ReactProps => match name {
             "className" => {
                 replacement.starts_with("class") && !replacement.starts_with("className")
@@ -1690,15 +1802,17 @@ pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding
     (stats, findings)
 }
 
-/// Whether TypeScript checks `case`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`)
-/// that does not turn the check off (`@ts-nocheck` anywhere: a superset of the pragma, so a
-/// file left out may be one TypeScript checks, never the reverse).
+/// Whether the type half compares `case`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`)
+/// that does not open with the canonical `// @ts-nocheck` line, which every TypeScript reads.
+/// Any other spelling (`// @ts-nocheck2`, `//\u{a0}@ts-nocheck`: one TypeScript version's
+/// pragma and not another's) is left to the type half's TypeScript, which checks the original
+/// and the fixed source alike.
 pub fn type_checked(case: &Case) -> bool {
     let name = &case.input.filename;
     [".ts", ".tsx", ".mts", ".cts"]
         .iter()
         .any(|extension| name.ends_with(extension))
-        && !case.input.source.contains("@ts-nocheck")
+        && !case.input.source.starts_with("// @ts-nocheck\n")
 }
 
 /// The inputs of `cases` on which TypeScript 6's and 7's pragma scanners disagree

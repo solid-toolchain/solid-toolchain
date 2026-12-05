@@ -12,7 +12,7 @@
 // configuration, every original is checked in one program, then every fixed source of an
 // original it accepts in another: each file a module of its own (`moduleDetection: "force"`),
 // under `packages/compiler` so `solid-js` and `@solidjs/web` 2.0.4 resolve from its
-// devDependencies, with Solid's JSX types (`jsxImportSource: "@solidjs/web"`) and `strict`.
+// devDependencies, with Solid's JSX types (`jsxImportSource: "@solidjs/web"`), `strict` and `noUncheckedIndexedAccess`.
 //
 // stdin `{ "pragmas": [{ "filename", "source" }, ...] }`: whether the two versions' pragma
 // scanners agree that TypeScript checks each file (`@ts-nocheck`, `@ts-check`, read from the
@@ -40,6 +40,8 @@ if (ts.version !== TS6 || ts7Version !== TS7) {
 
 const base = {
   strict: true,
+  // #170: a narrowing a fix loses on an index signature's member shows only here (TS18048).
+  noUncheckedIndexedAccess: true,
   noEmit: true,
   skipLibCheck: true,
   target: "esnext",

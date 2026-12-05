@@ -31,10 +31,10 @@ fn prefer_for_only_on_an_array() {
     let (unknown, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Unknown);
     assert_eq!(unknown, check(PREFER_FOR, source));
     assert!(unknown.is_empty(), "{unknown:#?}");
-    // An array: reported with its fix.
+    // An array: reported, without a fix (a declared type proves no dense array, #171).
     let (array, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Yes);
     assert_eq!(array.len(), 1);
-    assert_eq!(array[0].suggestions.len(), 1);
+    assert!(array[0].suggestions.is_empty());
     // Not an array (a custom collection's `.map`): not reported.
     let (other, _) = check_typed(PREFER_FOR, source, |_, _| Answer::No);
     assert!(other.is_empty(), "{other:#?}");
@@ -50,6 +50,107 @@ fn prefer_for_asks_nothing_where_the_facts_decide() {
         let (diagnostics, pending) = check_typed(PREFER_FOR, source, |_, _| Answer::Yes);
         assert!(diagnostics.is_empty() && pending.is_empty(), "{source}");
     }
+}
+
+/// #171: the report is wrong where the receiver is no array, so on a type-only proof
+/// (`Ask::ArrayMap`) it needs `Ask::Checked` asked with it (no `@ts-nocheck`, no `noCheck`,
+/// `checkJs` for JavaScript), and is never fixed. Under `// @ts-nocheck`, or a pragma
+/// TypeScript versions read apart, nothing is asked: no report. A dense array the facts prove
+/// is fixed anywhere.
+#[test]
+fn prefer_for_reports_only_in_a_checked_module() {
+    let yes = |_: Ask, _: &str| Answer::Yes;
+    let shown = |found: &[solid_kernel::Diagnostic]| -> Vec<usize> {
+        found.iter().map(|found| found.suggestions.len()).collect()
+    };
+    let asked = |pending: &[solid_check::types::Pending]| -> Vec<Vec<Ask>> {
+        pending
+            .iter()
+            .map(|case| case.questions.iter().map(|q| q.ask).collect())
+            .collect()
+    };
+    let tsx = "export function List(props: { items: string[] }) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    let (found, pending) = check_typed(PREFER_FOR, tsx, yes);
+    assert_eq!(shown(&found), [0]);
+    assert_eq!(asked(&pending), [[Ask::ArrayMap, Ask::Checked]]);
+    // `Ask::Checked` not yes (`noCheck`, a project that does not hold it): nothing.
+    for checked in [Answer::No, Answer::Unknown] {
+        let answer = |ask: Ask, _: &str| {
+            if ask == Ask::Checked {
+                checked
+            } else {
+                Answer::Yes
+            }
+        };
+        assert!(check_typed(PREFER_FOR, tsx, answer).0.is_empty());
+    }
+    // `// @ts-nocheck`, or a pragma TypeScript 6 and 7 read apart: nothing asked.
+    for pragma in ["// @ts-nocheck", "//\u{a0}@ts-nocheck", "// @ts-nocheck2"] {
+        let source = format!("{pragma}\n{tsx}");
+        let (found, pending) = check_typed(PREFER_FOR, &source, yes);
+        assert!(found.is_empty() && pending.is_empty(), "{source}");
+    }
+    // JavaScript with no pragma: reported where a project checks it, without a fix.
+    let jsx = "import { For } from \"solid-js\";\n/** @param {{ items: string[] }} props */\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    let (found, pending) = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), yes);
+    assert_eq!(shown(&found), [0]);
+    assert_eq!(asked(&pending), [[Ask::ArrayMap, Ask::Checked]]);
+    let unchecked = |ask: Ask, _: &str| {
+        if ask == Ask::Checked {
+            Answer::No
+        } else {
+            Answer::Yes
+        }
+    };
+    let found = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), unchecked).0;
+    assert!(found.is_empty(), "{found:#?}");
+    // A list the facts prove a dense array needs no type answer: fixed anywhere.
+    let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>;\n";
+    assert_eq!(shown(&check_typed(PREFER_FOR, literal, yes).0), [1]);
+}
+
+/// #171, round 2 and 3 reviews: a declared `string[]` proves no array that runs, nor a dense
+/// one. A value may pass through a local function, a cast, `JSON.parse`, an ambient
+/// declaration, an unchecked caller or a namespace import, and `.map` skips a hole `<For>`
+/// renders (Solid 2.0.4): on a type-only proof, a report at most, never the fix, and only in a
+/// module TypeScript checks canonically.
+#[test]
+fn prefer_for_type_only_proofs_report_without_a_fix() {
+    let yes = |_: Ask, _: &str| Answer::Yes;
+    for source in [
+        "import { rows } from \"./producer.js\";\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { external } from \"./producer.js\";\nfunction rows() { return external(); }\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "declare function rows(): string[];\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "function rows(): string[] { return (globalThis as any).rows; }\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "export function View(props: { json: string }) { const rows: string[] = JSON.parse(props.json, (_, v) => v); return <ul>{rows.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import * as Solid from \"solid-js\";\nimport { Ctx } from \"./ctx\";\nexport function View() { const ctx = Solid.useContext(Ctx); return <ul>{ctx.items.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import * as Solid from \"solid-js\";\nexport const Ctx = Solid.createContext<string[]>([]);\nexport function View() { return <ul>{Solid.useContext(Ctx).map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import * as Solid from \"solid-js\";\nexport const Ctx = Solid.createContext<string[]>([]);\nexport function View() { const rows = Solid.useContext(Ctx); return <ul>{rows.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "export function View(props: { rows: string[] }) { return <ul>{props.rows.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "export function View(props: { render: (rows: string[]) => any }) { return props.render([]); }\nexport function Rows(rows: string[]) { return <ul>{rows.map((x) => <li>{x}</li>)}</ul>; }\n",
+        // A checked, local producer of a sparse array: `.map` skips the hole, `<For>` renders it.
+        "function rows(): string[] { const result: string[] = []; result.length = 1; return result; }\nexport function View() { return <ul>{rows().map((x) => <li>{x ?? \"hole\"}</li>)}</ul>; }\n",
+        // An imported, checked producer: reported again (round 2 had lost it).
+        "import { rows } from \"./rows\";\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { createSignal } from \"solid-js\";\nexport function View() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+    ] {
+        let (found, _) = check_typed(PREFER_FOR, source, yes);
+        assert_eq!(found.len(), 1, "{source}");
+        assert!(found[0].suggestions.is_empty(), "{source}\n{found:#?}");
+        // Under a canonical `// @ts-nocheck`: nothing, and nothing asked.
+        let source = format!("// @ts-nocheck\n{source}");
+        let (found, pending) = check_typed(PREFER_FOR, &source, yes);
+        assert!(found.is_empty() && pending.is_empty(), "{source}");
+    }
+    // An array-typed assertion is a type's word too: reported without a fix where TypeScript
+    // checks the module, nothing under `// @ts-nocheck`.
+    let cast = "import { rows } from \"./producer.js\";\nexport function View() { return <ul>{(rows() as string[]).map((x) => <li>{x}</li>)}</ul>; }\n";
+    let (found, _) = check_typed(PREFER_FOR, cast, yes);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].suggestions.is_empty());
+    let cast = format!("// @ts-nocheck\n{cast}");
+    let (found, pending) = check_typed(PREFER_FOR, &cast, yes);
+    assert!(found.is_empty() && pending.is_empty(), "{found:#?}");
 }
 
 const CUSTOM: &str = r#"import { useCounter } from "./counter";
@@ -215,8 +316,8 @@ fn prefer_for_asks_about_what_the_facts_do_not_know() {
         // An annotation that is no array type, a parameter, a call's result, a shadowed global.
         "const rows: Rows = [one]; function L(props) { return <ul>{rows.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
         "function L(props) { return <ul>{props.items.filter(Boolean).map((x) => <li>{x}</li>)}</ul>; }",
-        "function L(props) { return <ul>{getRows(props.a).map((x) => <li>{x}</li>)}</ul>; }",
-        "const Array = { from: make }; function L(props) { return <ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul>; }",
+        "function getRows(a) { return a; } function L(props) { return <ul>{getRows(props.a).map((x) => <li>{x}</li>)}</ul>; }",
+        "function L(props) { const Array = props.arrays; return <ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul>; }",
     ] {
         let (_, pending) = check_typed(PREFER_FOR, source, |_, _| Answer::Unknown);
         assert_eq!(pending.len(), 1, "{source}");
@@ -233,13 +334,13 @@ fn prefer_for_function_arguments_from_scopes() {
         !diagnostics[0].suggestions.is_empty()
     };
     assert!(!fixed(
-        "function L(props) { return <ul>{props.items.map(function (x) { return <li>{arguments.length}</li>; })}</ul>; }"
+        "function L(props) { return <ul>{[...props.items].map(function (x) { return <li>{arguments.length}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "export function L(props) { return <ul>{props.items.map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "export function L(props) { return <ul>{props.items.map(function (x) { return <li onClick={function () { return arguments; }}>{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li onClick={function () { return arguments; }}>{x}</li>; })}</ul>; }"
     ));
 }
 

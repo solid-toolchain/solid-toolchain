@@ -237,6 +237,7 @@ pub fn format_number(value: f64) -> String {
         .expect("LowerExp output has an exponent");
     let exponent: i32 = exponent.parse().expect("LowerExp exponent is an integer");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let digits = even_tie(value, digits, exponent);
     let k = digits.len() as i32;
     // The value is `0.<digits> * 10^n`.
     let n = exponent + 1;
@@ -258,6 +259,100 @@ pub fn format_number(value: f64) -> String {
     }
 }
 
+/// The shortest round-trip `digits` (of `d.ddd × 10^exponent`) as ECMA-262 picks them when two
+/// candidates of that length are equally close to `value`: the even one. Rust's shortest
+/// digits break such a tie the other way (`1000000000000000.25` is `1000000000000000.3` to
+/// Rust, `1000000000000000.2` to JavaScript). A tie is decided exactly: `value`'s exact decimal
+/// expansion ([`exact_significand`]) is the candidates' midpoint, `digits` with a `5` appended
+/// or the digit below with one, and both candidates round-trip. Constant work but for a value
+/// past 2^127 (the expansion written out).
+fn even_tie(value: f64, digits: String, exponent: i32) -> String {
+    let last = digits.as_bytes()[digits.len() - 1] - b'0';
+    if last.is_multiple_of(2) {
+        return digits;
+    }
+    // At most 17 shortest digits, so a midpoint has at most 18.
+    let Some((significant, exact_exponent)) = exact_significand(value, digits.len() + 1) else {
+        return digits;
+    };
+    if exact_exponent != exponent
+        || significant.len() != digits.len() + 1
+        || !significant.ends_with('5')
+    {
+        return digits;
+    }
+    let significant = significant.as_str();
+    let below = &significant[..digits.len()];
+    // The midpoint lies above `digits` (the candidate is the next one up) or below it.
+    let other = if below == digits {
+        // `digits` + 1 in the last place, never a carry: `digits` ends odd.
+        let mut other = digits.clone().into_bytes();
+        *other.last_mut().expect("digits") += 1;
+        String::from_utf8(other).expect("ASCII digits")
+    } else {
+        let mut lower = digits.clone().into_bytes();
+        *lower.last_mut().expect("digits") -= 1;
+        let lower = String::from_utf8(lower).expect("ASCII digits");
+        if lower != below {
+            return digits;
+        }
+        lower
+    };
+    let round_trips = |candidate: &str| {
+        let (first, rest) = candidate.split_at(1);
+        format!("{first}.{rest}e{exponent}")
+            .parse::<f64>()
+            .is_ok_and(|parsed| parsed == value)
+    };
+    if round_trips(&other) && round_trips(&digits) {
+        other
+    } else {
+        digits
+    }
+}
+
+/// The significant digits of a positive finite `value`'s exact decimal expansion (no trailing
+/// zero) and its decimal exponent (`d.ddd × 10^exponent`), when they are at most `limit`
+/// digits; `None` when they are more. From the binary form `m × 2^e` with `m` odd: for
+/// `e < 0` the value is `m × 5^-e × 10^e`, whose significand `m × 5^-e` is odd and ends in 5
+/// (no trailing zero), so it has more than 18 digits once `-e > 26` (`5^27 > 10^18`); for
+/// `0 <= e <= 74` it is the integer `m × 2^e`. Past that (a value past 2^127) the expansion is
+/// written out (at most 309 digits).
+fn exact_significand(value: f64, limit: usize) -> Option<(String, i32)> {
+    let bits = value.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mut m, mut e) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), biased - 1075)
+    };
+    if m == 0 {
+        return None;
+    }
+    let zeros = m.trailing_zeros();
+    m >>= zeros;
+    e += zeros as i32;
+    let (digits, exponent) = if e < 0 {
+        if -e > 26 {
+            return None;
+        }
+        let n = u128::from(m) * 5u128.pow(e.unsigned_abs());
+        let digits = n.to_string();
+        let exponent = digits.len() as i32 - 1 + e;
+        (digits, exponent)
+    } else if e <= 74 {
+        let digits = (u128::from(m) << e).to_string();
+        let exponent = digits.len() as i32 - 1;
+        (digits.trim_end_matches('0').to_owned(), exponent)
+    } else {
+        let digits = format!("{value:.0}");
+        let exponent = digits.len() as i32 - 1;
+        (digits.trim_end_matches('0').to_owned(), exponent)
+    };
+    (digits.len() <= limit).then_some((digits, exponent))
+}
+
 #[cfg(test)]
 mod tests {
     use super::format_number;
@@ -274,6 +369,11 @@ mod tests {
             (0.000001, "0.000001"),
             (f64::NAN, "NaN"),
             (f64::NEG_INFINITY, "-Infinity"),
+            // A tie between two shortest candidates: the even one (review of #73/#65).
+            (1e15 + 0.25, "1000000000000000.2"),
+            (-(1e15 + 0.25), "-1000000000000000.2"),
+            (1e15 + 0.75, "1000000000000000.8"),
+            (0.1 + 0.2, "0.30000000000000004"),
         ] {
             assert_eq!(format_number(value), text);
         }
