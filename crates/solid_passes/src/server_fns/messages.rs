@@ -189,6 +189,18 @@ fn unsupported_export(
     filename: &str,
     directive: &str,
 ) -> String {
+    if let UnsupportedReason::CommonJs = export.reason {
+        return format!(
+            "{}: a \"{directive}\" module must export its server functions as an ES module, \
+             and this file exports through CommonJS (`{}`): the server-function runtime \
+             registers ES module exports only, so none of its functions would be registered, \
+             and the client build of this module, rebuilt from its ES module exports, would \
+             export nothing. Export each server function with `export` (`export async function \
+             save() {{}}`), as a bundler such as Vite reads the file anyway.",
+            at(source, filename, export.span.start),
+            export.name,
+        );
+    }
     let (clause, hint) = match &export.reason {
         UnsupportedReason::ReExport { source } => (
             format!("is re-exported from \"{source}\""),
@@ -210,6 +222,7 @@ fn unsupported_export(
             "does not resolve to a top-level binding with an initializer".to_owned(),
             "Move it to a module without the directive.",
         ),
+        UnsupportedReason::CommonJs => unreachable!("worded above"),
     };
     format!(
         "{}: a \"{directive}\" module can only export server \

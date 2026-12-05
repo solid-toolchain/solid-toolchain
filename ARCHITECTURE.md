@@ -605,7 +605,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`report_where_accepted`). No fix (`docs/rules/no-boolean-enumerated-attribute.md`).
 - `solid/no-browser-globals-in-server-function`: an unbound `document` read in a server function
   the pass extracts (`server::extracted`, the slot `CheckCx::server_functions`) that is the
-  body's first evaluation not proven to complete normally (`solid_semantic::completion`), where
+  body's first evaluation not proven to complete normally (`solid_semantic::effects`), where
   M proves it runs in the server build; only `document` (no server runtime defines it); only
   where the host attests the pass (`serverDirective`) and no DOM shim (`server_installs_dom`),
   and TypeScript accepts the token (the `Ask::Rejected` gate, in server code).

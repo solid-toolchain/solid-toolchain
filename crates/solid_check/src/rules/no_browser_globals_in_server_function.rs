@@ -5,13 +5,13 @@
 //! **What it reports.** An identifier `document` that no binding declares, read in the body of
 //! a function the server-function pass extracts ([`CheckCx::server_functions`]: the pass's own
 //! sites under the host's directive), where that read is the body's first evaluation not
-//! proven to complete normally (`solid_semantic::completion`: everything evaluated before it,
-//! from the body's start, provably completes, so nothing before it can stop the body), and the
-//! mode facts say it runs in the server build (`CheckCx::reach`, `Run::Runs`: the place the
-//! function is created, and every condition on the way, folds in its favour). On the server
-//! the function's body is registered and called by the runtime; evaluating an unresolvable
-//! reference throws `ReferenceError: document is not defined`. Only the first such read of a
-//! body can run: it throws.
+//! proven to complete normally (the effects oracle, [`CheckCx::effects`]: everything evaluated
+//! before it, from the body's start, provably completes, so nothing before it can stop the
+//! body), and the mode facts say it runs in the server build (`CheckCx::reach`, `Run::Runs`:
+//! the place the function is created, and every condition on the way, folds in its favour). On
+//! the server the function's body is registered and called by the runtime; evaluating an
+//! unresolvable reference throws `ReferenceError: document is not defined`. Only the first such
+//! read of a body can run: it throws.
 //!
 //! **What the host must attest** (silent otherwise):
 //! - that the server-function pass runs on the module (`RenderConfig::server_directive` known
@@ -33,8 +33,11 @@
 //! - a read after anything not proven to complete: a call (`await Promise.reject(1)`, a helper
 //!   that always throws, `await new Promise(() => {})`), a member read, `await` of anything but
 //!   a primitive literal, a loop, `try` or `switch` (past its first test), a branch the mode
-//!   facts do not decide, an earlier `document` read; and a read the mode facts do not prove
-//!   runs in the server build (any `Unknown`, whatever its reason);
+//!   facts do not decide, an earlier `document` read, a read of a top-level `var` or function
+//!   (or of a function declared in a top-level block, outside it, Annex B) in a file that may
+//!   be a classic script (the global object's property), any read in a file with a `with`; and a
+//!   read the mode facts do not prove runs in the server build (any `Unknown`, whatever its
+//!   reason);
 //! - a read inside a nested function or class (whether and when it runs is the callee's), in
 //!   the function's parameters (a default runs only without an argument), in JSX (the
 //!   renderer's), `typeof document` (no lookup throws);
@@ -62,7 +65,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::scope::ScopeFlags;
 use solid_kernel::Span;
 use solid_semantic::Needs;
-use solid_semantic::completion::{First, Prefix};
+use solid_semantic::effects::{Ask, Builds, Effect, Kind, Runs};
 use solid_semantic::host::{Known, Unbuilt, dom_installer};
 use solid_semantic::imports::Declarations;
 use solid_semantic::modes::Run;
@@ -129,12 +132,10 @@ impl Check for NoBrowserGlobalsInServerFunction {
         if !cx.source().contains(directive.as_str()) || cx.depth().is_err() {
             return;
         }
-        // The mode facts fold `isServer` by its specifier, and an import of Solid is proven
-        // initialized only for Solid's own packages: where a redirect may apply
-        // (`CheckCx::solid_host`), a guard on it proves nothing.
-        let solid_names = cx.source().contains("@solidjs/web") || cx.source().contains("solid-js");
-        let solid_proven = solid_names && cx.solid_host().unproven.is_none();
-        if cx.source().contains("@solidjs/web") && !solid_proven {
+        // The mode facts fold `isServer` by its specifier: where a redirect may apply
+        // (`CheckCx::solid_host`), a guard on it proves nothing. (The effects oracle proves an
+        // import of Solid's own packages initialized only where no redirect may apply.)
+        if cx.source().contains("@solidjs/web") && cx.solid_host().unproven.is_some() {
             return;
         }
         let reads = {
@@ -142,24 +143,9 @@ impl Check for NoBrowserGlobalsInServerFunction {
             if sites.is_empty() {
                 return;
             }
-            let imports = cx.imports();
-            // An import of Solid's own packages cannot be in a cycle with this module: it holds
-            // its value wherever the body runs.
-            let ready = |symbol| {
-                solid_proven
-                    && imports
-                        .get(symbol)
-                        .is_some_and(|import| solid_semantic::is_solid_module(&import.source))
-            };
-            let reach = |span| cx.reach(span).server;
-            let prefix = Prefix {
-                scoping: &cx.facts.scoping,
-                reach: &reach,
-                ready: &ready,
-            };
             let mut find = Find {
                 sites,
-                prefix: &prefix,
+                effects: cx.effects(),
                 reads: Vec::new(),
                 dynamic_import: false,
             };
@@ -189,32 +175,42 @@ fn installs(declarations: &Declarations) -> bool {
     })
 }
 
+/// The question asked of each extracted body: its own evaluation in the server build, where an
+/// `await` that resumes does not stop it.
+const ASK: Ask = Ask {
+    builds: Builds::Server,
+    suspends: false,
+};
+
 /// One walk of the module: each extracted function's body asked for its first evaluation not
-/// proven to complete normally, kept when it is a `document` read.
-struct Find<'p, 's> {
+/// proven to complete normally ([`CheckCx::effects`]), kept when it is a `document` read.
+struct Find<'p, 'r, 'c, 'a> {
     /// The pass's sites, sorted.
     sites: &'p [NodeId],
-    prefix: &'p Prefix<'s>,
+    effects: crate::Effects<'r, 'c, 'a>,
     reads: Vec<Span>,
     /// The module calls `import()` (it may load a shim).
     dynamic_import: bool,
 }
 
-impl Find<'_, '_> {
+impl Find<'_, '_, '_, '_> {
     fn site<'a>(&mut self, node: NodeId, body: Option<&'a oxc_ast::ast::FunctionBody<'a>>) {
         if self.sites.binary_search(&node).is_err() {
             return;
         }
         if let Some(body) = body
-            && let First::Global(identifier) = self.prefix.first(body)
-            && identifier.name == GLOBAL
+            && let Effect::Runs(Runs {
+                span,
+                kind: Kind::Global(name),
+            }) = self.effects.body(ASK, body)
+            && name == GLOBAL
         {
-            self.reads.push(identifier.span);
+            self.reads.push(span);
         }
     }
 }
 
-impl<'a> Visit<'a> for Find<'_, '_> {
+impl<'a> Visit<'a> for Find<'_, '_, '_, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }

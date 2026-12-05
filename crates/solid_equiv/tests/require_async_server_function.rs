@@ -80,6 +80,15 @@ fn probes() -> Vec<Probe> {
             "export function f(n: number) { \"use server\"; try { if (n) return undefined; return !n; } finally { n++; } }",
             true,
         ),
+        // #204: an anonymous default export, extracted.
+        Probe {
+            call: "default",
+            ..probe(
+                "an anonymous default export",
+                "export default function (n: number) { \"use server\"; return n + 1; }",
+                true,
+            )
+        },
         // Silent: a Promise on both sides.
         probe(
             "async",

@@ -28,6 +28,8 @@ const REPORTED: &[&str] = &[
     r#"export const f = async () => { "use server"; return document?.title; };"#,
     r#"export async function f() { "use server"; document.cookie = "a=1"; return 1; }"#,
     r#"export async function f() { "use server"; await 0; return document.body; }"#,
+    // #204: an anonymous default export, extracted.
+    r#"export default async function () { "use server"; return document.title; }"#,
     r#"import { isServer } from "@solidjs/web";
 export async function f() { "use server"; if (!isServer) return 1; return document.title; }"#,
     r#"export async function f() { "use server"; if (false) return 1; return document.title; }"#,

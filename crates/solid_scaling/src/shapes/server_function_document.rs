@@ -26,7 +26,7 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
         )
     ),
     // #88: one server function whose `document` read follows n statements the normal-completion
-    // walk proves (`solid_semantic::completion`): declarations of plain identifiers, each
+    // walk proves (`solid_semantic::effects`): declarations of plain identifiers, each
     // reading the one before and a parameter, in literals. One walk from the body's start, one
     // hash-set lookup per identifier.
     construct!(

@@ -117,14 +117,19 @@ fn is_module_level(program: &Program<'_>, directive: &str) -> bool {
 }
 
 /// Whether analysis reads scopes for this file: the capture check and client dead-code removal
-/// (a function body has the directive, so its text is in the source), or the broadcast check
-/// (`broadcast` is imported from the runtime).
+/// (a function body has the directive, so its text is in the source), the broadcast check
+/// (`broadcast` is imported from the runtime), or, in a module-level directive file with no ES
+/// module syntax, whether `exports` and `module` are CommonJS's (#205).
 pub(crate) fn reads_scopes(module: &Module<'_>, options: &ServerOptions<'_>) -> bool {
     let program = &module.program;
     if broadcast::applies(program, module.source(), options.runtime_sources) {
         return true;
     }
-    !is_module_level(program, options.directive) && module.source().contains(options.directive)
+    if is_module_level(program, options.directive) {
+        // Whether a reference is CommonJS's own `exports` or `module` (#205).
+        return exports::reads_commonjs_scopes(program);
+    }
+    module.source().contains(options.directive)
 }
 
 // no-invalid-server-capture: begin
@@ -233,8 +238,9 @@ pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
 // valid-use-server: end
 
 /// The functions the server-function pass extracts from `module` under the server
-/// `directive` ([`ServerFacts::sites`]: the pass's own eligibility, declarations, expressions
-/// and block-bodied arrows whose body's directive prologue holds the directive; never methods,
+/// `directive` ([`ServerFacts::sites`]: the pass's own eligibility, declarations (an anonymous
+/// default export's included: [`anonymous_default`]), expressions and block-bodied arrows
+/// whose body's directive prologue holds the directive; never methods,
 /// accessors or functions nested in an extracted one), sorted by [`NodeId`]. Empty for a
 /// module-level directive (its exports are the server functions, not sites) and when the
 /// source does not hold the directive's text (the pass's own gate). One walk of the module.
@@ -278,11 +284,14 @@ pub(crate) fn analyze(
     };
     let (module_exports, sites, error) = if is_module_level(program, options.directive) {
         let (exports, unsupported) = exports::analyze(program);
+        let unsupported = exports::commonjs_export(program, scoping).or(unsupported);
         // Its rewrite moves top-level declarations only (one whose name another declaration
         // binds stays), and adds top-level bindings: the module's scope is the chain of both.
-        // The module's scopes are not built for a module-level directive file. A classic script
-        // exports nothing, so its rewrite registers nothing and imports no runtime: it stays a
-        // script.
+        // The module's scopes are not built for a module-level directive file, but for one with
+        // no ES module syntax that spells `exports`. A classic script has no ES module export,
+        // so its rewrite registers nothing and imports no runtime: it stays a script. One that
+        // exports through CommonJS is an error (#205: an [`UnsupportedReason::CommonJs`]
+        // export), as nothing would register its functions.
         let generated = || {
             let at = Span::empty(0);
             hygiene::Hygiene::new(program, None)
@@ -374,7 +383,8 @@ pub fn bubbled<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>>
 /// or not, named or an anonymous default export's. Bubbling drops a signature its
 /// implementation is hoisted with: a named one in every statement list, an anonymous one at
 /// the top of a module-level directive's module (where the implementation gets a generated
-/// binding). Left in place, it would declare the name again beside the `const`.
+/// binding) or with an extracted anonymous default export ([`default_signature`]). Left in
+/// place, it would declare the name again beside the `const`.
 pub fn overload_signature<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
     declared_function(statement).filter(|function| function.body.is_none() && !function.declare)
 }
@@ -382,6 +392,42 @@ pub fn overload_signature<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Fu
 /// A named [`overload_signature`]: the ones bubbling drops from any statement list.
 pub fn dropped_signature(statement: &Statement<'_>) -> bool {
     overload_signature(statement).is_some_and(|function| function.id.is_some())
+}
+
+/// `export default function () {}`: an anonymous default export's function declaration, with a
+/// body (#204). Where its body holds the directive the function-level pass extracts it as the
+/// default-exported function expression it then is (`export default createServerReference(…)`,
+/// named `anonymous` as `export default async () => {}` is), and drops its overload signatures
+/// (`export default function (a: string): void;`) with it. It counts among the `anonymous` ids
+/// in source order (`anonymous-<hash>-<n>`). Unlike the declaration, its reference is not
+/// hoisted: a module of an import cycle that calls the default before this one runs meets it
+/// uninitialized, as it does `export default async () => {}` and every server function's
+/// binding ([`hygiene::Hygiene::observable`]).
+/// Only a module's own statement list holds one: the parser rejects `export default` in a
+/// namespace, and a body in an ambient `declare module`.
+pub fn anonymous_default<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
+    match statement {
+        Statement::ExportDefaultDeclaration(export) => default_function(export),
+        _ => None,
+    }
+}
+
+fn default_function<'s, 'a>(export: &'s ExportDefaultDeclaration<'a>) -> Option<&'s Function<'a>> {
+    match &export.declaration {
+        ExportDefaultDeclarationKind::FunctionDeclaration(function)
+            if function.id.is_none() && function.body.is_some() =>
+        {
+            Some(function)
+        }
+        _ => None,
+    }
+}
+
+/// An anonymous default export's overload signature: one the function-level pass drops when it
+/// extracts the implementation ([`anonymous_default`]).
+pub fn default_signature(statement: &Statement<'_>) -> bool {
+    matches!(statement, Statement::ExportDefaultDeclaration(_))
+        && overload_signature(statement).is_some_and(|function| function.id.is_none())
 }
 
 pub enum Bubbled<'s, 'a> {
@@ -763,6 +809,18 @@ impl<'a> Visit<'a> for Sites<'_> {
         self.with_segment(segment, |sites| {
             walk::walk_variable_declarator(sites, declarator);
         });
+    }
+
+    /// `export default async function () { "use server" }` is extracted as the function
+    /// expression it becomes ([`anonymous_default`], #204): no binding names it.
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if let Some(function) = default_function(export)
+            && self.has_directive(function.body.as_deref())
+        {
+            self.record(function.node_id(), function.span, None);
+            return;
+        }
+        walk::walk_export_default_declaration(self, export);
     }
 
     /// Reached by functions that are not extracted: their name names what is inside them.
