@@ -20,7 +20,7 @@ use lsp_types::{
     CodeActionProviderCapability, DiagnosticRelatedInformation, DiagnosticSeverity,
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, FileChangeType, FileSystemWatcher, GlobPattern, Hover,
+    DidOpenTextDocumentParams, FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, Hover,
     HoverContents, HoverParams, HoverProviderCapability, InitializeParams, InitializeResult,
     InlayHint, InlayHintLabel, InlayHintParams, InlayHintTooltip, Location, MarkupContent,
     MarkupKind, MessageType, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier,
@@ -496,7 +496,7 @@ impl Server {
                             || settings.tsrx_compile_errors != self.settings.tsrx_compile_errors;
                         self.settings = settings;
                         self.configure_cache();
-                        self.reload_checks();
+                        self.reload_checks(false);
                         if scope {
                             self.affected.extend(self.published.keys().cloned());
                         }
@@ -575,7 +575,32 @@ impl Server {
         // Module files and manifests created, edited or removed that may lie beside a file a
         // constant is read through (`Project::disk_changed`, after the other changes).
         let mut beside: Vec<String> = Vec::new();
+        // A folder created or moved in is one event (the `**/*` watcher), and a client's own
+        // watcher may miss what was written in a new directory before it watched it (inotify):
+        // its files, read from the disk, go through as if each had its own creation
+        // (`solid_project::directory_files`); one reported twice is read the same.
+        let mut changes = Vec::with_capacity(params.changes.len());
         for change in params.changes {
+            let folder = (change.typ == FileChangeType::CREATED)
+                .then(|| uri::to_path(&change.uri))
+                .flatten()
+                .filter(|path| {
+                    !in_node_modules(path)
+                        && !path.split('/').any(|part| part == ".git")
+                        // Not a link: the walk (`compile::sole_vite_app`) follows none.
+                        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+                });
+            changes.push(change);
+            if let Some(folder) = folder {
+                changes.extend(
+                    solid_project::directory_files(Path::new(&folder))
+                        .into_iter()
+                        .filter_map(|file| file.to_str().map(uri::from_path))
+                        .map(|uri| FileEvent::new(uri, FileChangeType::CREATED)),
+                );
+            }
+        }
+        for change in changes {
             let Some(path) = uri::to_path(&change.uri) else {
                 continue;
             };
@@ -596,7 +621,17 @@ impl Server {
             {
                 beside.push(path.clone());
             }
-            if self.is_config(&path) {
+            // A folder removed or moved out (one event: gone, one with no extension) may have
+            // held an input of the walk: the configs are read again, which rechecks nothing
+            // unless the checks they give differ.
+            let folder_gone = change.typ == FileChangeType::DELETED
+                && !in_node_modules(&path)
+                && Path::new(&path).extension().is_none()
+                && !Path::new(&path).exists()
+                && self.roots.first().is_some_and(|root| {
+                    path.starts_with(&format!("{}/", root.trim_end_matches('/')))
+                });
+            if folder_gone || self.is_config(&path) {
                 reload = true;
                 // The Vite config is a module the project holds too: updated as one below.
                 if path.ends_with(CONFIG_FILE) {
@@ -705,7 +740,9 @@ impl Server {
             self.absorb(&update);
         }
         if reload {
-            self.reload_checks();
+            // A file written that moves nothing (a manifest's other fields) checks nothing
+            // again.
+            self.reload_checks(true);
         }
         // A config edit alone dirties no file the flush publishes: the pass that gives the
         // project the new environment, or asks again what the edit made wait (an `extends` base
@@ -1181,12 +1218,22 @@ impl Server {
         self.prune = false;
     }
 
-    fn reload_checks(&mut self) {
+    /// Reads the configuration again; with `when_changed`, rechecks nothing when the checks and
+    /// the resolver it gives are the ones in use (the checks' equality covers every field,
+    /// every rule's options included).
+    fn reload_checks(&mut self, when_changed: bool) {
         let (checks, resolve, problems) = settings::configure(&self.roots, &self.settings);
         for problem in problems {
             self.show(MessageType::WARNING, problem);
         }
         let inferred = self.settings.inferred_project();
+        if when_changed
+            && resolve == self.resolve
+            && inferred == self.inferred
+            && self.project.checks() == Some(&checks)
+        {
+            return;
+        }
         if resolve != self.resolve || inferred != self.inferred {
             let update = self.project.set_resolver(
                 NodeResolver::new(resolve.clone())
@@ -1223,14 +1270,27 @@ impl Server {
         self.affected.extend(self.published.keys().cloned());
     }
 
-    /// The configuration files: the first root's `solid-check.json`, and its Vite config (the
-    /// output mode it declares to Solid's plugin, `Config::with_vite_output`).
+    /// The configuration files: the first root's `solid-check.json`, and any file in it that
+    /// moves what the root's Vite config proves of Solid's compiles (`Config::with_vite`): a
+    /// config of Vite or Vitest, a manifest, a workspace's marker, an ignore file, code naming
+    /// Vite (a programmatic build), or its `.git`.
     fn is_config(&self, path: &str) -> bool {
         self.roots.first().is_some_and(|root| {
             path.strip_prefix(root.trim_end_matches('/'))
                 .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|name| {
-                    name == CONFIG_FILE || solid_project::builds::is_vite_config_name(name)
+                .is_some_and(|rest| {
+                    rest == CONFIG_FILE
+                        // The repository the walk reads (`compile::repository`), created or
+                        // removed.
+                        || rest == ".git"
+                        || (!in_node_modules(rest)
+                            && (rest
+                                .rsplit('/')
+                                .next()
+                                .is_some_and(solid_project::builds::compile::is_host_input)
+                                || solid_project::builds::compile::code_names_vite(
+                                    std::path::Path::new(path),
+                                )))
                 })
         })
     }

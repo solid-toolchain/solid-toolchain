@@ -117,7 +117,8 @@ fn modes(cx: &CheckCx<'_, '_>) -> Vec<Mode> {
     let families: &[(Mode, Mode)] = match config.generate.known() {
         Some(OutputMode::Dom) => &[(Mode::Dom, Mode::DomHydratable)],
         Some(OutputMode::Ssr) => &[(Mode::Ssr, Mode::SsrHydratable)],
-        None => &[
+        // Each build its own (`web`), or not known: the client's and the server's.
+        Some(OutputMode::Web) | None => &[
             (Mode::Dom, Mode::DomHydratable),
             (Mode::Ssr, Mode::SsrHydratable),
         ],

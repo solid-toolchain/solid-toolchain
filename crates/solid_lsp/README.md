@@ -89,7 +89,15 @@ neither file nor settings, `solid/v2-strict` (so `no-destructure`, `prefer-for`,
 option no rule reads, is shown as a warning and the defaults stand in. Resolution
 (`solid_resolve`): the file's `resolve` section, then the settings' `resolve` fields over it
 (`enabled`, `platform`, `conditions`, `packages`, `workspaceSources`; `"resolve": false` for
-relative imports only); a change rebuilds the resolver and re-resolves every import. `cache`
+relative imports only); a change rebuilds the resolver and re-resolves every import. What the
+project builds: the settings' `render` fields (`solid-check.json`'s `render` object) and
+`serverDirective` over the file's, both over what the first folder's Vite config proves of
+Solid's compiles, for that folder's modules only (another folder's keep the file, the settings
+and the defaults; an unignored `dist/` or other bundle importing `vite` turns it off) (read as `solid-check` reads it: `solid_project::builds::compile`; reread when
+a config of Vite or Vitest, a `package.json`, a workspace's marker, an ignore file or code
+naming Vite in the folder changes, as a second app or a programmatic build withdraws it, and
+checked again only when what it gives changed; not when a directory is moved in whole, a
+directory above the folder changes, or the installed plugin does). `cache`
 (default `true`): the persistent cache (`solid_cache`, the first workspace folder's pack under
 `node_modules/.cache/solid-check` or the platform's cache directory, `SOLID_CHECK_CACHE_DIR`
 over both), shared with `solid-check`; `false` neither reads nor writes it. `types` (default

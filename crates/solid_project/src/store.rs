@@ -39,8 +39,10 @@ use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses, collects_uses};
 use crate::scan::{ImportRecord, scan_program};
 
 /// How a project checks its files: the analysis options the rules read and the rules, each
-/// with its severity. The checks of a file are keyed by its text and these options.
-#[derive(Clone, Debug)]
+/// with its severity. The checks of a file are keyed by its text and these options: their
+/// `Debug` (a persistent cache's key) and their equality cover every field, every rule's
+/// options included ([`solid_check::Check::options`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checks {
     /// The components imported from the runtime unless shadowed (`builtIns`).
     pub built_ins: Vec<String>,
@@ -52,6 +54,22 @@ pub struct Checks {
     /// the configuration does not say, the facts then reading `use server`). The rules whose premise is a field read it; a field left unknown
     /// keeps them silent.
     pub render: RenderConfig,
+    /// What a test runner's module ([`solid_semantic::host::test_module`]) is checked under,
+    /// where it differs from `render`: the project's bundler config attests options its build
+    /// passes, and a runner compiles with options of its own (`crate::builds::compile`:
+    /// Vitest's `hydratable`). `None`: `render`.
+    pub runner_render: Option<RenderConfig>,
+    /// The modules a server-function pass runs on, with what they are checked under (`render`
+    /// with the pass's directive): the directory of the Vite app whose pass's default filter
+    /// holds them (`crate::builds::compile::server_functions_hold`). `None`: no module but by
+    /// `render`.
+    pub server_functions: Option<(String, RenderConfig)>,
+    /// Where `render`, `runner_render` and `server_functions` hold, when a bundler config
+    /// proved them for one app: that app's directory, and what a module outside it is checked
+    /// under (what the configuration says, over the defaults; nothing of the app's). The
+    /// language server's second workspace folder, or a file opened outside the root, is not
+    /// that app's. `None`: they hold everywhere.
+    pub outside: Option<(String, RenderConfig)>,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
     /// reruns them.
     pub rules: Vec<RuleSetting>,
@@ -66,6 +84,9 @@ impl Default for Checks {
             built_ins: solid_compile::default_built_ins(),
             static_marker: "@static".to_owned(),
             render: Checks::default_render(),
+            runner_render: None,
+            server_functions: None,
+            outside: None,
             rules: solid_compile::check::recommended(),
             project_rules: crate::rules::ProjectRule::ALL
                 .into_iter()
@@ -127,7 +148,41 @@ impl Checks {
         conditions: Option<&[S]>,
     ) -> Checks {
         self.render = self.render.resolved_with(platform, conditions);
+        self.runner_render = self
+            .runner_render
+            .map(|render| render.resolved_with(platform, conditions));
+        self.server_functions = self
+            .server_functions
+            .map(|(directory, render)| (directory, render.resolved_with(platform, conditions)));
+        self.outside = self
+            .outside
+            .map(|(directory, render)| (directory, render.resolved_with(platform, conditions)));
         self
+    }
+
+    /// What the module at `path` is checked under: outside the app a bundler config was read
+    /// for, [`Checks::outside`]'s; else `render`, a test runner's module's
+    /// ([`Checks::runner_render`]), or the server-function pass's
+    /// ([`Checks::server_functions`]).
+    pub fn render_of(&self, path: &str) -> &RenderConfig {
+        if let Some((directory, render)) = &self.outside
+            && !path
+                .strip_prefix(directory.trim_end_matches('/'))
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return render;
+        }
+        if solid_semantic::host::test_module(path) {
+            return self.runner_render.as_ref().unwrap_or(&self.render);
+        }
+        match &self.server_functions {
+            Some((directory, render))
+                if crate::builds::compile::server_functions_hold(directory, path) =>
+            {
+                render
+            }
+            _ => &self.render,
+        }
     }
 
     /// The directive the server-function pass extracts, `None` when none runs; the default
@@ -147,7 +202,7 @@ impl Checks {
             static_marker: &self.static_marker,
             server_directive: self.server_directive(),
             host: Host {
-                render: &self.render,
+                render: self.render_of(path),
                 // A test runner's module: its build is the runner's, not the project's.
                 test_module: solid_semantic::host::test_module(path),
                 ..Host::default()

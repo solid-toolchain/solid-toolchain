@@ -44,3 +44,18 @@ pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program}
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};
 pub use store::{Checks, Observer};
 pub use types::{TypeBatch, TypeOracle, TypeReply, TypeRequest};
+
+/// The files under `directory`, read from the disk (`node_modules` and `.git` skipped, links
+/// not followed), for a directory created or moved in: its events may not name them. inotify
+/// watches a new directory only once it heard of it, and never reports a file written there
+/// before; a directory moved in, and a folder a language client reports, is one event.
+pub fn directory_files(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    ignore::WalkBuilder::new(directory)
+        .standard_filters(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(ignore::DirEntry::into_path)
+        .collect()
+}

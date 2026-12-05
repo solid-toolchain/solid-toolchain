@@ -52,6 +52,14 @@ const DOM_EITHER: [Mode; 2] = [Mode::Dom, Mode::DomHydratable];
 const SSR: [Mode; 1] = [Mode::Ssr];
 const SSR_HYDRATABLE: [Mode; 1] = [Mode::SsrHydratable];
 const SSR_EITHER: [Mode; 2] = [Mode::Ssr, Mode::SsrHydratable];
+const WEB: [Mode; 2] = [Mode::Dom, Mode::Ssr];
+const WEB_HYDRATABLE: [Mode; 2] = [Mode::DomHydratable, Mode::SsrHydratable];
+const WEB_EITHER: [Mode; 4] = [
+    Mode::Dom,
+    Mode::DomHydratable,
+    Mode::Ssr,
+    Mode::SsrHydratable,
+];
 const UNIVERSAL: [Mode; 1] = [Mode::Universal];
 
 /// The module's render facts ([`CheckCx::render`]): `solid_plan::effective::RenderFacts` over
@@ -122,7 +130,8 @@ impl<'c> CheckCx<'c, '_> {
     /// The output modes of the render facts ([`Mode`]) the host's build compiles the module in,
     /// from its render configuration (`generate`, `hydratable`): one mode, or both of a web
     /// output's when whether it hydrates is unknown (the build is one of them: a rule that
-    /// needs the build's answer reads it in each). `dom` and `ssr` are their modes; `universal`
+    /// needs the build's answer reads it in each). `dom` and `ssr` are their modes, `web` both
+    /// (the client build's and the server's: `OutputMode::Web`); `universal`
     /// is [`Mode::Universal`] (whose facts hold only over plans built universal); `dynamic` is
     /// the DOM's modes over plans built for that same element list, where the planning marked
     /// every other element universal (`Element::universal`: no DOM fact or verdict of it), and
@@ -143,6 +152,13 @@ impl<'c> CheckCx<'c, '_> {
                 Some(false) => &SSR[..],
                 Some(true) => &SSR_HYDRATABLE[..],
                 None => &SSR_EITHER[..],
+            }),
+            // The client build's and the server's: a rule needing the build's answer reads it
+            // in each, as for an unknown `hydratable`.
+            Known::Known(OutputMode::Web) => Ok(match hydratable {
+                Some(false) => &WEB[..],
+                Some(true) => &WEB_HYDRATABLE[..],
+                None => &WEB_EITHER[..],
             }),
             Known::Known(OutputMode::Universal) => Ok(&UNIVERSAL[..]),
             Known::Known(OutputMode::Dynamic(elements)) => {
