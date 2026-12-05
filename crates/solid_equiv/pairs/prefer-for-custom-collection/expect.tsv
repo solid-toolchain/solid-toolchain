@@ -1,0 +1,21 @@
+# `<For>` over a custom collection: the client throws (`slice is not a function`, the reactive
+# system halts) and renders nothing; the server renders no row. `.map` renders the row.
+client	console
+client	dom
+client	error
+client	order
+hydrate A→B vs A/A	console
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	error
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	error
+hydrate B/B vs A/A	hydration
+hydrate B/B vs A/A	order
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	hydration
+ssr	html
+ssr	html-bytes
+ssr-hydratable	html
+ssr-hydratable	html-bytes

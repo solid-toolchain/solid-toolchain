@@ -6,10 +6,13 @@ use support::*;
 const RULE: &str = "solid/prefer-for";
 
 /// The rule with a type layer that answers [`Ask::ArrayMap`] yes, every receiver typed an
-/// array, and [`Ask::Checked`] (asked with it, #171) yes.
+/// array, and [`Ask::Checked`] and [`Ask::Declared`] (asked with it, #171) yes.
 fn arrays(source: &str) -> Vec<Diagnostic> {
     check_typed(RULE, source, |ask, _| {
-        assert!(matches!(ask, Ask::ArrayMap | Ask::Checked), "{ask:?}");
+        assert!(
+            matches!(ask, Ask::ArrayMap | Ask::Checked | Ask::Declared),
+            "{ask:?}"
+        );
         Answer::Yes
     })
     .0
@@ -208,7 +211,8 @@ fn a_deep_member_chain_does_not_overflow_a_worker() {
         .expect("a thread")
         .join()
         .expect("no overflow");
-    assert_eq!(count, 1);
+    // Read through more names than the rule asks about (`MAX_DECLARED`): not reported.
+    assert_eq!(count, 0);
 }
 
 /// L2 (facts-gaps): a receiver not proven an array is not reported, so no `<For>` fix there:
@@ -298,8 +302,10 @@ fn a_typed_signal_array_is_reported_without_the_fix() {
     let source = "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((row) => <li>{row}</li>)}</ul>; }";
     assert_none(RULE, source);
     let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
-        if ask != Ask::Checked {
-            assert_eq!((ask, token), (Ask::ArrayMap, "map"));
+        match ask {
+            Ask::Checked => {}
+            Ask::Declared => assert_eq!(token, "rows"),
+            _ => assert_eq!((ask, token), (Ask::ArrayMap, "map")),
         }
         Answer::Yes
     });
@@ -660,11 +666,80 @@ fn checked_is_asked_under_a_ts_check_pragma_too() {
     let jsx = solid_kernel::SourceType::jsx();
     assert_eq!(
         asked(&format!("// @ts-check\n{body}"), jsx),
-        [Ask::ArrayMap, Ask::Checked]
+        [Ask::ArrayMap, Ask::Checked, Ask::Declared]
     );
-    assert_eq!(asked(body, jsx), [Ask::ArrayMap, Ask::Checked]);
+    assert_eq!(
+        asked(body, jsx),
+        [Ask::ArrayMap, Ask::Checked, Ask::Declared]
+    );
     assert_eq!(
         asked(body, solid_kernel::SourceType::tsx()),
-        [Ask::ArrayMap, Ask::Checked]
+        [Ask::ArrayMap, Ask::Checked, Ask::Declared]
     );
+}
+
+/// Research T3's declaration form (#171): a report on the type layer's answer asks
+/// `Ask::Declared` at every name the receiver is read through, and reports only where each
+/// answers yes; a receiver whose type no name declares (a cast, a computed member, `await`)
+/// is not reported.
+#[test]
+fn declared_is_asked_at_every_name_the_receiver_is_read_through() {
+    let declared = |receiver: &str| {
+        let source = format!(
+            "class Box {{ #rows: string[] = []; rows: string[] = []; view(props: any, getRows: any, a: any, b: any) {{ return <ul>{{{receiver}.map((r: string) => <li>{{r}}</li>)}}</ul>; }} }}\n"
+        );
+        let (diagnostics, pending) = check_typed(RULE, &source, |_, _| Answer::Yes);
+        let mut tokens: Vec<String> = pending
+            .iter()
+            .flat_map(|case| case.questions.iter())
+            .filter(|question| question.ask == Ask::Declared)
+            .map(|question| {
+                source[question.span.start as usize..question.span.end as usize].to_owned()
+            })
+            .collect();
+        tokens.sort();
+        (diagnostics.len(), tokens)
+    };
+    let names = |names: &[&str]| -> (usize, Vec<String>) {
+        (1, names.iter().map(|name| (*name).to_owned()).collect())
+    };
+    assert_eq!(declared("props.items"), names(&["items", "props"]));
+    assert_eq!(declared("props?.items"), names(&["items", "props"]));
+    assert_eq!(declared("props.items!"), names(&["items", "props"]));
+    assert_eq!(declared("(props.items)"), names(&["items", "props"]));
+    assert_eq!(
+        declared("getRows().filter(Boolean)"),
+        names(&["filter", "getRows"])
+    );
+    assert_eq!(declared("getRows?.()"), names(&["getRows"]));
+    assert_eq!(declared("(a ?? b)"), names(&["a", "b"]));
+    assert_eq!(declared("(props.ok ? a : [])"), names(&["a"]));
+    assert_eq!(declared("this.rows"), names(&["rows"]));
+    assert_eq!(declared("this.#rows"), names(&["#rows"]));
+    // A cast: no name declares the type (an array-typed assertion is the facts' own proof,
+    // `Origins::is_array`, which asks nothing).
+    for receiver in ["(a as string[])", "(a satisfies string[])"] {
+        assert_eq!(declared(receiver).1, Vec::<String>::new(), "{receiver}");
+    }
+    for receiver in [
+        "a[0]",
+        "props[\"items\"]",
+        "new Array<string>()",
+        "(a = b)",
+        "(a, b)",
+    ] {
+        assert_eq!(declared(receiver), (0, Vec::new()), "{receiver}");
+    }
+    // Every answer must be yes.
+    let source = "export const List = (props: { items: string[] }) => <ul>{props.items.map((r) => <li>{r}</li>)}</ul>;\n";
+    for no in [Answer::No, Answer::Unknown] {
+        let (diagnostics, _) = check_typed(RULE, source, |ask, token| {
+            if ask == Ask::Declared && token == "props" {
+                no
+            } else {
+                Answer::Yes
+            }
+        });
+        assert!(diagnostics.is_empty(), "{no:?}");
+    }
 }

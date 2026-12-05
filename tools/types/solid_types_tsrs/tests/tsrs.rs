@@ -134,10 +134,11 @@ fn real_answers_refine_the_rules() {
     let asked = pass(&mut project, &mut oracle);
     assert!(oracle.stats.started);
     // `count` (set bare as `data-title`), the two `.map`s, and whether a project checks the
-    // module (`prefer-for` asks it with each `.map`, #171: one question per file); `useCounter`
-    // (shown whole through `count`) is a function declaration, which its summary settles (D8
-    // `plain`).
-    assert_eq!(asked, 4);
+    // module (`prefer-for` asks it with each `.map`, #171: one question per file), and where
+    // each name the receivers are read through is declared (`items`; `props` and `bag`, #171);
+    // `useCounter` (shown whole through `count`) is a function declaration, which its summary
+    // settles (D8 `plain`).
+    assert_eq!(asked, 7);
     // `count` proven an accessor (set bare as `title`, with the fix); `props.plain` is a
     // `() => number` written out, not Solid's accessor; the `Bag`'s `.map` is not an array's.
     // `items` is proven an array by its type alone: reported, without the `<For>` fix (#171).
@@ -430,7 +431,8 @@ fn a_tsrx_file_is_typed_through_its_content_mapper() {
     );
     let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     let asked = pass(&mut project, &mut oracle);
-    assert_eq!(asked, 8);
+    // Seven per file, as in `real_answers_refine_the_rules`.
+    assert_eq!(asked, 14);
     let expected = [
         "solid/no-accessor-as-prop: count (fix)",
         "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)",

@@ -9,7 +9,10 @@
 //!   binary search in the diagnostics indexed by code;
 //! - diagnostics per file, the same;
 //! - verified fixes in one file (`Ask::Verify`, opus-23 B4): at most `MAX_VERIFIED` overlays
-//!   typed, whatever their number, the others unknown (their fixes withheld).
+//!   typed, whatever their number, the others unknown (their fixes withheld);
+//! - `Ask::Declared` questions (research T3, #171): n files declaring a name each, and a file
+//!   declaring the n names it asks about: one alias request per question, one verdict per
+//!   declaring file (its membership and one scan of its text, never one per question).
 //!
 //! Requests and work are counted exactly (`solid_kernel::work`, never timed): the work at n, 2n
 //! and 4n grows by the scaling kit's rule (`solid_check/tests/support/scaling.rs`: each step at
@@ -213,6 +216,23 @@ impl ApiClient for Fake {
                 )
             }
             "getSourceFileMetadata" => json!({ "isFromExternalLibrary": false }),
+            // Each an import of a name its own file declares.
+            "getSymbolsAtPositions" => {
+                let target = params["file"].as_str().unwrap();
+                json!(
+                    params["positions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|_| json!({ "name": "x", "flags": 1u64 << 21, "reference": { "target": target } }))
+                        .collect::<Vec<_>>()
+                )
+            }
+            "getAliasedSymbol" => json!({
+                "name": "x",
+                "flags": 2,
+                "declarations": [format!("1.260.{}", params["symbol"]["target"].as_str().unwrap())],
+            }),
             "getSemanticDiagnostics" => json!(
                 (0..self.diagnostics)
                     .map(|at| json!({ "code": 2322, "pos": at * 7, "end": at * 7 + 1 }))
@@ -289,6 +309,70 @@ fn measure_with(
         let requests = requests.load(Ordering::Relaxed);
         (Measured { work, requests }, oracle.stats.clone())
     }
+}
+
+/// `Ask::Declared` at each `/*D*/` marker's next identifier.
+struct Declarer;
+
+static DECLARER: Declarer = Declarer;
+
+impl Check for Declarer {
+    fn rule(&self) -> &'static str {
+        "probe/declared"
+    }
+
+    fn description(&self) -> &'static str {
+        "asks where names are declared"
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::JSX.union(Needs::TYPES)
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let source = cx.source();
+        let starts: Vec<usize> = source
+            .match_indices("/*D*/")
+            .map(|(at, _)| at + 5)
+            .collect();
+        for token in starts {
+            let end = token
+                + source[token..]
+                    .find(|c: char| !c.is_alphanumeric())
+                    .unwrap_or(0);
+            let span = Span::new(token as u32, end as u32);
+            let diagnostic = cx.diagnostic(span, "declared", Vec::new());
+            cx.ask(
+                vec![solid_check::types::Question::new(
+                    solid_check::types::Ask::Declared,
+                    span,
+                )],
+                Some(diagnostic),
+                None,
+                None,
+            );
+        }
+    }
+}
+
+/// `count` JavaScript files each declaring a name it asks about, and a file declaring the
+/// `count` names it asks about ([`Declarer`]).
+fn declarations(count: usize) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = (0..count)
+        .map(|at| {
+            (
+                format!("/w/p0/src/f{at}.js"),
+                format!("export const /*D*/v{at} = {at};\n"),
+            )
+        })
+        .collect();
+    let mut text = String::from("const ");
+    for at in 0..count {
+        text.push_str(&format!("/*D*/a{at} = 1, "));
+    }
+    text.push_str("z = 0;\nexport {};\n");
+    files.push(("/w/p0/src/t.ts".to_owned(), text));
+    files
 }
 
 /// `count` verified fixes in one file ([`Fixer`]).
@@ -422,6 +506,25 @@ fn verified_fixes_cost_a_bounded_number_of_overlays() {
         assert_eq!(run.requests, runs[0].0.requests);
     }
     row("verified fixes in one file", n, runs.map(|(run, _)| run));
+}
+
+/// Research T3's declaration form (#171): `Ask::Declared` questions cost one alias request each
+/// and one verdict per declaring file, every answer yes (each file a checking project holds, no
+/// `declare`).
+#[test]
+fn declared_questions_scale_linearly() {
+    let n = 200;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure_with(&DECLARER, &declarations(count), 1, 0));
+    for (at, (_, stats)) in runs.iter().enumerate() {
+        let count = n << at;
+        assert_eq!(stats.questions, 2 * count, "{stats:?}");
+        assert_eq!(stats.yes, 2 * count, "{stats:?}");
+    }
+    row(
+        "`Ask::Declared` questions over as many declaring files",
+        n,
+        runs.map(|(run, _)| run),
+    );
 }
 
 /// The rsvelte rule: TypeScript's answers are computed at most once per file per run. A second

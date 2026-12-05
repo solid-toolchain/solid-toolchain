@@ -288,3 +288,249 @@ fn a_ts_check_pragma_is_check_js_for_its_file_only() {
         Vec::<String>::new()
     );
 }
+
+/// Research T3's declaration form (#171): a `.map` the type layer proves `Array`'s is reported
+/// only when every name the receiver is read through is declared where TypeScript checks it
+/// (`Ask::Declared`). An array type JSDoc states in unchecked JavaScript (no `checkJs`, no
+/// `// @ts-check`), a declaration file states, or a `declare` states, is given a custom
+/// collection with its own `.map` here: `<For>` over it renders nothing.
+#[test]
+fn reported_only_over_a_receiver_declared_where_typescript_checks_it() {
+    const CONFIG: &str = r#"{"compilerOptions":{"allowJs":true,"checkJs":false,"strict":true,"noEmit":true,"jsx":"preserve","module":"esnext","moduleResolution":"bundler","target":"esnext"},"include":["src"]}"#;
+    const CUSTOM: &str = "{ map(render) { return [render(\"custom\")]; } }";
+    let unchecked = format!(
+        "/** @type {{string[]}} */\nexport const rows = {CUSTOM};\n/** @returns {{string[]}} */\nexport function getRows() {{ return rows; }}\n"
+    );
+    let ts_check = format!("// @ts-check\n{unchecked}");
+    let nocheck_ts = "// @ts-nocheck\nexport const rows: string[] = { map: (f: any) => [f(\"custom\")] } as any;\nexport function getRows(): string[] { return rows; }\n";
+    let checked_ts = "export const rows: string[] = [\"a\"];\nexport function getRows(): string[] { return rows; }\n";
+    let declared_ts =
+        "export declare const rows: string[];\nexport declare function getRows(): string[];\n";
+    let list = |import: &str, receiver: &str| {
+        format!(
+            "{import}\nexport const List = () => <ul>{{{receiver}.map((r) => <li>{{r}}</li>)}}</ul>;\n"
+        )
+    };
+    let map = |receiver: &str| format!("{receiver}.map((r) => <li>{{r}}</li>)");
+    struct Case {
+        name: &'static str,
+        rows: (&'static str, String),
+        import: &'static str,
+        receiver: &'static str,
+        reported: bool,
+    }
+    let import = "import { rows, getRows } from \"./rows\";";
+    let cases = [
+        // The reproducer: JSDoc in JavaScript TypeScript does not check.
+        Case {
+            name: "unchecked",
+            rows: ("rows.js", unchecked.clone()),
+            import,
+            receiver: "rows",
+            reported: false,
+        },
+        Case {
+            name: "unchecked-call",
+            rows: ("rows.js", unchecked.clone()),
+            import,
+            receiver: "getRows().filter(Boolean)",
+            reported: false,
+        },
+        Case {
+            name: "unchecked-namespace",
+            rows: ("rows.js", unchecked.clone()),
+            import: "import * as R from \"./rows\";",
+            receiver: "R.rows",
+            reported: false,
+        },
+        Case {
+            name: "unchecked-reexport",
+            rows: ("rows.js", unchecked.clone()),
+            import: "import { rows } from \"./again\";",
+            receiver: "rows",
+            reported: false,
+        },
+        // The same file under `// @ts-check` (#188): TypeScript checks the JSDoc against the value.
+        Case {
+            name: "ts-check",
+            rows: ("rows.js", ts_check.clone()),
+            import,
+            receiver: "rows",
+            reported: true,
+        },
+        Case {
+            name: "ts-check-call",
+            rows: ("rows.js", ts_check),
+            import,
+            receiver: "getRows().filter(Boolean)",
+            reported: true,
+        },
+        Case {
+            name: "checked",
+            rows: ("rows.ts", checked_ts.to_owned()),
+            import,
+            receiver: "rows",
+            reported: true,
+        },
+        Case {
+            name: "nocheck",
+            rows: ("rows.ts", nocheck_ts.to_owned()),
+            import,
+            receiver: "rows",
+            reported: false,
+        },
+        Case {
+            name: "declare",
+            rows: ("rows.ts", declared_ts.to_owned()),
+            import,
+            receiver: "rows",
+            reported: false,
+        },
+        Case {
+            name: "declare-call",
+            rows: ("rows.ts", declared_ts.to_owned()),
+            import,
+            receiver: "getRows()",
+            reported: false,
+        },
+        // A declaration file.
+        Case {
+            name: "dts",
+            rows: ("rows.d.ts", declared_ts.to_owned()),
+            import,
+            receiver: "rows",
+            reported: false,
+        },
+        // An optional chain, `??`: every name along it.
+        Case {
+            name: "chain",
+            rows: ("rows.js", unchecked.clone()),
+            import: "import { rows } from \"./rows\";\nconst local: string[] = [];",
+            receiver: "(local ?? rows)",
+            reported: false,
+        },
+    ];
+    let mut wrong = Vec::new();
+    for case in &cases {
+        let text = list(case.import, case.receiver);
+        let again = "export { rows } from \"./rows\";\n";
+        let files = [
+            ("tsconfig.json", CONFIG),
+            (&*format!("src/{}", case.rows.0), case.rows.1.as_str()),
+            ("src/again.ts", again),
+            ("src/list.tsx", text.as_str()),
+        ];
+        let shown = typed_run(case.name, &files, "src/list.tsx");
+        let expected = if case.reported {
+            vec![map(case.receiver)]
+        } else {
+            Vec::new()
+        };
+        if shown != expected {
+            wrong.push(format!("{}: {shown:?}, expected {expected:?}", case.name));
+        }
+    }
+    // Declared in the file itself: a `declare`, a global from a declaration file, a parameter.
+    let local = [
+        (
+            "declare-local",
+            "declare const rows: string[];",
+            "rows",
+            false,
+        ),
+        ("global-dts", "", "globalRows", false),
+        (
+            "props",
+            "export const Other = (props: { items: string[] }) => <ul>{props.items.map((r) => <li>{r}</li>)}</ul>;",
+            "",
+            true,
+        ),
+    ];
+    for (name, header, receiver, reported) in local {
+        let text = if receiver.is_empty() {
+            format!("{header}\n")
+        } else {
+            list(header, receiver)
+        };
+        let files = [
+            ("tsconfig.json", CONFIG),
+            ("src/globals.d.ts", "declare const globalRows: string[];\n"),
+            ("src/list.tsx", text.as_str()),
+        ];
+        let shown = typed_run(name, &files, "src/list.tsx");
+        let expected = match (reported, receiver.is_empty()) {
+            (false, _) => Vec::new(),
+            (true, true) => vec!["props.items.map((r) => <li>{r}</li>)".to_owned()],
+            (true, false) => vec![map(receiver)],
+        };
+        if shown != expected {
+            wrong.push(format!("{name}: {shown:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An `Ask::Declared` answer reads the declaring file's pragmas, which its declaration emit
+/// does not show: an edit adding or removing `// @ts-check` there asks the importer again
+/// (no signature cutoff), and the report follows. Removing it must withdraw the report.
+#[test]
+fn a_pragma_edit_in_the_declaring_file_asks_again() {
+    const CONFIG: &str = r#"{"compilerOptions":{"allowJs":true,"checkJs":false,"strict":true,"noEmit":true,"jsx":"preserve","module":"esnext","moduleResolution":"bundler","target":"esnext"},"include":["src"]}"#;
+    const ROWS: &str = "/** @type {string[]} */\nexport const rows = [\"a\"];\n";
+    const LIST: &str = "import { rows } from \"./rows\";\nexport const List = () => <ul>{rows.map((r) => <li>{r}</li>)}</ul>;\n";
+    const MAP: &str = "rows.map((r) => <li>{r}</li>)";
+    let root = std::env::temp_dir().join(format!(
+        "solid-types-prefer-for-pragma-edit-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(root.join("tsconfig.json"), CONFIG).unwrap();
+    let rows = root.join("src/rows.js");
+    let list = root.join("src/list.tsx");
+    std::fs::write(&rows, ROWS).unwrap();
+    std::fs::write(&list, LIST).unwrap();
+    let rows_path = rows.to_string_lossy().into_owned();
+    let list_path = list.to_string_lossy().into_owned();
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
+    let rule = solid_check::rule("solid/prefer-for").expect("the rule");
+    let mut project = Project::with_checks(
+        resolver,
+        Checks {
+            render: RenderConfig {
+                generate: Known::Known(OutputMode::Dom),
+                ..Checks::default_render()
+            },
+            rules: vec![RuleSetting::new(rule, Severity::Warning)],
+            project_rules: Vec::new(),
+            ..Checks::default()
+        },
+    );
+    project.update_many_owned(vec![
+        (rows_path.clone(), ROWS.to_owned()),
+        (list_path.clone(), LIST.to_owned()),
+    ]);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let mut pass = |project: &mut Project<NodeResolver>| {
+        let batch = project.type_plan();
+        let reply = oracle.answer(&batch);
+        assert!(reply.is_ok(), "{reply:?}");
+        project.apply_types(&batch, reply);
+    };
+    pass(&mut project);
+    assert_eq!(shown(&project, &list_path, LIST), Vec::<String>::new());
+    for (text, expected) in [
+        (format!("// @ts-check\n{ROWS}"), vec![MAP]),
+        (ROWS.to_owned(), Vec::new()),
+    ] {
+        std::fs::write(&rows, &text).unwrap();
+        project.update(&rows_path, &text);
+        pass(&mut project);
+        assert_eq!(shown(&project, &list_path, LIST), expected, "{text:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
