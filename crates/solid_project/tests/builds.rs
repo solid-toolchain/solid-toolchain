@@ -2266,3 +2266,222 @@ fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
         );
     }
 }
+
+/// #210: the walk reads nothing a live session does not watch. Ignore files only inside the
+/// repository (not `.git/info/exclude`, the global one, nor one above it), no linked config or
+/// ignore file, the plugin installed inside the repository: each refuses where it alone would
+/// have hidden a second app or held what is read.
+#[test]
+fn the_walk_reads_only_what_a_live_session_watches() {
+    use solid_project::builds::compile::root_compile;
+    const CONFIG: &str =
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n";
+    const PLUGIN: &str = r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#;
+    let base = std::env::temp_dir().join(format!("solid-live-walk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let project = |name: &str, files: &[(&str, &str)]| {
+        let dir = base.join(name);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    };
+    let app = |extra: &[(&'static str, &'static str)]| {
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("vite.config.js", CONFIG),
+            ("node_modules/@solidjs/vite-plugin/package.json", PLUGIN),
+        ];
+        files.extend_from_slice(extra);
+        files
+    };
+    assert!(root_compile(&project("plain", &app(&[]))).is_some());
+    // A second app the repository's `.gitignore` hides: still attested.
+    let ignored = project(
+        "ignored",
+        &app(&[
+            (".gitignore", "web/\n"),
+            ("web/vite.config.ts", "export default {};\n"),
+        ]),
+    );
+    assert!(root_compile(&ignored).is_some());
+    // The same, hidden by `.git/info/exclude`, or by an ignore file above the repository.
+    let excluded = project(
+        "excluded",
+        &app(&[
+            (".git/info/exclude", "web/\n"),
+            ("web/vite.config.ts", "export default {};\n"),
+        ]),
+    );
+    assert_eq!(root_compile(&excluded), None);
+    let above = project(
+        "above",
+        &[
+            (".gitignore", "web/\n"),
+            ("repo/.git/HEAD", "ref: refs/heads/main\n"),
+            ("repo/vite.config.js", CONFIG),
+            (
+                "repo/node_modules/@solidjs/vite-plugin/package.json",
+                PLUGIN,
+            ),
+            ("repo/web/vite.config.ts", "export default {};\n"),
+        ],
+    );
+    assert_eq!(root_compile(&above.join("repo")), None);
+    // The plugin installed above the repository only.
+    let outside = project(
+        "plugin-outside",
+        &[
+            ("node_modules/@solidjs/vite-plugin/package.json", PLUGIN),
+            ("repo/.git/HEAD", "ref: refs/heads/main\n"),
+            ("repo/vite.config.js", CONFIG),
+        ],
+    );
+    assert_eq!(root_compile(&outside.join("repo")), None);
+    // A linked config, manifest or ignore file.
+    let shared = project(
+        "shared",
+        &[
+            ("vite.config.js", CONFIG),
+            ("ignore", "web/\n"),
+            ("package.json", "{}"),
+        ],
+    );
+    for (name, link, target) in [
+        ("linked-config", "vite.config.js", "vite.config.js"),
+        ("linked-manifest", "package.json", "package.json"),
+        ("linked-ignore", "web/.gitignore", "ignore"),
+    ] {
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("node_modules/@solidjs/vite-plugin/package.json", PLUGIN),
+        ];
+        if link != "vite.config.js" {
+            files.push(("vite.config.js", CONFIG));
+        }
+        let dir = project(name, &files);
+        std::fs::create_dir_all(dir.join(link).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(shared.join(target), dir.join(link)).unwrap();
+        assert_eq!(root_compile(&dir), None, "{name}");
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// #210: which events may move what the root's Vite config proves (`builds::live::Inputs`),
+/// for a root inside its repository: the repository's second app, configs and manifests above
+/// the root, the plugin installed, the root moved; not a gitignored build's output, nor
+/// `node_modules` or `.git` otherwise.
+#[test]
+fn a_live_session_hears_what_the_walk_reads() {
+    use solid_project::builds::live::{Change, Inputs};
+    let base = std::env::temp_dir().join(format!("solid-live-inputs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |path: &str, text: &str| {
+        let path = base.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("repo/.git/HEAD", "ref: refs/heads/main\n");
+    write("repo/.gitignore", "target/\ndist\n");
+    write("repo/app/vite.config.js", "export default {};\n");
+    write("repo/app/src/App.jsx", "export const A = 1;\n");
+    write("repo/target/debug/out.js", "import 'vite';\n");
+    write("repo/app/dist/assets/index.js", "import 'vite';\n");
+    write("repo/docs/build.mjs", "import { build } from 'vite';\n");
+    write("repo/docs/notes.mjs", "export const a = 1;\n");
+    std::fs::create_dir_all(base.join("repo/web")).unwrap();
+    std::fs::create_dir_all(base.join("repo/target/debug/deps")).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let at = |path: &str| base.join(path);
+    let mut inputs = Inputs::new(&at("repo/app"));
+    // The repository whole, each directory above it alone.
+    assert_eq!(inputs.whole(), at("repo"));
+    assert_eq!(inputs.above()[0], base);
+    assert!(!inputs.stale());
+    // What lies above, stamped: a manifest written there moves it, a file of no interest
+    // does not.
+    let stamp = inputs.stamp_above();
+    std::fs::write(at("notes.txt"), "x").unwrap();
+    assert_eq!(inputs.stamp_above(), stamp);
+    std::fs::write(at("package.json"), "{}").unwrap();
+    assert_ne!(inputs.stamp_above(), stamp);
+    let mut moves = |path: &str, change: Change| inputs.moves(&at(path), change);
+    // Beside the root: a second app, a directory moved in, a code file naming Vite.
+    assert!(moves("repo/web/vite.config.ts", Change::Created));
+    assert!(moves("repo/web", Change::Created));
+    assert!(moves("repo/docs/build.mjs", Change::Written));
+    assert!(!moves("repo/docs/notes.mjs", Change::Written));
+    assert!(moves("repo/other.gitignore.d/.gitignore", Change::Written));
+    assert!(moves("repo/web.v2", Change::Removed { folder: true }));
+    assert!(moves("repo/gone", Change::Renamed));
+    assert!(!moves("repo/gone.txt", Change::Removed { folder: false }));
+    // In the root, the same.
+    assert!(moves("repo/app/src/vite.config.ts", Change::Created));
+    assert!(moves("repo/app/package.json", Change::Written));
+    assert!(!moves("repo/app/src/App.jsx", Change::Written));
+    // A gitignored directory: neither its code, nor its directories, nor a config in it.
+    assert!(!moves("repo/target/debug/out.js", Change::Written));
+    assert!(!moves("repo/target/debug/deps", Change::Created));
+    assert!(!moves("repo/target/vite.config.ts", Change::Created));
+    assert!(!moves("repo/app/dist/assets/index.js", Change::Created));
+    // Above the root: its configs, manifests, markers, repository; nothing deeper.
+    assert!(moves("repo/package.json", Change::Written));
+    assert!(moves("repo/pnpm-workspace.yaml", Change::Created));
+    assert!(moves("package.json", Change::Written));
+    assert!(moves("vite.config.ts", Change::Created));
+    assert!(moves(".git", Change::Created));
+    assert!(moves("repo/.npmrc", Change::Written));
+    assert!(!moves("notes.txt", Change::Written));
+    assert!(!moves("elsewhere/vite.config.ts", Change::Created));
+    // The plugin Node resolves, installed again (npm, pnpm's link to another version).
+    assert!(moves(
+        "repo/app/node_modules/@solidjs/vite-plugin/package.json",
+        Change::Written
+    ));
+    assert!(moves(
+        "repo/node_modules/@solidjs/vite-plugin",
+        Change::Renamed
+    ));
+    assert!(moves(
+        "repo/app/node_modules",
+        Change::Removed { folder: true }
+    ));
+    assert!(moves(
+        "repo/app/node_modules/.pnpm/@solidjs+vite-plugin@3.1.0/node_modules/@solidjs/vite-plugin/package.json",
+        Change::Created
+    ));
+    assert!(!moves(
+        "repo/app/node_modules/react/index.js",
+        Change::Written
+    ));
+    assert!(!moves(
+        "node_modules/@solidjs/vite-plugin/package.json",
+        Change::Written
+    ));
+    // Inside a `.git`: neither the repository's exclude file nor its objects.
+    assert!(!moves("repo/.git/info/exclude", Change::Written));
+    assert!(!moves("repo/.git/index", Change::Written));
+    // The root, or a directory above it, moved.
+    assert!(moves("repo/app", Change::Renamed));
+    assert!(moves("repo", Change::Removed { folder: true }));
+    // Events dropped.
+    assert!(moves("", Change::Rescan));
+    // An ignore file moved: what was hidden is decided again.
+    std::fs::write(at("repo/.gitignore"), "dist\n").unwrap();
+    assert!(inputs.moves(&at("repo/.gitignore"), Change::Written));
+    assert!(inputs.moves(&at("repo/target/vite.config.ts"), Change::Created));
+    // A project with no Vite config, or a workspace's package: nothing can be proven, and the
+    // root alone is watched whole.
+    assert_eq!(Inputs::new(&at("repo/docs")).whole(), at("repo/docs"));
+    std::fs::write(at("repo/pnpm-workspace.yaml"), "packages: ['app']\n").unwrap();
+    assert!(inputs.stale());
+    assert_eq!(Inputs::new(&at("repo/app")).whole(), at("repo/app"));
+    std::fs::remove_file(at("repo/pnpm-workspace.yaml")).unwrap();
+    assert!(!inputs.stale());
+    // A repository created between the root and the one read: the inputs are made again.
+    std::fs::create_dir_all(at("repo/app/.git")).unwrap();
+    assert!(inputs.stale());
+    std::fs::remove_dir_all(&base).unwrap();
+}

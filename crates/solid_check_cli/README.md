@@ -105,10 +105,11 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   naming `projects` or `workspace`). A value not written as a literal leaves its field
   unknown. What it proves holds for the modules under the root only. A built bundle the walk
   reads also names Vite: an unignored `dist/` (the app's own `vite build` output not in
-  `.gitignore`), or any committed bundle importing `vite`, turns these settings off. `--watch` rereads it when a config of Vite or Vitest, a `package.json`, a
-  workspace's marker, an ignore file or code naming Vite in the project changes, or a
-  directory is moved, and checks again only when what it gives changed; not when a directory
-  above the root, or the installed plugin, changes.
+  `.gitignore`), or any committed bundle importing `vite`, turns these settings off. Only ignore files inside the repository count (not `.git/info/exclude`, nor the global
+  one), and a linked config or ignore file, or a plugin installed above the repository, turns
+  them off. `--watch` watches what they are read from (the repository, the directories above
+  it, the installed plugin) and rereads them when it changes, or when the platform drops
+  events, and checks again only when what they give changed.
   `--render '<json>'` (a `render` object) and `--server-directive <directive>|false` win over the
   file and the Vite config, field by field (`--render` is repeatable). With `"serverRender": false` the build every module runs in is the one the
   resolver's platform and listed conditions pick for `solid-js` (`--platform browser`: the

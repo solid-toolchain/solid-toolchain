@@ -1957,6 +1957,108 @@ fn a_second_vite_app_withdraws_what_the_root_s_config_proves() {
     client.shutdown();
 }
 
+/// #210 (round 4 N-f): the walk behind what the root's Vite config proves reads the whole
+/// repository, which the client's watchers (the workspace folder's) do not report: the server
+/// watches it itself. A second app created beside the root withdraws what the root's config
+/// proves, removed brings it back, with no event from the client; so does the plugin installed
+/// again at another version (in `node_modules`, which clients exclude).
+#[test]
+fn a_second_vite_app_beside_the_root_withdraws_the_root_s() {
+    const STYLE: &str = "solid/style-prop";
+    let app = "// @ts-nocheck\nexport const A = () => <div style=\"color: red\" />;\n";
+    let project = Project::new(
+        "vite-beside",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("app/package.json", r#"{ "type": "module" }"#),
+            (
+                "app/node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "app/vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+            ),
+            ("app/src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.path("app"), json!({}), &[]);
+    let file = project.path("app/src/App.jsx");
+    client.open(&file, app);
+    let reported = |diagnostics: &[Value]| codes(diagnostics).contains(&STYLE.to_owned());
+    let diagnostics = client.wait_diagnostics(&uri(&file));
+    assert!(reported(&diagnostics), "{diagnostics:#?}");
+    client.wait_loaded();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    project.write("web/vite.config.ts", "export default {};\n");
+    let diagnostics = client.wait_diagnostics(&uri(&file));
+    assert!(!reported(&diagnostics), "{diagnostics:#?}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::remove_dir_all(project.path("web")).unwrap();
+    let diagnostics = client.wait_diagnostics(&uri(&file));
+    assert!(reported(&diagnostics), "{diagnostics:#?}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    project.write(
+        "app/node_modules/@solidjs/vite-plugin/package.json",
+        r#"{ "name": "@solidjs/vite-plugin", "version": "3.1.0" }"#,
+    );
+    let diagnostics = client.wait_diagnostics(&uri(&file));
+    assert!(!reported(&diagnostics), "{diagnostics:#?}");
+    client.shutdown();
+}
+
+/// #210 (N1): a folder whose name has a dot (`web.v2`), holding a second app and a file of the
+/// project, deleted (moved out): one event, for the folder, which the project's files under it
+/// show was one. What the root's config proves comes back.
+#[test]
+fn a_dotted_folder_moved_out_gives_the_root_s_config_back() {
+    const STYLE: &str = "solid/style-prop";
+    let app = "// @ts-nocheck\nexport const A = () => <div style=\"color: red\" />;\n";
+    let project = Project::new(
+        "vite-dotted",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "type": "module" }"#),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+            ),
+            ("src/App.jsx", app),
+            ("web.v2/vite.config.ts", "export default {};\n"),
+            ("web.v2/src/Other.jsx", app),
+        ],
+    );
+    let outside = project.root.with_extension("outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&STYLE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    std::fs::rename(project.path("web.v2"), outside.join("web.v3")).unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web.v2")), "type": 3 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    client.shutdown();
+    std::fs::remove_dir_all(outside).unwrap();
+}
+
 /// H1: a folder created or moved in is one event (a client's `**/*` watcher), and its contents
 /// may never be reported (inotify misses what was written in a new directory before it watched
 /// it): the server reads the folder. A second app's config deep in it withdraws what the root's

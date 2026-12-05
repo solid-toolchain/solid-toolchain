@@ -170,14 +170,21 @@ pub const CONFIG_FILE: &str = "solid-check.json";
 
 /// The project's checks: the first root's `solid-check.json`, then the settings' rules; and the
 /// problems found reading them (the defaults stand in for a file that does not read).
+#[cfg(test)]
 pub fn checks(roots: &[String], settings: &Settings) -> (Checks, Vec<String>) {
-    let (checks, _, problems) = configure(roots, settings);
+    let (checks, _, problems) = configure(roots, settings, true);
     (checks, problems)
 }
 
 /// The checks and the resolver's options: the first root's `solid-check.json`, then the
-/// settings over it; and the problems found reading them.
-pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptions, Vec<String>) {
+/// settings over it; and the problems found reading them. What the root's Vite config proves
+/// is read only with `vite`: where the server watches every file it is read from
+/// (`crate::host`).
+pub fn configure(
+    roots: &[String],
+    settings: &Settings,
+    vite: bool,
+) -> (Checks, ResolveOptions, Vec<String>) {
     let mut problems = Vec::new();
     let file = roots
         .first()
@@ -225,6 +232,9 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
     // root's manifests.
     if let Some(root) = roots.first() {
         config.with_vite(Path::new(root));
+        if !vite {
+            config.vite = None;
+        }
         config.with_server_installs(Path::new(root));
     }
     problems.append(&mut config.warnings);
@@ -275,14 +285,14 @@ mod tests {
         let settings = Settings::from_json(&serde_json::json!({
             "resolve": { "conditions": ["browser", "default"], "packages": false }
         }));
-        let (_, options, problems) = configure(&[], &settings);
+        let (_, options, problems) = configure(&[], &settings, true);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(options.conditions(), ["browser", "default"]);
         assert!(!options.packages && options.enabled);
         let off = Settings::from_json(&serde_json::json!({ "resolve": false }));
-        assert!(!configure(&[], &off).1.enabled);
+        assert!(!configure(&[], &off, true).1.enabled);
         let bad = Settings::from_json(&serde_json::json!({ "resolve": { "platform": 1 } }));
-        let (_, options, problems) = configure(&[], &bad);
+        let (_, options, problems) = configure(&[], &bad, true);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(options.enabled);
     }
@@ -301,7 +311,7 @@ mod tests {
             std::fs::write(root.join(CONFIG_FILE), file.to_string()).unwrap();
             let settings = Settings::from_json(&settings);
             let roots = [root.to_string_lossy().into_owned()];
-            let (checks, _, problems) = configure(&roots, &settings);
+            let (checks, _, problems) = configure(&roots, &settings, true);
             assert!(problems.is_empty(), "{problems:?}");
             checks.render.module_build()
         };
@@ -385,7 +395,7 @@ mod tests {
         let roots = [root.to_string_lossy().into_owned()];
         let app = format!("{}/src/app.ts", roots[0]);
         let configure = |settings: Value| {
-            let (checks, _, problems) = configure(&roots, &Settings::from_json(&settings));
+            let (checks, _, problems) = configure(&roots, &Settings::from_json(&settings), true);
             (checks, problems)
         };
         let (vite, problems) = configure(serde_json::json!({}));

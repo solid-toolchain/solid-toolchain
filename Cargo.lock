@@ -2293,6 +2293,7 @@ dependencies = [
  "ignore",
  "lsp-server",
  "lsp-types",
+ "notify",
  "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",
  "oxc_ast_visit 0.161.0",

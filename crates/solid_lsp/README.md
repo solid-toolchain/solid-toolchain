@@ -264,7 +264,10 @@ ask (`packages/vscode-solid`). A new name that is not an identifier, or is reser
   nothing open), so it never competes with them for the cores; it hands texts over in batches
   of 256 (each loaded in parallel between two messages), skipping files the store already
   holds. `SOLID_LSP_NO_BACKGROUND_LOAD=1` turns it off (tests).
-- **Watching.** The server registers `workspace/didChangeWatchedFiles` for
+- **Watching.** Where the first folder has a Vite config, the server also watches what the
+  settings it may prove are read from (its repository, the directories above it, the installed
+  plugin) itself, as `solid-check --watch` does: the client's watchers do not reach them.
+  The server registers `workspace/didChangeWatchedFiles` for
   `**/*.{js,jsx,ts,tsx,tsrx}`, `**/solid-check.json`, `**/*.json`, the other files the
   coverage fact reads (`**/*.{jsonc,json5}`, `**/{tsconfig,jsconfig}*`) and its markers
   (`pnpm-workspace.yaml`, `lerna.json`, ignore files, `CACHEDIR.TAG`), and every creation and

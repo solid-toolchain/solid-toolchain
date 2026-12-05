@@ -20,9 +20,18 @@
 //! through as if it had its own event (`solid_project::directory_files`): inotify never reports
 //! a file written in a new directory before it watched it, and a directory moved in is one event.
 //!
+//! The root is watched whole within its repository, watched whole too when the root's Vite
+//! config may prove what Solid's plugin compiles (`solid_project::builds::live`: the walk behind
+//! it reads the repository), and each directory above that, alone, with a watcher of its own:
+//! FSEvents hears all the machine writes below those, and drops events under load. A drop
+//! there compares what they hold (`live::Inputs::stamp_above`); one in the repository reads
+//! the configuration and every file under what it names again.
+//!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
 //! watched too when it is outside the root), and the root's Vite config (the output mode it
-//! declares to Solid's plugin), are read again when edited, created or removed, with the `--rule` and resolution flags applied over it as at startup: new levels
+//! declares to Solid's plugin) with what it is read from (`live::Inputs::moves`), are read again
+//! when edited, created or removed, and once as the watch begins (what changed before is not
+//! heard), with the `--rule` and resolution flags applied over it as at startup: new levels
 //! recompute every file's results (`Project::set_checks`), and a changed `resolve` section
 //! replaces the resolver (`Project::set_resolver`). A configuration that does not read (bad
 //! JSON, an unknown preset, rule or level, an explicit `--config` removed) is reported on
@@ -34,6 +43,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
+use solid_project::builds::live;
 use solid_project::config::Config;
 use solid_project::{FileId, Resolver, Update};
 use solid_resolve::{NodeResolver, ResolveOptions};
@@ -54,16 +64,106 @@ fn resolution_config(path: &Path) -> bool {
 }
 
 /// Whether `path`, in an event of `kind`, is a directory removed or renamed from: gone, and
-/// reported as a folder or named with no extension (a backend may not say which it was).
-fn gone_directory(kind: &notify::EventKind, path: &Path) -> bool {
+/// reported as a folder, named with no extension, or holding a file of the project
+/// (`holds`): a backend may not say which it was, and a directory's name may have a dot
+/// (`web.v2`).
+fn gone_directory(kind: &notify::EventKind, path: &Path, holds: impl Fn(&Path) -> bool) -> bool {
     match kind {
         notify::EventKind::Remove(notify::event::RemoveKind::Folder) => !path.exists(),
         notify::EventKind::Remove(_)
         | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
-            !path.exists() && path.extension().is_none()
+            !path.exists() && (path.extension().is_none() || holds(path))
         }
         _ => false,
     }
+}
+
+/// The event watch mode sends itself to read the configuration again.
+const REREAD: &str = "solid-check: read the configuration again";
+
+/// The event for events dropped in a directory above the repository.
+const ABOVE_DROPPED: &str = "solid-check: events dropped above";
+
+/// What an event of `kind` did to its paths, for [`live::Inputs::moves`].
+fn change(event: &notify::Event) -> live::Change {
+    if event.need_rescan() {
+        return live::Change::Rescan;
+    }
+    match event.kind {
+        notify::EventKind::Create(_) => live::Change::Created,
+        notify::EventKind::Remove(kind) => live::Change::Removed {
+            folder: kind == notify::event::RemoveKind::Folder,
+        },
+        notify::EventKind::Modify(notify::event::ModifyKind::Name(_)) => live::Change::Renamed,
+        _ => live::Change::Written,
+    }
+}
+
+/// The directories watch mode watches for the project and what its Vite config proves.
+#[derive(Default)]
+struct Watched {
+    /// Watched whole: the repository (`live::Inputs::whole`), or the root alone when that
+    /// could not be.
+    whole: Option<PathBuf>,
+    /// Each watched alone, apart (`live::Inputs::above`).
+    above: Vec<PathBuf>,
+}
+
+/// Watches what `inputs` name in place of `watched`, which it becomes: the repository whole
+/// with `watcher`, each directory above it alone with `above`. `false` when one of them could
+/// not be watched: what the Vite config proves is then not kept (the root is watched whole
+/// when the repository could not be).
+fn watch_inputs(
+    watcher: &mut notify::RecommendedWatcher,
+    above: &mut notify::RecommendedWatcher,
+    inputs: &live::Inputs,
+    watched: &mut Watched,
+) -> Result<bool, String> {
+    let mut kept = true;
+    let wanted = inputs.whole().to_owned();
+    if watched.whole.as_ref() != Some(&wanted) {
+        if let Some(old) = watched.whole.take() {
+            let _ = watcher.unwatch(&old);
+        }
+        let root = inputs.root();
+        let whole = match watcher.watch(&wanted, RecursiveMode::Recursive) {
+            Ok(()) => wanted,
+            Err(error) if wanted == root => {
+                return Err(format!("watch {}: {error}", root.display()));
+            }
+            // The repository above the root: the root alone, whole.
+            Err(_) => {
+                kept = false;
+                watcher
+                    .watch(root, RecursiveMode::Recursive)
+                    .map_err(|error| format!("watch {}: {error}", root.display()))?;
+                root.to_owned()
+            }
+        };
+        watched.whole = Some(whole);
+    } else if watched.whole.as_deref() != Some(inputs.whole()) {
+        kept = false;
+    }
+    // The directories above, each alone: a TypeScript config created or edited there changes
+    // the coverage (`Resolver::reads_config`), which is still checked before each update when
+    // one cannot be watched (`Resolver::refresh_programs`); what the Vite config proves is
+    // kept only where every one is.
+    let wanted = inputs.above();
+    for old in watched.above.iter().filter(|old| !wanted.contains(old)) {
+        let _ = above.unwatch(old);
+    }
+    let mut now = Vec::new();
+    for directory in wanted {
+        if watched.above.contains(&directory)
+            || above.watch(&directory, RecursiveMode::NonRecursive).is_ok()
+        {
+            now.push(directory);
+        } else {
+            kept = false;
+        }
+    }
+    watched.above = now;
+    Ok(kept)
 }
 
 /// The configuration as watch mode follows it.
@@ -85,6 +185,7 @@ pub fn run(
     timings: bool,
 ) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
+    let resend = sender.clone();
     // No open events: notify's default reports them on inotify (Linux), and deciding an event
     // opens files and lists directories (`Resolver::reads_config`, a directory's walk): its own
     // reads would be heard as new events, and a batch would never end (rev7-pr38 CI). A
@@ -97,15 +198,32 @@ pub fn run(
             .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE),
     )
     .map_err(|error| format!("watch: {error}"))?;
-    watcher
-        .watch(root, RecursiveMode::Recursive)
-        .map_err(|error| format!("watch {}: {error}", root.display()))?;
-    // The root's ancestors, each alone: a TypeScript config created or edited there changes the
-    // coverage (`Resolver::reads_config`). Best effort; an unwatchable one is still
-    // checked before each update (`Resolver::refresh_programs`).
-    for ancestor in root.ancestors().skip(1) {
-        let _ = watcher.watch(ancestor, RecursiveMode::NonRecursive);
-    }
+    // The directories above, apart: watching them, FSEvents hears all the machine writes and
+    // may drop events under load (`live::Inputs::above`). A drop there compares what they
+    // hold again; anywhere else it reads the project again.
+    let above_sender = resend.clone();
+    let mut above = notify::RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            let event = match event {
+                Ok(event) if event.need_rescan() => {
+                    Ok(notify::Event::new(notify::EventKind::Other).set_info(ABOVE_DROPPED))
+                }
+                event => event,
+            };
+            let _ = above_sender.send(event);
+        },
+        notify::Config::default()
+            .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE),
+    )
+    .map_err(|error| format!("watch: {error}"))?;
+    // The root, whole, within its repository, whole (what the root's Vite config proves reads
+    // it all: `live::Inputs`), and each directory above that one, alone.
+    let mut inputs = live::Inputs::new(root);
+    let mut watched = Watched::default();
+    // Whether what the Vite config proves may be kept: every file it was read from is watched.
+    let mut attest = watch_inputs(&mut watcher, &mut above, &inputs, &mut watched)?;
+    // What the directories above held when the configuration was last read.
+    let mut above_stamp = inputs.stamp_above();
     // The configuration's directory, by its real path (the events carry real paths).
     if let Some(dir) = settings.path.parent()
         && let Ok(dir) = std::fs::canonicalize(dir)
@@ -119,6 +237,14 @@ pub fn run(
                 .map_err(|error| format!("watch {}: {error}", dir.display()))?;
         }
     }
+    // The configuration was read before the watch began, and may keep what the watch cannot
+    // follow (`attest`): it is read again as the loop begins, as if its file was written.
+    let reread = move || {
+        let _ = resend.send(Ok(
+            notify::Event::new(notify::EventKind::Other).set_info(REREAD)
+        ));
+    };
+    reread();
     let (gitignore, _) = ignore::gitignore::Gitignore::new(root.join(".gitignore"));
 
     let mut last: HashMap<String, FileReport> = loaded
@@ -156,40 +282,54 @@ pub fn run(
             let mut created = Vec::new();
             let mut gone = Vec::new();
             if let Ok(event) = event {
-                // The configuration file, or a file that moves what the root's Vite config
-                // proves of Solid's compiles (`Config::with_vite`): a config of Vite or Vitest,
-                // a manifest, a workspace's marker, an ignore file, code naming Vite (a
-                // programmatic build); a directory moved in, or moved out or removed (gone, one
-                // with no extension: FSEvents reports `rm -rf` of a directory as the directory
-                // alone), which may bring one into or out of the walk; or a repository's `.git`
-                // created or removed at the root or above it (`compile::repository`). A
-                // directory created or moved in is read once the batch gathered (below). What is
-                // reloaded rechecks nothing unless the checks it gives differ.
-                settings_changed |= event.paths.iter().any(|path| {
-                    *path == settings.path
-                        || (path.file_name() == Some(std::ffi::OsStr::new(".git"))
-                            && path.parent().is_some_and(|parent| root.starts_with(parent))
-                            && matches!(
-                                event.kind,
-                                notify::EventKind::Create(_)
-                                    | notify::EventKind::Remove(_)
-                                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                            ))
-                        || (path.starts_with(root)
-                            && !path
-                                .components()
-                                .any(|part| part.as_os_str() == "node_modules")
-                            && (path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .is_some_and(solid_project::builds::compile::is_host_input)
-                                || solid_project::builds::compile::code_names_vite(path)
-                                || (matches!(
-                                    event.kind,
-                                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                                ) && path.is_dir())
-                                || gone_directory(&event.kind, path)))
-                });
+                // The configuration file, or a file that may move what the root's Vite config
+                // proves of Solid's compiles (`Config::with_vite`), in the root, its
+                // repository or above it (`live::Inputs::moves`: a config of Vite or Vitest, a
+                // manifest, a workspace's marker, an ignore file, code naming Vite, a directory
+                // moved in or out, a `.git`, the plugin installed, ...). A directory created or
+                // moved in is read once the batch gathered (below). What is reloaded rechecks
+                // nothing unless the checks it gives differ.
+                if event.info() == Some(REREAD) {
+                    settings_changed = true;
+                    return (created, gone);
+                }
+                if event.info() == Some(ABOVE_DROPPED) {
+                    settings_changed |= inputs.stamp_above() != above_stamp;
+                    return (created, gone);
+                }
+                let change = change(&event);
+                if change == live::Change::Rescan {
+                    // Events the platform dropped (FSEvents under load, inotify's queue full):
+                    // the configuration, and every file under what they name in the root, are
+                    // read again.
+                    settings_changed = true;
+                    inputs.moves(root, change);
+                    let names: Vec<&PathBuf> = event.paths.iter().collect();
+                    eprintln!(
+                        "solid-check: file events dropped ({}): reading what they may have moved again",
+                        event.info().unwrap_or("rescan")
+                    );
+                    for path in if names.is_empty() {
+                        vec![root]
+                    } else {
+                        names.iter().map(|path| path.as_path()).collect()
+                    } {
+                        let under = if root.starts_with(path) {
+                            Some(root)
+                        } else {
+                            path.starts_with(root).then_some(path)
+                        };
+                        if let Some(under) = under {
+                            created.push(under.to_owned());
+                            gone.push(under.to_owned());
+                        }
+                    }
+                    return (created, gone);
+                }
+                settings_changed |= event
+                    .paths
+                    .iter()
+                    .any(|path| *path == settings.path || inputs.moves(path, change));
                 for path in &event.paths {
                     let name = path.to_string_lossy();
                     let resolution = resolution_config(path)
@@ -233,11 +373,23 @@ pub fn run(
                 ) {
                     created.extend(event.paths.iter().cloned());
                 }
+                // Gone, and a directory: by its event or its name, or by the files of the
+                // project under it.
+                let graph = loaded.project.graph();
+                let holds = |dir: &Path| {
+                    graph.files().any(|file| {
+                        graph
+                            .path(file)
+                            .is_some_and(|file| Path::new(file).starts_with(dir) && file != dir)
+                    })
+                };
                 gone.extend(
                     event
                         .paths
                         .iter()
-                        .filter(|path| path.starts_with(root) && gone_directory(&event.kind, path))
+                        .filter(|path| {
+                            path.starts_with(root) && gone_directory(&event.kind, path, holds)
+                        })
                         .cloned(),
                 );
                 paths.extend(event.paths);
@@ -279,7 +431,9 @@ pub fn run(
             }
         }
         // A directory removed or moved out, whose files' own events may not have come: the
-        // project's files under it go through as gone (they no longer read).
+        // project's files under it go through as gone (they no longer read), and the
+        // configuration is read again (it may have held an input of the walk).
+        settings_changed |= !gone.is_empty();
         for dir in &gone {
             let graph = loaded.project.graph();
             paths.extend(
@@ -348,6 +502,8 @@ pub fn run(
             dirty.extend(update.dirty.files);
         };
         if settings_changed {
+            // Stamped before the read: a change between the two is read again on the next drop.
+            above_stamp = inputs.stamp_above();
             // A save is often a truncate then a write, and some platforms (inotify) report the
             // truncate on its own: a failed load is retried for a moment before it is reported,
             // so a half-written file is not taken for an invalid one.
@@ -359,8 +515,19 @@ pub fn run(
                 std::thread::sleep(Duration::from_millis(40));
                 reloaded = (settings.reload)();
             }
+            // The repository moved (a `.git` created or removed): what is watched follows,
+            // and the configuration is read again once that watch began (what changed before
+            // it was not heard).
+            if inputs.stale() {
+                inputs = live::Inputs::new(root);
+                attest = watch_inputs(&mut watcher, &mut above, &inputs, &mut watched)?;
+                reread();
+            }
             match reloaded {
-                Ok((config, resolve)) => {
+                Ok((mut config, resolve)) => {
+                    if !attest {
+                        config.vite = None;
+                    }
                     config_error = None;
                     for warning in &config.warnings {
                         eprintln!("solid-check: warning: {warning}");

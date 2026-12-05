@@ -176,6 +176,10 @@ pub struct Server {
     types: crate::types::Types,
     /// A background load was started and has not ended or failed.
     background_load: bool,
+    /// The server's own watch of what the first root's Vite config is read from
+    /// (`crate::host`), and its events.
+    host: Option<crate::host::HostWatch>,
+    host_events: (Sender<crate::host::Event>, Receiver<crate::host::Event>),
 }
 
 impl Server {
@@ -208,7 +212,11 @@ impl Server {
             .map(Settings::from_json)
             .unwrap_or_default();
         let roots = roots(params);
-        let (checks, resolve, problems) = settings::configure(&roots, &settings);
+        // Watched before the Vite config is read: what changes after is heard.
+        let host_events = unbounded();
+        let (host, vite) =
+            crate::host::watch(roots.first().map(String::as_str), None, &host_events.0);
+        let (checks, resolve, problems) = settings::configure(&roots, &settings, vite);
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
         let mut project = Project::with_checks(
@@ -247,6 +255,8 @@ impl Server {
             cache: None,
             types,
             background_load: false,
+            host,
+            host_events,
         };
         for problem in problems {
             server.show(MessageType::WARNING, problem);
@@ -362,6 +372,7 @@ impl Server {
         loop {
             let loader = self.loader.clone();
             let replies = self.types.replies.clone();
+            let host_events = self.host_events.1.clone();
             let timer = if self.types.in_flight.is_none() {
                 self.types.timer.clone()
             } else {
@@ -402,6 +413,11 @@ impl Server {
                     }
                 }
                 recv(timer) -> _ => self.type_pass(),
+                recv(host_events) -> event => {
+                    if let Ok(event) = event {
+                        self.host_changed(event);
+                    }
+                }
             }
             if connection.receiver.is_empty() {
                 self.flush();
@@ -626,10 +642,20 @@ impl Server {
             // unless the checks they give differ.
             let folder_gone = change.typ == FileChangeType::DELETED
                 && !in_node_modules(&path)
-                && Path::new(&path).extension().is_none()
                 && !Path::new(&path).exists()
                 && self.roots.first().is_some_and(|root| {
                     path.starts_with(&format!("{}/", root.trim_end_matches('/')))
+                })
+                && (Path::new(&path).extension().is_none() || {
+                    // A directory with a dot in its name (`web.v2`): the project's files under
+                    // it say so.
+                    let prefix = format!("{path}/");
+                    let graph = self.project.graph();
+                    graph.files().any(|file| {
+                        graph
+                            .path(file)
+                            .is_some_and(|file| file.starts_with(&prefix))
+                    })
                 });
             if folder_gone || self.is_config(&path) {
                 reload = true;
@@ -1222,7 +1248,14 @@ impl Server {
     /// the resolver it gives are the ones in use (the checks' equality covers every field,
     /// every rule's options included).
     fn reload_checks(&mut self, when_changed: bool) {
-        let (checks, resolve, problems) = settings::configure(&self.roots, &self.settings);
+        // Watched before the Vite config is read again (a `.git` moved, a config created).
+        let (host, vite) = crate::host::watch(
+            self.roots.first().map(String::as_str),
+            self.host.take(),
+            &self.host_events.0,
+        );
+        self.host = host;
+        let (checks, resolve, problems) = settings::configure(&self.roots, &self.settings, vite);
         for problem in problems {
             self.show(MessageType::WARNING, problem);
         }
@@ -1257,6 +1290,20 @@ impl Server {
         }
         self.project.set_checks(Some(checks));
         self.affect_all();
+    }
+
+    /// An event of the server's own watch (`crate::host`), with those queued behind it: the
+    /// configuration is read again when one may move what the root's Vite config proves.
+    fn host_changed(&mut self, first: crate::host::Event) {
+        let mut moves = false;
+        for event in std::iter::once(first).chain(self.host_events.1.try_iter()) {
+            if let (Ok(event), Some(host)) = (event, self.host.as_mut()) {
+                moves |= host.moves(&event);
+            }
+        }
+        if moves {
+            self.reload_checks(true);
+        }
     }
 
     fn affect_all(&mut self) {

@@ -28,8 +28,8 @@
 //!   `--config` (`-c`), another root (a positional argument) or a `--mode` (`-m`; the plugin
 //!   compiles `mode: "test"` without hydration): the build may read another;
 //! - the `@solidjs/vite-plugin` Node resolves from the root (its `package.json` in a
-//!   `node_modules` at the root or above it) is that package, at a release of [`READ_VERSION`]
-//!   (`3.0.<n>`, no prerelease):
+//!   `node_modules` at the root or above it, within the repository) is that package, at a
+//!   release of [`READ_VERSION`] (`3.0.<n>`, no prerelease):
 //!   the one whose `getSolidOptions` and server-function pass this reading follows
 //!   (`crates/solid_equiv/tests/host_attestation.rs` runs it).
 //!
@@ -569,27 +569,29 @@ pub fn code_names_vite(path: &Path) -> bool {
 
 /// Whether nothing but the configs at `root` may compile its modules: no config of Vite or
 /// Vitest elsewhere in `repository` and no code file there but the root's configs naming Vite
-/// ([`names_vite`]), as the command line walks it (`.gitignore` respected, hidden directories
-/// read, `.git` and `node_modules` skipped), and no config of either in a directory above the
-/// root.
+/// ([`names_vite`]), as [`walk`] reads it, nor a link of a config's name or an ignore file
+/// there, and no config of either in a directory above the root.
 pub fn sole_vite_app(root: &Path, repository: &Path) -> bool {
     if root.ancestors().skip(1).any(holds_host_config) {
         return false;
     }
-    for entry in ignore::WalkBuilder::new(repository)
-        .require_git(false)
-        .hidden(false)
-        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
-        .build()
-        .flatten()
-    {
+    for entry in walk(repository).build().flatten() {
         solid_kernel::work::tick();
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
         let Some(name) = entry.file_name().to_str() else {
             continue;
         };
+        // A link the walk does not follow: one of a config's name (Vite reads through it), or
+        // an ignore file (the walk reads through it, from a file a live session may not
+        // watch), refuses.
+        if entry.path_is_symlink() {
+            if is_host_config_name(name) || matches!(name, ".gitignore" | ".ignore") {
+                return false;
+            }
+            continue;
+        }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
         let at_root = entry.path().parent() == Some(root);
         if is_host_config_name(name) {
             if !at_root {
@@ -600,6 +602,22 @@ pub fn sole_vite_app(root: &Path, repository: &Path) -> bool {
         }
     }
     true
+}
+
+/// The walk of `repository` [`sole_vite_app`] reads, as the command line walks a project
+/// (`.gitignore` and `.ignore` respected, hidden directories read, `.git` and `node_modules`
+/// skipped), with only the ignore files inside the repository: none above it, nor
+/// `.git/info/exclude`, nor the user's global one (`core.excludesFile`), which a live session
+/// does not watch ([`super::live`]). Each one left out shows the walk more, never less.
+pub(crate) fn walk(repository: &Path) -> ignore::WalkBuilder {
+    let mut walk = ignore::WalkBuilder::new(repository);
+    walk.require_git(false)
+        .hidden(false)
+        .parents(false)
+        .git_exclude(false)
+        .git_global(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git");
+    walk
 }
 
 /// Whether `root` or a directory above it is a workspace's root ([`workspace_root`]).
@@ -692,9 +710,11 @@ pub fn script_elsewhere(script: &str) -> (bool, bool) {
 
 /// Whether the `@solidjs/vite-plugin` Node resolves from `root` (the first `node_modules` at
 /// the root or above it holding it) is that package at a release of [`READ_VERSION`]
-/// (`3.0.<n>`: no prerelease, whose `getSolidOptions` may differ, no build metadata).
-pub fn read_plugin_installed(root: &Path) -> bool {
+/// (`3.0.<n>`: no prerelease, whose `getSolidOptions` may differ, no build metadata), and lies
+/// in `repository`: one above it is no install a live session watches ([`super::live`]).
+pub fn read_plugin_installed(root: &Path, repository: &Path) -> bool {
     root.ancestors()
+        .take_while(|directory| directory.starts_with(repository))
         .map(|directory| {
             directory
                 .join("node_modules")
@@ -750,17 +770,26 @@ fn other_configs_at(root: &Path, config: &Path) -> (bool, bool) {
 
 /// What the Vite config at the project's `root` proves of Solid's compiles ([`compile`]), read
 /// from disk: `None` when the root holds no Vite config or more than one of Vite's names, when
-/// it lies in no one repository ([`repository`]), when another config or a programmatic build
+/// it lies in no one repository ([`repository`]), when it or the root's manifest is a link (read
+/// from a file a live session may not watch), when another config or a programmatic build
 /// may compile its modules, when the installed plugin is not the one read (see the module
 /// documentation), or when the config proves nothing.
 pub fn root_compile(root: &Path) -> Option<Compile> {
     let [config] = configs_in(root).try_into().ok()?;
-    let (other_vite, other_vitest) = other_configs_at(root, &config);
-    let (script_vite, script_vitest) = scripts_elsewhere(root);
-    if other_vite || script_vite || in_workspace(root) || !read_plugin_installed(root) {
+    // Read through a link, from a file a live session may not watch.
+    if [config.clone(), root.join("package.json")]
+        .iter()
+        .any(|path| path.is_symlink())
+    {
         return None;
     }
-    if !sole_vite_app(root, repository(root)?) {
+    let repository = repository(root)?;
+    let (other_vite, other_vitest) = other_configs_at(root, &config);
+    let (script_vite, script_vitest) = scripts_elsewhere(root);
+    if other_vite || script_vite || in_workspace(root) || !read_plugin_installed(root, repository) {
+        return None;
+    }
+    if !sole_vite_app(root, repository) {
         return None;
     }
     let text = std::fs::read_to_string(&config).ok()?;

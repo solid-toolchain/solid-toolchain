@@ -3684,3 +3684,147 @@ fn watch_follows_a_second_vite_app() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// #210: an attested app in a subdirectory of its repository (`<repo>/app`).
+fn attested_subdirectory(name: &str) -> PathBuf {
+    let config = "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()] });\n";
+    layout(
+        name,
+        &[
+            GIT,
+            (
+                "app/package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            ("app/src/App.jsx", ATTESTED_APP),
+            (
+                "app/node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            ("app/vite.config.js", config),
+            (".gitignore", "target/\n"),
+        ],
+    )
+}
+
+/// #210 (round 4 N-f): the walk behind what the root's Vite config proves reads the whole
+/// repository, so `--watch` hears it all. A second app created beside the root withdraws it,
+/// removed brings it back; a manifest above the root naming a workspace withdraws it; a
+/// gitignored build's output beside it moves nothing.
+#[test]
+fn watch_follows_a_second_vite_app_beside_the_root() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let repo = attested_subdirectory("h1-beside");
+    let dir = repo.join("app");
+    let watch = Watch::start(&dir, &[]);
+    watch.started("solid/style-prop");
+    pause();
+    std::fs::create_dir_all(repo.join("web")).unwrap();
+    std::fs::write(repo.join("web/vite.config.ts"), "export default {};\n").unwrap();
+    let seen = watch.until("App.jsx: no problems");
+    assert!(
+        !seen.iter().any(|line| line.contains("solid/style-prop")),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::remove_dir_all(repo.join("web")).unwrap();
+    let seen = watch.until("solid/style-prop");
+    assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    // A gitignored directory beside the root, a config in it: nothing withdrawn before the
+    // edit after it.
+    pause();
+    std::fs::create_dir_all(repo.join("target/web")).unwrap();
+    std::fs::write(
+        repo.join("target/web/vite.config.ts"),
+        "export default {};\n",
+    )
+    .unwrap();
+    pause();
+    std::fs::write(
+        dir.join("src/App.jsx"),
+        format!("{ATTESTED_APP}export const more = 1;\n"),
+    )
+    .unwrap();
+    let seen = watch.until("src/App.jsx");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("App.jsx: no problems")),
+        "{seen:#?}"
+    );
+    // A workspace's manifest above the root.
+    pause();
+    std::fs::write(
+        repo.join("package.json"),
+        r#"{ "private": true, "workspaces": ["app"] }"#,
+    )
+    .unwrap();
+    watch.until("App.jsx: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
+/// #210 (N1): a directory whose name has a dot (`web.v2`), holding a second app and a file of
+/// the project, moved out of the repository: what the root's config proves comes back, as a
+/// fresh run says, and the file moved out is gone.
+#[test]
+fn watch_follows_a_dotted_directory_moved_out() {
+    let dir = attested_project(
+        "h1-dotted",
+        Some("solid()"),
+        &[
+            ("web.v2/vite.config.ts", "export default {};\n"),
+            ("web.v2/src/Other.jsx", ATTESTED_APP),
+        ],
+    );
+    let outside = dir.with_extension("outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let watch = Watch::start(&dir, &[]);
+    let seen = watch.started("0 errors, 0 warnings");
+    assert!(
+        !seen.iter().any(|line| line.contains("solid/style-prop")),
+        "{seen:#?}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::rename(dir.join("web.v2"), outside.join("web.v3")).unwrap();
+    let seen = watch.until("solid/style-prop");
+    assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    drop(watch);
+    let fresh = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+        .arg(&dir)
+        .args(["--no-types", "--no-cache"])
+        .env("SOLID_CHECK_CACHE_DIR", cache_dir())
+        .output()
+        .unwrap();
+    let fresh = String::from_utf8_lossy(&fresh.stdout);
+    assert!(fresh.contains("solid/style-prop"), "{fresh}");
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(outside).unwrap();
+}
+
+/// #210: the plugin installed again at another version (a lockfile swapped, then an install):
+/// what the root's config proves is withdrawn, and comes back with a version read.
+#[test]
+fn watch_follows_the_plugin_installed() {
+    let dir = attested_project("h1-installed", Some("solid()"), &[]);
+    let manifest = dir.join("node_modules/@solidjs/vite-plugin/package.json");
+    let watch = Watch::start(&dir, &[]);
+    watch.started("solid/style-prop");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(
+        &manifest,
+        r#"{ "name": "@solidjs/vite-plugin", "version": "3.1.0" }"#,
+    )
+    .unwrap();
+    watch.until("App.jsx: no problems");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(
+        &manifest,
+        r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.2" }"#,
+    )
+    .unwrap();
+    watch.until("solid/style-prop");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
