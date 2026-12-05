@@ -75,12 +75,26 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    contract that declares `after_events`, the DOM the events leave (every handler run on the
    first render's state, the runtime's updates applied) is compared too;
 4. **the types**: where the input is a TypeScript file TypeScript checks (`.ts`, `.tsx`, no
-   `@ts-nocheck`) and accepts (`typecheck.cjs`: TypeScript 6 from `packages/compiler`'s
-   devDependencies, `strict`, Solid 2.0.4's JSX types, `jsxImportSource: "@solidjs/web"`, each
-   file a module of its own), it accepts the fixed source too (`Failure::Types`: its first
-   diagnostic). A fix to a file TypeScript already rejects is not compared (most of the fuzzer's
-   modules and the rule tests' untyped `props`); the reproductions in `fixes/` are written to
-   type-check;
+   `@ts-nocheck`), every configuration that accepts the original accepts the fixed source too
+   (`Failure::Types`: its first diagnostic and the configuration). `typecheck.cjs` runs four
+   configurations, each in its own worker thread:
+   - TypeScript 6.0.3 (`typescript`, in process) and 7.0.2 (`typescript7`, the native `tsc` on
+     scratch files), both pinned in `packages/compiler`'s devDependencies;
+   - each with `strictNullChecks` on and off;
+   - all under `strict`, Solid 2.0.4's JSX types and `jsxImportSource: "@solidjs/web"`, each
+     file a module of its own.
+
+   A fix to a file every configuration already rejects is not compared (most of the fuzzer's
+   modules and the rule tests' untyped `props`). The reproductions in `fixes/` are written to
+   type-check.
+
+   **Pragmas** (`fixes::pragmas`, `Stats::pragmas`): on every TypeScript or JavaScript input
+   that writes `@ts-`, the two versions' pragma scanners are asked whether they check the file.
+   Each distinct leading comment region is probed once, followed by a statement a checked file
+   rejects. An input on which they disagree is flagged. Examples: `//` then a no-break space
+   then `@ts-nocheck` (6 does not check, 7 does), and `@ts-nocheck2` (6 checks, 7 does not).
+   The gate's `KNOWN_PRAGMAS` list is exact (empty today): a new disagreement fails it, because
+   a rule that relies on TypeScript checking such a file must answer Unknown there;
 5. **the directives** (`moved_directive`, under every contract: no compiler output shows what
    a linter or formatter reads): every next-node directive keeps the node it preceded. A
    comment spelled as one (`NEXT_NODE_DIRECTIVES`: `@ts-ignore`, `@ts-expect-error`,
@@ -309,5 +323,7 @@ generated and mutated).
 `tests/fixed.rs`: the properties of fixed findings' probes (in `solid_diff/probes`), which the
 gate's iterations need not reach.
 The fix check: `cargo test -p solid_fuzz --release --test fixes -- --include-ignored` (Node and
-`pnpm install` for the runtime half; CI's `solid-equiv` job, about 7 s here on 8 threads); without
-`--include-ignored` only its static probes run.
+`pnpm install` for the runtime and type halves; CI's `solid-equiv` job). On a shared 8-core
+machine the gate (`every_fix_keeps_its_contract`) takes 30 to 35 s. About 12 s of that is the
+type half, whose four configurations run in parallel and take about 2 s longer than TypeScript 6
+alone; the pragma probe adds about 1 s. Without `--include-ignored` only its static probes run.

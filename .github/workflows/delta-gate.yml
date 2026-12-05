@@ -1,0 +1,89 @@
+name: delta gate (report)
+
+# The delta gate (crates/solid_diff/README.md, "The delta gate"): every diagnostic and every
+# suggestion that changes between a base and a head, over the fetched corpus, the in-repo inputs,
+# the rules' test sources, the fuzz fix reproductions and the composition matrix. The table is in
+# the job's summary and every row, untruncated, in the `delta-gate` artifact (TSV). Manual only,
+# and it never fails on a change: it reports, it does not gate.
+#
+#   gh workflow run delta-gate.yml --ref <branch>                              # the branch against its merge base with main
+#   gh workflow run delta-gate.yml --ref <branch> -f base=<rev> -f only=matrix -f rule=solid/reactivity
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "the base revision (default: the merge base of the branch with main)"
+        type: string
+        default: ""
+      only:
+        description: "a comma list of corpus, fixtures, matrix (default: all three)"
+        type: string
+        default: ""
+      rule:
+        description: "only rows of these rules (a comma list of ids)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delta-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  report:
+    name: delta gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The base: any revision, the merge base with main by default.
+          fetch-depth: 0
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@v6
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - name: The delta gate
+        env:
+          BASE: ${{ inputs.base }}
+          ONLY: ${{ inputs.only }}
+          RULE: ${{ inputs.rule }}
+        run: |
+          args=(--dir "$RUNNER_TEMP/delta-gate")
+          if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$RULE" ]; then args+=(--rule "$RULE"); fi
+          crates/solid_diff/scripts/delta-gate.sh "${args[@]}" > delta.md
+          {
+            echo "# Delta gate (${GITHUB_SHA::8})"
+            echo
+            # The summary's 1 MB limit: the first rows here, every row in the artifact.
+            head -n 800 delta.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv .
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: delta-gate
+          path: |
+            delta-*.tsv
+            ${{ runner.temp }}/delta-gate/*.log
+          if-no-files-found: warn

@@ -11,7 +11,13 @@
 //!   prints, and reports the same rule diagnostics as `check` (the whole harness also runs with
 //!   `solid-diff --checks`).
 //!
-//! `SOLID_DIFF_CHECKS_REPORT=<file>` writes every diagnostic (the corpus's too) to a file.
+//! `SOLID_DIFF_CHECKS_REPORT=<file>` writes every diagnostic (the corpus's too) to a file, with
+//! its span, message and every suggestion's message and edits: the report the delta gate
+//! (`crates/solid_scaling/scripts/delta-gate.sh`) writes on a base and a head and compares.
+//! `SOLID_DIFF_CHECKS_INPUTS=<dir>[:<dir>...]` adds the `.tsx`/`.jsx` files under each directory
+//! to the report (keyed `<dir's name>/<path>`): reported only, never in the golden nor fixed.
+//! `SOLID_DIFF_CHECKS_ONLY_INPUTS=1` reports those alone (the in-repo inputs and the corpus left
+//! out, and with them the golden and the fixes' checks).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -84,9 +90,95 @@ fn line_column(source: &str, offset: u32) -> (usize, usize) {
     (line, column)
 }
 
+/// One diagnostic of the report (`SOLID_DIFF_CHECKS_REPORT`): `<key>:<line>:<column> <rule>`,
+/// then indented: the message (a line break written `\n`), the span's first line, the span, and
+/// each suggestion's message and edits (`<line>:<column>-<line>:<column> "<replacement>"`). The
+/// delta gate's format: a line it does not know (an older report's) is read as absent on both
+/// sides.
+fn report_entry(report: &mut String, key: &str, source: &str, diagnostic: &Diagnostic) {
+    let (line, column) = line_column(source, diagnostic.start);
+    let (end_line, end_column) = line_column(source, diagnostic.end);
+    let _ = writeln!(
+        report,
+        "{key}:{line}:{column} {}\n  {}\n  > {}\n  span {line}:{column}-{end_line}:{end_column}",
+        diagnostic.code,
+        diagnostic.message.replace('\n', "\\n"),
+        source[diagnostic.start as usize..diagnostic.end as usize]
+            .lines()
+            .next()
+            .unwrap_or("")
+    );
+    for suggestion in &diagnostic.suggestions {
+        let _ = writeln!(report, "  fix {}", suggestion.message.replace('\n', "\\n"));
+        for edit in &suggestion.edits {
+            let (line, column) = line_column(source, edit.start);
+            let (end_line, end_column) = line_column(source, edit.end);
+            let _ = writeln!(
+                report,
+                "    edit {line}:{column}-{end_line}:{end_column} {:?}",
+                edit.replacement
+            );
+        }
+    }
+}
+
+/// The `.tsx`/`.jsx` files under each directory of `SOLID_DIFF_CHECKS_INPUTS`, sorted, each
+/// with its key (`<dir's name>/<path under it>`).
+fn extra_inputs() -> Vec<(String, Input)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "tsx" || extension == "jsx")
+            {
+                out.push(path);
+            }
+        }
+    }
+    let Some(dirs) = std::env::var_os("SOLID_DIFF_CHECKS_INPUTS") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for dir in std::env::split_paths(&dirs) {
+        let name = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut files = Vec::new();
+        walk(&dir, &mut files);
+        files.sort();
+        for path in files {
+            let relative = path.strip_prefix(&dir).unwrap_or(&path);
+            let relative = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let filename = path.file_name().unwrap().to_string_lossy().into_owned();
+            out.push((
+                format!("{name}/{relative}"),
+                Input {
+                    path,
+                    kind: InputKind::of(&filename),
+                    filename,
+                    source,
+                },
+            ));
+        }
+    }
+    out
+}
+
 #[test]
 fn rules_over_every_input() {
-    let inputs = inputs();
+    let only_extra = std::env::var_os("SOLID_DIFF_CHECKS_ONLY_INPUTS").is_some();
+    let inputs = if only_extra { Vec::new() } else { inputs() };
     let mut golden = String::new();
     let mut report = String::new();
     let mut counts: BTreeMap<(&'static str, String), usize> = BTreeMap::new();
@@ -100,20 +192,15 @@ fn rules_over_every_input() {
         let group = if input.in_corpus() { "corpus" } else { "repo" };
         for diagnostic in &diagnostics {
             let (line, column) = line_column(&input.source, diagnostic.start);
-            let location = format!("{}:{line}:{column} {}", input.key(), diagnostic.code);
             if !input.in_corpus() {
-                golden.push_str(&location);
-                golden.push('\n');
+                let _ = writeln!(
+                    golden,
+                    "{}:{line}:{column} {}",
+                    input.key(),
+                    diagnostic.code
+                );
             }
-            let _ = writeln!(
-                report,
-                "{location}\n  {}\n  > {}",
-                diagnostic.message,
-                input.source[diagnostic.start as usize..diagnostic.end as usize]
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-            );
+            report_entry(&mut report, &input.key(), &input.source, diagnostic);
             *counts.entry((group, diagnostic.code.clone())).or_default() += 1;
         }
         // Every fix compiles and removes one diagnostic of its rule.
@@ -151,13 +238,27 @@ fn rules_over_every_input() {
             }
         }
     }
+    let extra = extra_inputs();
+    for (key, input) in &extra {
+        let options = compile_options(input);
+        for diagnostic in rule_diagnostics(&input.source, &options).unwrap_or_default() {
+            report_entry(&mut report, key, &input.source, &diagnostic);
+            *counts
+                .entry(("extra", diagnostic.code.clone()))
+                .or_default() += 1;
+        }
+    }
     if let Some(path) = std::env::var_os("SOLID_DIFF_CHECKS_REPORT") {
         std::fs::write(path, &report).expect("write the report");
     }
     eprintln!(
-        "{} inputs, {fixes} fixes applied; diagnostics: {counts:#?}",
-        inputs.len()
+        "{} inputs and {} extra, {fixes} fixes applied; diagnostics: {counts:#?}",
+        inputs.len(),
+        extra.len()
     );
+    if only_extra {
+        return;
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("checks.golden");
     if std::env::var_os("SOLID_DIFF_UPDATE_CHECKS").is_some() {

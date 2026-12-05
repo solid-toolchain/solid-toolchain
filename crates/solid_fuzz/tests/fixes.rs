@@ -34,6 +34,12 @@ fn known(finding: &fixes::Finding) -> bool {
     })
 }
 
+/// The gate's inputs on which TypeScript 6.0.3's and 7.0.2's pragma scanners disagree on
+/// whether they check the file (`fixes::pragmas`): `<key> ts6=<checks> ts7=<checks>`. Exact: a
+/// new one fails the gate (a rule that relies on TypeScript checking such a file must answer
+/// Unknown there), and so does a listed one that no longer disagrees.
+const KNOWN_PRAGMAS: &[&str] = &[];
+
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, usize::from)
 }
@@ -106,6 +112,15 @@ fn every_fix_keeps_its_contract() {
     assert!(stats.runtime.rendered >= 700, "{stats:?}");
     // The type half compares fixes to TypeScript files it accepts (#146).
     assert!(stats.typed >= 100, "{stats:?}");
+    let pragmas: Vec<String> = stats
+        .pragmas
+        .iter()
+        .map(|pragma| format!("{} ts6={} ts7={}", pragma.key, pragma.ts6, pragma.ts7))
+        .collect();
+    assert_eq!(
+        pragmas, KNOWN_PRAGMAS,
+        "the inputs on which TypeScript 6's and 7's pragma scanners disagree moved"
+    );
 }
 
 // Probes: the check catches a fix that changes what it may not.
@@ -1840,7 +1855,25 @@ fn a_fix_typescript_rejects_fails() {
     let answers = fixes::typecheck(&[(&case, vec![fixed, dropped.apply(source)])]);
     assert_eq!(answers[0][0], fixes::Typed::Accepted);
     assert!(
-        matches!(&answers[0][1], fixes::Typed::Rejected(error) if error.starts_with("TS2322 ")),
+        matches!(&answers[0][1], fixes::Typed::Rejected(error)
+            if error.starts_with("TS2322 ") && error.ends_with("(tsc 6.0.3, strictNullChecks on)")),
+        "{answers:?}"
+    );
+    // A configuration that rejects the original compares nothing; one that accepts it does:
+    // `strictNullChecks` off accepts a read of a nullable value, so a fix's typo fails there.
+    let nullable = case_of("export function f(x: string | null) {\n  return x.length;\n}\n");
+    let nullable = Case {
+        input: Input {
+            filename: "input.ts".to_owned(),
+            ..nullable.input
+        },
+        ..nullable
+    };
+    let typo = nullable.input.source.replace("x.length", "x.lengthh");
+    let answers = fixes::typecheck(&[(&nullable, vec![typo])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error)
+            if error.starts_with("TS2551 ") && error.ends_with("(tsc 6.0.3, strictNullChecks off)")),
         "{answers:?}"
     );
     // A file TypeScript does not check, or an original it rejects, is not compared.
@@ -1863,6 +1896,50 @@ fn a_fix_typescript_rejects_fails() {
     assert_eq!(
         fixes::typecheck(&[(&rejected, vec![broken])]),
         [[fixes::Typed::NotCompared]]
+    );
+}
+
+/// The type half's pragma probe: TypeScript 6.0.3 and 7.0.2 read `@ts-nocheck` after a
+/// no-break space and with a digit suffix differently (IMPLEMENTER-CHECKLIST P); the canonical
+/// pragma, a prose comment naming it and `@ts-check` in JavaScript they read alike.
+#[test]
+#[ignore = "runs the type half's Node script (`pnpm install`): CI's solid-equiv job"]
+fn pragma_scanners_that_disagree_are_flagged() {
+    let body = "export const a: number = 1;\n";
+    let cases: Vec<Case> = [
+        ("canonical", "input.tsx", "// @ts-nocheck\n"),
+        ("nbsp", "input.tsx", "//\u{a0}@ts-nocheck\n"),
+        ("digit", "input.tsx", "// @ts-nocheck2\n"),
+        ("prose", "input.tsx", "// we never use @ts-nocheck here\n"),
+        (
+            "canonical-then-prose",
+            "input.tsx",
+            "// @ts-nocheck\n// no @ts-nocheck below\n",
+        ),
+        ("check-js", "input.jsx", "// @ts-check\n"),
+    ]
+    .into_iter()
+    .map(|(key, filename, pragma)| Case {
+        key: key.to_owned(),
+        check_js: Some(false),
+        input: Input {
+            path: key.into(),
+            filename: filename.to_owned(),
+            kind: InputKind::Jsx,
+            source: format!("{pragma}{body}"),
+        },
+    })
+    .collect();
+    let flagged: Vec<(String, bool, bool)> = fixes::pragmas(&cases)
+        .into_iter()
+        .map(|pragma| (pragma.key, pragma.ts6, pragma.ts7))
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            ("nbsp".to_owned(), false, true),
+            ("digit".to_owned(), true, false)
+        ]
     );
 }
 

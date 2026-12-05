@@ -187,6 +187,22 @@ fn fixes(
         findings.len(),
         started.elapsed().as_secs_f64()
     );
+    for pragma in &stats.pragmas {
+        println!(
+            "pragma: TypeScript 6 {} and TypeScript 7 {} {}",
+            if pragma.ts6 {
+                "checks"
+            } else {
+                "does not check"
+            },
+            if pragma.ts7 {
+                "checks"
+            } else {
+                "does not check"
+            },
+            pragma.key
+        );
+    }
     if findings.is_empty() {
         return ExitCode::SUCCESS;
     }
