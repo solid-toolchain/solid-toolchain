@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/valid-use-server` | a server directive the server-function pass ignores or rejects (`docs/rules/valid-use-server.md`): a module-level directive file's export whose value is never a function (the pass's export trace, `ExportedBinding::not_a_function`; nothing where the pass rejects the file), a directive on a method, getter or setter (the pass's own error and message, `CaptureError::Method`, only in a check-only host: `CheckCx::host_compiles`; not in a `.tsrx` module, whose pass runs on the compiled output), the directive's exact text as a statement past a body's prologue (`server::misplaced_directives`; not in server-only code); only where the host's pass runs (`serverDirective`) | none |
+| `solid/valid-use-server` | a server directive the server-function pass ignores or rejects (`docs/rules/valid-use-server.md`): a module-level directive file's export whose value is never a function (the pass's export trace, `ExportedBinding::not_a_function`, without what TypeScript erases; nothing where the pass rejects the file), a directive on a method, getter or setter (the pass's own error and message, `CaptureError::Method`, only in a check-only host: `CheckCx::host_compiles`; not in a `.tsrx` module, whose pass runs on the compiled output), the directive's exact text as a statement past a body's prologue (`server::misplaced_directives`; not in server-only code); only where the host's pass runs (`serverDirective`) | none |
 
 ## check-readme-decisions
 
@@ -10,11 +10,11 @@
 
 ## check-readme-facts
 
-- `valid-use-server`: the server-function pass's facts on a module-level directive file (`server_module`), its capture check (`server_captures`), the misplaced directive statements (`misplaced_directives`), the host's directive and whether it compiles (`host_compiles`), server code.
+- `valid-use-server`: the server-function pass's facts on a module-level directive file (`server_module`), its capture check (`server_captures`), the misplaced directive statements (`misplaced_directives`), the host's directive, server code.
 
 ## compiler-readme
 
-| `solid/valid-use-server` | a module-level `"use server"` file's export whose value is never a function (`registerServerReference` throws on it at load), a directive on a method (the server-function pass's own error, reported here only by `check`: a compile leaves it to `transformDirectives`), the directive's exact text after another statement of its body (not a directive: the pass ignores it); no fix |
+| `solid/valid-use-server` | a module-level `"use server"` file's export whose value is never a function (`registerServerReference` throws on it at load), a directive on a method (the server-function pass's own error, reported here too: the JSX `transform` never runs `transformDirectives`), the directive's exact text after another statement of its body (not a directive: the pass ignores it); no fix |
 
 ## architecture
 
@@ -23,8 +23,9 @@
   value is never a function (a literal, template, array or object literal, unary, binary or
   update expression: `ExportedBinding::not_a_function`), which Solid 2.0.4's
   `registerServerReference` throws on at load; nothing where the pass rejects the file. A
-  directive on a method, getter or setter: the pass's own error and message, in a check-only
-  host only (`Host::compiles`: a compile leaves it to the pass, one owner). The directive's
+  directive on a method, getter or setter: the pass's own error and message, in every host
+  (no compile runs the pass with the checks; the Vite plugin's pass rejects the module before
+  the JSX compile, so one report per run). The directive's
   exact text as a string statement past a module's or function body's prologue
   (`server::misplaced_directives`), not in server-only code. Only where the host's pass runs
   (`serverDirective`). No fix (moving a directive moves code between client and server), no
@@ -32,7 +33,7 @@
 
 ## lint-design-status
 
-✅ shipped, narrowed (`docs/rules/valid-use-server.md`: a directive file's export that is never a function, the pass's method error in check-only hosts, the exact directive text after another statement; no fix, no near misses, no wrappers)
+✅ shipped, narrowed (`docs/rules/valid-use-server.md`: a directive file's export that is never a function, the pass's method error, the exact directive text after another statement; no fix, no near misses, no wrappers)
 
 ## lint-design-plan
 

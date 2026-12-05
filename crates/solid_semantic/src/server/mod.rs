@@ -5,7 +5,10 @@
 //! their statement list, and only then looks for directives. The order it meets functions in
 //! (which numbers same-named ids) and the names it gives them are therefore those of the bubbled
 //! tree. The visitors here walk the original tree in that order: in each statement list, the
-//! named function declarations last to first, then everything else ([`bubbled_order`]).
+//! named function declarations last to first, then everything else ([`bubbled_order`]), under
+//! the list's [`plan`] (a declaration in a `switch` case, or one whose name another declaration
+//! of its scope binds, stays in place; a server function there moves above the `switch` or
+//! becomes a `var`).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -16,15 +19,17 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_syntax::Module;
 
 mod broadcast;
+mod bubbling;
 mod captures;
 mod exports;
 mod only;
 
 pub use broadcast::BroadcastError;
+pub use bubbling::{Hoist, List, hoist, plan};
 pub use captures::{CaptureError, Implicit, method_message};
 pub use exports::{
     Binding, ExportedBinding, ModuleExports, UnsupportedExport, UnsupportedReason,
-    synthesizes_default,
+    synthesizes_default, top_level_plan,
 };
 pub use only::ServerOnly;
 
@@ -242,6 +247,7 @@ pub fn extracted(module: &Module<'_>, directive: &str) -> Vec<NodeId> {
         path: Vec::new(),
         sites: Vec::new(),
         seen: FxHashMap::default(),
+        plans: BodyPlans::default(),
     };
     finder.visit_program(program);
     let mut sites: Vec<NodeId> = finder.sites.into_iter().map(|site| site.function).collect();
@@ -277,6 +283,7 @@ pub(crate) fn analyze(
             path: Vec::new(),
             sites: Vec::new(),
             seen: FxHashMap::default(),
+            plans: BodyPlans::default(),
         };
         finder.visit_program(program);
         (None, finder.sites, error)
@@ -334,29 +341,91 @@ pub fn dropped_signature(statement: &Statement<'_>) -> bool {
 }
 
 pub enum Bubbled<'s, 'a> {
-    /// `const f = function f() {}`, hoisted from a function declaration.
+    /// Hoisted from a function declaration to the top of its list ([`Hoist::Const`],
+    /// [`Hoist::Var`] or [`Hoist::Unbound`]).
     Hoisted(&'s Function<'a>),
     /// Any other statement, where it was.
     Kept(&'s Statement<'a>),
 }
 
-/// A statement list in its bubbled order: the hoisted functions last to first, then the rest
-/// (without the overload signatures bubbling drops).
+/// A statement list in its bubbled order, under its [`plan`]: the hoisted functions last to
+/// first, then the rest (without the overload signatures bubbling drops, and without the
+/// server functions of a `switch` case, which go above the `switch`).
 /// What bubbling leaves in a hoisted export's place (`export { f }`, `export default f`) holds
 /// nothing to visit, so it is not listed.
 pub fn bubbled_order<'s, 'a>(
     statements: &'s [Statement<'a>],
+    plan: Option<&'s [Hoist]>,
 ) -> impl Iterator<Item = Bubbled<'s, 'a>> {
     let hoisted = statements
         .iter()
+        .enumerate()
         .rev()
-        .filter_map(bubbled)
+        .filter(move |&(index, statement)| {
+            matches!(
+                hoist(plan, index, statement),
+                Hoist::Const | Hoist::Var | Hoist::Unbound
+            )
+        })
+        .filter_map(|(_, statement)| bubbled(statement))
         .map(Bubbled::Hoisted);
     let kept = statements
         .iter()
-        .filter(|statement| bubbled(statement).is_none() && !dropped_signature(statement))
-        .map(Bubbled::Kept);
+        .enumerate()
+        .filter(move |&(index, statement)| {
+            hoist(plan, index, statement) == Hoist::Kept && !dropped_signature(statement)
+        })
+        .map(|(_, statement)| Bubbled::Kept(statement));
     hoisted.chain(kept)
+}
+
+/// The [`plan`]s of the function bodies a walk is about to enter, by the body's id: a body's
+/// plan needs its function's parameters, which the walk has left behind when it reaches the
+/// body. Only plans other than the default are kept (rare: the map is usually empty).
+#[derive(Default)]
+pub struct BodyPlans(FxHashMap<NodeId, Vec<Hoist>>);
+
+impl BodyPlans {
+    /// Records the plan of `function`'s body, as the walk enters the function.
+    pub fn enter_function<'a>(
+        &mut self,
+        function: &Function<'a>,
+        is_site: impl Fn(&Function<'a>) -> bool,
+    ) {
+        if let Some(body) = &function.body {
+            self.enter(body, &function.params, is_site);
+        }
+    }
+
+    /// Records the plan of `arrow`'s body, as the walk enters the arrow.
+    pub fn enter_arrow<'a>(
+        &mut self,
+        arrow: &ArrowFunctionExpression<'a>,
+        is_site: impl Fn(&Function<'a>) -> bool,
+    ) {
+        if let Some(body) = arrow.get_function_body() {
+            self.enter(body, &arrow.params, is_site);
+        }
+    }
+
+    fn enter<'a>(
+        &mut self,
+        body: &FunctionBody<'a>,
+        params: &FormalParameters<'a>,
+        is_site: impl Fn(&Function<'a>) -> bool,
+    ) {
+        if let Some(plan) = plan(&body.statements, List::Scope, Some(params), is_site) {
+            self.0.insert(body.node_id(), plan);
+        }
+    }
+
+    /// The plan of `body`, as the walk reaches it.
+    pub fn take(&mut self, body: &FunctionBody<'_>) -> Option<Vec<Hoist>> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.remove(&body.node_id())
+    }
 }
 
 /// Every binding, reference and label name that has the shape `prefix_<n>` a generated name
@@ -420,11 +489,34 @@ struct Sites<'d> {
     path: Vec<String>,
     sites: Vec<Site>,
     seen: FxHashMap<String, u32>,
+    plans: BodyPlans,
 }
 
-impl Sites<'_> {
+impl<'d> Sites<'d> {
     fn has_directive(&self, body: Option<&FunctionBody<'_>>) -> bool {
         body.is_some_and(|body| has_directive(&body.directives, self.directive))
+    }
+
+    /// Whether the pass extracts this function declaration where the walk meets it: its body
+    /// holds the directive (nothing inside an extracted function is walked).
+    fn is_site(&self) -> impl Fn(&Function<'_>) -> bool + use<'d> {
+        let directive = self.directive;
+        move |function| {
+            function
+                .body
+                .as_deref()
+                .is_some_and(|body| has_directive(&body.directives, directive))
+        }
+    }
+
+    /// A statement list in the pass's order, under its plan.
+    fn list<'a>(&mut self, statements: &[Statement<'a>], plan: Option<&[Hoist]>) {
+        for statement in bubbled_order(statements, plan) {
+            match statement {
+                Bubbled::Hoisted(function) => self.visit_hoisted(function),
+                Bubbled::Kept(statement) => self.visit_statement(statement),
+            }
+        }
     }
 
     fn with_segment(&mut self, segment: Option<String>, walk: impl FnOnce(&mut Self)) {
@@ -490,13 +582,61 @@ impl<'a> Visit<'a> for Sites<'_> {
         solid_kernel::work::tick();
     }
 
+    /// A block's list (the other lists are their owners').
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
-        for statement in bubbled_order(statements) {
-            match statement {
-                Bubbled::Hoisted(function) => self.visit_hoisted(function),
-                Bubbled::Kept(statement) => self.visit_statement(statement),
+        self.list(statements, None);
+    }
+
+    fn visit_program(&mut self, program: &Program<'a>) {
+        let plan = plan(&program.body, List::Scope, None, self.is_site());
+        self.list(&program.body, plan.as_deref());
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        let plan = self.plans.take(body);
+        self.list(&body.statements, plan.as_deref());
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let is_site = self.is_site();
+        self.plans.enter_arrow(arrow, is_site);
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        let plan = plan(&block.body, List::Scope, None, self.is_site());
+        self.list(&block.body, plan.as_deref());
+    }
+
+    fn visit_ts_module_block(&mut self, block: &TSModuleBlock<'a>) {
+        let plan = plan(&block.body, List::Scope, None, self.is_site());
+        self.list(&block.body, plan.as_deref());
+    }
+
+    /// The server functions declared in the cases come first: the pass hoists them into a
+    /// block around the `switch`, in source order.
+    fn visit_switch_statement(&mut self, switch: &SwitchStatement<'a>) {
+        for case in &switch.cases {
+            let Some(plan) = plan(&case.consequent, List::Case, None, self.is_site()) else {
+                continue;
+            };
+            for (statement, hoist) in case.consequent.iter().zip(plan) {
+                if hoist == Hoist::AboveSwitch
+                    && let Some(function) = bubbled(statement)
+                {
+                    self.visit_hoisted(function);
+                }
             }
         }
+        walk::walk_switch_statement(self, switch);
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        if let Some(test) = &case.test {
+            self.visit_expression(test);
+        }
+        let plan = plan(&case.consequent, List::Case, None, self.is_site());
+        self.list(&case.consequent, plan.as_deref());
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
@@ -512,6 +652,8 @@ impl<'a> Visit<'a> for Sites<'_> {
     /// Reached by functions that are not extracted: their name names what is inside them.
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         let segment = self.own_name_segment(function.id.as_ref().map(|id| id.name.as_str()));
+        let is_site = self.is_site();
+        self.plans.enter_function(function, is_site);
         self.with_segment(segment, |sites| walk::walk_function(sites, function, flags));
     }
 
@@ -574,6 +716,8 @@ impl<'a> Visit<'a> for Sites<'_> {
         let segment = static_key_segment(&property.key);
         self.visit_property_key(&property.key);
         self.with_segment(segment, |sites| {
+            let is_site = sites.is_site();
+            sites.plans.enter_function(&property.value, is_site);
             walk::walk_function(sites, &property.value, ScopeFlags::Function);
         });
     }

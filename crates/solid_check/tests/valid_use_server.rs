@@ -130,6 +130,20 @@ fn not_misplaced() {
     }
 }
 
+/// #89 N2: what TypeScript erases is no export, so the pass registers none of it: an ambient
+/// declaration (`declare` drops its initializer's value too) or a type.
+#[test]
+fn erased_exports_are_not_registered() {
+    for source in [
+        "\"use server\";\nexport declare const x = 1;\nexport async function f() {}",
+        "\"use server\";\nexport declare let flags: number[];\nexport async function f() {}",
+        "\"use server\";\ninterface Shape { n: number }\nexport { Shape };\nexport async function f() {}",
+        "\"use server\";\nexport default interface Props {}\nexport async function f() {}",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
 /// The pass's own method error, under its message.
 #[test]
 fn methods_are_the_pass_error() {
@@ -152,15 +166,17 @@ fn methods_are_the_pass_error() {
     }
 }
 
-/// sol-pr13 P2: one owner. A compile leaves the method error to the server-function pass; the
-/// other reports stay (no compile reports them).
+/// #89: a compile reports the method error too. The JSX compile never runs the server-function
+/// pass, so its own refusals never hold the error (a bare `transform` with checks and no
+/// `transformDirectives` reported nothing); the Vite plugin's pass rejects the module before
+/// the JSX compile sees it. Every other report is the same in both hosts.
 #[test]
-fn a_compile_leaves_the_method_error_to_the_pass() {
+fn a_compile_reports_the_method_error_too() {
     let render = dom_render();
     let method =
         "const api = {\n  async getUser(id) {\n    \"use server\";\n    return 1;\n  },\n};";
     assert_eq!(check_host(method, &render, "use server", false).len(), 1);
-    assert!(check_host(method, &render, "use server", true).is_empty());
+    assert_eq!(check_host(method, &render, "use server", true).len(), 1);
     let export = "\"use server\";\nexport const LIMIT = 10;";
     assert_eq!(check_host(export, &render, "use server", true).len(), 1);
     let misplaced = "function f() {\n  g();\n  \"use server\";\n}";

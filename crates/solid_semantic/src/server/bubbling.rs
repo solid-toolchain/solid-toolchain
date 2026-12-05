@@ -1,0 +1,241 @@
+//! Where bubbling puts each function declaration of a statement list, decided once for the
+//! server-function pass and for every walk that reads the tree as the pass leaves it (the
+//! sites, client dead-code removal).
+//!
+//! Bubbling turns a named function declaration into `const f = function f() {}` at the top of
+//! its statement list ([`Hoist::Const`], what the reference transform does everywhere). That is
+//! the declaration's own behavior wherever it is the only binding of its name in a block's
+//! lexical scope, and it is wrong in two places, where the pass does something else:
+//!
+//! - **A `switch` case.** A case's declaration belongs to the whole `switch` block: another case
+//!   may call it, and a `const` at the top of its own case would still be in its temporal dead
+//!   zone there. The declaration stays where it is ([`Hoist::Kept`]), and a server function
+//!   (whose body moves out, leaving a reference that reads only module bindings) is hoisted into
+//!   a block around the `switch` ([`Hoist::AboveSwitch`]).
+//! - **A name another declaration of its var scope binds.** In a function body (or a script's
+//!   top level), a function declaration may share its name with a parameter, a `var` or
+//!   another function declaration; a `const` would declare it twice, a syntax error. The
+//!   declaration stays where it is ([`Hoist::Kept`]). A server function cannot stay, so it is
+//!   hoisted as `var f = function f() {}` when it is the last declaration of its name (the one
+//!   the binding starts with: [`Hoist::Var`]), and as an expression statement bound to nothing
+//!   when a later declaration overrides it ([`Hoist::Unbound`]). (At a module's top level a
+//!   function declaration is lexical: there, any such pair is already an early error.)
+
+use oxc_ast::ast::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::bubbled;
+
+/// What bubbling does with one statement of a list ([`plan`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hoist {
+    /// Stays where it is: any statement but a hoisted function declaration.
+    Kept,
+    /// `const f = function f() {}`, at the top of the list.
+    Const,
+    /// `var f = function f() {}`, at the top of the list: a server function whose name another
+    /// declaration of its scope binds, and the last function declaration of that name.
+    Var,
+    /// `(function f() {});`, at the top of the list: a server function whose name a later
+    /// function declaration of its scope binds. Extracted, but its binding is the later one's.
+    Unbound,
+    /// A server function declared in a `switch` case: `const f = function f() {}` in a block
+    /// that holds the `switch`.
+    AboveSwitch,
+}
+
+impl Hoist {
+    /// Whether the declaration leaves its place for the top of the list (or above the switch).
+    pub fn moves(self) -> bool {
+        self != Hoist::Kept
+    }
+}
+
+/// The kind of a statement list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// A function body, a program, a class static block or a namespace body: the list of a
+    /// var scope, where function declarations share bindings with parameters and `var`s.
+    Scope,
+    /// A block's list: its function declarations are lexical, each the only one of its name.
+    Block,
+    /// A `switch` case's consequent.
+    Case,
+}
+
+/// Each statement's [`Hoist`] in `statements`, a list of kind `list` (with the `params` of its
+/// function, for a function body). `is_site` says whether a function declaration is one the
+/// pass extracts. `None` when bubbling does the default: [`Hoist::Const`] for each
+/// [`bubbled`] declaration, [`Hoist::Kept`] for the rest ([`hoist`] reads either).
+///
+/// A var scope's names are collected only when its list declares a function, from its
+/// statements alone (never an expression: no `var` is in one outside a nested function), so
+/// each statement is read at most once per enclosing var scope.
+pub fn plan<'a>(
+    statements: &[Statement<'a>],
+    list: List,
+    params: Option<&FormalParameters<'a>>,
+    is_site: impl Fn(&Function<'a>) -> bool,
+) -> Option<Vec<Hoist>> {
+    match list {
+        List::Block => None,
+        List::Case => {
+            if !statements
+                .iter()
+                .any(|statement| bubbled(statement).is_some())
+            {
+                return None;
+            }
+            Some(
+                statements
+                    .iter()
+                    .map(|statement| match bubbled(statement) {
+                        Some(function) if is_site(function) => Hoist::AboveSwitch,
+                        _ => Hoist::Kept,
+                    })
+                    .collect(),
+            )
+        }
+        List::Scope => {
+            // The function declarations of the list, by name: how many, and the last.
+            let mut declared: FxHashMap<&str, (u32, usize)> = FxHashMap::default();
+            for (index, statement) in statements.iter().enumerate() {
+                solid_kernel::work::tick();
+                if let Some(function) = bubbled(statement) {
+                    let name = function.id.as_ref().map_or("", |id| id.name.as_str());
+                    let entry = declared.entry(name).or_insert((0, index));
+                    entry.0 += 1;
+                    entry.1 = index;
+                }
+            }
+            if declared.is_empty() {
+                return None;
+            }
+            let mut redeclared: FxHashSet<&str> = declared
+                .iter()
+                .filter(|(_, (count, _))| *count > 1)
+                .map(|(name, _)| *name)
+                .collect();
+            let mut also_bound = |name: &str| {
+                if let Some((key, _)) = declared.get_key_value(name) {
+                    redeclared.insert(key);
+                }
+            };
+            if let Some(params) = params {
+                for param in &params.items {
+                    for id in param.pattern.get_binding_identifiers() {
+                        also_bound(&id.name);
+                    }
+                }
+                if let Some(rest) = &params.rest {
+                    for id in rest.rest.argument.get_binding_identifiers() {
+                        also_bound(&id.name);
+                    }
+                }
+            }
+            var_names(statements, &mut also_bound);
+            if redeclared.is_empty() {
+                return None;
+            }
+            Some(
+                statements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, statement)| {
+                        let Some(function) = bubbled(statement) else {
+                            return Hoist::Kept;
+                        };
+                        let name = function.id.as_ref().map_or("", |id| id.name.as_str());
+                        if !redeclared.contains(name) {
+                            Hoist::Const
+                        } else if !is_site(function) {
+                            Hoist::Kept
+                        } else if declared[name].1 == index {
+                            Hoist::Var
+                        } else {
+                            Hoist::Unbound
+                        }
+                    })
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// What bubbling does with the statement at `index` of a list whose [`plan`] is `plan`.
+pub fn hoist(plan: Option<&[Hoist]>, index: usize, statement: &Statement<'_>) -> Hoist {
+    match plan {
+        Some(plan) => plan[index],
+        None if bubbled(statement).is_some() => Hoist::Const,
+        None => Hoist::Kept,
+    }
+}
+
+/// Calls `bound` with every name a `var` declares in `statements` (a var scope's list), nested
+/// statements included and nested functions, classes and namespaces left out. A worklist, not
+/// recursion: the nesting is the input's.
+fn var_names<'s>(statements: &'s [Statement<'_>], bound: &mut impl FnMut(&str)) {
+    let declaration = |declaration: &VariableDeclaration<'_>, bound: &mut dyn FnMut(&str)| {
+        if declaration.kind == VariableDeclarationKind::Var && !declaration.declare {
+            for declarator in &declaration.declarations {
+                for id in declarator.id.get_binding_identifiers() {
+                    bound(&id.name);
+                }
+            }
+        }
+    };
+    let mut pending: Vec<&'s Statement<'_>> = statements.iter().collect();
+    while let Some(statement) = pending.pop() {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::VariableDeclaration(it) => declaration(it, bound),
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::VariableDeclaration(it) = &export.declaration {
+                    declaration(it, bound);
+                }
+            }
+            Statement::BlockStatement(block) => pending.extend(&block.body),
+            Statement::IfStatement(it) => {
+                pending.push(&it.consequent);
+                pending.extend(&it.alternate);
+            }
+            Statement::ForStatement(it) => {
+                if let Some(ForStatementInit::VariableDeclaration(init)) = &it.init {
+                    declaration(init, bound);
+                }
+                pending.push(&it.body);
+            }
+            Statement::ForInStatement(it) => {
+                if let ForStatementLeft::VariableDeclaration(left) = &it.left {
+                    declaration(left, bound);
+                }
+                pending.push(&it.body);
+            }
+            Statement::ForOfStatement(it) => {
+                if let ForStatementLeft::VariableDeclaration(left) = &it.left {
+                    declaration(left, bound);
+                }
+                pending.push(&it.body);
+            }
+            Statement::WhileStatement(it) => pending.push(&it.body),
+            Statement::DoWhileStatement(it) => pending.push(&it.body),
+            Statement::LabeledStatement(it) => pending.push(&it.body),
+            Statement::WithStatement(it) => pending.push(&it.body),
+            Statement::TryStatement(it) => {
+                pending.extend(&it.block.body);
+                if let Some(handler) = &it.handler {
+                    pending.extend(&handler.body.body);
+                }
+                if let Some(finalizer) = &it.finalizer {
+                    pending.extend(&finalizer.body);
+                }
+            }
+            Statement::SwitchStatement(it) => {
+                for case in &it.cases {
+                    pending.extend(&case.consequent);
+                }
+            }
+            _ => {}
+        }
+    }
+}

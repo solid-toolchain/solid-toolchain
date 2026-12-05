@@ -7,7 +7,7 @@ pass's own facts decide. Report only, never a fix.
 
 | Report | Decided by | Why it is wrong under Solid 2.0.4 |
 | --- | --- | --- |
-| An export of a module-level directive file whose value is never a function (a literal, template, array or object literal, unary, binary or update expression, TS wrappers looked through) | the pass's export trace (`ExportedBinding::not_a_function`); nothing where the pass rejects the file | `registerServerReference` throws when the server build loads the module |
+| An export of a module-level directive file whose value is never a function (a literal, template, array or object literal, unary, binary or update expression, TS wrappers looked through) | the pass's export trace (`ExportedBinding::not_a_function`), which leaves out what TypeScript erases (`export declare const x = 1`, an exported interface or type alias); nothing where the pass rejects the file | `registerServerReference` throws when the server build loads the module |
 | A directive on a method, getter or setter | the pass's capture check (`CaptureError::Method`), its message | the pass rejects the file (`solid/server-function`); reported by the rule only in a check-only host (`solid-check`, the LSP): a compile leaves it to the pass; never on a `.tsrx` module (below) |
 | The directive's exact text as a statement past a module's or function body's prologue | `server::misplaced_directives` (the parser's prologue, the literal text, not parenthesized); not in server-only code | not a directive: the pass ignores it, the function or module stays where it is |
 

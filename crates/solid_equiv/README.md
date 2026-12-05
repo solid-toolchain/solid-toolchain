@@ -385,6 +385,14 @@ function declared in a `switch` case, sol-pr76 §2), run by the engine as writte
 around it is extracted by `transformDirectives`, registered and called in Solid 2.0.4's
 server-function registry, in production and development, with the built-ins intact and
 replaced, and never reads it; each rejected one's control does;
+`tests/server_bubbling.rs`: the server-function pass's rewrite of function declarations
+(#74, #89: a function or a server function declared in a `switch` case, a discriminant that
+reads a hoisted name, a name a `var`, a parameter or another declaration also binds, the
+exports TypeScript erases) through `runner/server_modules.cjs`, which loads each module as an
+ES module in Node with no bundler (esbuild rewrites a case's function declaration itself) and
+Solid 2.0.4's own server or browser build: the server build behaves as the module as written
+(its references called in a request event), and the client build's references carry the same
+ids;
 `tests/style_prop.rs`: `solid/style-prop`'s verdicts against what the DOM, SSR and hydration
 leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, which reads the
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
