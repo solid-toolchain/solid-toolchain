@@ -1382,10 +1382,11 @@ pub enum Tracked {
 /// - [`Changes::Never`] is a proof: only it may grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changes {
-    /// A write is seen, and may run ([`Writer`]). The possibility only: the setter may never
-    /// run, a memo may compute an equal value; and a plain signal's may still be proven never
-    /// to change by the longer question [`Calls::never`] asks ([`Never::Inert`]), which every
-    /// reader whose subject is more than one direct read of it ignores (#166).
+    /// A write is seen ([`Writer`]), and this answer does not rule it out. The possibility
+    /// only: the setter may never run, a memo may compute an equal value; and a plain signal's
+    /// may still be proven never to change by the longer question [`Calls::never`] asks
+    /// ([`Never::Inert`]), which every reader whose subject is more than one direct read of it
+    /// ignores (#166).
     Shown(Writer),
     /// No write is seen, and none is proven impossible.
     NotShown(Unshown),
@@ -5299,11 +5300,11 @@ impl Walk<'_> {
             &uses[start..end]
         };
 
-        // What can change ([`Calls::changes`]): a signal or a store whose setter is used (the
-        // first use, [`Writer::Setter`]); then,
-        // to a fixed point along the reads, a memo whose function, written in place, calls a
-        // changing accessor or memo whenever it runs. One pass over the
-        // primitives, one over the uses, one over the edges.
+        // What can change ([`Calls::changes`]): a signal or a store whose setter is used (its
+        // first use is the [`Writer::Setter`]); then, to a fixed point along the reads, a memo
+        // whose function, written in place, calls a changing accessor or memo whenever it runs
+        // (that read is the [`Writer::Read`]). And what never does ([`Never::Setterless`]). One
+        // pass over the primitives, one over the uses, one over the edges.
         let mut changing: FxHashMap<SymbolId, Writer> = FxHashMap::default();
         let mut setterless: FxHashSet<SymbolId> = FxHashSet::default();
         let mut setters: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
@@ -5393,9 +5394,9 @@ impl Walk<'_> {
                 }
             }
             // The setter uses that write the value their plain signal was given
-            // ([`Never::Inert`]): a direct call of the setter (its recorded call, by the use's link)
-            // given, as its only argument, a literal of the same text as the signal's only
-            // argument (Solid's default `equals` is `===`). One pass over the uses.
+            // ([`Never::Inert`]): a direct call of the setter (its recorded call, by the use's
+            // link) given, as its only argument, a literal of the same text as the signal's
+            // only argument (Solid's default `equals` is `===`). One pass over the uses.
             if !initial_of.is_empty() {
                 for raw in &self.uses {
                     solid_kernel::work::tick();

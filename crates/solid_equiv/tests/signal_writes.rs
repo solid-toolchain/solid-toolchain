@@ -37,7 +37,8 @@
 //!   signal's read.
 //! - **Silent and stale, as on `main`** (follow-ups): a branch a known literal always takes
 //!   (`createSignal(true)`'s `a() ? b() : 0`), a memo's early return (`if (!a()) return 0;
-//!   return b();`), the sum of a memo that never changes and one that does (`m() + n()`).
+//!   return b();`), the sum of a memo that never changes and one that does (`m() + n()`), a
+//!   source with no write shown holding `false` before `||` (`a() || b()`: `b` always runs).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -950,6 +951,34 @@ const n = createMemo(() => b());"#,
         condition: r#"m() + n()"#,
         shape: Shape::Snapshot,
         rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    // Research 2.2: a source with no write shown (`Changes::Never` here, `Changes::NotShown`
+    // for an optimistic or a derived one) holding `false` decides `a() || b()`: `b` runs on
+    // every evaluation, but a read behind `||` is no evidence, so the early return is silent,
+    // as on `main` (stale: a follow-up of the first-witness summary, research C1, 2.9).
+    Probe {
+        name: "cro-setterless-false-or",
+        declarations: "",
+        local: r#"const [a] = createSignal(false, {});
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() || b()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "cro-optimistic-false-or",
+        declarations: "",
+        local: r#"const [a] = createOptimistic(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() || b()",
+        shape: Shape::Return,
+        rule: CRO,
         reported: false,
         stale: true,
     },
