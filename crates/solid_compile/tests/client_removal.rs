@@ -4,7 +4,8 @@
 //! must stay: dropped, the client throws a `ReferenceError` (`solid_equiv`'s
 //! `tests/client_removal.rs` runs these shapes). Each source below declares `a`, which only a
 //! server function reads, in a pattern position, with `helper` (imported) in its default, key or
-//! initializer, and calls `helper` from client code too.
+//! initializer, and calls `helper` from client code too. A value sharing its name with a type
+//! goes past the type as if it were not there (#219).
 
 use solid_compile::{DirectivesOptions, transform_directives};
 
@@ -179,5 +180,86 @@ fn a_server_function_in_a_removed_default_counts_once() {
             client.contains("export const read = createServerReference_1("),
             "{declaration}\n{client}"
         );
+    }
+}
+
+/// #219: a value sharing its name with a type (one merged symbol, the type declared first) goes
+/// as if the type were not there: the type is erased, and its references are neither reads nor
+/// writes. The type stays wherever it is still named.
+#[test]
+fn a_value_named_like_a_type_goes_past_it() {
+    for declaration in [
+        // #219 as filed.
+        "type a = string;\nconst a = db.find();",
+        "type a = string;\nconst { a = helper() } = db.find();",
+        "interface a {}\nconst a = db.find();",
+        "interface a { x: number }\nconst [a = helper()] = db.find();",
+        // Ambient and exported types: `export type` exports the type alone.
+        "declare interface a {}\nconst a = db.find();",
+        "export type a = string;\nconst a = db.find();",
+        "export interface a {}\nlet a = db.find();",
+        // The type in the removed value's own annotation.
+        "type a = { n: string };\nconst a: a = db.find();",
+        "interface a { n: string }\nconst { a = helper() }: { a: a } = db.find();",
+        // A class, both a type and a value, merged with an interface.
+        "interface a { y: unknown }\nclass a { x = helper(); y = db.find(); }",
+        // A function and its overload signature.
+        "type a = () => unknown;\nfunction a(): unknown;\nfunction a(x?: unknown) { return [x, db.find()]; }",
+        // A `.d.ts`-style ambient value: nothing runs, nothing to keep.
+        "interface a {}\ndeclare const a: a;\nexport const n = 1;",
+        // The type named by kept client code, and `typeof` the value in a kept type: both
+        // erased.
+        "type a = { n: unknown };\nconst a = db.find();\nexport const typed: a = { n: 1 };",
+        "type a = string;\nconst a = db.find();\nexport type T = typeof a;",
+        "interface a {}\nconst a = db.find();\nexport function typed(x: a): a { return x; }",
+    ] {
+        let client = keeps_the_helper(declaration);
+        assert!(!client.contains("const a"), "{declaration}\n{client}");
+        assert!(!client.contains("class a"), "{declaration}\n{client}");
+        assert!(!client.contains("function a("), "{declaration}\n{client}");
+    }
+}
+
+/// #219: past the type, a value the client still uses stays, and so does what it reads: a read,
+/// `typeof` in a value position, an export of the merged name, a write (the binding stays
+/// without its value).
+#[test]
+fn a_value_named_like_a_type_stays_while_used() {
+    for (declaration, kept) in [
+        (
+            "type a = string;\nconst a = db.find();\nexport const read = () => a;",
+            "const a = db.find()",
+        ),
+        (
+            "type a = string;\nconst a = db.find();\nexport const kind = () => typeof a;",
+            "const a = db.find()",
+        ),
+        (
+            "interface a {}\nconst a = db.find();\nexport { a };",
+            "const a = db.find()",
+        ),
+        (
+            "interface a { y: unknown }\nclass a { y = db.find(); }\nexport const make = () => new a();",
+            "class a",
+        ),
+        (
+            "type a = string;\nlet a = db.find();\nexport function reset() { a = \"x\"; }",
+            "let a;",
+        ),
+        (
+            "interface a {}\nclass a { y = db.find(); }\nexport function reset() { a = class {}; }",
+            "let a;",
+        ),
+    ] {
+        let source = format!(
+            "import {{ db }} from \"./db.server\";\n{declaration}\nexport async function list() {{ \"use server\"; return a; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(client.contains(kept), "{declaration}\n{client}");
+        if kept == "let a;" {
+            assert!(!client.contains("./db.server"), "{declaration}\n{client}");
+        } else {
+            assert!(client.contains("./db.server"), "{declaration}\n{client}");
+        }
     }
 }
