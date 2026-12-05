@@ -102,6 +102,27 @@
 //! Every answer is held to Solid 2.0.4 by `solid_equiv/tests/evaluation.rs` (an evaluation
 //! counter, one source written at a time).
 //!
+//! # Slots: every leaf, not the first
+//!
+//! Each part's answer is kept as three independent slots ([`Slots`]), each filled by the
+//! leaves of its own class only, so that reclassifying one leaf can change only its own slot,
+//! never another leaf's (research 2.9; the first-witness failures of #166, class C1):
+//!
+//! - [`Slots::certain`]: a proven tracked read of a source that changes, evaluated whenever
+//!   the part is (the first in evaluation order);
+//! - [`Slots::conditional`]: such a read that may never run (a branch the constants do not
+//!   decide, after a `?.`): the earliest in the source;
+//! - [`Slots::unknown`]: the first leaf not decided that is not a changing read
+//!   ([`Undecided`]: a call, a member, [`Undecided::Unchanging`], …), in evaluation order;
+//!
+//! and how settled the decided leaves are ([`Slots::settled`]). [`Reruns`] is a summary of
+//! the slots, for the readers whose policy is one of its aggregates ([`Reruns::is_yes`]: a
+//! certain read; [`Reruns::is_no`]: no slot filled; [`Reruns::never_changes`]): those answers
+//! do not depend on which leaf comes first. Its [`Evidence`] and [`Why`] do (the first certain
+//! read; the first of the conditional reads and the unknown leaves, a conditional read as
+//! [`Undecided::Conditional`]): a reader whose policy depends on what a leaf is asks the slots,
+//! or each leaf, never the summary's witness of a compound expression.
+//!
 //! # Cost
 //!
 //! Each expression node is visited once per position (passed through or converted) and its
@@ -236,6 +257,75 @@ pub enum Undecided {
     Opaque,
 }
 
+/// A part's answer, slot by slot (see the module documentation, "Slots"): each slot is
+/// filled only by leaves of its own class, so a leaf's class moves its own slot alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slots {
+    /// The first proven tracked read of a source that changes, evaluated whenever the part
+    /// is, in evaluation order ([`Reruns::Yes`]'s evidence).
+    pub certain: Option<Evidence>,
+    /// A proven tracked read of a source that changes, on a branch the constants do not decide
+    /// or after a `?.`: it may never run (the earliest in the source).
+    pub conditional: Option<Evidence>,
+    /// The first leaf not decided that is not a changing read, in evaluation order.
+    pub unknown: Option<Why>,
+    /// How settled the decided leaves are: the least settled of them ([`Settled::Invariant`]
+    /// when there is none).
+    pub settled: Settled,
+    /// The first of the conditional reads (as [`Undecided::Conditional`]) and the unknown
+    /// leaves, in evaluation order: the summary's [`Why`] ([`Slots::reruns`]).
+    first: Option<Why>,
+}
+
+impl Slots {
+    /// One leaf's slots.
+    fn leaf(answer: Reruns) -> Slots {
+        let mut slots = Slots {
+            certain: None,
+            conditional: None,
+            unknown: None,
+            settled: Settled::Invariant,
+            first: None,
+        };
+        match answer {
+            Reruns::Yes(evidence) => slots.certain = Some(evidence),
+            Reruns::No(settled) => slots.settled = settled,
+            Reruns::Unknown(why) => {
+                slots.unknown = Some(why);
+                slots.first = Some(why);
+            }
+        }
+        slots
+    }
+
+    /// The summary ([`Reruns`]): `Yes` with the first certain read; else `Unknown` with the
+    /// first of the conditional reads and the unknown leaves; else `No`, as settled as the
+    /// least settled leaf.
+    pub fn reruns(&self) -> Reruns {
+        match (self.certain, self.first) {
+            (Some(evidence), _) => Reruns::Yes(evidence),
+            (None, Some(why)) => Reruns::Unknown(why),
+            (None, None) => Reruns::No(self.settled),
+        }
+    }
+
+    /// The part evaluated only on a branch not decided: its certain reads are conditional.
+    fn conditional(mut self) -> Slots {
+        if let Some(evidence) = self.certain.take() {
+            // The summary's witness: the first certain read, as a conditional one.
+            self.first = Some(Why {
+                span: evidence.span,
+                kind: Undecided::Conditional,
+            });
+            self.conditional = Some(match self.conditional {
+                Some(other) if other.span.start <= evidence.span.start => other,
+                _ => evidence,
+            });
+        }
+        self
+    }
+}
+
 /// What the fact reads: the module's call graph, constants, origins and imports, all built on
 /// the same tree and `scoping`.
 #[derive(Clone, Copy)]
@@ -250,7 +340,7 @@ pub struct Inputs<'f> {
 /// One part's answer, on the walk's stack and kept by node.
 #[derive(Clone, Copy, Debug)]
 struct Part {
-    answer: Reruns,
+    slots: Slots,
     /// A link or a call of an optional chain that a `?.` at or before it may skip: what the
     /// chain evaluates after it (a key, the arguments) may never run. Within the chain only: a
     /// parenthesis or the chain's end clears it.
@@ -263,7 +353,7 @@ struct Part {
 impl Part {
     fn plain(answer: Reruns) -> Part {
         Part {
-            answer,
+            slots: Slots::leaf(answer),
             short: false,
             array: false,
         }
@@ -322,30 +412,22 @@ enum Step<'e, 'a> {
     },
 }
 
-/// A part evaluated only on a branch not decided: its proven read may never run, so it is no
-/// evidence (`Unknown`, [`Undecided::Conditional`]).
-fn conditional(answer: Reruns) -> Reruns {
-    match answer {
-        Reruns::Yes(evidence) => unknown(evidence.span, Undecided::Conditional),
-        answer => answer,
+/// The combination of the parts' slots in evaluation order, slot by slot: the first certain
+/// read, the earliest conditional read, the first unknown leaf, the least settled leaf. No slot
+/// reads another's.
+fn combine(parts: impl IntoIterator<Item = Slots>) -> Slots {
+    let mut combined = Slots::leaf(Reruns::No(Settled::Invariant));
+    for part in parts {
+        combined.certain = combined.certain.or(part.certain);
+        combined.conditional = match (combined.conditional, part.conditional) {
+            (Some(first), Some(other)) if other.span.start < first.span.start => Some(other),
+            (first, other) => first.or(other),
+        };
+        combined.unknown = combined.unknown.or(part.unknown);
+        combined.first = combined.first.or(part.first);
+        combined.settled = combined.settled.min(part.settled);
     }
-}
-
-/// The combination of answers in evaluation order: the first `Yes`; else the first `Unknown`;
-/// else `No`, as settled as the least settled.
-fn combine(answers: impl IntoIterator<Item = Reruns>) -> Reruns {
-    let mut unknown = None;
-    let mut settled = Settled::Invariant;
-    for answer in answers {
-        match answer {
-            Reruns::Yes(_) => return answer,
-            Reruns::Unknown(_) => {
-                unknown.get_or_insert(answer);
-            }
-            Reruns::No(how) => settled = settled.min(how),
-        }
-    }
-    unknown.unwrap_or(Reruns::No(settled))
+    combined
 }
 
 fn unknown(span: Span, kind: Undecided) -> Reruns {
@@ -567,9 +649,15 @@ impl Evaluation {
     /// by node, with every part's answer: a part's answer is its own, whichever expression
     /// around it was asked first.
     pub fn of(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Reruns {
+        self.slots(inputs, expression).reruns()
+    }
+
+    /// `expression`'s answer slot by slot ([`Slots`]; see the module documentation), kept by
+    /// node as [`Evaluation::of`]'s.
+    pub fn slots(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Slots {
         let key = (expression.node_id(), false);
         if let Some(part) = self.answers.borrow().get(&key) {
-            return part.answer;
+            return part.slots;
         }
         let mut walk = Walk {
             inputs,
@@ -614,7 +702,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Reruns {
+    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Slots {
         let mut work: Vec<Step<'e, 'a>> = vec![Step::Enter(root, false)];
         let mut done: Vec<Part> = Vec::new();
         while let Some(step) = work.pop() {
@@ -653,7 +741,7 @@ impl Walk<'_, '_> {
                             let called = key || call;
                             for (index, part) in parts.iter_mut().enumerate().skip(object) {
                                 if called && (key || index >= arguments) {
-                                    part.answer = conditional(part.answer);
+                                    part.slots = part.slots.conditional();
                                 }
                             }
                             short = called && !top;
@@ -671,13 +759,13 @@ impl Walk<'_, '_> {
                     }
                     let answers = parts.iter().enumerate().map(|(index, part)| {
                         if index >= from {
-                            conditional(part.answer)
+                            part.slots.conditional()
                         } else {
-                            part.answer
+                            part.slots
                         }
                     });
                     let part = Part {
-                        answer: combine(answers.chain(own)),
+                        slots: combine(answers.chain(own.map(Slots::leaf))),
                         short,
                         array,
                     };
@@ -691,8 +779,8 @@ impl Walk<'_, '_> {
             }
         }
         done.pop().map_or_else(
-            || unknown(root.span(), Undecided::Other),
-            |part| part.answer,
+            || Slots::leaf(unknown(root.span(), Undecided::Other)),
+            |part| part.slots,
         )
     }
 

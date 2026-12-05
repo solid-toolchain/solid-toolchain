@@ -121,7 +121,7 @@
 //! expression again, and nothing else. So a top-level `const` whose initializer is a call of one
 //! with no argument (`const label = full()`) holds what `const label = <the body>` would hold,
 //! read once when the call ran: it is a snapshot exactly when that `const` would be one, with
-//! the body's source, derivation, inlining, candidates and pending memo. Its read is the call,
+//! the body's source, derivation, inlining, candidates and pending memos. Its read is the call,
 //! its only root the callee (a binding never written): writing `full()` where the local is used
 //! evaluates the body again, which is the body's read alone when the body is
 //! [`Inline::Exact`]. A body is decided once per component, however many `const`s call it, and
@@ -437,9 +437,13 @@ pub struct Snapshot {
     pub candidates: Arc<[Candidate]>,
     /// Spelled as a snapshot on purpose (see the module documentation).
     pub intended: bool,
-    /// The computed source (a memo, a derived signal) the read waits on: a snapshot only if
-    /// [`Timing::changes`] says it changes.
-    pub pending: Option<SymbolId>,
+    /// The computed sources (memos, derived signals) the read waits on, when it reads no other
+    /// source once: every one read whenever the initializer is, in evaluation order (each leaf
+    /// in its own slot, research 2.9: not only the first). Empty when a proven source is read
+    /// once ([`Snapshot::source`]). A snapshot only if [`Timing::changes`] says one of them
+    /// changes: each reader states which it asks ([`Snapshot::pending_first`]). Shared, as
+    /// [`Snapshot::candidates`].
+    pub pending: Arc<[SymbolId]>,
     /// The read is a call of this derived function (see the module documentation): `read` is
     /// the call (`full()`), `roots` its callee, and the other fields are its body's.
     pub through: Option<SymbolId>,
@@ -450,6 +454,14 @@ pub struct Snapshot {
     /// those props ever change ([`Captures::props_constant`]): if none does, nothing the
     /// snapshot holds can go stale. Shared, as [`Snapshot::candidates`].
     pub props: Option<Arc<[(SymbolId, CompactStr)]>>,
+}
+
+impl Snapshot {
+    /// The first computed source the read waits on ([`Snapshot::pending`]), in evaluation
+    /// order: the policy of a reader that asks one of them only.
+    pub fn pending_first(&self) -> Option<SymbolId> {
+        self.pending.first().copied()
+    }
 }
 
 /// Copying a snapshot copies its roots, as many as its read's leaves: one `memmove`, which
@@ -469,7 +481,7 @@ impl Clone for Snapshot {
             roots: self.roots.clone(),
             candidates: Arc::clone(&self.candidates),
             intended: self.intended,
-            pending: self.pending,
+            pending: Arc::clone(&self.pending),
             through: self.through,
             props: self.props.clone(),
         }
@@ -1710,7 +1722,7 @@ impl Walk<'_> {
                 roots: vec![(callee.span, Some(function))],
                 candidates: Arc::clone(&snapshot.candidates),
                 intended,
-                pending: snapshot.pending,
+                pending: Arc::clone(&snapshot.pending),
                 through: Some(function),
                 props: snapshot.props.clone(),
             },
@@ -1863,7 +1875,7 @@ impl Walk<'_> {
                         roots: vec![(root.span, Some(symbol))],
                         candidates: Arc::default(),
                         intended: intended_name(key) || intended_name(&local.name),
-                        pending: None,
+                        pending: Arc::default(),
                         through: None,
                         props: None,
                     },
@@ -2108,12 +2120,13 @@ impl Walk<'_> {
     }
 
     /// An initializer computed from reads made once (see the module documentation), as a
-    /// snapshot, and the memo it waits on.
+    /// snapshot, and the memos it waits on.
     fn whole(&self, init: &Expression<'_>) -> Option<Snapshot> {
         let mut roots = Vec::new();
         let mut candidates = Vec::new();
         let mut source: Option<Source> = None;
-        let mut memo = None;
+        // Every computed source read whenever the initializer is, in evaluation order.
+        let mut memos: Vec<(SymbolId, Source)> = Vec::new();
         let mut intended = false;
         // The first read declined with a reason: the binding's, when nothing else is read.
         let mut declined: Option<Unproven> = None;
@@ -2206,8 +2219,8 @@ impl Walk<'_> {
                             source.get_or_insert(found);
                         }
                         Leaf::Pending(symbol, found) => {
-                            if source.is_none() && memo.is_none() {
-                                memo = Some((symbol, found));
+                            if source.is_none() {
+                                memos.push((symbol, found));
                             }
                         }
                         Leaf::Candidate(candidate) => {
@@ -2219,12 +2232,14 @@ impl Walk<'_> {
                 _ => return None,
             }
         }
-        // A proven source wins over a memo that may not change; candidates count only when
+        // A proven source wins over memos that may not change; candidates count only when
         // nothing else is read once.
-        let (source, memo) = match (source, memo) {
-            (Some(source), _) => (source, None),
-            (None, Some((computed, found))) => (found, Some((computed, found))),
-            (None, None) if !candidates.is_empty() => (Source::Accessor, None),
+        let (source, memos): (Source, Arc<[SymbolId]>) = match (source, memos.first()) {
+            (Some(source), _) => (source, Arc::default()),
+            (None, Some(&(_, found))) => {
+                (found, memos.iter().map(|&(computed, _)| computed).collect())
+            }
+            (None, None) if !candidates.is_empty() => (Source::Accessor, Arc::default()),
             (None, None) => {
                 self.why.set(declined);
                 return None;
@@ -2254,7 +2269,7 @@ impl Walk<'_> {
             roots,
             candidates: candidates.into(),
             intended,
-            pending: memo.map(|(computed, _)| computed),
+            pending: memos,
             through: None,
             props: props.map(Arc::from),
         })

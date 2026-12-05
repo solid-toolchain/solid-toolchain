@@ -175,7 +175,7 @@ impl Facts {
     /// that waits on a computed source only if that changes).
     fn source(&self, name: &str) -> Option<Source> {
         let snapshot = self.snapshot(name)?;
-        if let Some(computed) = snapshot.pending {
+        if let Some(computed) = snapshot.pending_first() {
             let changes = self
                 .timing
                 .as_ref()
