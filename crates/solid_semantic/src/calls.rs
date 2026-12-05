@@ -1603,8 +1603,16 @@ pub struct Calls {
     unchanged: FxHashSet<u32>,
     /// The plain signals given a primitive literal first, and what it holds ([`Calls::held`]).
     held: FxHashMap<SymbolId, Range>,
-    /// The sources whose every value the module knows ([`Calls::range`]).
-    ranges: FxHashMap<SymbolId, Range>,
+    /// The calls given exactly one argument (no spread, not `new` nor tagged) whose value it
+    /// writes, if the callee is a setter, is a primitive literal written as such, or an updater
+    /// arrow returning one ([`Calls::range`]), by node, in the walk's order.
+    writes: Vec<(NodeId, Range)>,
+    /// The proven memos given only an arrow whose body is one expression, and what it returns
+    /// ([`Calls::range`]).
+    memos: Vec<(SymbolId, Returned)>,
+    /// The sources whose every value the module knows ([`Calls::range`]), found when first
+    /// asked: a module no reader asks (the compiler's) never pays for them.
+    ranges: std::sync::OnceLock<FxHashMap<SymbolId, Range>>,
     /// The plain signals [`Never::Inert`] holds of, found when first asked: a module no reader
     /// asks (the compiler's) never pays for them.
     inert: std::sync::OnceLock<FxHashSet<SymbolId>>,
@@ -1676,6 +1684,7 @@ impl Calls {
             decorators: Vec::new(),
             parameters: FxHashMap::default(),
             calls: Vec::new(),
+            writes: Vec::new(),
             components: Vec::new(),
             props_tags: Vec::new(),
             handler_uses: Vec::new(),
@@ -1987,8 +1996,64 @@ impl Calls {
     /// ([`Calls::changes`] says whether it may). A reader may rest on what the values share
     /// (a test whose truthiness every value settles never decides differently), never on one
     /// value. `None` in an opaque module and for anything else.
+    ///
+    /// Found on the first question (one pass over the writes, one over each such signal's
+    /// setter's uses: linear); constant time after.
     pub fn range(&self, symbol: SymbolId) -> Option<Range> {
-        self.ranges.get(&symbol).copied()
+        if self.held.is_empty() && self.memos.is_empty() {
+            return None;
+        }
+        self.ranges
+            .get_or_init(|| self.find_ranges())
+            .get(&symbol)
+            .copied()
+    }
+
+    /// The sources [`Calls::range`] answers for.
+    fn find_ranges(&self) -> FxHashMap<SymbolId, Range> {
+        let mut written: FxHashMap<NodeId, Range> = FxHashMap::default();
+        for &(node, range) in &self.writes {
+            solid_kernel::work::tick();
+            written.insert(node, range);
+        }
+        let mut ranges: FxHashMap<SymbolId, Range> = FxHashMap::default();
+        for (&getter, &initial) in &self.held {
+            solid_kernel::work::tick();
+            let mut range = Some(initial);
+            if let Some(&setter) = self.setters.get(&getter) {
+                for (_, used) in self.uses(setter) {
+                    solid_kernel::work::tick();
+                    range = match (range, used.kind) {
+                        (Some(range), UseKind::Call { call }) => {
+                            written.get(&call).map(|&write| range.join(write))
+                        }
+                        _ => None,
+                    };
+                    if range.is_none() {
+                        break;
+                    }
+                }
+            }
+            if let Some(range) = range {
+                ranges.insert(getter, range);
+            }
+        }
+        // A memo returning a literal, or a plain signal's read whose values are known.
+        for &(memo, returned) in &self.memos {
+            solid_kernel::work::tick();
+            let range = match returned {
+                Returned::Literal(range) => Some(range),
+                Returned::Read(getter) => self
+                    .held
+                    .contains_key(&getter)
+                    .then(|| ranges.get(&getter).copied())
+                    .flatten(),
+            };
+            if let Some(range) = range {
+                ranges.insert(memo, range);
+            }
+        }
+        ranges
     }
 
     /// The plain signals [`Never::Inert`] holds of ([`Calls::never`]).
@@ -2548,6 +2613,8 @@ struct Walk<'s> {
     /// initializer, or a closure created there) may throw a TDZ error.
     parameters: FxHashMap<SymbolId, u32>,
     calls: Vec<CallRecord>,
+    /// [`Calls::writes`].
+    writes: Vec<(NodeId, Range)>,
     /// Each JSX element whose tag names one of Solid's components by import
     /// ([`Walk::solid_component`]), with whether the host resolves its specifier.
     components: Vec<(NodeId, SolidComponent, bool)>,
@@ -3734,6 +3801,27 @@ impl Walk<'_> {
                 matches!(unparenthesized(argument), Expression::NullLiteral(_))
             })
         });
+        let first = arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .and_then(Range::literal);
+        // Only a call given one argument may be a setter's write or a memo's function
+        // ([`Calls::range`]); a spread is no expression.
+        let returns = match arguments {
+            [argument] => argument
+                .as_expression()
+                .and_then(|argument| self.returned(argument)),
+            _ => None,
+        };
+        if !plain
+            && arguments.len() == 1
+            && let Some(write) = first.or(match returns {
+                Some(Returned::Literal(range)) => Some(range),
+                _ => None,
+            })
+        {
+            self.writes.push((node, write));
+        }
         self.calls.push(CallRecord {
             node,
             span,
@@ -3771,14 +3859,8 @@ impl Walk<'_> {
                 [argument] => primitive_literal(argument),
                 _ => None,
             },
-            first: arguments
-                .first()
-                .and_then(Argument::as_expression)
-                .and_then(Range::literal),
-            returns: arguments
-                .first()
-                .and_then(Argument::as_expression)
-                .and_then(|argument| self.returned(argument)),
+            first,
+            returns,
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -5496,16 +5578,14 @@ impl Walk<'_> {
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
         // The plain signals given a primitive literal first ([`Calls::held`]).
         let mut held: FxHashMap<SymbolId, Range> = FxHashMap::default();
-        // The sources whose every value the module knows ([`Calls::range`]).
-        let mut ranges: FxHashMap<SymbolId, Range> = FxHashMap::default();
+        // The memos given an arrow whose body is one expression ([`Calls::range`]).
+        let mut memos: Vec<(SymbolId, Returned)> = Vec::new();
         if !opaque {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
             let source = self.source;
             let text = |span: Span| source.get(span.start as usize..span.end as usize);
             let mut initial_of: FxHashMap<SymbolId, &str> = FxHashMap::default();
-            // The memos given an arrow whose body is one expression, and what it returns.
-            let mut memos: Vec<(SymbolId, Returned)> = Vec::new();
             for (node, call) in primitives.iter().filter(|(_, call)| call.proven) {
                 solid_kernel::work::tick();
                 match call.primitive {
@@ -5606,62 +5686,6 @@ impl Walk<'_> {
                     {
                         unchanged.insert(raw.used.span.start);
                     }
-                }
-            }
-            // Every value a plain signal given a primitive literal holds: that literal, and what
-            // each use of its setter writes, when every use is a direct call given one literal
-            // or an updater arrow returning one ([`Calls::range`]). One pass over the uses.
-            if !held.is_empty() {
-                let mut writes: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
-                for (&getter, &initial) in &held {
-                    solid_kernel::work::tick();
-                    ranges.insert(getter, initial);
-                    if let Some(&setter) = setters.get(&getter) {
-                        writes.insert(setter, getter);
-                    }
-                }
-                let mut unknown: FxHashSet<SymbolId> = FxHashSet::default();
-                for raw in &self.uses {
-                    solid_kernel::work::tick();
-                    let Some(&getter) = writes.get(&raw.symbol) else {
-                        continue;
-                    };
-                    let written = match raw.used.kind {
-                        UseKind::Call { .. } => raw
-                            .link
-                            .map(|link| &self.calls[link as usize])
-                            .filter(|record| {
-                                !record.plain && record.spread.is_none() && record.arguments == 1
-                            })
-                            .and_then(|record| {
-                                record.first.or(match record.returns {
-                                    Some(Returned::Literal(range)) => Some(range),
-                                    _ => None,
-                                })
-                            }),
-                        _ => None,
-                    };
-                    match (written, ranges.get_mut(&getter)) {
-                        (Some(written), Some(range)) => *range = range.join(written),
-                        _ => {
-                            unknown.insert(getter);
-                        }
-                    }
-                }
-                ranges.retain(|getter, _| !unknown.contains(getter));
-            }
-            // A memo returning a literal, or a plain signal's read whose values are known.
-            for (memo, returned) in memos {
-                solid_kernel::work::tick();
-                let range = match returned {
-                    Returned::Literal(range) => Some(range),
-                    Returned::Read(getter) => held
-                        .contains_key(&getter)
-                        .then(|| ranges.get(&getter).copied())
-                        .flatten(),
-                };
-                if let Some(range) = range {
-                    ranges.insert(memo, range);
                 }
             }
         }
@@ -5791,7 +5815,9 @@ impl Walk<'_> {
             plain_signals,
             unchanged,
             held,
-            ranges,
+            writes: std::mem::take(&mut self.writes),
+            memos,
+            ranges: std::sync::OnceLock::new(),
             inert: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,
