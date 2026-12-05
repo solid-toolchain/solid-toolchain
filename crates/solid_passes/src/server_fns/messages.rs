@@ -39,9 +39,9 @@ fn unobservable_change(unobservable: &Unobservable, source: &str, filename: &str
         ),
         Reason::Eval => format!(
             "{at}: server functions cannot be compiled in a module that refers to `eval`: \
-             extracting them adds bindings to the module and turns function declarations into \
-             `const`s, and a direct `eval` reads and writes bindings by names no identifier \
-             spells. Move the code that refers to `eval` to another module."
+             extracting them adds bindings to the module and turns a server function's own \
+             declaration into a `const` (a `let` when the module assigns it), and a direct \
+             `eval` reads and writes bindings by names no identifier spells. Move the code that refers to `eval` to another module."
         ),
         Reason::With => format!(
             "{at}: server functions cannot be compiled in a module that uses `with`: inside a \

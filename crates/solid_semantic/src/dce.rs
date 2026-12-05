@@ -58,6 +58,10 @@ pub enum Removal {
     Function,
     /// A class declaration statement goes.
     Class,
+    /// An interface or a type alias: no declaration to remove (TypeScript erases it). Beside a
+    /// value of its name (a merged symbol, whose first declaration it may be) the value's
+    /// declaration decides.
+    Type,
 }
 
 pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerFacts) -> DceFacts {
@@ -354,6 +358,16 @@ impl<'a> Visit<'a> for Walker<'_> {
 
     fn visit_import_namespace_specifier(&mut self, it: &ImportNamespaceSpecifier<'a>) {
         self.declare(it.node_id(), Removal::Import);
+    }
+
+    fn visit_ts_interface_declaration(&mut self, it: &TSInterfaceDeclaration<'a>) {
+        self.declare(it.node_id(), Removal::Type);
+        walk::walk_ts_interface_declaration(self, it);
+    }
+
+    fn visit_ts_type_alias_declaration(&mut self, it: &TSTypeAliasDeclaration<'a>) {
+        self.declare(it.node_id(), Removal::Type);
+        walk::walk_ts_type_alias_declaration(self, it);
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {

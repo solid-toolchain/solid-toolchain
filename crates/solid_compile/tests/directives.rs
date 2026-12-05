@@ -230,6 +230,52 @@ fn a_classic_script_without_a_server_function_compiles() {
     }
 }
 
+/// The client build of a TypeScript `source`: the server function's helper (its function: a type
+/// of its name stays), and its import, go.
+fn client_drops_the_helper(source: &str, helper: &str) {
+    let options = |client| DirectivesOptions {
+        filename: Some("/project/src/module.ts"),
+        ..options(client, false)
+    };
+    let server = transform_directives(source, &options(false)).unwrap().code;
+    assert!(server.contains("./db.server"), "{server}");
+    assert!(server.contains(&format!("function {helper}(")), "{server}");
+    let client = transform_directives(source, &options(true)).unwrap().code;
+    assert!(!client.contains("./db.server"), "{client}");
+    assert!(!client.contains(&format!("function {helper}")), "{client}");
+    assert!(!client.contains("db.run"), "{client}");
+}
+
+/// A helper with overload signatures is found by its first declaration, a signature: client
+/// removal still drops the implementation, and its server-only import.
+#[test]
+fn an_overloaded_helper_leaves_the_client_build() {
+    client_drops_the_helper(
+        r#"import { db } from "./db.server";
+function query(sql: string): string[];
+function query(sql: string, limit: number): string[];
+function query(sql: string, limit?: number) { return db.run(sql, limit); }
+export async function list() { "use server"; return query("select *"); }
+"#,
+        "query",
+    );
+}
+
+/// A helper whose name an interface declared before it shares (one merged symbol) leaves the
+/// client build too: the interface is no declaration to remove.
+#[test]
+fn a_helper_named_as_an_interface_before_it_leaves_the_client_build() {
+    client_drops_the_helper(
+        r#"import { db } from "./db.server";
+interface query { sql: string }
+type Row = string[];
+function query(sql: string): Row { return db.run(sql); }
+export async function list() { "use server"; return query("select *"); }
+"#,
+        "query",
+    );
+}
+
 #[test]
 fn a_filename_is_required() {
     let options = DirectivesOptions {

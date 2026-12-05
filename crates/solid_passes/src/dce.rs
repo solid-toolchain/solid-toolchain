@@ -39,8 +39,9 @@ struct State<'n, 'f> {
 struct Removals {
     /// Declarators, import specifiers and class declarations.
     nodes: FxHashSet<NodeId>,
-    /// Bubbled function declarations: their symbol, and the declaring function (a server
-    /// function's `const`, or the declaration itself).
+    /// Bubbled function declarations: their symbol, and its first declaration (the function,
+    /// or an overload signature of it), removed by the symbol (a server function's `const`, or
+    /// the declaration itself).
     bubbled: FxHashMap<SymbolId, NodeId>,
     /// Bindings inside patterns, removed element by element.
     patterns: FxHashSet<SymbolId>,
@@ -105,11 +106,12 @@ impl State<'_, '_> {
             {
                 continue;
             }
-            // The declaration a fresh analysis would see: the first one still in the tree.
-            let Some(node) = scoping
-                .symbol_declarations(symbol)
-                .find(|node| !self.removed.contains(node))
-            else {
+            // The declaration a fresh analysis would see: the first one still in the tree, past
+            // a type that shares the name (an interface before a function).
+            let Some(node) = scoping.symbol_declarations(symbol).find(|node| {
+                !self.removed.contains(node)
+                    && self.facts.declarations.get(node) != Some(&Removal::Type)
+            }) else {
                 continue;
             };
             match self.facts.declarations.get(&node) {
@@ -122,7 +124,7 @@ impl State<'_, '_> {
                 Some(Removal::Pattern) => {
                     removals.patterns.insert(symbol);
                 }
-                Some(Removal::LoopBinding) | None => {}
+                Some(Removal::LoopBinding | Removal::Type) | None => {}
             }
         }
         removals.generated_import =
@@ -377,12 +379,13 @@ impl<'a: 'n, 'n> VisitMut<'a> for Remover<'_, 'n, '_, 'a> {
                     statement @ (Statement::VariableDeclaration(_)
                     | Statement::LabeledStatement(_)) => !self.statement_fully_removed(statement),
                     Statement::ImportDeclaration(import) => self.prune_import(import),
-                    // A bubbled declaration the pass left a declaration.
+                    // A bubbled declaration the pass left a declaration, by its symbol: the node
+                    // the symbol was found by may be an overload signature bubbling dropped.
                     Statement::FunctionDeclaration(function)
                         if function.id.as_ref().is_some_and(|id| {
-                            id.symbol_id.get().is_some_and(|symbol| {
-                                self.removals.bubbled.get(&symbol) == Some(&function.node_id())
-                            })
+                            id.symbol_id
+                                .get()
+                                .is_some_and(|symbol| self.removals.bubbled.contains_key(&symbol))
                         }) =>
                     {
                         self.account()
