@@ -79,11 +79,11 @@ impl CheckCx<'_, '_> {
                 if !modes.any_never() {
                     return None;
                 }
-                let directive = match self.render_config().server_directive.known() {
-                    Some(Some(directive)) => Some(directive.as_str()),
-                    _ => None,
+                let directive = match &self.render_config().server_directive {
+                    Known::Known(directive) => Known::Known(directive.as_deref()),
+                    Known::Unknown => Known::Unknown,
                 };
-                Called::find(self.source(), modes, self.calls(), directive)
+                Called::find(&self.module.program, modes, self.calls(), directive)
             })
             .as_ref()
     }

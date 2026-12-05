@@ -10,6 +10,7 @@ use oxc_ast_visit::{Visit, walk};
 use solid_kernel::Document;
 use solid_semantic::called::Called;
 use solid_semantic::calls::{Calls, Host};
+use solid_semantic::host::Known;
 use solid_semantic::modes::{Modes, Reach, Run, Why};
 use solid_semantic::{Imports, build_scoping};
 
@@ -30,8 +31,8 @@ fn code(reach: Reach) -> String {
 }
 
 /// The answers at each `m("name")` call of `source` (`path`), in source order, with the
-/// server-function directive `directive`.
-fn marks_in(source: &str, path: &str, directive: Option<&str>) -> Vec<(String, String)> {
+/// host's server-function directive `directive`.
+fn marks_in(source: &str, path: &str, directive: Known<Option<&str>>) -> Vec<(String, String)> {
     let allocator = Allocator::default();
     let document = Document::new(source, path);
     let module = solid_syntax::parse(&allocator, &document).expect("parses");
@@ -39,7 +40,7 @@ fn marks_in(source: &str, path: &str, directive: Option<&str>) -> Vec<(String, S
     let imports = Imports::find(&module.program);
     let modes = Modes::find(&module.program, &scoping, &imports, None);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let called = Called::find(source, &modes, &calls, directive);
+    let called = Called::find(&module.program, &modes, &calls, directive);
     struct Find<'m> {
         modes: &'m Modes,
         calls: &'m Calls,
@@ -78,11 +79,11 @@ fn marks_in(source: &str, path: &str, directive: Option<&str>) -> Vec<(String, S
 
 #[track_caller]
 fn check(source: &str, expected: &[(&str, &str)]) {
-    check_in(source, "probe.tsx", None, expected);
+    check_in(source, "probe.tsx", Known::Known(None), expected);
 }
 
 #[track_caller]
-fn check_in(source: &str, path: &str, directive: Option<&str>, expected: &[(&str, &str)]) {
+fn check_in(source: &str, path: &str, directive: Known<Option<&str>>, expected: &[(&str, &str)]) {
     let source = format!("{WEB}{source}");
     let found = marks_in(&source, path, directive);
     let found: Vec<(&str, &str)> = found
@@ -262,7 +263,7 @@ fn an_unseen_site_claims_nothing() {
         ),
     ] {
         let source = format!("{WEB}{setup}{server_only}");
-        let found = marks_in(&source, "probe.tsx", None);
+        let found = marks_in(&source, "probe.tsx", Known::Known(None));
         assert_eq!(
             found,
             [("x".to_owned(), "RR".to_owned())],
@@ -318,7 +319,7 @@ fn the_head_runs_where_the_function_is_created() {
     let imports = Imports::find(&module.program);
     let modes = Modes::find(&module.program, &scoping, &imports, None);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let called = Called::find(&source, &modes, &calls, None).expect("read");
+    let called = Called::find(&module.program, &modes, &calls, Known::Known(None)).expect("read");
     let at = |needle: &str| source.find(needle).expect("in the source") as u32;
     let reach = |offset: u32| called.reach(&modes, &calls, offset, modes.at(offset));
     // `function server` itself is created at the module's start, in both builds.
@@ -344,13 +345,35 @@ fn a_directive_that_crosses_builds_keeps_the_module_out() {
     check_in(
         "function save() { \"use rpc\"; m(\"x\"); }\nif (!isServer) save();\n",
         "probe.tsx",
-        Some("use rpc"),
+        Known::Known(Some("use rpc")),
         &[("x", "RR")],
     );
+    // No pass runs on the module: a directive is only text.
     check(
         "function save() { \"use rpc\"; m(\"x\"); }\nif (!isServer) save();\n",
         &[("x", "RN")],
     );
+    // The host's directive not known: any directive but `"use strict"` may be the pass's.
+    for (source, expected) in [
+        (
+            "function save() { \"use rpc\"; m(\"x\"); }\nif (!isServer) save();\n",
+            "RR",
+        ),
+        (
+            "const save = () => { 'server-only'; m(\"x\"); };\nif (!isServer) save();\n",
+            "RR",
+        ),
+        (
+            "function save() { m(\"x\"); }\nif (!isServer) save();\nconst o = { method() { \"rpc\"; } };\n",
+            "RR",
+        ),
+        (
+            "function save() { \"use strict\"; m(\"x\"); }\nif (!isServer) save();\n",
+            "RN",
+        ),
+    ] {
+        check_in(source, "probe.tsx", Known::Unknown, &[("x", expected)]);
+    }
 }
 
 #[test]
@@ -368,7 +391,7 @@ fn an_opaque_module_claims_nothing() {
     let found = marks_in(
         "function m(name) {}\nfunction f() { m(\"x\"); }\nif (typeof window === \"undefined\") f();\n",
         "probe.js",
-        None,
+        Known::Known(None),
     );
     assert_eq!(found, [("x".to_owned(), "RR".to_owned())]);
 }

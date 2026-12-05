@@ -34,7 +34,9 @@
 //! **What crosses builds.** A server function (a `"use server"` directive, or the host's own
 //! directive) runs in the server build when the client calls it, and a `"use client"`
 //! component is run by the other side's renderer: a module whose text holds any such directive
-//! is not read (nothing claimed).
+//! is not read (nothing claimed). Where the host's directive is not known (a pass may extract
+//! functions under any directive the project names), a module with any directive but
+//! `"use strict"`, on the program or on a function's body, is not read either.
 //!
 //! **The head of a function** (`async function name`, an arrow's own start) is created where
 //! it is written: an offset there takes the answer of the function holding it
@@ -47,7 +49,12 @@
 //! each function and each site visited once. A query is a binary search ([`Calls::enclosing`])
 //! and one look-up.
 
+use oxc_ast::AstKind;
+use oxc_ast::ast::{FunctionBody, Program};
+use oxc_ast_visit::{Visit, walk};
+
 use crate::calls::{Calls, FnId, FnInfo, FunctionKind};
+use crate::host::Known;
 use crate::modes::{Mode, Modes, Reach, Run};
 
 /// Which functions are proven never run, per build (see the module documentation).
@@ -68,22 +75,61 @@ fn closed(info: &FnInfo) -> bool {
     info.kind == FunctionKind::Function && info.escape.is_none() && info.node.is_some()
 }
 
+/// Whether `program` holds a directive but `"use strict"`, on itself or on a function's body
+/// (one walk; the caller's depth gate bounds its nesting).
+fn foreign_directive(program: &Program<'_>) -> bool {
+    struct Find {
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Find {
+        fn enter_node(&mut self, _: AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+        fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+            if self.found {
+                return;
+            }
+            self.found = body
+                .directives
+                .iter()
+                .any(|entry| entry.directive != "use strict");
+            walk::walk_function_body(self, body);
+        }
+    }
+    if program
+        .directives
+        .iter()
+        .any(|entry| entry.directive != "use strict")
+    {
+        return true;
+    }
+    let mut find = Find { found: false };
+    find.visit_program(program);
+    find.found
+}
+
 impl Called {
-    /// The functions of `calls` proven never run, on `modes` (the same module's, with its text
-    /// `source`), `directive` the host's server-function directive when it names one. `None`
-    /// when nothing can be: an opaque module, a module the mode facts rule nothing out in, or
-    /// one holding a directive that crosses builds.
+    /// The functions of `calls` proven never run, on `modes` (both `program`'s), `directive`
+    /// the host's server-function directive (`None`: no pass runs on the module). `None` when
+    /// nothing can be: an opaque module, a module the mode facts rule nothing out in, or one
+    /// holding a directive that crosses builds.
     pub fn find(
-        source: &str,
+        program: &Program<'_>,
         modes: &Modes,
         calls: &Calls,
-        directive: Option<&str>,
+        directive: Known<Option<&str>>,
     ) -> Option<Called> {
-        if calls.opaque()
-            || !modes.any_never()
-            || CROSSING.iter().any(|text| source.contains(text))
-            || directive.is_some_and(|directive| source.contains(directive))
+        let source = program.source_text;
+        if calls.opaque() || !modes.any_never() || CROSSING.iter().any(|text| source.contains(text))
         {
+            return None;
+        }
+        let crossing = match directive {
+            Known::Known(Some(directive)) => source.contains(directive),
+            Known::Known(None) => false,
+            Known::Unknown => foreign_directive(program),
+        };
+        if crossing {
             return None;
         }
         let functions = calls.functions();

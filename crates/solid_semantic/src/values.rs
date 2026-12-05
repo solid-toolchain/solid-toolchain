@@ -822,11 +822,14 @@ impl Values {
         // A module that writes `import.meta.env` or hands it (or `import.meta`) out reads its
         // flags from an object it may have changed (Vite's dev server gives the module one): the
         // flags are not answered, and the walk that translated with them is redone without.
-        let flags: Vec<String> = META_ENV.iter().map(|name| member_key(None, name)).collect();
-        if walk.meta.exposed() && flags.iter().any(|key| globals.contains_key(key)) {
+        if walk.meta.exposed()
+            && META_ENV
+                .iter()
+                .any(|name| globals.contains_key(&member_key(None, name)))
+        {
             drop(walk);
-            for key in &flags {
-                globals.remove(key);
+            for name in META_ENV {
+                globals.remove(&member_key(None, name));
             }
             walk = Walk::new(scoping, &globals);
             walk.visit_program(program);

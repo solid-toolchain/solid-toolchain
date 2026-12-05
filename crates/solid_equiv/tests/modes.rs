@@ -22,6 +22,7 @@ use solid_equiv::{Backend, Mode, runner_dir};
 use solid_kernel::Document;
 use solid_semantic::called::Called;
 use solid_semantic::calls::{Calls, Host};
+use solid_semantic::host::Known;
 use solid_semantic::modes::{MetaEnv, Modes, Reach, Run};
 use solid_semantic::values::{Outside, Value};
 use solid_semantic::{Import, Imports, build_scoping};
@@ -510,7 +511,8 @@ fn answers(source: &str) -> Vec<(String, Reach)> {
         MetaEnv::default(),
     );
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let called = Called::find(source, &modes, &calls, None);
+    // No server-function pass runs on the harness's bundles.
+    let called = Called::find(&module.program, &modes, &calls, Known::Known(None));
     struct Find<'m> {
         modes: &'m Modes,
         calls: &'m Calls,
