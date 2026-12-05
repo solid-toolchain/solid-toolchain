@@ -4,8 +4,10 @@
 //! bodies used must go: that is the guarantee server code does not reach the browser. Removal
 //! starts from the names the replaced bodies referenced ("orphans"), and spreads to the names
 //! each removed declaration referenced. Bindings that were unreferenced before the transform
-//! are not orphans and stay, and so does any binding a surviving reference reads or writes (a
-//! surviving assignment to a removed binding throws a ReferenceError).
+//! are not orphans and stay, and so does any binding a surviving reference reads. A binding
+//! only written keeps its binding and loses its value: a `let` or `var` goes without its
+//! initializer (a surviving assignment to a removed binding throws a ReferenceError, and the
+//! initializer may hold server code, or the binding's own write in a lazy initializer).
 //!
 //! The counts here describe the tree as the server-function pass leaves it, not the original:
 //! the replaced bodies are gone, and so are the type parameters and return types of bubbled
@@ -32,9 +34,11 @@ pub struct DceFacts {
     /// The symbols they referenced, exactly: the only bindings whose declarations removal looks
     /// past a type for (another binding of the name, in a block or a `switch`, is never one).
     pub orphan_symbols: FxHashSet<SymbolId>,
-    /// References to each symbol (by index) in the transformed tree that keep its binding:
-    /// reads, and writes (a surviving assignment to a removed binding throws).
-    pub uses: Vec<u32>,
+    /// Read references to each symbol (by index) in the transformed tree (`x++` included).
+    pub reads: Vec<u32>,
+    /// Write-only references to each symbol (by index) in the transformed tree: they keep the
+    /// binding, not its value.
+    pub writes: Vec<u32>,
     /// How each removable declaration goes, keyed by the node `Scoping` records as declaring
     /// a symbol. A declaring node that is not here (a parameter, a catch binding) stays.
     pub declarations: FxHashMap<NodeId, Removal>,
@@ -83,7 +87,8 @@ pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerF
         facts: DceFacts {
             orphans: FxHashSet::default(),
             orphan_symbols: FxHashSet::default(),
-            uses: vec![0; scoping.symbols_len()],
+            reads: vec![0; scoping.symbols_len()],
+            writes: vec![0; scoping.symbols_len()],
             declarations: FxHashMap::default(),
             types: FxHashSet::default(),
             exported: exported_names(program),
@@ -308,8 +313,12 @@ impl<'a> Visit<'a> for Walker<'_> {
             self.facts.self_references.insert(reference_id);
             return;
         }
-        if !self.in_site && !self.erased && (reference.is_read() || reference.is_write()) {
-            self.facts.uses[symbol.index()] += 1;
+        if !self.in_site && !self.erased {
+            if reference.is_read() {
+                self.facts.reads[symbol.index()] += 1;
+            } else if reference.is_write() {
+                self.facts.writes[symbol.index()] += 1;
+            }
         }
     }
 

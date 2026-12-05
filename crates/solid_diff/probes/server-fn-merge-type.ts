@@ -1,6 +1,6 @@
 // Values named as a type before them. The client drops the function `parse` (past its
-// interface), and keeps the `let` `reset` writes, the class whose static block runs, and the
-// `const` whose initializer runs.
+// interface), keeps the binding of the `let` `reset` writes (not its value), and keeps the class
+// whose static block runs and the `const` whose initializer runs.
 import { db } from "./db.server";
 
 interface parse {

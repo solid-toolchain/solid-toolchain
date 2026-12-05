@@ -290,8 +290,9 @@ fn both_typescript_builds(source: &str) -> [String; 2] {
 }
 
 /// A type skipped to find a function is no reason to remove any other value of its name: a
-/// `let` a client function writes (gone, the write throws a ReferenceError), a class whose
-/// static block runs, a `const` whose initializer does. Each stays in both builds.
+/// `let` a client function writes keeps its binding (gone, the write throws a ReferenceError),
+/// though not its value; a class whose static block runs, a `const` whose initializer does,
+/// stay whole. Each stays in both builds.
 #[test]
 fn a_value_named_as_a_type_before_it_stays_in_the_client_build() {
     for (source, kept) in [
@@ -322,8 +323,13 @@ export async function fetchToken() { "use server"; return token; }
             "const token",
         ),
     ] {
-        for code in both_typescript_builds(source) {
-            assert!(code.contains(kept), "{code}");
+        let [server, client] = both_typescript_builds(source);
+        assert!(server.contains(kept), "{server}");
+        assert!(client.contains(kept), "{client}");
+        // The written `let` keeps its binding, not its server-only value.
+        if kept == "let query" {
+            assert!(client.contains("let query: query;"), "{client}");
+            assert!(!client.contains("./db.server"), "{client}");
         }
     }
 }
@@ -354,7 +360,8 @@ export async function list() { "use server"; return query("s"); }
 
 /// A block's or a `switch`'s own `query` is another binding than the one the server function
 /// read: removal never looks past its type and overload signature for it, and the client write
-/// to it keeps it (gone, the write throws a ReferenceError; the plain block lost it on main).
+/// to it keeps its binding (gone, the write throws a ReferenceError; the plain block lost it on
+/// main).
 #[test]
 fn a_written_binding_of_the_helper_name_stays_in_the_client_build() {
     let switch = r#"const query = () => 1;
@@ -395,11 +402,116 @@ export function reset() {
         assert!(server.contains("query = () => 1"), "{server}");
         assert!(!client.contains("query = () => 1"), "{client}");
         assert!(client.contains("= () => 2"), "{client}");
-        if !client.contains("function query() {") {
+        // The function itself, or its binding without it (`let query;` in its block).
+        if !client.contains("function query() {") && !client.contains("let query;") {
             lost.push((name, client));
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A lazy initializer reassigns its own binding: that write goes with the initializer, so the
+/// binding and its server-only import leave the client build (an arrow, a function expression,
+/// a cache binding beside it).
+#[test]
+fn a_self_reassigning_lazy_initializer_leaves_the_client_build() {
+    let arrow = r#"import { connect } from "./db.server";
+let getDb = () => { const d = connect(); getDb = () => d; return d; };
+export async function list() { "use server"; return getDb().all(); }
+"#;
+    let function = r#"import { connect } from "./db.server";
+let getDb = function () { const d = connect(); getDb = function () { return d; }; return d; };
+export async function list() { "use server"; return getDb().all(); }
+"#;
+    let cache = r#"import { connect } from "./db.server";
+let conn;
+let getDb = () => { conn = connect(); getDb = () => conn; return conn; };
+export async function list() { "use server"; return getDb().all(); }
+"#;
+    let mut leaked = Vec::new();
+    for (name, source) in [("arrow", arrow), ("function", function), ("cache", cache)] {
+        let [server, client] = both_typescript_builds(source);
+        assert!(server.contains("./db.server"), "{server}");
+        if client.contains("./db.server") || client.contains("getDb") || client.contains("conn") {
+            leaked.push((name, client));
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:#?}");
+}
+
+/// A binding only a client function writes keeps its binding, not its value, so `reset()`
+/// still works and the server-only value and its import go: a `let` or `var` loses its
+/// initializer, a hoisted function or a class becomes `let`, a pattern's binding a declarator of
+/// its own, and a `const` becomes `void 0` (its write still a TypeError).
+#[test]
+fn a_client_written_binding_loses_its_server_only_value() {
+    for (declaration, write, kept) in [
+        (
+            "let query = () => db.find();",
+            "query = () => null",
+            "let query;",
+        ),
+        (
+            "var query = () => db.find();",
+            "query = () => null",
+            "var query;",
+        ),
+        (
+            "function query() { return db.find(); }",
+            "query = () => null",
+            "let query;",
+        ),
+        (
+            "class query { static find() { return db.find(); } }",
+            "query = null as any",
+            "let query;",
+        ),
+        (
+            "let { query, other } = db.find(), tail = 1;",
+            "query = other",
+            "let { other } = db.find(), tail = 1, query;",
+        ),
+        (
+            "const query = () => db.find();",
+            "(query as any) = () => null",
+            "const query = void 0;",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ db }} from "./db.server";
+{declaration}
+export async function list() {{ "use server"; return query; }}
+export function reset() {{ {write}; }}
+"#
+        );
+        let [server, client] = both_typescript_builds(&source);
+        assert!(server.contains("./db.server"), "{server}");
+        // A pattern's other binding the client reads keeps the initializer.
+        if !declaration.contains("other") {
+            assert!(!client.contains("./db.server"), "{client}");
+            assert!(!client.contains("db.find()"), "{client}");
+        }
+        assert!(client.contains(kept), "{client}");
+        assert!(client.contains(write), "{client}");
+    }
+}
+
+/// A function a namespace merges into goes even when the client writes it: the namespace keeps
+/// the binding (a `let` could not merge with it), as before.
+#[test]
+fn a_written_helper_merged_with_a_namespace_leaves_the_client_build() {
+    let [_, client] = both_typescript_builds(
+        r#"import { db } from "./db.server";
+function query() { return db.find(); }
+namespace query { export const label = "q"; }
+export async function list() { "use server"; return query(); }
+export function reset() { (query as any) = null; }
+"#,
+    );
+    assert!(!client.contains("./db.server"), "{client}");
+    assert!(!client.contains("function query"), "{client}");
+    assert!(!client.contains("let query"), "{client}");
+    assert!(client.contains("namespace query"), "{client}");
 }
 
 #[test]
