@@ -206,22 +206,18 @@ fn what_the_constants_do_not_answer_is_unknown_with_its_reason() {
     );
 }
 
-/// The module's own data literal, exported, that the module neither passes on nor writes: only
-/// another module could write it, so neither its text nor another's is proven.
+/// The module's own data literal, exported, that the module neither passes on nor writes:
+/// another module may write it, so it is a member read from elsewhere, as on main.
 #[test]
-fn the_modules_own_exported_data_is_unknown() {
+fn the_modules_own_exported_data_is_dynamic() {
     for expression in ["SHARED.home", "c ? H : SHARED.home", "SHARED.home + H"] {
-        assert!(
-            matches!(of(expression), Written::Unknown(Unwritten::Unclosed { .. })),
+        assert_eq!(
+            source_of(of(expression)),
+            Some(Source::Member),
             "{expression}: {:?}",
             of(expression)
         );
     }
-    // The first such leaf.
-    let Written::Unknown(Unwritten::Unclosed { span }) = of("c ? SHARED.home : SHARED.away") else {
-        panic!("unclosed");
-    };
-    assert_eq!(span.end - span.start, "SHARED.home".len() as u32);
 }
 
 /// Review of #73/#65, blocker 3: closure and write evidence are answered independently, so an
@@ -235,6 +231,9 @@ fn an_export_or_an_escape_never_masks_a_write() {
         "export const data = { body: \"x\" };\nexport const out = (props) => { Object.assign(data, { body: props.body }); return __mark(data.body); };\n",
         "export const data = { inner: { html: \"x\" } };\nconst member = data.inner;\nexport const out = (props) => { member.html = props.html; return __mark(data.inner.html); };\n",
         "const data = { inner: { html: \"x\" } };\nconst member = data.inner;\nexport const out = (props) => { member.html = props.html; return __mark(data.inner.html); };\n",
+        // Round 2: a write whose value is always a primitive.
+        "export const data = { body: \"x\" };\nexport const out = (props) => { data.body = `${props.body}`; return __mark(data.body); };\n",
+        "export const data = { body: \"\" };\nexport const out = (props) => { data.body += props.body; return __mark(data.body); };\n",
     ] {
         let found = of_source(source);
         assert_eq!(

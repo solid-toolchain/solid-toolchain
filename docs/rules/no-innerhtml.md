@@ -59,14 +59,13 @@ every string it can produce is one the program writes (`CheckCx::written` is `Co
 What comes from elsewhere is reported (`Written::Dynamic`): a prop, a call, an import, a `let`,
 a member of data some code of the module writes with a value from anywhere, JSX. What the
 facts do not answer is not (`Written::Unknown`, #73 and #65): an opaque module (a classic
-script, `eval`, nesting past the depth gate), a leaf the constants do not fold, and a member of
-the module's own `const` data literal that is exported, with no use in the module that passes
-it on or writes it (`Unwritten::Unclosed`: `Calls::data` is `Unknown(Exported)`; only another
-module could write it). The value may be the program's own text there, and a report would
-claim an input the facts do not show. Data the module passes on (an alias, a call,
-`Object.assign(data, ...)`) or writes with a value from anywhere stays reported, exported or
-not: the module's own code may write through it (`data.body = props.body`,
-`const m = data.inner; m.html = props.html`). Policy:
+script, `eval`, nesting past the depth gate) and a leaf the constants do not fold. The value
+may be the program's own text there, and a report would claim an input the facts do not show.
+A member of the module's own data literal stays reported, as on main, when the literal is
+exported (another module may write it), passed on (an alias, a call, `Object.assign(data,
+...)`), or written with a value from anywhere, a template or `+` of a prop included: the
+module's own code may write through it (`data.body = props.body`, ``data.body =
+`${props.body}` ``, `const m = data.inner; m.html = props.html`). Policy:
 zero false positives, an unknown stays silent; the price is a miss where the facts are blind
 (below).
 
@@ -229,9 +228,7 @@ Follow-ups: #73 (and #66 item 1, #53).
 - `innerHTML` set through a spread (`{...{ innerHTML: x }}`), a `ref`, or a component's prop.
 - `allowStatic: false` (report every `innerHTML`).
 - What the facts do not answer (#73, #65): any value in an opaque module (a classic script,
-  `eval`, past the depth gate), even a prop; a `const` the constants do not fold; a member of the
-  module's own data literal that is exported and that the module neither passes on nor writes,
-  also where another module writes outside text into it.
+  `eval`, past the depth gate), even a prop; a `const` the constants do not fold.
 - A conflict the facts do not prove: a value from elsewhere, an expression child or a
   component, `{undefined}`, nested or attributed markup, a choice one of whose outcomes agrees,
   a number (its text is not computed here: `1000000000000000.25` prints `1000000000000000.2`),

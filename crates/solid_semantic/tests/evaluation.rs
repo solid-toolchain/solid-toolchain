@@ -496,6 +496,12 @@ fn closed_data_core() {
         "export const o = { on: true };\no.on = window.value;",
         "const o = { on: true };\nexport { o };\no.on = window.value;",
         "const o = { on: true };\nf(o);\no.on = window.value;",
+        // A write whose value is always a primitive is the module's write too (review round 2
+        // of #73/#65): a template or `+` of what comes from elsewhere is that text.
+        "export const o = { on: \"\" };\no.on = `${window.value}`;",
+        "export const o = { on: \"\" };\no.on = \"\" + window.value;",
+        "export const o = { on: \"\" };\no.on += window.value;",
+        "const o = { on: \"\" };\no[\"on\"] = `${window.value}`;\nexport { o };",
     ] {
         assert!(
             matches!(

@@ -149,7 +149,8 @@
 //!   comes first: a write that may change what a chain reads ([`Undecided::Written`]) wins
 //!   over an escape ([`Undecided::Escapes`]), which wins over an export
 //!   ([`Undecided::Exported`]), so `Exported` says the module itself neither passes the
-//!   binding on nor writes it so.
+//!   binding on nor writes any member of it (an exported binding written with a primitive
+//!   is `Written` too).
 //!   A second kind, from the import table: a binding imported from a stylesheet
 //!   ([`crate::imports::ImportKind::Stylesheet`]) is closed by the bundler's convention
 //!   ([`DataOrigin::Stylesheet`]), only when the host knows its bundler ([`Host::bundled`]),
@@ -1415,12 +1416,12 @@ pub enum Undecided {
     /// Not a plain `const` initialized with a data literal (nor a stylesheet import under a
     /// known bundler, nor a reactive source).
     NotData,
-    /// Exported, and neither passed on nor written by the module as [`Undecided::Written`]
-    /// and [`Undecided::Escapes`] say (those win, whatever their order): other modules may
-    /// write it.
+    /// Exported, and neither passed on nor written by the module (a write or an escape wins,
+    /// whatever their order): other modules may write it.
     Exported,
     /// A member written at a computed key, at `__proto__`, or with a value that may be an
-    /// object (the first such use's span, whatever else the binding's uses are).
+    /// object (the first such use's span, whatever else the binding's uses are); or, for an
+    /// exported binding, any member written (the first plain write's span).
     Written(Span),
     /// Passed on, called, aliased, converted, or a member that may hold an object passed on
     /// (the first such use's span), and no member written as [`Undecided::Written`] says.
@@ -5078,7 +5079,7 @@ impl Walk<'_> {
             // an escape seen before it, then an escape over an export (code of the module may
             // write through what it is given: an alias, a call), so a reader can tell "no
             // write of the module is seen, other modules may write it" (`Exported` alone).
-            let mut written = false;
+            let mut written: Option<Span> = None;
             let mut escapes: Option<Span> = None;
             let mut exported = false;
             for (_, used) in uses_of(symbol) {
@@ -5096,7 +5097,7 @@ impl Walk<'_> {
                 match used.kind {
                     UseKind::Member { write: false } | UseKind::Typeof => {}
                     UseKind::Member { write: true } if plain_writes.contains(&used.span.start) => {
-                        written = true;
+                        written.get_or_insert(used.span);
                     }
                     UseKind::MemberEscape | UseKind::MethodCall if deeper() => {}
                     UseKind::Export => exported = true,
@@ -5111,11 +5112,16 @@ impl Walk<'_> {
             if let Some(span) = escapes {
                 return Data::Unknown(Undecided::Escapes(span));
             }
-            if exported {
-                return Data::Unknown(Undecided::Exported);
+            match (exported, written) {
+                // Exported and written by the module (with a primitive, from anywhere: a
+                // template of a prop is the prop's text): the module's write, never only
+                // another module's.
+                (true, Some(span)) => return Data::Unknown(Undecided::Written(span)),
+                (true, None) => return Data::Unknown(Undecided::Exported),
+                (false, _) => {}
             }
             Data::Closed(Closed {
-                written,
+                written: written.is_some(),
                 frozen,
                 origin,
             })

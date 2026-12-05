@@ -231,6 +231,11 @@ fn a_write_of_the_module_is_reported_whatever_else_the_data_does() {
         "const data = { 1000000000000000.25: { html: \"<b>initial</b>\" } };\nconst member = data[\"1000000000000000.2\"];\nfunction Sink(props) {\n  member.html = props.html;\n  return <div innerHTML={data[\"1000000000000000.2\"].html} />;\n}\nexport function App() { return <Sink html=\"<i>changed</i>\" />; }\n",
         // The reverse spelling: a string key, a numeric lookup.
         "const data = { \"1000000000000000.2\": { html: \"<b>initial</b>\" } };\nconst member = data[1000000000000000.25];\nfunction Sink(props) {\n  member.html = props.html;\n  return <div innerHTML={data[\"1000000000000000.2\"].html} />;\n}\nexport function App() { return <Sink html=\"<i>changed</i>\" />; }\n",
+        // Round 2: exported and written with a primitive made from a prop.
+        "export const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data.body = `${props.body}`;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "export const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data.body = \"\" + props.body;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "export const data = { body: \"\" };\nfunction Sink(props) {\n  data.body += props.body;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data[\"body\"] = `${props.body}`;\n  return <div innerHTML={data.body} />;\n}\nexport { data };\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
         // Exported and passed on to an alias that is written.
         "export const data = { inner: { html: \"<b>initial</b>\" } };\nconst member = data.inner;\nfunction Sink(props) {\n  member.html = props.html;\n  return <div innerHTML={data.inner.html} />;\n}\nexport function App() { return <Sink html=\"<i>changed</i>\" />; }\n",
     ] {
@@ -410,11 +415,12 @@ fn what_the_facts_do_not_answer_is_not_reported() {
         format!("{PRELUDE}eval(\"\");\nexport const App = (props) => <div innerHTML={{H}} />;\n");
     assert!(run(&JSX, &opaque).is_empty());
     // The module's own data literal, exported, that the module neither passes on nor writes:
-    // only another module could write it.
+    // another module may write it, so it stays reported, as on main (review round 2 of
+    // #73/#65).
     let exported = format!(
         "{PRELUDE}export const SHARED = {{ home: \"<svg/>\" }};\nexport const App = (props) => <div innerHTML={{SHARED.home}} />;\n"
     );
-    assert!(run(&JSX, &exported).is_empty());
+    assert_eq!(run(&JSX, &exported).len(), 1);
     // Beside a value from elsewhere, still reported.
     let beside = format!(
         "{PRELUDE}export const SHARED = {{ home: \"<svg/>\" }};\nexport const App = (props) => <div innerHTML={{c() ? SHARED.home : props.html}} />;\n"

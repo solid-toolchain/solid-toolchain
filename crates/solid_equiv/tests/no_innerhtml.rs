@@ -9,8 +9,8 @@
 //!   at load): a reported value lets it into the fresh DOM, the server's markup and the hydrated
 //!   DOM (a `prop:` only into the DOMs), a silent one (constants, `&&` of a constant, closed
 //!   data, an array of literals, #65's per-key reads) renders only what the module writes;
-//!   the module's own data exported with no use of the module passing it on or writing it is
-//!   silent; passed on, it is reported (the code it is passed to may write the payload); a
+//!   the module's own data exported is reported as on main (another module may write it);
+//!   passed on, it is reported (the code it is passed to may write the payload); a
 //!   write of the module from a prop is reported whatever else the data does (exported,
 //!   passed on, `Object.assign`, an alias behind a numeric key); sol-pr20-r2 1: every way
 //!   to give that payload a literal type (an assertion, an annotation over `any`, a function
@@ -287,11 +287,15 @@ const PROBES: &[Probe] = &[
     probe("<div innerHTML={NESTED[\"home\"]} />", &[], Payload(false)),
     probe("<div innerHTML={NESTED.list[0]} />", &[], Payload(false)),
     probe("<div innerHTML={WITH_FN.label} />", &[], Payload(false)),
-    // The module's own literal, exported, that the module neither passes on nor writes: where
-    // its text comes from is not proven (only another module could write it), so nothing is
-    // reported. Passed on, it is reported as on main: the code it is passed to may write
-    // outside text into it (`taint`), which the facts do not follow.
-    probe("<div innerHTML={SHARED.home} />", &[], Payload(false)),
+    // The module's own literal, exported, that the module neither passes on nor writes: another
+    // module may write it, so it is reported as on main (review round 2 of #73/#65). Passed
+    // on, it is reported too: the code it is passed to may write outside text into it
+    // (`taint`), which the facts do not follow.
+    probe(
+        "<div innerHTML={SHARED.home} />",
+        &["dangerous"],
+        Payload(false),
+    ),
     probe(
         "<div innerHTML={KEPT.home} />",
         &["dangerous"],
