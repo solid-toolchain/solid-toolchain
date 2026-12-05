@@ -596,6 +596,24 @@ fn probes() -> Vec<Probe> {
                 global("hook"),
             )
         },
+        // A script-level `'use strict'` ended by a line break, or with a comment, stays a
+        // directive in the runner: strict, block functions are lexical.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "'use strict'\nfunction outer() { { function hook() {} } (function probe() { hook; })(); } outer();",
+                global("hook"),
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "/* c */ 'use strict' // c\nfunction outer() { { function hook() {} } (function probe() { hook; })(); } outer();",
+                global("hook"),
+            )
+        },
         // R3-15 (the runner's negative controls, a `Pure` claim a script's later statement
         // falsifies) failed as they must: not kept, as they cannot pass.
         // R3-16: Annex B skipped inside a sloppy function: the outside read is the global's.

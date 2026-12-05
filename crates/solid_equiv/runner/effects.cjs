@@ -71,9 +71,12 @@ function turns(count) {
   });
 }
 
-/// A script's directive prologue (`'use strict';`), which must stay first to be one.
+/// A script's directive prologue (`'use strict';`), which must stay first to be one: string
+/// literal statements, each ended by `;`, a line break (ASI) or the end, with comments and
+/// white space around them. (A directive followed on its next line by a token that continues
+/// the expression, `'use strict'\n(x)`, is not one; no probe writes that.)
 function prologue(body) {
-  return /^(?:\s*(?:'[^'\\\n]*'|"[^"\\\n]*")\s*;)*/.exec(body)[0];
+  return /^(?:(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*(?:'[^'\\\n]*'|"[^"\\\n]*")(?:[ \t]|\/\*[^\n]*?\*\/)*(?:\/\/[^\n]*)?(?:;|\n|$))*/.exec(body)[0];
 }
 
 async function runCase(input) {
@@ -90,7 +93,7 @@ async function runCase(input) {
   // \`then\` and \`constructor\` are hooked). A script's body is the script itself (its
   // functions top-level, not in a block); a throw out of it is caught below.
   const code = input.script
-    ? `${prologue(input.body)}armed = true; ${input.body.slice(prologue(input.body).length)}\n; armed = false; __done = true;`
+    ? `${prologue(input.body)}\narmed = true; ${input.body.slice(prologue(input.body).length)}\n; armed = false; __done = true;`
     : `(async function probe(${params}) { try { ${input.body}\n } catch (e) { armed = false; __threw = e; return; } armed = false; __done = true; })(${params}); undefined`;
   context.__done = false;
   context.__threw = undefined;
