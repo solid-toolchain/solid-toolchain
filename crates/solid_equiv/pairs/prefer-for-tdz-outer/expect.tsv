@@ -1,0 +1,9 @@
+# The row reads a `const` declared after the list is made: both forms run the rows once the
+# component returned (the runtime defers the insert), so neither throws. `<For>` adds its own
+# component body (`order`) and its rows' hydration keys (`ssr-hydratable` html), as every fix
+# this rule offers does.
+client	order
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

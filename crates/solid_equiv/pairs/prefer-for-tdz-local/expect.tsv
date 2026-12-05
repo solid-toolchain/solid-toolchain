@@ -1,0 +1,6 @@
+# The callback reads its own `const` before the declaration: both forms throw at each row's
+# first run, alike. `<For>` adds its own component body (`order`), as every fix this rule
+# offers does (the server's render throws on both sides, so no hydration keys differ).
+client	order
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	order

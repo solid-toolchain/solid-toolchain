@@ -27,10 +27,14 @@
 //! FP-PF1 to FP-PF4; `Proof`): `.map` runs the callback again on every run of the child, inside
 //! its effect, which tracks whatever the callback's own code reads, and hands it the current
 //! index; `<For>` runs it once per item, untracked, and keeps the row. So the callback's own
-//! code (outside what its JSX tracks itself) must read nothing that can change (each
-//! expression the evaluation fact's `Reruns::No`, no function in it; only `return`,
-//! `const`/`let` of a name, `if` and blocks; JSX as a value, a `?:` branch or the right of a
-//! logical operator), and every read of the index must sit where the compiler tracks `i()`: a
+//! code (outside what its JSX tracks itself) must do the same on every run: the effects oracle
+//! ([`CheckCx::effects`]) proves it runs no user code (no call, getter, conversion, iterator
+//! or write), every binding it reads holds one value (a `const`, a `let`, function, class or
+//! catch parameter nothing writes, the callback's own `var`, a Solid import; not a `var` or
+//! parameter declared outside it, which reads `undefined` until its initializer runs), no
+//! function is made there; statements only as a range the oracle proves,
+//! then one `return`; JSX as the value, a `?:` branch or the right of a logical operator), and
+//! every read of the index must sit where the compiler tracks `i()`: a
 //! native element's child or attribute (not `ref`, a spread, a namespace but
 //! `prop:`/`attr:`/`bool:`, nor marked `/*@static*/`), or the own code of an event handler
 //! written there (it runs on the current row). Not in a component's props or children (the
@@ -39,8 +43,8 @@
 //! array or object literals, `Object.entries(…)`) or a default for the item (it reads the
 //! item's members once, a store item's included), a
 //! type written on the index (`i: number`: TypeScript rejects the accessor `<For>` passes), or a
-//! `function` reading `this` (`.map` passes none). A classic script proves nothing constant (a
-//! `with` may rebind a name). The report stays, with the same message.
+//! `function` reading `this` (`.map` passes none). A module with `eval` or `with`, or a classic
+//! script, proves nothing the same (`Calls::opaque`). The report stays, with the same message.
 //! Not inside JSX a user component is handed (its children or an attribute's value, at any
 //! depth: [`CheckCx::in_props_not_in_place`]): the component may read its children without
 //! inserting them, and during hydration `.map` creates its rows when the children are read,
@@ -83,8 +87,11 @@ use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
 use oxc_semantic::SymbolId;
+use oxc_syntax::symbol::SymbolFlags;
+use solid_semantic::effects::{Ask as Effects, Builds};
 use solid_semantic::jsx::is_component_tag;
 use solid_semantic::origins::Origins;
+use solid_semantic::snapshots::Sources;
 
 use super::static_key;
 use crate::types::{Ask, Question};
@@ -508,7 +515,7 @@ fn callback_for(
             BindingPattern::BindingIdentifier(index) => index.symbol_id.get(),
             _ => None,
         });
-        let mut proof = Proof::new(cx, symbol);
+        let mut proof = Proof::new(cx, symbol, callback.span());
         proof.body(body).then_some(proof)
     };
     let Some(index) = params.items.get(1) else {
@@ -735,10 +742,12 @@ impl<'a> Visit<'a> for UsesThis {
 /// effect tracks what the callback reads as it runs; `<For>` runs it once per item, untracked,
 /// and updates only what the row tracks itself. So the rows are the same only when:
 ///
-/// - the callback's own code, outside what the compiler tracks inside its JSX, reads nothing
-///   that can change: each expression there is `Reruns::No` (the evaluation fact: literals,
-///   bindings read whole, closed data), with no function in it, and only `return`, `const`/
-///   `let` of a plain name, `if` and blocks around them; JSX only where it is the value (a
+/// - the callback's own code, outside what the compiler tracks inside its JSX, does the same on
+///   every run ([`Proof::own_code`]): it runs no user code (the effects oracle,
+///   [`CheckCx::effects`]: no call, getter, conversion, iterator or write, so nothing a second
+///   run would do again and no read of a source), and every binding it reads holds the same
+///   value whenever it runs ([`stable`]); a body of statements is a range the oracle proves
+///   pure followed by one `return`; JSX only where it is the value (the returned value, a
 ///   branch of `?:` or the right of `&&`/`||`/`??`);
 /// - every read of the index sits where the compiler tracks it once it is `i()`: an expression
 ///   in a native element's child or attribute (not an event handler, `ref`, a namespace other
@@ -752,6 +761,8 @@ impl<'a> Visit<'a> for UsesThis {
 struct Proof<'c, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
     index: Option<SymbolId>,
+    /// The callback: a `var` declared outside it is not [`stable`].
+    callback: Span,
     /// The index reads proven tracked.
     tracked: usize,
     /// A tracked expression's walk found JSX that is not proven.
@@ -759,88 +770,81 @@ struct Proof<'c, 'x, 'y> {
 }
 
 impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
-    fn new(cx: &'c CheckCx<'x, 'y>, index: Option<SymbolId>) -> Self {
+    fn new(cx: &'c CheckCx<'x, 'y>, index: Option<SymbolId>, callback: Span) -> Self {
         Self {
             cx,
             index,
+            callback,
             tracked: 0,
             refused: false,
         }
     }
 
     fn body(&mut self, body: Body<'_, '_>) -> bool {
-        match body {
+        let statements = match body {
             Body::Arrow(arrow) => match arrow.get_expression() {
-                Some(expression) => self.value(expression),
+                Some(expression) => return self.value(expression),
                 None => match &arrow.body {
-                    ArrowFunctionBody::FunctionBody(body) => self.statements(&body.statements),
-                    _ => false,
+                    ArrowFunctionBody::FunctionBody(body) => &body.statements,
+                    _ => return false,
                 },
             },
-            Body::Function(body) => self.statements(&body.statements),
-        }
-    }
-
-    fn statements(&mut self, statements: &[Statement<'_>]) -> bool {
-        statements.iter().all(|statement| self.statement(statement))
-    }
-
-    fn statement(&mut self, statement: &Statement<'_>) -> bool {
-        solid_kernel::work::tick();
-        match statement {
-            Statement::ReturnStatement(ret) => ret
+            Body::Function(body) => &body.statements,
+        };
+        // Setup the oracle proves pure, then the row: the one `return`, last.
+        let [setup @ .., Statement::ReturnStatement(ret)] = statements.as_slice() else {
+            return false;
+        };
+        (setup.is_empty()
+            || self
+                .cx
+                .effects()
+                .vouching(OWN_CODE, &vouched, |oracle| oracle.statements(setup))
+                .is_pure()
+                && setup.iter().all(|statement| {
+                    let mut stable = Stable::new(self.cx, self.index, self.callback);
+                    stable.visit_statement(statement);
+                    stable.stable
+                }))
+            && ret
                 .argument
                 .as_ref()
-                .is_none_or(|argument| self.value(argument)),
-            Statement::VariableDeclaration(declaration) => {
-                matches!(
-                    declaration.kind,
-                    VariableDeclarationKind::Const | VariableDeclarationKind::Let
-                ) && declaration.declarations.iter().all(|declarator| {
-                    matches!(declarator.id, BindingPattern::BindingIdentifier(_))
-                        && declarator.init.as_ref().is_none_or(|init| self.value(init))
-                })
-            }
-            Statement::IfStatement(statement) => {
-                self.constant(&statement.test)
-                    && self.statement(&statement.consequent)
-                    && statement
-                        .alternate
-                        .as_ref()
-                        .is_none_or(|alternate| self.statement(alternate))
-            }
-            Statement::BlockStatement(block) => self.statements(&block.body),
-            Statement::ExpressionStatement(statement) => self.value(&statement.expression),
-            Statement::EmptyStatement(_) => true,
-            _ => false,
-        }
+                .is_none_or(|argument| self.value(argument))
     }
 
     /// An expression the callback's own code evaluates: JSX where it is the value, anything
-    /// else [`Proof::constant`].
+    /// else [`Proof::own_code`].
     fn value(&mut self, expression: &Expression<'_>) -> bool {
         solid_kernel::work::tick();
         match expression.without_parentheses() {
             Expression::JSXElement(element) => self.element(element),
             Expression::JSXFragment(fragment) => self.children(&fragment.children),
             Expression::ConditionalExpression(conditional) => {
-                self.constant(&conditional.test)
+                self.own_code(&conditional.test)
                     && self.value(&conditional.consequent)
                     && self.value(&conditional.alternate)
             }
             Expression::LogicalExpression(logical) => {
-                self.constant(&logical.left) && self.value(&logical.right)
+                self.own_code(&logical.left) && self.value(&logical.right)
             }
-            expression => self.constant(expression),
+            expression => self.own_code(expression),
         }
     }
 
-    /// Evaluated by the callback's own code, and proven to read nothing that changes: no JSX
-    /// or function in it, and `Reruns::No`. An index read here is not counted (a stale read).
-    fn constant(&self, expression: &Expression<'_>) -> bool {
-        let mut plain = Plain(true);
-        plain.visit_expression(expression);
-        plain.0 && self.cx.reruns(expression).is_no()
+    /// Evaluated by the callback's own code, and the same on every run: the effects oracle
+    /// proves it runs no user code (no call, getter, conversion or write: no source read
+    /// either), and every binding it reads is [`stable`], with no function, class or JSX in it
+    /// (a function made there is called later with what it captured). An index read here is
+    /// not stable (a stale read).
+    fn own_code(&self, expression: &Expression<'_>) -> bool {
+        let mut stable = Stable::new(self.cx, self.index, self.callback);
+        stable.visit_expression(expression);
+        stable.stable
+            && self
+                .cx
+                .effects()
+                .vouching(OWN_CODE, &vouched, |oracle| oracle.expression(expression))
+                .is_pure()
     }
 
     fn element(&mut self, element: &JSXElement<'_>) -> bool {
@@ -852,7 +856,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
                 // A native element's spread is read where it is set; a component's is merged
                 // into its props, read where the component reads them.
                 JSXAttributeItem::SpreadAttribute(spread) => {
-                    if native || !self.constant(&spread.argument) {
+                    if native || !self.own_code(&spread.argument) {
                         return false;
                     }
                     continue;
@@ -900,7 +904,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
     /// forms alike. An index read in it is not counted (the component may read it once). Marked
     /// `/*@static*/`, it is evaluated where the element is made.
     fn lazy(&self, expression: &Expression<'_>) -> bool {
-        !self.marked(expression) || self.constant(expression)
+        !self.marked(expression) || self.own_code(expression)
     }
 
     fn native_attribute(
@@ -912,12 +916,12 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
             JSXAttributeName::NamespacedName(name) => match name.namespace.name.as_str() {
                 "prop" | "attr" | "bool" => false,
                 "on" => true,
-                _ => return self.constant(expression),
+                _ => return self.own_code(expression),
             },
             JSXAttributeName::Identifier(name) => {
                 let name = name.name.as_str();
                 if name == "ref" {
-                    return self.constant(expression);
+                    return self.own_code(expression);
                 }
                 name.len() > 2 && name.starts_with("on")
             }
@@ -955,7 +959,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
                 Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
                     return true;
                 }
-                _ => return self.constant(expression),
+                _ => return self.own_code(expression),
             }
             self.tracked += reads.found;
             return true;
@@ -1055,10 +1059,83 @@ impl<'a> Visit<'a> for Proof<'_, '_, '_> {
     }
 }
 
-/// No JSX, function or class in an expression.
-struct Plain(bool);
+/// What the callback's own code is asked as ([`Proof::own_code`]): every build (a branch is
+/// followed only where each build runs it), a suspension counted.
+const OWN_CODE: Effects = Effects {
+    builds: Builds::Every,
+    suspends: true,
+};
 
-impl<'a> Visit<'a> for Plain {
+/// The bindings the callback's own code may read before their declaration ran, vouched for the
+/// effects oracle (`Effects::vouching`): every one. Such a read throws, and the uninitialized
+/// span of a binding only ends, so a read that completed once never throws again: it throws
+/// at a row's first run, where `.map` and `<For>` run the callback alike (the child's first
+/// evaluation, or an item's first appearance), or never. What it reads is [`stable`]'s.
+///
+/// It names every import too, initialized or not: safe only because [`stable`] accepts no
+/// import but Solid's (initialized, `Oracle::ready`), so the answer for any other rests on that.
+fn vouched(_: SymbolId) -> bool {
+    true
+}
+
+/// Whether `symbol` holds the same value whenever the callback's own code reads it: in a
+/// module that is not opaque (`Calls::opaque`: `eval` or `with` may write any binding, a classic
+/// script shares its top-level ones with other scripts), a `const`; a `let`, a function, a class
+/// or a catch parameter no reference writes nor a JSX `ref` assigns (`Sources::written`); a
+/// `var` of the callback's own; an import of Solid's own packages; none declared twice. Any other import may be a
+/// binding its module writes (`export let`). A `var` (or a parameter, which this crate's scopes
+/// do not tell apart from one) declared outside the callback is not: it reads `undefined` until
+/// its initializer runs, no write reference, and a row made before that keeps it under `<For>`
+/// while `.map` reads the initialized value on its next run (no uninitialized span to throw, as
+/// a `let` has). The callback reads its outer bindings through the scopes around the child,
+/// which re-running the child does not enter again.
+fn stable(cx: &CheckCx<'_, '_>, symbol: SymbolId, callback: Span) -> bool {
+    if cx.calls().opaque() {
+        return false;
+    }
+    let scoping = &cx.facts.scoping;
+    let flags = scoping.symbol_flags(symbol);
+    if flags.is_import() {
+        return cx.imports().from_solid(symbol);
+    }
+    // Declared again (`var x` twice, a `var` beside a `function`, `catch (e) { var e = 1 }`):
+    // a later declarator's initializer writes it with no write reference.
+    if !scoping.symbol_redeclarations(symbol).is_empty() {
+        return false;
+    }
+    // A catch parameter is bound when its clause is entered, before any code in it.
+    if flags.contains(SymbolFlags::FunctionScopedVariable)
+        && !flags.contains(SymbolFlags::CatchVariable)
+    {
+        let declared = scoping.symbol_span(symbol);
+        if !(callback.start <= declared.start && declared.end <= callback.end) {
+            return false;
+        }
+    }
+    flags.is_const_variable() || !Sources::written(cx, symbol)
+}
+
+/// Whether every binding the own code reads is [`stable`], the index none of them (a stale
+/// read), with no function, class or JSX in it.
+struct Stable<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    index: Option<SymbolId>,
+    callback: Span,
+    stable: bool,
+}
+
+impl<'c, 'x, 'y> Stable<'c, 'x, 'y> {
+    fn new(cx: &'c CheckCx<'x, 'y>, index: Option<SymbolId>, callback: Span) -> Self {
+        Self {
+            cx,
+            index,
+            callback,
+            stable: true,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Stable<'_, '_, '_> {
     fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
         if matches!(
@@ -1069,7 +1146,20 @@ impl<'a> Visit<'a> for Plain {
                 | oxc_ast::AstKind::ArrowFunctionExpression(_)
                 | oxc_ast::AstKind::Class(_)
         ) {
-            self.0 = false;
+            self.stable = false;
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let Some(reference) = identifier.reference_id.get() else {
+            self.stable = false;
+            return;
+        };
+        // A global: the oracle stops at its read (`undefined`, `NaN` and `Infinity` aside).
+        if let Some(symbol) = self.cx.facts.scoping.get_reference(reference).symbol_id()
+            && (Some(symbol) == self.index || !stable(self.cx, symbol, self.callback))
+        {
+            self.stable = false;
         }
     }
 }

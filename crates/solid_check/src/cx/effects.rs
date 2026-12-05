@@ -11,13 +11,16 @@
 //! slices may share their ends). A branch asks the mode facts
 //! ([`CheckCx::reach`]) only when the walk reaches it. Bindings proven initialized wherever a
 //! range runs: an import of Solid's own packages (they cannot be in a cycle with this module)
-//! where the module names Solid and no redirect of it may apply ([`CheckCx::solid_host`]).
+//! where the module names Solid and no redirect of it may apply ([`CheckCx::solid_host`]). A
+//! caller that proves more (`Effects::allowing`: steps it accepts; `Effects::vouching`:
+//! bindings it vouches initialized) gets answers resting on its claim, never kept.
 
 use std::cell::{OnceCell, RefCell};
 
 use oxc_ast::ast::{Expression, FunctionBody, Statement};
 use oxc_span::Span;
 use oxc_syntax::node::{GetNodeId, NodeId};
+use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 use solid_semantic::effects::{Allow, Ask, Builds, Context, Effect, Oracle};
 use solid_semantic::modes::{Run, Why};
@@ -97,24 +100,43 @@ impl Effects<'_, '_, '_> {
     /// The oracle for `ask`, with the steps the caller accepts (`Oracle::allow`), handed to
     /// `run`: its answers are the caller's own, never kept.
     pub fn allowing<R>(&self, ask: Ask, allow: &Allow, run: impl FnOnce(&Oracle<'_>) -> R) -> R {
-        self.with(ask, Some(allow), run)
+        self.with(ask, Some(allow), None, run)
+    }
+
+    /// The oracle for `ask`, where a read of a binding `ready` names counts as initialized
+    /// wherever the range runs (`Oracle::ready`), besides Solid's imports, handed to `run`: its
+    /// answers rest on the caller's claim, never kept. An ambient binding, or one read inside a
+    /// parameter list still being evaluated, is judged before `ready` is asked.
+    pub fn vouching<R>(
+        &self,
+        ask: Ask,
+        ready: &dyn Fn(SymbolId) -> bool,
+        run: impl FnOnce(&Oracle<'_>) -> R,
+    ) -> R {
+        self.with(ask, None, Some(ready), run)
     }
 
     fn kept(&self, range: Range, ask: Ask, walk: impl FnOnce(&Oracle<'_>) -> Effect) -> Effect {
         if !range.numbered() {
-            return self.with(ask, None, walk);
+            return self.with(ask, None, None, walk);
         }
         let key = (range, ask);
         let answers = &self.cx.shared.effects.answers;
         if let Some(answer) = answers.borrow().get(&key) {
             return answer.clone();
         }
-        let answer = self.with(ask, None, walk);
+        let answer = self.with(ask, None, None, walk);
         answers.borrow_mut().insert(key, answer.clone());
         answer
     }
 
-    fn with<R>(&self, ask: Ask, allow: Option<&Allow>, run: impl FnOnce(&Oracle<'_>) -> R) -> R {
+    fn with<R>(
+        &self,
+        ask: Ask,
+        allow: Option<&Allow>,
+        vouched: Option<&dyn Fn(SymbolId) -> bool>,
+        run: impl FnOnce(&Oracle<'_>) -> R,
+    ) -> R {
         let cx = self.cx;
         let context = cx.shared.effects.context.get_or_init(|| {
             if cx.depth().is_err() {
@@ -133,11 +155,12 @@ impl Effects<'_, '_, '_> {
         };
         let solid_proven = self.solid_proven;
         let ready = |symbol| {
-            solid_proven
-                && cx
-                    .imports()
-                    .get(symbol)
-                    .is_some_and(|import| solid_semantic::is_solid_module(&import.source))
+            vouched.is_some_and(|vouched| vouched(symbol))
+                || solid_proven
+                    && cx
+                        .imports()
+                        .get(symbol)
+                        .is_some_and(|import| solid_semantic::is_solid_module(&import.source))
         };
         let oracle = Oracle {
             scoping: &cx.facts.scoping,

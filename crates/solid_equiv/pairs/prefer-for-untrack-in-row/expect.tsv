@@ -1,0 +1,10 @@
+# `untrack(n)` in the row: after the update `.map` shows every row's count `1`, `<For>` keeps `0`
+# on the rows it kept (`dom`). Main offered this fix; the rule now withholds it.
+client	dom
+client	order
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes
