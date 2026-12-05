@@ -276,15 +276,11 @@ fn top_level_by_name<'p>(
     found
 }
 
-/// Whether a comment names another JSX transform (`@jsx`, `@jsxImportSource`, ...): Solid's
-/// does not compile the module's JSX then.
+/// Whether a comment names another JSX transform (`@jsx`, `@jsxImportSource` naming anything
+/// but `@solidjs/web`, ...): Solid's does not compile the module's JSX then (the facts' reading,
+/// `solid_syntax::comments::other_jsx_runtime`).
 fn jsx_pragma(program: &Program<'_>) -> bool {
-    program.comments.iter().any(|comment| {
-        program
-            .source_text
-            .get(comment.span.start as usize..comment.span.end as usize)
-            .is_some_and(|text| text.contains("@jsx"))
-    })
+    solid_syntax::comments::other_jsx_runtime(&program.comments, program.source_text)
 }
 
 /// How an export names its function.

@@ -335,11 +335,15 @@ conformance/solid/packages/web/test/server/select-value.spec.tsx:25:11 solid/no-
 conformance/solid/packages/web/test/server/select-value.spec.tsx:39:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/select-value.spec.tsx:55:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/select-value.spec.tsx:71:11 solid/no-unused-signal
+conformance/solid/packages/web/test/server/server-diagnostics.spec.tsx:190:7 solid/validate-jsx-nesting
 conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx:158:13 solid/no-unused-signal
 conformance/solid/packages/web/test/server/spread-function-source.spec.tsx:68:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/spread-omit.spec.tsx:39:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/ssr-class.spec.tsx:10:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/ssr-class.spec.tsx:16:11 solid/no-unused-signal
+conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:307:7 solid/validate-jsx-nesting
+conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:346:7 solid/validate-jsx-nesting
+conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:377:7 solid/validate-jsx-nesting
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:2485:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:2508:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:2554:11 solid/no-unused-signal

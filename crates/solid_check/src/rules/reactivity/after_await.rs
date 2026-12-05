@@ -119,7 +119,7 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
         match primitive.primitive {
             SolidPrimitive::CreateMemo => "memo",
             SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect
-                if primitive.arity >= Some(2) =>
+                if !primitive.spread && primitive.arity >= Some(2) =>
             {
                 "effect"
             }

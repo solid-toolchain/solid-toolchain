@@ -129,6 +129,29 @@ fn restated_defaults() {
     );
 }
 
+/// C9 (#77 item 4): a chain of `const` aliases read where each holds its value is the
+/// primitive; a `let` alias, an alias read from a hoisted function, or any spread argument (the
+/// options are found by their index as written) stays silent.
+#[test]
+fn through_const_aliases() {
+    assert_eq!(
+        fixed(
+            RULE,
+            "import { createMemo } from \"solid-js\";\nconst memo = createMemo;\nconst derive = (memo);\nexport const a = derive(() => 1, { lazy: false });"
+        ),
+        "import { createMemo } from \"solid-js\";\nconst memo = createMemo;\nconst derive = (memo);\nexport const a = derive(() => 1);"
+    );
+    for source in [
+        "import { createMemo } from \"solid-js\";\nlet memo = createMemo;\nexport const a = memo(() => 1, { lazy: false });",
+        "import { createMemo } from \"solid-js\";\nconst memo = createMemo;\nexport function f() { return memo(() => 1, { lazy: false }); }",
+        "import { createMemo } from \"solid-js\";\nexport const a = createMemo(...[() => 1], { lazy: false });",
+        "import { createMemo } from \"solid-js\";\nexport const a = createMemo(() => 1, { lazy: false }, ...[]);",
+        "import { createEffect } from \"solid-js\";\ncreateEffect(...[() => 1, () => 2], { defer: false }, ...[]);",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
 #[test]
 fn not_reported() {
     for source in [
@@ -868,10 +891,11 @@ fn options_not_reported() {
         format!("{MEMO}createMemo({{ lazy: false }});"),
         format!("{MEMO}createMemo(...args, {{ lazy: false }});"),
         format!("{MEMO}createMemo(() => a(), ({{ lazy: false }}) as any);"),
-        // Not Solid's: a local, another module, an alias of the import, an untyped namespace.
+        // Not Solid's: a local, another module, a `let` alias of the import (a `const` one is:
+        // `through_const_aliases`), an untyped namespace.
         "function createMemo(f: any, o: any) {}\ncreateMemo(() => 1, { lazy: false });".to_owned(),
         "import { createMemo } from \"other\";\ncreateMemo(() => 1, { lazy: false });".to_owned(),
-        format!("{MEMO}const memo = createMemo;\nmemo(() => a(), {{ lazy: false }});"),
+        format!("{MEMO}let memo = createMemo;\nmemo(() => a(), {{ lazy: false }});"),
         "import { createMemo } from \"solid-js/web\";\ncreateMemo(() => 1, { lazy: false });".to_owned(),
         // Not listed: their options have no default a value restates here.
         "import { createTrackedEffect } from \"solid-js\";\ncreateTrackedEffect(() => {}, { defer: false });".to_owned(),

@@ -558,12 +558,27 @@ fn removed_api_is_the_removed_attribute_error() {
 // removed-api:end
 
 // validate-jsx-nesting: begin
+/// Whether `source`'s comments name another JSX runtime than Solid's
+/// (`solid_syntax::comments::other_jsx_runtime`, the reading of `Calls::solid_jsx`); a source
+/// that does not parse is taken to.
+fn other_jsx_runtime(source: &str) -> bool {
+    if !source.contains("@jsx") {
+        return false;
+    }
+    let allocator = oxc_allocator::Allocator::default();
+    solid_syntax::parse_source(&allocator, source, solid_kernel::SourceType::tsx())
+        .map_or(true, |module| {
+            solid_syntax::comments::other_jsx_runtime(&module.program.comments, source)
+        })
+}
+
 /// `solid/validate-jsx-nesting` is the compile's template validation (`invalid_templates`, every
 /// template the mode's `validate` refuses) under the rule's id, in a check-only host: on every
 /// JSX input, in each web mode the host names (`generate` and `hydratable` known), each report
 /// is a refused template, at its root, with the markup the compile's error quotes and what the
 /// parser makes of it. The refused templates it leaves out are the ones an attribute may keep
-/// (`annotation-xml`, `input`), the ones under a `@jsx…` pragma (`Calls::solid_jsx`) and the
+/// (`annotation-xml`, `input`), the ones under a `@jsx…` pragma naming another runtime than
+/// Solid's (`Calls::solid_jsx`) and the
 /// ones no build is proven to render (mode reachability), which these inputs do not hold: every
 /// other one is reported.
 #[test]
@@ -633,9 +648,9 @@ fn validate_jsx_nesting_is_the_template_validation() {
                 }
                 reported += 1;
             }
-            // Every other refused template is reported but under a `@jsx…` pragma: on these
-            // inputs no build is unproven to render one, and the JSX facts' pre-filter
-            // (`may_restructure`) skips none.
+            // Every other refused template is reported but under a pragma naming another JSX
+            // runtime: on these inputs no build is unproven to render one, and the JSX facts'
+            // pre-filter (`may_restructure`) skips none.
             for verdict in &verdicts {
                 if diagnostics
                     .iter()
@@ -645,11 +660,11 @@ fn validate_jsx_nesting_is_the_template_validation() {
                 }
                 left += 1;
                 let html = quoted(&verdict.message, "User HTML:").unwrap_or_default();
-                // `Calls::solid_jsx` reads any `@jsx…` pragma as another runtime's JSX, even
-                // `@jsxImportSource @solidjs/web` (a documented miss).
+                // `Calls::solid_jsx` reads a `@jsx…` pragma as another runtime's JSX, unless it
+                // is `@jsxImportSource @solidjs/web` (C10a, #92): Solid's own.
                 if !(html.contains("<annotation-xml")
                     || html.contains("<input")
-                    || input.source.contains("@jsx"))
+                    || other_jsx_runtime(&input.source))
                 {
                     failures.push(format!("{mode}: not reported: {}", verdict.message));
                 }

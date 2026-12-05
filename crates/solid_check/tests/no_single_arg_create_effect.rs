@@ -235,6 +235,46 @@ inner(run);
     );
 }
 
+/// C9 (#77 items 4 and 5): a chain of `const` aliases read where each holds its value, and a
+/// spread array literal's elements; nothing else.
+#[test]
+fn const_aliases_and_spread_literals() {
+    let source = r#"import { createEffect, createMemo } from "solid-js";
+const effect = createEffect;
+const chained = (effect);
+const rest = [];
+effect(run);
+chained(run);
+export const App = () => { effect(run); };
+createEffect(...[run]);
+createEffect(...[...[run]], ...[]);
+effect(...[run]);
+createEffect(...[run, done]);
+createEffect(...[run], ...rest);
+createEffect(...[, run]);
+createEffect(...rest);
+{ const effect = createMemo; effect(run); }
+const pick = globalThis.flag ? createEffect : createMemo;
+pick(run);
+let later = createEffect;
+later(run);
+export function Hoisted() { effect(run); }
+export const early = () => tooLate(run);
+const tooLate = createEffect;
+"#;
+    assert_eq!(
+        reported(source),
+        [
+            "effect(run)",
+            "chained(run)",
+            "effect(run)",
+            "createEffect(...[run])",
+            "createEffect(...[...[run]], ...[])",
+            "effect(...[run])",
+        ]
+    );
+}
+
 #[test]
 fn not_reported() {
     for source in [
@@ -246,8 +286,8 @@ fn not_reported() {
         r#"const createEffect = (f) => f(); createEffect(run);"#,
         r#"import { createEffect } from "solid-js/web"; createEffect(run);"#,
         r#"import { createEffect } from "solid-js/store"; createEffect(run);"#,
-        // Through an alias: a candidate, not proven.
-        r#"import { createEffect } from "solid-js"; const g = createEffect; g(run);"#,
+        // Through an alias the facts do not prove (`const_aliases_and_spread_literals`).
+        r#"import { createEffect } from "solid-js"; let g = createEffect; g(run);"#,
         r#"import { createEffect } from "solid-js"; const o = { createEffect }; o.createEffect(run);"#,
         r#"import { createEffect } from "solid-js"; createEffect.call(null, run);"#,
         // Solid 2's one-function effect.
