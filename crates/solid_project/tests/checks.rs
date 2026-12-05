@@ -447,7 +447,9 @@ fn the_server_directive_is_the_project_s() {
 /// code out for the other rules decide nothing for it. A capture after `if (ON) return`, with
 /// `ON` an imported `true`, is still the pass's error (the build fails); a capture the pass
 /// skips as dead (`if (false)`) stays silent even where an imported `false` rules out the whole
-/// server function.
+/// server function. `isServer && ON` folds in the project's server build (the facts' per-build
+/// tables, which also read the host's answers), not in the pass's: the capture after it is
+/// still the pass's error.
 #[test]
 fn server_captures_are_the_pass_s_without_the_project_s_constants() {
     let rule = "solid/no-invalid-server-capture";
@@ -468,10 +470,221 @@ fn server_captures_are_the_pass_s_without_the_project_s_constants() {
             "/src/both.jsx",
             "import { OFF } from \"./c.js\";\nexport function outer(x, y) {\n  if (OFF) {\n    return async () => { \"use server\"; if (false) return x; return y; };\n  }\n}\n",
         ),
+        (
+            "/src/is_server_and_on.jsx",
+            "import { isServer } from \"@solidjs/web\";\nimport { ON } from \"./c.js\";\nexport function outer(x) {\n  return async () => { \"use server\"; if (isServer && ON) return 1; return x; };\n}\n",
+        ),
     ]);
     assert_eq!(local(&p, "/src/after_return.jsx", rule), ["x"]);
     assert!(local(&p, "/src/dead_creation.jsx", rule).is_empty());
     assert_eq!(local(&p, "/src/both.jsx", rule), ["y"]);
+    assert_eq!(local(&p, "/src/is_server_and_on.jsx", rule), ["x"]);
+}
+
+/// The module `server_captures_match_the_pass_on_generated_modules` imports from: constants
+/// the project proves (D8's `const` lines), and exports it proves nothing of (a `let`, a
+/// function, an object, a read of the environment).
+const CAPTURE_CONSTANTS: &str = "export const ON = true;\nexport const OFF = false;\nexport const ZERO = 0;\nexport const STR = \"s\";\nexport let L = true;\nexport function fn() {}\nexport const OBJ = {};\nexport const ENV = import.meta.env.MODE;\n";
+
+/// The names a generated module may import from [`CAPTURE_CONSTANTS`]: those the project
+/// proves constants first, then the others (`MISSING`: no such export).
+const PROVEN: [&str; 4] = ["ON", "OFF", "ZERO", "STR"];
+const UNPROVEN: [&str; 5] = ["L", "fn", "OBJ", "ENV", "MISSING"];
+
+/// One generated module with server functions whose captures sit under conditions on its
+/// imports (proven constants or not, `isServer`, a namespace member, an unresolved module),
+/// literals, a local `const`, the build's globals and runtime data (`d`: the server function's
+/// parameter; a global where the server function is created), before and around the
+/// server function's creation. Whether it imports a proven constant is `proven`.
+fn capture_module(rng: &mut Rng, proven: bool) -> String {
+    let mut out = String::new();
+    let mut conditions: Vec<String> = vec![
+        "false".into(),
+        "true".into(),
+        "0".into(),
+        "!0".into(),
+        "LOCAL_OFF".into(),
+        "d".into(),
+        "typeof window === \"undefined\"".into(),
+        "typeof document !== \"undefined\"".into(),
+    ];
+    let mut names: Vec<&str> = Vec::new();
+    if proven {
+        names.push(PROVEN[rng.below(PROVEN.len())]);
+    }
+    for name in PROVEN.iter().filter(|_| proven).chain(&UNPROVEN) {
+        if rng.below(3) == 0 && !names.contains(name) {
+            names.push(name);
+        }
+    }
+    if !names.is_empty() {
+        out.push_str(&format!(
+            "import {{ {} }} from \"./c.js\";\n",
+            names.join(", ")
+        ));
+    }
+    for name in &names {
+        conditions.push((*name).to_owned());
+        conditions.push(format!("!{name}"));
+        conditions.push(format!("{name} === \"s\""));
+    }
+    if rng.below(2) == 0 {
+        out.push_str("import { isServer } from \"@solidjs/web\";\n");
+        conditions.push("isServer".into());
+        conditions.push("!isServer".into());
+        if let Some(name) = names.first() {
+            conditions.push(format!("isServer && {name}"));
+            conditions.push(format!("!isServer || {name}"));
+        }
+    }
+    if rng.below(4) == 0 {
+        // A namespace member is never folded, whatever the project proves.
+        out.push_str("import * as C from \"./c.js\";\n");
+        conditions.push("C.ON".into());
+    }
+    if rng.below(4) == 0 {
+        out.push_str("import { ON as FAR } from \"./nowhere.js\";\n");
+        conditions.push("FAR".into());
+    }
+    out.push_str("const LOCAL_OFF = false;\nconst T = 1;\n");
+    let pick = |rng: &mut Rng| conditions[rng.below(conditions.len())].clone();
+    for index in 0..1 + rng.below(2) {
+        // A capture (`x`, `y`, `z`) or not (`T`, top level; `d`, the server function's own).
+        let value = |rng: &mut Rng| ["x", "y", "z", "T", "T", "d"][rng.below(6)];
+        let mut body = String::new();
+        for _ in 0..1 + rng.below(4) {
+            let (c, v, w) = (pick(rng), value(rng), value(rng));
+            body.push_str(&match rng.below(9) {
+                0 => format!(" if ({c}) return 0;"),
+                1 => format!(" if ({c}) {v};"),
+                2 => format!(" ({c}) && {v};"),
+                3 => format!(" ({c}) ? {v} : 0;"),
+                4 => format!(" if ({c}) {{ {v}; }} else {{ {w}; }}"),
+                5 => format!(" switch ({c}) {{ case true: {v}; break; default: {w}; }}"),
+                6 => format!(" while ({c}) {{ {v}; break; }}"),
+                7 => format!(" ({c}) || {v};"),
+                _ => format!(" return {v};"),
+            });
+        }
+        let function = format!("async (d) => {{ \"use server\";{body} }}");
+        let created = match rng.below(3) {
+            0 => format!("if ({}) return;\n  return {function};", pick(rng)),
+            1 => format!("if ({}) {{\n    return {function};\n  }}", pick(rng)),
+            _ => format!("return {function};"),
+        };
+        out.push_str(&format!(
+            "export function outer{index}(x, y) {{\n  let z = y;\n  {created}\n}}\n"
+        ));
+    }
+    out
+}
+
+fn line_column(source: &str, offset: u32) -> (usize, usize) {
+    let before = &source[..offset as usize];
+    let line = before.matches('\n').count() + 1;
+    let column = before.len() - before.rfind('\n').map_or(0, |index| index + 1) + 1;
+    (line, column)
+}
+
+/// `solid/no-invalid-server-capture` in a project is the server-function pass on the module
+/// alone, on generated capture shapes (#169): for each module, the project's reports equal a
+/// single-file check's (no host answering for any import: the compile's view), and the pass
+/// (`transform_directives`, server build) rejects the module exactly when the rule reports, at
+/// its first report. Half the modules import a constant the project proves (the check's own
+/// mode facts then); the others import only what it proves nothing of, or nothing, where the
+/// check reuses the module's mode facts (`CheckCx::pass_modes`'s shortcut, which debug builds
+/// also assert).
+#[test]
+fn server_captures_match_the_pass_on_generated_modules() {
+    const MODULES: usize = 4000;
+    let rule = "solid/no-invalid-server-capture";
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut files = vec![("/src/c.js".to_owned(), CAPTURE_CONSTANTS.to_owned())];
+    for index in 0..MODULES {
+        let source = capture_module(&mut rng, index % 2 == 0);
+        files.push((format!("/src/m{index}.jsx"), source));
+    }
+    let checks = Checks::default();
+    let mut p = Project::with_checks(NoChecking, checks.clone());
+    p.update_many(
+        files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let spans = |diagnostics: &[solid_kernel::Diagnostic]| -> Vec<(u32, u32)> {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == rule)
+            .map(|diagnostic| (diagnostic.span.start, diagnostic.span.end))
+            .collect()
+    };
+    let (mut rejected, mut accepted) = ([0; 2], [0; 2]);
+    let mut failures = Vec::new();
+    for (index, (path, text)) in files.iter().enumerate().skip(1) {
+        let proven = usize::from((index - 1) % 2 == 0);
+        let project = spans(p.local_diagnostics(id(&p, path)));
+        let transform = checks.transform(path);
+        let alone = match solid_compile::check(text, &CheckOptions::new(&transform, &checks.rules))
+        {
+            Ok(diagnostics) => spans(&diagnostics),
+            Err(error) => panic!("{path}: {error:?}\n{text}"),
+        };
+        if project != alone {
+            failures.push(format!(
+                "{path}: the project {project:?}, alone {alone:?}\n{text}"
+            ));
+            continue;
+        }
+        let options = solid_compile::DirectivesOptions {
+            filename: Some(path),
+            root: Some("/"),
+            client: false,
+            dev: false,
+            directive: None,
+            source_map: false,
+            register: None,
+            create: None,
+        };
+        let error = solid_compile::transform_directives(text, &options)
+            .err()
+            .map(|error| error.message);
+        let capture = error
+            .as_deref()
+            .filter(|message| message.contains(": server functions cannot "));
+        match (capture, project.first()) {
+            (Some(message), Some(&(start, _))) => {
+                rejected[proven] += 1;
+                let (line, column) = line_column(text, start);
+                if !message.contains(&format!(":{line}:{column}: ")) {
+                    failures.push(format!(
+                        "{path}: the rule's first report at {line}:{column}, the pass: {message}\n{text}"
+                    ));
+                }
+            }
+            // Accepted only where the pass accepts the module: another error of the pass is a
+            // disagreement too, never a silent check's agreement.
+            (None, None) if error.is_none() => accepted[proven] += 1,
+            (capture, first) => failures.push(format!(
+                "{path}: the pass {capture:?} ({error:?}), the rule {first:?}\n{text}"
+            )),
+        }
+    }
+    eprintln!(
+        "generated server captures: proven imports {} rejected, {} accepted; others {} rejected, {} accepted",
+        rejected[1], accepted[1], rejected[0], accepted[0]
+    );
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    for side in 0..2 {
+        assert!(
+            rejected[side] > 100 && accepted[side] > 100,
+            "{rejected:?} / {accepted:?}"
+        );
+    }
 }
 
 /// Every JSX input of the repository (and the fetched corpus when present): what the store

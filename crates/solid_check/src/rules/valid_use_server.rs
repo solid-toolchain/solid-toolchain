@@ -77,6 +77,8 @@ impl Check for ValidUseServer {
             return;
         }
         if !cx.host_compiles() {
+            // The pass's validator (`CheckCx::server_captures`): empty on a `.tsrx` module, whose
+            // pass runs on the compiled output (#169).
             for capture in cx.server_captures() {
                 if let CaptureError::Method { name, span } = capture {
                     // The pass's text, as a sentence.

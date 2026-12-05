@@ -722,6 +722,14 @@ pub struct Values {
 impl Values {
     /// Whether an [`Outside`] answered for any import or global of the module: without one,
     /// these are the constants of the module alone, the same as found with no `outside`.
+    ///
+    /// `false` whenever folding is off ([`Values::opaque`]: a direct `eval`, sloppy mode, a
+    /// possible classic script, a module past [`MAX_DEPTH`], [`Values::unknown`]): an opaque
+    /// result keeps no outside answer. [`Values::find`] may still have asked the outside for
+    /// globals before it found the module opaque, but drops what it heard; imports are never
+    /// asked then. That keeps the claim: whether a module is opaque depends on its text alone,
+    /// never on an outside, so the constants found with no `outside` are opaque too, and every
+    /// answer of both is `Unknown`.
     pub fn answered_outside(&self) -> bool {
         !self.imported.is_empty() || !self.globals.is_empty()
     }

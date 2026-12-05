@@ -92,20 +92,31 @@ fn every_shape_compiles() {
 /// The graph shapes reach what they are for: the checked module's import resolves through
 /// every module of the graph to a signal, which the cross-module rule reports. A shape whose
 /// query stopped short would report nothing, and measure nothing.
+///
+/// `server-capture-imported-constant` is the exception: its graph is one constant (`./flag`'s
+/// `ON`), which the project proves `true` and the server-function pass does not fold. The
+/// capture check follows the pass (#167), so resolving `ON` changes the work (the mode facts
+/// walked a second time) and not the report: one capture under `if (ON)`'s fallthrough per
+/// server function, with the graph and without it. A check that read the project's constant
+/// would drop them all.
 #[test]
 fn graph_shapes_resolve_through_the_graph() {
     let graphs: Vec<_> = shapes::all()
         .into_iter()
         .filter(|shape| shape.construct.slot == shapes::Slot::Graph)
         .collect();
-    assert_eq!(graphs.len(), 4);
+    assert_eq!(graphs.len(), 5);
     for shape in graphs {
         for size in [1, 8, 64] {
             let source = shape.source(size);
             let entry = source.split(shapes::FILE).next().unwrap().to_owned();
             let with = solid_scaling::workloads::Workload::Check.run(&source);
             let without = solid_scaling::workloads::Workload::Check.run(&entry);
-            assert_eq!(with, without + 1, "{} at {size}", shape.name());
+            if shape.construct.name == "server-capture-imported-constant" {
+                assert_eq!((with, without), (size, size), "{} at {size}", shape.name());
+            } else {
+                assert_eq!(with, without + 1, "{} at {size}", shape.name());
+            }
         }
     }
 }

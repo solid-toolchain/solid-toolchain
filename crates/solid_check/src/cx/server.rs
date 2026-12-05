@@ -22,6 +22,9 @@ pub(crate) struct Cells {
     only: OnceCell<ServerOnly>,
     captures: OnceCell<Vec<CaptureError>>,
     pass_modes: OnceCell<Modes>,
+    /// Debug builds: the shortcut of [`CheckCx::pass_modes`] checked, once per module.
+    #[cfg(debug_assertions)]
+    shortcut_checked: OnceCell<()>,
     module: OnceCell<Option<ServerFacts>>,
     misplaced: OnceCell<Result<Vec<Span>, TooDeep>>,
     extracted: OnceCell<Vec<NodeId>>,
@@ -57,7 +60,9 @@ impl<'c> CheckCx<'c, '_> {
     /// rejects (`solid_semantic::server::invalid_captures`, the validator walking on past the
     /// first error), in source walk order; computed on first use. Empty without the
     /// directive's text in the source (the pass's own gate), for a module-level directive
-    /// file, and where the analysis options run no pass. The pass's own dead-code proof is the
+    /// file, where the analysis options run no pass, and for a `.tsrx` module: there the
+    /// host's pass runs on the JSX compile's output, not on the module as written (below,
+    /// `captures`). The pass's own dead-code proof is the
     /// mode facts as the pass finds them ([`CheckCx::pass_modes`]), read from their slot when a
     /// capture first needs them; above the depth gate the validator finds them itself, as the
     /// pass does.
@@ -74,9 +79,22 @@ impl<'c> CheckCx<'c, '_> {
     /// import they prove a constant: [`solid_semantic::Values::answered_outside`]) the two views
     /// are one, and this is [`CheckCx::modes`]'s slot. Computed on first use; opaque above the
     /// depth gate.
+    ///
+    /// Debug builds check that claim once per module that takes the shortcut with a host that
+    /// could have answered: the slot equals the mode facts found from the module alone. A mode
+    /// fact that came to ask the host something new (a global, another import's answer) would
+    /// make the two views differ while no import is answered, and fail there. Release builds
+    /// never walk twice; `solid_project`'s `server_captures_match_the_pass_on_generated_modules`
+    /// keeps the same claim on generated capture shapes, against the pass itself.
     pub fn pass_modes(&self) -> &Modes {
         if self.outside().is_none() || !self.values().answered_outside() {
-            return self.modes();
+            let modes = self.modes();
+            #[cfg(debug_assertions)]
+            self.shared
+                .server
+                .shortcut_checked
+                .get_or_init(|| self.check_shortcut(modes));
+            return modes;
         }
         self.shared.server.pass_modes.get_or_init(|| {
             if self.depth().is_err() {
@@ -89,6 +107,27 @@ impl<'c> CheckCx<'c, '_> {
                 None,
             )
         })
+    }
+
+    /// Debug builds: [`CheckCx::pass_modes`]'s shortcut, `modes` (the [`CheckCx::modes`] slot),
+    /// equals the mode facts the pass finds, with no host. Nothing to check without a host (the
+    /// slot was found with none) or above the depth gate (both opaque).
+    #[cfg(debug_assertions)]
+    fn check_shortcut(&self, modes: &Modes) {
+        if self.outside().is_none() || self.depth().is_err() {
+            return;
+        }
+        let alone = Modes::find(
+            &self.module.program,
+            &self.facts.scoping,
+            self.imports(),
+            None,
+        );
+        assert_eq!(
+            modes, &alone,
+            "pass_modes: the host answered for no import, yet the module's mode facts differ \
+             from the pass's (found from the module alone)"
+        );
     }
 
     /// The pass's facts on a module-level directive file (`solid_semantic::server::facts`:
@@ -150,7 +189,20 @@ impl<'c> CheckCx<'c, '_> {
 
 /// The pass's capture check on the module, with the pass's own mode facts
 /// ([`CheckCx::pass_modes`]).
+///
+/// Nothing on a `.tsrx` module (#169). Authored TSRX does not parse as JavaScript, so Vite's
+/// server-function step runs on it after Solid's compile (`solid:server-functions/tsrx-compiler`),
+/// on the DOM or SSR output of each build, while the rules read the lowered module before the
+/// JSX compile. The two differ, and the output depends on the compile's options: the compile
+/// drops an attribute whose value folds to `false` (`data-a={false && (async () => { "use
+/// server"; return x; })}` holds no server function in either build, so the pass accepts it), an
+/// SSR build drops event handlers, and `lowerShow` turns a `<Show>` into a conditional the mode
+/// facts fold. A check that cannot see the output stays silent (the method directives
+/// `solid/valid-use-server` reads from here included).
 fn captures<'s>(cx: &'s CheckCx<'_, '_>) -> Vec<CaptureError> {
+    if cx.module.is_tsrx() {
+        return Vec::new();
+    }
     // The pass's gate: without the directive's text it validates nothing, and asks nothing.
     let validates = cx.source().contains(cx.options.server.directive);
     let modes: Option<Box<dyn Fn() -> &'s Modes + 's>> =
