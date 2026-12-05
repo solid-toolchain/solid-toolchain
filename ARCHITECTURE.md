@@ -2874,17 +2874,19 @@ compiles of a module still share an entry).
     unknown. The program's own semantics decide, so a config tsc reads differently than the
     coverage's search does (`checkJs: false` over a package base's `true`, an option in the
     wrong case) is answered as tsc answers.
-  - Coverage as the premise of a typed fix (#171): a fix granted on what the declared types
-    say of a value changes behavior, so it needs the module TypeScript checks by its own dialect
-    or pragma: `prefer-for`'s `<For>` fix on `Ask::ArrayMap` (reported without it under
-    `// @ts-nocheck` or in JavaScript with no pragma; a case's answers report and fix together,
-    so `Ask::Checked` cannot grant the fix apart from the report). A value another module
-    produces is trusted as its declared type says (checked there when that module is); a parent
-    in unchecked JavaScript is the residual. Left alone on purpose, since no answer of theirs
-    grants a fix that changes behavior: `Ask::Accessor` (`reactivity` reports a read once, no
-    fix), `Ask::Any` (`event-handlers`: whether TypeScript checks a spread element's
-    attributes, a coverage question itself), `Ask::Rejected` (what TypeScript reports: an
-    unchecked file reports nothing, answered no by design), and the host's link and build
+  - Coverage as the premise of a typed answer (#171): a report or fix granted on what the
+    declared types say of a value needs those types to be TypeScript's check of what runs:
+    `prefer-for` on `Ask::ArrayMap` asks `Ask::Checked` with it (yes: a project holds the
+    module and checks it, no `noCheck`, `checkJs` for JavaScript; never asked under
+    `// @ts-nocheck` or a pragma TypeScript 6 and 7 read apart, `pragmas::ambiguous`), and
+    needs the value produced by the module's own code (`CheckCx::produced_here`: an import but
+    Solid's, a global but the standard library's, a callback's parameter, or a local
+    initialized from one is only declared). Its props are the residual: a parent in unchecked
+    JavaScript passing a non-array to a checked component. Left alone on purpose, since no
+    answer of theirs grants a fix that changes behavior: `Ask::Accessor` (`reactivity` reports a
+    read once, no fix), `Ask::Any` (`event-handlers`: whether TypeScript checks a spread
+    element's attributes, a coverage question itself), `Ask::Rejected` (what TypeScript reports:
+    an unchecked file reports nothing, answered no by design), and the host's link and build
     questions (never the type layer's).
   - `Ask::Rejected(Codes)` (`Question::rejected`; two forms on `CheckCx`, chosen by what the
     rule proved: the non-gate `report_unless_rejected` reports on no and unknown, for a value

@@ -52,38 +52,99 @@ fn prefer_for_asks_nothing_where_the_facts_decide() {
     }
 }
 
-/// #171: the `<For>` fix changes what renders, so on a type-only proof (`Ask::ArrayMap`) it is
-/// offered only where TypeScript checks the module, by its dialect or pragma. Under
-/// `// @ts-nocheck` (or in JavaScript without `// @ts-check`) a value declared `string[]` may be
-/// a custom collection with its own `.map`, which `<For>` renders as nothing. The report stays
-/// wherever the type layer answers yes: no question but `Ask::ArrayMap`.
+/// #171: the `<For>` fix changes what renders, and the report is wrong where the receiver is
+/// no array, so on a type-only proof (`Ask::ArrayMap`) both need the answer to be TypeScript's
+/// check of what runs: `Ask::Checked` asked with it (no `@ts-nocheck`, no `noCheck`, `checkJs`
+/// for JavaScript), and the value produced by this module's code. Under `// @ts-nocheck`, or a
+/// pragma TypeScript versions read apart, nothing is asked: neither the report nor the fix.
 #[test]
-fn prefer_for_fixes_only_in_a_checked_module() {
+fn prefer_for_reports_only_in_a_checked_module() {
     let yes = |_: Ask, _: &str| Answer::Yes;
     let shown = |found: &[solid_kernel::Diagnostic]| -> Vec<usize> {
         found.iter().map(|found| found.suggestions.len()).collect()
     };
+    let asked = |pending: &[solid_check::types::Pending]| -> Vec<Vec<Ask>> {
+        pending
+            .iter()
+            .map(|case| case.questions.iter().map(|q| q.ask).collect())
+            .collect()
+    };
     let tsx = "export function List(props: { items: string[] }) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
     let (found, pending) = check_typed(PREFER_FOR, tsx, yes);
     assert_eq!(shown(&found), [1]);
-    let asked: Vec<Ask> = pending[0].questions.iter().map(|q| q.ask).collect();
-    assert_eq!(asked, [Ask::ArrayMap]);
-    // `// @ts-nocheck`: reported, no fix.
-    let nocheck = format!("// @ts-nocheck\n{tsx}");
-    assert_eq!(shown(&check_typed(PREFER_FOR, &nocheck, yes).0), [0]);
-    // JavaScript with no pragma: reported, no fix, nothing more asked.
-    let jsx = "/** @param {{ items: string[] }} props */\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    assert_eq!(asked(&pending), [[Ask::ArrayMap, Ask::Checked]]);
+    // `Ask::Checked` not yes (`noCheck`, a project that does not hold it): nothing.
+    for checked in [Answer::No, Answer::Unknown] {
+        let answer = |ask: Ask, _: &str| {
+            if ask == Ask::Checked {
+                checked
+            } else {
+                Answer::Yes
+            }
+        };
+        assert!(check_typed(PREFER_FOR, tsx, answer).0.is_empty());
+    }
+    // `// @ts-nocheck`, or a pragma TypeScript 6 and 7 read apart: nothing asked.
+    for pragma in ["// @ts-nocheck", "//\u{a0}@ts-nocheck", "// @ts-nocheck2"] {
+        let source = format!("{pragma}\n{tsx}");
+        let (found, pending) = check_typed(PREFER_FOR, &source, yes);
+        assert!(found.is_empty() && pending.is_empty(), "{source}");
+    }
+    // JavaScript with no pragma: reported with the fix where a project checks it.
+    let jsx = "import { For } from \"solid-js\";\n/** @param {{ items: string[] }} props */\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
     let (found, pending) = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), yes);
-    assert_eq!(shown(&found), [0]);
-    let asked: Vec<Ask> = pending[0].questions.iter().map(|q| q.ask).collect();
-    assert_eq!(asked, [Ask::ArrayMap]);
-    // `// @ts-check` JavaScript is checked: fixed.
-    let ts_check = "// @ts-check\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
-    let (found, _) = check_typed_as(PREFER_FOR, ts_check, solid_kernel::SourceType::jsx(), yes);
     assert_eq!(shown(&found), [1]);
+    assert_eq!(asked(&pending), [[Ask::ArrayMap, Ask::Checked]]);
+    let unchecked = |ask: Ask, _: &str| {
+        if ask == Ask::Checked {
+            Answer::No
+        } else {
+            Answer::Yes
+        }
+    };
+    let found = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), unchecked).0;
+    assert!(found.is_empty(), "{found:#?}");
     // A list the facts prove an array needs no type answer: fixed anywhere.
     let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>;\n";
     assert_eq!(shown(&check_typed(PREFER_FOR, literal, yes).0), [1]);
+}
+
+/// #171 review: a value another module produces is only declared there. An import from
+/// unchecked JavaScript (`/** @returns {string[]} */` over a function returning a custom
+/// collection), a global, a callback's parameter, or a local initialized from one of these may
+/// hold anything with a `.map`, where `<For>` renders nothing: neither the report nor the fix,
+/// whatever the type layer answers. Values this module's code produces (its props, its own
+/// functions, Solid's primitives given this module's values) keep both.
+#[test]
+fn prefer_for_needs_the_value_produced_here() {
+    let yes = |_: Ask, _: &str| Answer::Yes;
+    for source in [
+        "import { rows } from \"./producer.js\";\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { rows } from \"./producer.js\";\nexport function View() { const r = rows(); return <ul>{r.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { createMemo } from \"solid-js\";\nimport { rows } from \"./producer.js\";\nexport function View() { const r = createMemo(() => 1, rows()); return <ul>{r().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { store } from \"./store\";\nexport function View() { return <ul>{store.items.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "export function View() { return <ul>{items().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { useContext } from \"solid-js\";\nimport { Ctx } from \"./ctx\";\nexport function View() { const ctx = useContext(Ctx); return <ul>{ctx.items.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { For } from \"solid-js\";\nexport function View(props: { rows: { cells: string[] }[] }) { return <table><For each={props.rows}>{(row) => <tr>{row.cells.map((c) => <td>{c}</td>)}</tr>}</For></table>; }\n",
+        "export function View(props: { rows: string[] }) { let r = props.rows; r = (globalThis as any).rows; return <ul>{r.map((x) => <li>{x}</li>)}</ul>; }\n",
+    ] {
+        let (found, pending) = check_typed(PREFER_FOR, source, yes);
+        assert!(
+            found.is_empty() && pending.is_empty(),
+            "{source}\n{found:#?}"
+        );
+    }
+    for source in [
+        "export function View(props: { rows: string[] }) { return <ul>{props.rows.map((x) => <li>{x}</li>)}</ul>; }\n",
+        "export const View = ({ rows }: { rows: string[] }) => <ul>{rows.map((x) => <li>{x}</li>)}</ul>;\n",
+        "function rows(): string[] { return [\"a\"]; }\nexport function View() { return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { createSignal } from \"solid-js\";\nexport function View() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((x) => <li>{x}</li>)}</ul>; }\n",
+        "import { createMemo } from \"solid-js\";\nexport function View(props: { rows: string[] }) { const sorted = createMemo(() => props.rows.toSorted()); return <ul>{sorted().map((x) => <li>{x}</li>)}</ul>; }\n",
+    ] {
+        let (found, _) = check_typed(PREFER_FOR, source, yes);
+        assert_eq!(found.len(), 1, "{source}");
+        assert_eq!(found[0].suggestions.len(), 1, "{source}");
+    }
 }
 
 const CUSTOM: &str = r#"import { useCounter } from "./counter";
@@ -249,8 +310,8 @@ fn prefer_for_asks_about_what_the_facts_do_not_know() {
         // An annotation that is no array type, a parameter, a call's result, a shadowed global.
         "const rows: Rows = [one]; function L(props) { return <ul>{rows.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
         "function L(props) { return <ul>{props.items.filter(Boolean).map((x) => <li>{x}</li>)}</ul>; }",
-        "function L(props) { return <ul>{getRows(props.a).map((x) => <li>{x}</li>)}</ul>; }",
-        "const Array = { from: make }; function L(props) { return <ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul>; }",
+        "function getRows(a) { return a; } function L(props) { return <ul>{getRows(props.a).map((x) => <li>{x}</li>)}</ul>; }",
+        "function L(props) { const Array = props.arrays; return <ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul>; }",
     ] {
         let (_, pending) = check_typed(PREFER_FOR, source, |_, _| Answer::Unknown);
         assert_eq!(pending.len(), 1, "{source}");

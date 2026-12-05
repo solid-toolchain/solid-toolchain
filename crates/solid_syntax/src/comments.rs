@@ -517,6 +517,50 @@ pub fn ts_check_pragma(body: &str) -> Option<bool> {
     }
 }
 
+/// The canonical spelling of [`ts_check_pragma`], which every TypeScript reads alike: an
+/// optional third `/`, ASCII spaces and tabs, `@`, then `ts-check` or `ts-nocheck` (ASCII case
+/// aside) ending the comment or followed by an ASCII space, a tab or `:`. TypeScript 6
+/// (`/^\/\/\/?\s*@([^\s:]+)/`, the name lower-cased) and 7 (the name a run of ASCII letters and
+/// `-`) read it the same.
+pub fn ts_check_canonical(body: &str) -> Option<bool> {
+    let content = body.strip_prefix('/').unwrap_or(body);
+    let rest = content.trim_start_matches([' ', '\t']).strip_prefix('@')?;
+    let end = rest.find([' ', '\t', ':']).unwrap_or(rest.len());
+    let name = &rest[..end];
+    if name.eq_ignore_ascii_case("ts-check") {
+        Some(true)
+    } else if name.eq_ignore_ascii_case("ts-nocheck") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether a line comment's body is spelled like a `@ts-check` or `@ts-nocheck` pragma in some
+/// form: it names one (ASCII case aside, `@ts-nocheck2`, `@ts-checked` included), or
+/// TypeScript 6's reading (`/^\/\/\/?\s*@([^\s:]+)/`: any Unicode space after `//`, the name
+/// lower-cased by Unicode rules) or 7's ([`ts_check_pragma`]) takes it as one. Where such a
+/// comment is not [`ts_check_canonical`], the TypeScript versions may disagree on it
+/// (`//\u{a0}@ts-nocheck` is a pragma to 6 alone, `// @ts-nocheck2` to 7 alone).
+pub fn ts_check_like(body: &str) -> bool {
+    let separator = |c: char| is_js_whitespace(c) || c == '\u{feff}';
+    let typescript_6 = || {
+        let content = body.strip_prefix('/').unwrap_or(body);
+        let Some(rest) = content.trim_start_matches(separator).strip_prefix('@') else {
+            return false;
+        };
+        let end = rest
+            .find(|c: char| separator(c) || c == ':')
+            .unwrap_or(rest.len());
+        let name = rest[..end].to_lowercase();
+        name == "ts-check" || name == "ts-nocheck"
+    };
+    contains_ignore_ascii_case(body, "ts-check")
+        || contains_ignore_ascii_case(body, "ts-nocheck")
+        || ts_check_pragma(body).is_some()
+        || typescript_6()
+}
+
 /// A coverage pragma as Babel's coverage handling reads it, `/^\s*(istanbul|c8)\s+ignore\b/`
 /// (`\b` ASCII-word based as in JS), on the comment's text without delimiters.
 pub fn is_coverage_ignore(comment: &str) -> bool {

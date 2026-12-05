@@ -335,8 +335,6 @@ fn pragmas_as_typescript_reads_them() {
             SourceType::tsx(),
             vec![],
         ),
-        // Not the pragma's name.
-        ("// @ts-nocheckish\n", SourceType::ts(), vec![]),
         // Any case, `///`: checked.
         ("// @TS-CHECK\n", SourceType::jsx(), vec![]),
         ("/// @ts-check\n", SourceType::jsx(), vec![]),
@@ -360,6 +358,15 @@ fn pragmas_as_typescript_reads_them() {
         };
         assert_eq!(run.go(&source), (expected, 0), "{source}");
     }
+    // Not the pragma's name, but spelled like it (TypeScript 6 and 7 read such spellings
+    // apart: #170 review): the file's coverage is unknown, so nothing is reported, the case
+    // left to the type layer's answer.
+    let source = format!("// @ts-nocheckish\n{body}");
+    let run = Run {
+        programs: TypeScope::Checked,
+        ..Run::dialect(SourceType::ts())
+    };
+    assert_eq!(run.go(&source), (vec![], 1), "{source}");
 }
 
 /// `solid-js`'s server entry runs a one-function effect (`serverEffect`): reported only where

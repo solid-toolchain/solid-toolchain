@@ -2564,6 +2564,14 @@ const NARROWED: &[&str] = &[
     "fixes/no-destructure-typeof-in-type.tsx",
     "fixes/no-destructure-member-narrowed-in-closure.tsx",
     "fixes/reactivity-narrowed-in-closure.tsx",
+    // The pre-PR review's: an assertion given a condition, an optional call, a destructured
+    // discriminant or an `in` test; a test before a loop's own (a `do`'s body, a `for`'s
+    // initializer); an assignment under the source, before or after the destructuring; a
+    // destructured discriminant; a pragma TypeScript 7 reads and 6 does not.
+    "fixes/no-destructure-assertion-condition.tsx",
+    "fixes/no-destructure-loop-test.tsx",
+    "fixes/no-destructure-assigned-source.tsx",
+    "fixes/no-destructure-nocheck-digit.tsx",
 ];
 
 #[test]
@@ -2607,4 +2615,24 @@ fn the_type_half_sees_a_lost_narrowing() {
         matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.ends_with("strictNullChecks off)")),
         "{answers:?}"
     );
+}
+
+/// #170 review: a `this is` predicate on a props object proven not a union narrows it, so
+/// `components-return-once` offers no `<Show>` whose child reads what it narrowed (the
+/// fragment, which keeps the conditional, stays), however many aliases the test reads first.
+#[test]
+fn a_predicate_on_union_free_props_gets_no_show() {
+    let path = "fixes/components-return-once-predicate.tsx";
+    let source =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+            .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/components-return-once"),
+    );
+    assert!(!offers.is_empty(), "the fragment's fix stays");
+    for offer in &offers {
+        assert!(!offer.fix.contains("<Show>"), "{}", offer.apply(&source));
+    }
 }

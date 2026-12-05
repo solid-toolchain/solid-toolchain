@@ -68,7 +68,7 @@ use solid_semantic::calls::{SolidPrimitive, Tracked};
 use solid_semantic::evaluation::Reruns;
 use solid_semantic::snapshots::Captures;
 
-use super::narrowing::{narrowed_in, union_free_props};
+use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
 
@@ -112,7 +112,7 @@ impl Check for ComponentsReturnOnce {
             cx: &*cx,
             found: &mut found,
             body: component.statements(),
-            props: Vec::new(),
+            props: Props::default(),
             props_read: false,
         }
         .component(component, component.statements(), component.scope());
@@ -130,7 +130,7 @@ struct Scan<'s, 'c, 'a> {
     /// The component's props objects (the parameter, an alias, `merge`/`omit` of it), sorted:
     /// [`narrowed_in`]'s exception, when their type is proven not a union. Read once there is a
     /// return to fix ([`Scan::props`]).
-    props: Vec<SymbolId>,
+    props: Props,
     props_read: bool,
 }
 

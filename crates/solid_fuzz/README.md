@@ -77,16 +77,17 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    once more with no props), which must find no other difference. Under a first-render
    contract that declares `after_events`, the DOM the events leave (every handler run on the
    first render's state, the runtime's updates applied) is compared too;
-4. **the types**: where the input is a TypeScript file TypeScript checks (`.ts`, `.tsx`, no
-   `@ts-nocheck`), every configuration that accepts the original accepts the fixed source too
+4. **the types**: where the input is a TypeScript file (`.ts`, `.tsx`; not one opening with
+   the canonical `// @ts-nocheck` line: any other spelling, which TypeScript versions may read
+   apart, is left to the type half's TypeScript), every configuration that accepts the original accepts the fixed source too
    (`Failure::Types`: its first diagnostic and the configuration). `typecheck.cjs` runs four
    configurations, each in its own worker thread:
    - TypeScript 6.0.3 (`typescript`, in process) and 7.0.2 (`typescript7`, the native `tsc` on
      scratch files), both pinned in `packages/compiler`'s devDependencies;
    - each with `strictNullChecks` on and off;
    - all under `strict` and `noUncheckedIndexedAccess` (#170: a narrowing a fix loses on an
-     index signature's member shows only there), Solid 2.0.4's JSX types and `jsxImportSource: "@solidjs/web"`, each
-     file a module of its own.
+     index signature's member shows only there), Solid 2.0.4's JSX types and
+     `jsxImportSource: "@solidjs/web"`, each file a module of its own.
 
    A fix to a file every configuration already rejects is not compared (most of the fuzzer's
    modules and the rule tests' untyped `props`). The reproductions in `fixes/` are written to

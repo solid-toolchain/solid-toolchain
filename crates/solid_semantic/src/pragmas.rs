@@ -10,13 +10,43 @@
 //! included, makes it no pragma), then `@` and the name: the longest run of ASCII letters and
 //! `-`, compared without ASCII case, so any other character after it (a space of any kind, `:`,
 //! `*`, a digit, `é`) ends it.
+//!
+//! TypeScript 6 reads them otherwise (`/^\/\/\/?\s*@([^\s:]+)/`: any Unicode space after `//`, a
+//! name ending at a space or `:` only, lower-cased by Unicode rules), so a pragma not spelled
+//! canonically (`solid_syntax::comments::ts_check_canonical`) may be read by one version and not
+//! the other: `//\u{a0}@ts-nocheck` is 6's alone, `// @ts-nocheck2` 7's alone. [`ambiguous`] tells
+//! such a file, which TypeScript may check or not ([`crate::host::TypeScope::of_file`]: unknown).
 
 use oxc_ast::ast::Program;
 use oxc_span::GetSpan;
 
 /// The file's last `@ts-check` (`Some(true)`) or `@ts-nocheck` (`Some(false)`) pragma, as
-/// TypeScript reads it (see the module documentation).
+/// TypeScript 7 reads it (see the module documentation).
 pub fn ts_check(program: &Program<'_>) -> Option<bool> {
+    let mut pragma = None;
+    for body in leading_line_comments(program) {
+        // The scanner's reading is the comment classifier's (`solid_syntax::comments`).
+        if let Some(check) = solid_syntax::comments::ts_check_pragma(body) {
+            pragma = Some(check);
+        }
+    }
+    pragma
+}
+
+/// Whether a comment where pragmas are read is spelled like one
+/// (`solid_syntax::comments::ts_check_like`) but not canonically
+/// (`solid_syntax::comments::ts_check_canonical`): TypeScript 6 and 7 may disagree on whether the
+/// file is checked.
+pub fn ambiguous(program: &Program<'_>) -> bool {
+    leading_line_comments(program).any(|body| {
+        solid_syntax::comments::ts_check_like(body)
+            && solid_syntax::comments::ts_check_canonical(body).is_none()
+    })
+}
+
+/// The bodies (after `//`) of the line comments before the file's first token, where
+/// TypeScript reads pragmas.
+fn leading_line_comments<'p>(program: &'p Program<'_>) -> impl Iterator<Item = &'p str> {
     let first = program
         .directives
         .first()
@@ -25,19 +55,10 @@ pub fn ts_check(program: &Program<'_>) -> Option<bool> {
         .chain(program.body.first().map(|statement| statement.span().start))
         .min()
         .unwrap_or(u32::MAX);
-    let mut pragma = None;
-    for comment in &program.comments {
-        if comment.span.start >= first {
-            break;
-        }
-        if !comment.is_line() {
-            continue;
-        }
-        let body = comment.content_span().source_text(program.source_text);
-        // The scanner's reading is the comment classifier's (`solid_syntax::comments`).
-        if let Some(check) = solid_syntax::comments::ts_check_pragma(body) {
-            pragma = Some(check);
-        }
-    }
-    pragma
+    program
+        .comments
+        .iter()
+        .take_while(move |comment| comment.span.start < first)
+        .filter(|comment| comment.is_line())
+        .map(|comment| comment.content_span().source_text(program.source_text))
 }

@@ -1,8 +1,10 @@
 //! What TypeScript's narrowing reaches (#124, #149, #170): the references a set of tests
 //! narrows ([`Narrowing`], [`narrowed_in`]), followed through the `const` aliases TypeScript
-//! follows (TS 4.4's aliased conditions) and the siblings of a destructured local; and whether a
-//! component's props are proven not a union ([`not_a_union`]), so that testing one prop narrows
-//! only that prop. Shared by `solid/components-return-once` (a `<Show>` child is typed outside
+//! follows (TS 4.4's aliased conditions, a destructured discriminant narrowing the object it was
+//! taken from) and the siblings of a destructured local; and whether a component's props are
+//! proven not a union ([`not_a_union`]), so that testing one prop narrows only that prop (a
+//! method of theirs may still be a `this is` guard unless their type is `any`: [`Props`]).
+//! Shared by `solid/components-return-once` (a `<Show>` child is typed outside
 //! the condition) and `solid/no-destructure` (a property read in a closure, or through an
 //! aliased condition, is not narrowed where the local was).
 
@@ -24,9 +26,9 @@ pub(super) fn union_free_props(
     cx: &CheckCx<'_, '_>,
     component: ComponentFn<'_, '_>,
     unchecked: bool,
-) -> Vec<SymbolId> {
+) -> Props {
     if !(unchecked || not_a_union(cx, component)) {
-        return Vec::new();
+        return Props::default();
     }
     // The props premise's objects, not the captures' (`CheckCx::captures`): those are empty
     // where the module may be opaque, which changes nothing about types.
@@ -36,7 +38,28 @@ pub(super) fn union_free_props(
             .map(|object| object.symbol)
             .collect();
     props.sort_unstable();
-    props
+    // No type written (`any`), or nothing checked: no method of theirs is a `this is` guard.
+    let unguarded = unchecked
+        || component
+            .params()
+            .items
+            .first()
+            .is_none_or(|parameter| parameter.type_annotation.is_none());
+    Props {
+        objects: props,
+        unguarded,
+    }
+}
+
+/// The component's props objects proven not a union ([`union_free_props`]), sorted: testing a
+/// member of one does not narrow it.
+#[derive(Default)]
+pub(super) struct Props {
+    pub(super) objects: Vec<SymbolId>,
+    /// Their type is `any` (no type written) or the file is not checked: calling a method of
+    /// theirs narrows nothing. Otherwise a method may be a `this is` guard, which narrows a
+    /// props object even when it is not a union (to its intersection with the guard's type).
+    pub(super) unguarded: bool,
 }
 
 /// Whether the type of `component`'s props is proven not a union, so that testing a prop's
@@ -184,6 +207,7 @@ pub(super) fn path<'a>(cx: &CheckCx<'_, 'a>, node: &Expression<'a>) -> Option<Pa
 /// functions inside it included.
 struct Reads<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
+    props: &'s Props,
     found: Vec<Path<'a>>,
     /// Reading a test: a call's result is never narrowed (it is no reference), only its
     /// arguments (a type guard's, `isX(x)`) and a method's object (`this is X`:
@@ -191,8 +215,6 @@ struct Reads<'s, 'c, 'a> {
     test: bool,
     /// In a test, the members compared with a literal (`x.kind === "a"`): a discriminant.
     compared: Vec<Path<'a>>,
-    /// The component's props objects whose type is proven not a union ([`narrowed_in`]).
-    props: &'s [SymbolId],
 }
 
 impl<'a> Reads<'_, '_, 'a> {
@@ -234,13 +256,15 @@ impl<'a> Visit<'a> for Reads<'_, '_, 'a> {
             return walk::walk_call_expression(self, call);
         }
         match path(self.cx, &call.callee) {
-            // A method may be a `this is X` guard: its object is narrowed.
+            // A method may be a `this is X` guard: its object is narrowed, a props object proven
+            // not a union too (`this is { inbox: { value: string } }` narrows an object type to
+            // its intersection with the predicate's), unless its type is `any`.
             Some(mut method) if !method.members.is_empty() => {
                 method.members.pop();
-                // Not a props object proven not a union: a guard narrows a union only.
-                if !(method.members.is_empty()
+                if !(self.props.unguarded
+                    && method.members.is_empty()
                     && matches!(method.root, Root::Symbol(symbol)
-                        if self.props.binary_search(&symbol).is_ok()))
+                        if self.props.objects.binary_search(&symbol).is_ok()))
                 {
                     self.found.push(method);
                 }
@@ -370,12 +394,20 @@ impl<'a> Narrowed<'a> {
 const ALIASES: usize = 8;
 
 /// What a `const` a test reads holds, for TypeScript's narrowing through an aliased condition
-/// (`const none = !props.user; none ? … : props.user.name`, TS 4.4).
+/// (`const none = !props.user; none ? … : props.user.name`, TS 4.4) or a destructured
+/// discriminant (`const { kind } = item; kind === "a" ? item.a : …`).
 pub(super) enum Alias<'b, 'a> {
-    /// Not a `const` declared by a plain name: nothing aliased (a destructured local is
-    /// [`Narrowed`]'s sibling case).
+    /// Not a `const`: nothing aliased.
     None,
     Init(&'b Expression<'a>),
+    /// A `const` bound by a destructuring of `init`: a test of it narrows what `init.keys`
+    /// would (`item.kind`, and `item` by its discriminant). `keys` is `None` where the local is
+    /// not reached by static keys alone (an array pattern, a computed key, a rest): `init` is
+    /// then read as a test.
+    Destructured {
+        init: &'b Expression<'a>,
+        keys: Option<Vec<&'a str>>,
+    },
     /// What its initializer narrows by itself, and the names it reads, which may be `const`s
     /// of their own ([`Narrowing::narrows`]).
     Narrows {
@@ -387,8 +419,9 @@ pub(super) enum Alias<'b, 'a> {
 }
 
 /// The initializer of the `const` `symbol`, found by its span among the component's own
-/// statements (`body`) or the module's: the statement holding it by binary search (statements
-/// are in source order), then its declarators. No walk.
+/// statements (`body`) or the module's: the statement holding it, then its declarator, each by
+/// binary search (statements and declarators are in source order: one `const` of many
+/// comma-separated ones costs a logarithm, not a scan). No walk.
 pub(super) fn alias<'b, 'a>(
     cx: &CheckCx<'_, 'a>,
     body: &'b [Statement<'a>],
@@ -410,20 +443,64 @@ pub(super) fn alias<'b, 'a>(
             },
             _ => continue,
         };
-        for declarator in &declaration.declarations {
-            solid_kernel::work::tick();
-            if declarator.span.start > span.start || declarator.span.end < span.end {
-                continue;
-            }
-            return match (&declarator.id, &declarator.init) {
-                (BindingPattern::BindingIdentifier(id), Some(init)) if id.span == span => {
-                    Alias::Init(init)
-                }
-                _ => Alias::None,
-            };
+        solid_kernel::work::tick();
+        let declarators = &declaration.declarations;
+        let at = declarators.partition_point(|declarator| declarator.span.end <= span.start);
+        let Some(declarator) = declarators.get(at) else {
+            continue;
+        };
+        if declarator.span.start > span.start || declarator.span.end < span.end {
+            continue;
         }
+        let Some(init) = &declarator.init else {
+            return Alias::None;
+        };
+        return match &declarator.id {
+            BindingPattern::BindingIdentifier(id) if id.span == span => Alias::Init(init),
+            BindingPattern::BindingIdentifier(_) => Alias::None,
+            pattern => match keys(pattern, span) {
+                Some(keys) => Alias::Destructured { init, keys },
+                None => Alias::Unknown,
+            },
+        };
     }
     Alias::Unknown
+}
+
+/// The static keys from `pattern` down to the binding spanning `span`: `Some(None)` when it is
+/// reached otherwise (an array pattern, a computed key, a rest), `None` when no binding of the
+/// pattern spans it. Each object pattern's property by binary search (in source order).
+fn keys<'a>(pattern: &BindingPattern<'a>, span: oxc_span::Span) -> Option<Option<Vec<&'a str>>> {
+    let mut keys = Vec::new();
+    let mut pattern = pattern;
+    loop {
+        solid_kernel::work::tick();
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => {
+                return (id.span == span).then_some(Some(keys));
+            }
+            BindingPattern::AssignmentPattern(assignment) => pattern = &assignment.left,
+            BindingPattern::ObjectPattern(object) => {
+                let properties = &object.properties;
+                let at = properties.partition_point(|property| property.span.end <= span.start);
+                match properties.get(at) {
+                    Some(property)
+                        if property.span.start <= span.start && span.end <= property.span.end =>
+                    {
+                        let Some(key) = super::static_key(&property.key) else {
+                            return Some(None);
+                        };
+                        keys.push(key);
+                        pattern = &property.value;
+                    }
+                    // In the rest, or not found: no static key reaches it.
+                    _ => return Some(None),
+                }
+            }
+            // An index or a rest: no static key.
+            BindingPattern::ArrayPattern(_) => return Some(None),
+        }
+    }
 }
 
 /// Whether TypeScript's narrowing by `tests` may reach a read in `branches`. In
@@ -438,7 +515,7 @@ pub(super) fn alias<'b, 'a>(
 /// is typed alone). Linear in what the tests and branches read.
 pub(super) fn narrowed_in<'a>(
     cx: &CheckCx<'_, 'a>,
-    props: &[SymbolId],
+    props: &Props,
     body: &[Statement<'a>],
     tests: &[&Expression<'a>],
     branches: &[&Expression<'a>],
@@ -465,7 +542,7 @@ pub(super) fn narrowed_in<'a>(
 /// local's place there is not narrowed.
 pub(super) struct Narrowing<'s, 'c, 'a> {
     reads: Reads<'s, 'c, 'a>,
-    props: &'s [SymbolId],
+    props: &'s Props,
     pub(super) narrowed: Narrowed<'a>,
     pub(super) aliased: Narrowed<'a>,
     /// The `const`s followed so far: each once.
@@ -475,14 +552,14 @@ pub(super) struct Narrowing<'s, 'c, 'a> {
 impl<'s, 'c, 'a> Narrowing<'s, 'c, 'a> {
     /// No test yet. `props`: the component's props objects proven not a union, sorted
     /// ([`not_a_union`]): a tested member of one does not narrow it.
-    pub(super) fn new(cx: &'s CheckCx<'c, 'a>, props: &'s [SymbolId]) -> Self {
+    pub(super) fn new(cx: &'s CheckCx<'c, 'a>, props: &'s Props) -> Self {
         Self {
             reads: Reads {
                 cx,
+                props,
                 found: Vec::new(),
                 test: true,
                 compared: Vec::new(),
-                props,
             },
             props,
             narrowed: Narrowed::default(),
@@ -573,11 +650,24 @@ impl<'s, 'c, 'a> Narrowing<'s, 'c, 'a> {
                 if self.followed.contains(&symbol) {
                     continue;
                 }
-                let (init, paths, reads) = match aliases(symbol) {
+                let alias = aliases(symbol);
+                let (init, paths, reads) = match &alias {
                     Alias::None => continue,
                     Alias::Unknown => return false,
-                    Alias::Init(init) => (Some(init), &[][..], &[][..]),
-                    Alias::Narrows { paths, reads } => (None, paths, reads),
+                    Alias::Init(init) => (Some(*init), &[][..], &[][..]),
+                    Alias::Destructured { init, keys } => {
+                        // `const { kind } = item`: as a test of `item.kind` (TypeScript's
+                        // destructured discriminant); `init` as a test otherwise.
+                        match keys.as_ref().zip(path(self.reads.cx, init)) {
+                            Some((keys, mut member)) if !keys.is_empty() => {
+                                member.members.extend(keys.iter().copied());
+                                self.member(&member, true, found);
+                                (None, &[][..], &[][..])
+                            }
+                            _ => (Some(*init), &[][..], &[][..]),
+                        }
+                    }
+                    Alias::Narrows { paths, reads } => (None, *paths, *reads),
                 };
                 if depth == ALIASES {
                     return false;
@@ -593,29 +683,30 @@ impl<'s, 'c, 'a> Narrowing<'s, 'c, 'a> {
 
     /// What the expression [`Reads`] just read narrows, into `found`.
     fn collect(&self, through_alias: bool, found: &mut Vec<(Path<'a>, bool)>) {
-        let object = |path: &Path<'a>| Path {
-            root: path.root,
-            members: path.members[..path.members.len() - 1].to_vec(),
-        };
         for path in &self.reads.found {
-            solid_kernel::work::tick();
-            // `x !== undefined` narrows `x`, not `undefined`.
-            if !(path.members.is_empty()
-                && matches!(path.root, Root::Global("undefined" | "NaN" | "Infinity")))
-            {
-                found.push((path.clone(), through_alias));
-            }
-            // The object of a member tested may be told apart by it (not the props objects').
-            if !path.members.is_empty()
-                && !matches!(path.root, Root::Symbol(symbol)
-                    if path.members.len() == 1 && self.props.binary_search(&symbol).is_ok())
-            {
-                found.push((object(path), through_alias));
-            }
+            self.member(path, through_alias, found);
         }
         // A member compared with a literal is a discriminant, on the props objects too.
         for path in &self.reads.compared {
             solid_kernel::work::tick();
+            found.push((object(path), through_alias));
+        }
+    }
+
+    /// What testing `path` narrows, into `found`: `path`, and the object holding it when it is
+    /// a member that may tell that object apart (not a props object's, proven not a union).
+    fn member(&self, path: &Path<'a>, through_alias: bool, found: &mut Vec<(Path<'a>, bool)>) {
+        solid_kernel::work::tick();
+        // `x !== undefined` narrows `x`, not `undefined`.
+        if !(path.members.is_empty()
+            && matches!(path.root, Root::Global("undefined" | "NaN" | "Infinity")))
+        {
+            found.push((path.clone(), through_alias));
+        }
+        if !path.members.is_empty()
+            && !matches!(path.root, Root::Symbol(symbol)
+                if path.members.len() == 1 && self.props.objects.binary_search(&symbol).is_ok())
+        {
             found.push((object(path), through_alias));
         }
     }
@@ -643,6 +734,14 @@ impl<'s, 'c, 'a> Narrowing<'s, 'c, 'a> {
             .any(|read| self.narrowed.reads(cx, read));
         self.reads.found.clear();
         found
+    }
+}
+
+/// The object holding the member `path` reads (`path` has a member).
+fn object<'a>(path: &Path<'a>) -> Path<'a> {
+    Path {
+        root: path.root,
+        members: path.members[..path.members.len() - 1].to_vec(),
     }
 }
 

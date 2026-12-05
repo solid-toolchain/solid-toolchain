@@ -489,6 +489,24 @@ const NARROWED: &[&str] = &[
     "export function F(props: { inbox?: { a: string } }) {\n  if (!props.inbox) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a.length)}>{a}</b>;\n}",
     "type Q = { kind: \"a\"; inbox: { a: string } } | { kind: \"b\"; inbox: { a: number } };\nexport function L(props: Q) {\n  if (props.kind !== \"a\") return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a.toUpperCase())}>{a}</b>;\n}",
     "export function O(props: { labels: Record<string, string> }) {\n  const { title } = props.labels;\n  if (!title) return null;\n  return <b onClick={() => console.log(title.length)}>{title}</b>;\n}",
+    // The pre-PR review's (crates/solid_fuzz/fixes/no-destructure-*.tsx). An assertion given
+    // a condition, called optionally, given a destructured discriminant's comparison, an `in`
+    // test.
+    "function assert(ok: unknown): asserts ok {\n  if (!ok) throw new Error();\n}\nexport function V({ value }: { value: string | number }) {\n  assert(typeof value === \"string\");\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "function assertString(v: unknown): asserts v is string {\n  if (typeof v !== \"string\") throw new Error();\n}\nconst maybe: ((v: unknown) => asserts v is string) | undefined = assertString;\nexport function V({ value }: { value: string | number }) {\n  maybe?.(value);\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "function assert(ok: unknown): asserts ok {\n  if (!ok) throw new Error();\n}\ntype U = { kind: \"s\"; value: string } | { kind: \"n\"; value: number };\nexport function V(props: { inbox: U }) {\n  const { kind, value } = props.inbox;\n  assert(kind === \"s\");\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "function assert(ok: unknown): asserts ok {\n  if (!ok) throw new Error();\n}\nexport function V(props: { inbox: { value: { s: string } | { n: number } } }) {\n  const { value } = props.inbox;\n  assert(\"s\" in value);\n  return <b onClick={() => console.log(value.s.length)}>{value.s}</b>;\n}",
+    // A test before the loop's own in source order: a `do`'s body, a `for`'s initializer.
+    "export function V({ value }: { value: string | number }) {\n  do {\n    if (typeof value !== \"string\") break;\n    return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n  } while (Math.random() > 0.5);\n  return <b>{value}</b>;\n}",
+    "export function V({ value }: { value: string | number }) {\n  for (const text = typeof value === \"string\" ? () => value.toUpperCase() : () => \"\"; Math.random() > 0.5; ) {\n    return <b>{text()}{value}</b>;\n  }\n  return <b>{value}</b>;\n}",
+    // An assignment under the source, before or after the destructuring.
+    "export function V(props: { inbox: { value: string } | { value: number }; replacement: { value: string } }) {\n  props.inbox = props.replacement;\n  const { value } = props.inbox;\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "export function V(props: { inbox: { value: string } | { value: number } }) {\n  if (typeof props.inbox.value !== \"string\") return null;\n  const { value } = props.inbox;\n  props.inbox = { value: 42 };\n  return <b>{value.toUpperCase()}</b>;\n}",
+    // A destructured discriminant narrows the object it was taken from.
+    "type U = { kind: \"s\"; value: string } | { kind: \"n\"; value: number };\nexport function V({ item }: { item: U }) {\n  const { kind } = item;\n  if (kind !== \"s\") return null;\n  return <b onClick={() => console.log(item.value.toUpperCase())}>{item.value}</b>;\n}",
+    "type U = { kind: \"s\"; value: string } | { kind: \"n\"; value: number };\nexport function V(props: { inbox: U }) {\n  const { kind } = props.inbox;\n  if (kind !== \"s\") return null;\n  const { value } = props.inbox;\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    // A `this is` predicate on props proven not a union.
+    "interface P { inbox: { value: string | number }; ready(): this is { inbox: { value: string } } }\nexport function V(props: P) {\n  if (!props.ready()) return null;\n  const { value } = props.inbox;\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
 ];
 
 #[test]
@@ -525,6 +543,18 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
     let diagnostics = check(RULE, &source);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+    // A pragma TypeScript versions read apart (6 checks the file, 7 does not; 6 does not, 7
+    // does): as in a checked file.
+    for pragma in [
+        "// @ts-nocheck2",
+        "//\u{a0}@ts-nocheck",
+        "// @ts-nochec\u{212a}",
+    ] {
+        let source = format!("{pragma}\n{}", NARROWED[0]);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
 }
 
 /// #170's cost: what the tests narrow is read once per fix. A test inside another (a
@@ -572,13 +602,37 @@ fn the_narrowing_costs_linear_work() {
             "export function A({{ first }}: {{ first: string }}) {{\n{tests}  return <b>{uses}</b>;\n}}\n"
         )
     };
+    // #170 review: n aliases of one comma-separated declaration, all read by one test: each
+    // found by binary search (the statement, then its declarator), not a scan per alias.
+    let comma = |n: usize| {
+        let declared: Vec<String> = (0..n)
+            .map(|i| format!("c{i} = Math.random() > 0.5"))
+            .collect();
+        let test: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+        format!(
+            "const {};\nexport function A({{ first }}: {{ first: string }}) {{\n  if ({}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n",
+            declared.join(", "),
+            test.join(" && ")
+        )
+    };
     let measure = |source: &String| check(RULE, source).len();
     support::scaling::assert_linear("narrowing: a nested test of n", 16, nested, measure);
     support::scaling::assert_linear("narrowing: n aliases in a chain", 64, aliases, measure);
     support::scaling::assert_linear("narrowing: n tests, n handlers", 64, handlers, measure);
+    support::scaling::assert_linear(
+        "narrowing: n aliases of one declaration",
+        64,
+        comma,
+        measure,
+    );
     // Each gets its fix or not as the narrowing says: `first` is narrowed by the nested test
     // (no use in a function), through the aliases (withheld), and not at all in `handlers`.
-    for (source, fixes) in [(nested(3), 1), (aliases(3), 0), (handlers(3), 1)] {
+    for (source, fixes) in [
+        (nested(3), 1),
+        (aliases(3), 0),
+        (handlers(3), 1),
+        (comma(3), 1),
+    ] {
         let diagnostics = check(RULE, &source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
