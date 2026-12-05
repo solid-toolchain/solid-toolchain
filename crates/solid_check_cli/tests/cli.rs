@@ -553,7 +553,9 @@ fn checks_tsrx_files() {
         ),
         (
             "src/View.tsrx",
-            "export function View({ title }) @{\n  @if (title) {\n    <h1>{title}</h1>\n  }\n}\n",
+            // Rendered here, passed a signal's read: the parameter fix needs every render
+            // site seen (#192, #195).
+            "import { createSignal } from 'solid-js';\nconst [name, setName] = createSignal('x');\nexport { setName };\nfunction View({ title }) @{\n  @if (title) {\n    <h1>{title}</h1>\n  }\n}\nexport function Page() @{\n  <View title={name()} />\n}\n",
         ),
         ("src/Broken.tsrx", "export function B() @{\n  @if (x) {\n"),
     ];
@@ -581,7 +583,7 @@ fn checks_tsrx_files() {
         "{out}"
     );
     assert!(
-        out.contains("src/View.tsrx:1:22  error  Destructuring a component's props"),
+        out.contains("src/View.tsrx:4:15  error  Destructuring a component's props"),
         "{out}"
     );
     assert!(

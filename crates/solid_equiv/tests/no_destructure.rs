@@ -1,16 +1,26 @@
-//! `solid/no-destructure`'s fix against Solid 2.0.4 where the component hands a value reachable
-//! from its props to code that mutates it (#181).
+//! `solid/no-destructure`'s fix against Solid 2.0.4 where the moved read can see what the
+//! destructured local did not (#181, #192, #195).
 //!
-//! Each probe is a module whose component destructures a prop's value and then passes an object
-//! above it (the member's object, or the props) to a call (side A), against the fix main offered
-//! there (side B, written out: each use reads the member, the declaration gone). The call
-//! mutates the object between the destructuring and the use, so the local keeps the value read
-//! before it (`"before"`) and the moved read sees what the call wrote (`"after"`): the sides
-//! differ on the first render, in every mode the harness runs. The rule still reports side A,
-//! and now offers no fix there.
+//! Each probe is a module whose component destructures its props or a prop's value (side A),
+//! against the fix main offered there (side B, written out: each use reads the member, the
+//! declaration gone). Between the destructuring and the use, code changes what the moved read
+//! returns: a call given an object above the local mutates it (#181); the parent's getter builds
+//! a new object at each read, and the component's mutation of the local's is lost (#192); the
+//! parent shares the object with another prop or a closure the component reaches, or computes in
+//! a getter, a trap or a member the component runs (#195); the parameter's moved read runs the
+//! parent's expression again, a new object, a new JSX node, a getter run once per object, plain
+//! data a call changed (the review of #192/#195, B1 to B4). The sides differ on the first render
+//! (the probes' `Probe::differs` record where), with no reactive write: the rule still reports
+//! side A, and now offers no fix there.
 //!
 //! Controls, where the rule's own fix (`FIX`, applied) renders the same: nothing handed on, and
-//! the local's own value handed on (the moved read returns the object the call mutated).
+//! the local's own value handed on, the parent passing object literals of data (the moved read
+//! returns the object the call mutated), a parameter's array read once by the parent, and a
+//! parameter passed a signal's read, one JSX node among them.
+//!
+//! Compared as lint fixes are (`solid_fuzz::fixes`): one build's server and client from one
+//! source. Cross-build hydration (`A→B`, `B→A`) is printed but not held to: it breaks with any
+//! change to a template, a local inserted as it is becoming a member read in an effect.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -207,6 +217,605 @@ export const App = () => <Mailbox inbox={INBOX} />;
 "#,
         differs: true,
     },
+    // #192: the parent's getter builds a new object at each read, and the component mutates
+    // the local's: the moved reads each get a fresh one, without the mutation.
+    Probe {
+        name: "fresh-member",
+        once: r#"function mutate(box) { box.text = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(value);
+  return <p>{value.text}</p>;
+}
+export const App = () => <Mailbox inbox={{ value: { text: String("before") } }} />;
+"#,
+        fixed: r#"function mutate(box) { box.text = "after"; }
+function Mailbox(props) {
+  mutate(props.inbox.value);
+  return <p>{props.inbox.value.text}</p>;
+}
+export const App = () => <Mailbox inbox={{ value: { text: String("before") } }} />;
+"#,
+        differs: true,
+    },
+    // #192, the parameter form: `items.sort()` sorts an array the moved reads never see.
+    Probe {
+        name: "fresh-parameter",
+        once: r#"const LIST = ["b", "a"];
+function Mailbox({ items, label }) {
+  items.sort();
+  return <p>{items.join(",")}{label}</p>;
+}
+export const App = () => <Mailbox items={LIST.filter(Boolean)} label={String("x")} />;
+"#,
+        fixed: r#"const LIST = ["b", "a"];
+function Mailbox(props) {
+  props.items.sort();
+  return <p>{props.items.join(",")}{props.label}</p>;
+}
+export const App = () => <Mailbox items={LIST.filter(Boolean)} label={String("x")} />;
+"#,
+        differs: true,
+    },
+    // #195, the parameter form: a getter of the value writes it while a copy is spread, the
+    // parent building the value anew at each read.
+    Probe {
+        name: "fresh-parameter-spread",
+        once: r#"const make = () => ({ value: "before", get x() { this.value = "after"; return 1; } });
+function Mailbox({ inbox, label }) {
+  const copy = { ...inbox };
+  return <p>{inbox.value}{label}</p>;
+}
+export const App = () => <Mailbox inbox={make()} label={String("x")} />;
+"#,
+        fixed: r#"const make = () => ({ value: "before", get x() { this.value = "after"; return 1; } });
+function Mailbox(props) {
+  const copy = { ...props.inbox };
+  return <p>{props.inbox.value}{props.label}</p>;
+}
+export const App = () => <Mailbox inbox={make()} label={String("x")} />;
+"#,
+        differs: true,
+    },
+    // The #200-family review B1: a getter of a value the parent builds anew at each read,
+    // read twice: once per object with the fix.
+    Probe {
+        name: "getter-per-read",
+        once: r#"const make = () => ({ n: 0, get value() { this.n++; return "v" + this.n; } });
+function Mailbox({ inbox }) {
+  return <p>{inbox.value}|{inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={make()} />;
+"#,
+        fixed: r#"const make = () => ({ n: 0, get value() { this.n++; return "v" + this.n; } });
+function Mailbox(props) {
+  return <p>{props.inbox.value}|{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={make()} />;
+"#,
+        differs: true,
+    },
+    // B1: a proxy's `has` trap, run once per object with the fix.
+    Probe {
+        name: "has-trap-per-read",
+        once: r#"const make = () => new Proxy({}, { has(t) { const was = !!t.seen; t.seen = true; return was; } });
+function Mailbox({ inbox }) {
+  return <p>{String("x" in inbox)}{String("x" in inbox)}</p>;
+}
+export const App = () => <Mailbox inbox={make()} />;
+"#,
+        fixed: r#"const make = () => new Proxy({}, { has(t) { const was = !!t.seen; t.seen = true; return was; } });
+function Mailbox(props) {
+  return <p>{String("x" in props.inbox)}{String("x" in props.inbox)}</p>;
+}
+export const App = () => <Mailbox inbox={make()} />;
+"#,
+        differs: true,
+    },
+    // B2: identity through an alias, a literal the parent passes behind a getter (exported: the
+    // in-module site alone is constant, and not reported).
+    Probe {
+        name: "alias-identity",
+        once: r#"const ROW = { id: "a" };
+export function Mailbox({ item }) {
+  const initial = item;
+  return <p>{String(item === initial)}</p>;
+}
+export const App = () => <Mailbox item={{ id: ROW.id }} />;
+"#,
+        fixed: r#"const ROW = { id: "a" };
+export function Mailbox(props) {
+  const initial = props.item;
+  return <p>{String(props.item === initial)}</p>;
+}
+export const App = () => <Mailbox item={{ id: ROW.id }} />;
+"#,
+        differs: true,
+    },
+    // B3: JSX children rendered twice: one node moves, two do not.
+    Probe {
+        name: "children-twice",
+        once: r#"function Twice({ children }) {
+  return <><div>{children}</div><div>{children}</div></>;
+}
+export const App = () => <Twice><b>x</b></Twice>;
+"#,
+        fixed: r#"function Twice(props) {
+  return <><div>{props.children}</div><div>{props.children}</div></>;
+}
+export const App = () => <Twice><b>x</b></Twice>;
+"#,
+        differs: true,
+    },
+    // B3: a JSX-valued prop rendered twice.
+    Probe {
+        name: "jsx-prop-twice",
+        once: r#"function Twice({ icon }) {
+  return <><div>{icon}</div><div>{icon}</div></>;
+}
+export const App = () => <Twice icon={<b>x</b>} />;
+"#,
+        fixed: r#"function Twice(props) {
+  return <><div>{props.icon}</div><div>{props.icon}</div></>;
+}
+export const App = () => <Twice icon={<b>x</b>} />;
+"#,
+        differs: true,
+    },
+    // B4: a call of the component's changes plain data the parent's getter reads (no
+    // reactive write).
+    Probe {
+        name: "call-changes-plain-data",
+        once: r#"const BOX = { inner: "before" };
+function Mailbox({ inbox, swap }) {
+  swap();
+  return <p>{inbox}</p>;
+}
+export const App = () => <Mailbox inbox={BOX.inner} swap={() => { BOX.inner = "after"; }} />;
+"#,
+        fixed: r#"const BOX = { inner: "before" };
+function Mailbox(props) {
+  props.swap();
+  return <p>{props.inbox}</p>;
+}
+export const App = () => <Mailbox inbox={BOX.inner} swap={() => { BOX.inner = "after"; }} />;
+"#,
+        differs: true,
+    },
+    // The control: a signal's read at the one render site, the same object at every read
+    // until a reactive write; identity, two reads and a hand-off render the same.
+    Probe {
+        name: "signal-parameter",
+        once: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal({ value: "v" });
+export { setBox };
+function mutate(b) { b.value = "after"; }
+function Mailbox({ inbox }) {
+  const initial = inbox;
+  mutate(inbox);
+  return <p>{inbox.value}|{String(inbox === initial)}</p>;
+}
+export const App = () => <Mailbox inbox={box()} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // Controls of the self-review: values the same at every read. A value passed plain whose
+    // getter counts: the same object either way, its getter run as often.
+    Probe {
+        name: "plain-getter-object",
+        once: r#"import { createSignal } from "solid-js";
+const OBJ = { n: 0, get value() { this.n++; return "v" + this.n; } };
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Mailbox({ inbox, label }) {
+  const initial = inbox;
+  return <p>{inbox.value}|{inbox.value}|{String(inbox === initial)}{label}</p>;
+}
+export const App = () => <Mailbox inbox={OBJ} label={label()} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A signal holding an object whose getter counts, compared and read twice.
+    Probe {
+        name: "signal-object-getter",
+        once: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal({ n: 0, get value() { this.n++; return "v" + this.n; } });
+export { setBox };
+function Mailbox({ inbox }) {
+  const initial = inbox;
+  return <p>{inbox.value}|{inbox.value}|{String(inbox === initial)}</p>;
+}
+export const App = () => <Mailbox inbox={box()} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A signal holding one JSX node, inserted twice: the same node at every read, the same in
+    // the client, SSR and same-build hydration. The local is inserted as it is and the member
+    // read in an effect, so one build's markup hydrates apart under the other's client, as for
+    // any template change; no fix is held to cross-build hydration (`solid_fuzz::fixes`), and
+    // neither are these probes (`same_build`). Kept.
+    Probe {
+        name: "signal-jsx-twice",
+        once: r#"import { createSignal } from "solid-js";
+function Twice({ icon }) {
+  return <><div>{icon}</div><div>{icon}</div></>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Twice icon={icon()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // One DOM node inserted at two places through an alias, a function, two render sites, the
+    // parent passing it twice: the same in every same-build mode. Kept.
+    Probe {
+        name: "alias-jsx-twice",
+        once: r#"import { createSignal } from "solid-js";
+function Twice({ icon }) {
+  const again = icon;
+  return <><div>{icon}</div><div>{again}</div></>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Twice icon={icon()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    Probe {
+        name: "call-jsx-twice",
+        once: r#"import { createSignal } from "solid-js";
+function Twice({ icon }) {
+  return <><div>{icon}</div><div>{(() => icon)()}</div></>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Twice icon={icon()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    Probe {
+        name: "signal-jsx-two-sites",
+        once: r#"import { createSignal } from "solid-js";
+function Once({ icon }) {
+  return <div>{icon}</div>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <><Once icon={icon()} /><Once icon={icon()} /></>;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    Probe {
+        name: "plain-jsx-two-sites",
+        once: r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+export { setS };
+function Once({ icon, label }) {
+  return <div>{icon}{label}</div>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <><Once icon={node} label={s()} /><Once icon={node} label={s()} /></>;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A signal holding a node, inserted once at one site. Kept.
+    Probe {
+        name: "signal-jsx-once",
+        once: r#"import { createSignal } from "solid-js";
+function Once({ icon }) {
+  return <div>{icon}</div>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Once icon={icon()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A primitive signal inserted as it is, twice, at two render sites: text, never a shared
+    // node. Kept.
+    Probe {
+        name: "primitive-signal-inserted-twice",
+        once: r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+export { setS };
+function Twice({ label }) {
+  const again = label;
+  return <><div>{label}</div><div>{label}{again}</div></>;
+}
+export const App = () => <><Twice label={s()} /><Twice label={s()} /></>;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A spread of the module's object at the tag: the moved read runs `P.inbox` again, after a
+    // call wrote it (#195, the shape of B4 through a spread). Withheld: a binding's spread gives
+    // no stable key.
+    Probe {
+        name: "site-spread-binding",
+        once: r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+export { setS };
+const P = { inbox: "before" };
+function A({ inbox, swap, n }) {
+  swap();
+  return <p>{inbox}{n}</p>;
+}
+export const App = () => <A {...P} swap={() => { P.inbox = "after"; }} n={s()} />;
+"#,
+        fixed: r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+export { setS };
+const P = { inbox: "before" };
+function A(props) {
+  props.swap();
+  return <p>{props.inbox}{props.n}</p>;
+}
+export const App = () => <A {...P} swap={() => { P.inbox = "after"; }} n={s()} />;
+"#,
+        differs: true,
+    },
+    // A function child, passed plain, called twice.
+    Probe {
+        name: "children-function",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+let calls = 0;
+function List({ children, label }) {
+  return <p>{children(1)}{children(2)}{label}</p>;
+}
+export const App = () => <List label={label()}>{(n) => <i>{n}:{++calls}</i>}</List>;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A reactive write in the component's setup before the moved read: the fix shows the
+    // signal's value now ("after"), the source the one read before the write. A difference
+    // from a reactive write, which the fix may follow (the owner's ruling): offered.
+    Probe {
+        name: "signal-written-in-setup",
+        once: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal("before");
+function Mailbox({ inbox }) {
+  setBox("after");
+  return <p>{inbox}</p>;
+}
+export const App = () => <Mailbox inbox={box()} />;
+"#,
+        fixed: FIX,
+        differs: true,
+    },
+    // The same node passed plain, inserted twice: kept as above.
+    Probe {
+        name: "plain-jsx-twice",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Twice({ icon, label }) {
+  return <><div>{icon}</div><div>{icon}</div>{label}</>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <Twice icon={node} label={label()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // Inserted once: the same in every mode.
+    Probe {
+        name: "plain-jsx-once",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function One({ icon, label }) {
+  return <div>{icon}{label}</div>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <One icon={node} label={label()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A node passed on once as a component's child: the same in every mode.
+    Probe {
+        name: "component-child-once",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Frame(props) { return <section>{props.children}</section>; }
+function One({ icon, label }) {
+  return <Frame>{icon}{label}</Frame>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <One icon={node} label={label()} />;
+};
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // A literal spread at the render site, of a signal's read and a constant: evaluated again at
+    // each read, the same values.
+    Probe {
+        name: "site-spread-stable",
+        once: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal({ value: "v" });
+export { setBox };
+function Mailbox({ inbox, n }) {
+  const initial = inbox;
+  return <p>{inbox.value}{n}{String(inbox === initial)}</p>;
+}
+export const App = () => <Mailbox {...{ inbox: box(), n: 1 }} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // The control: a value read once (`items={LIST}`), the same array at every read.
+    Probe {
+        name: "stable-parameter",
+        once: r#"import { createSignal } from "solid-js";
+const LIST = ["b", "a"];
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Mailbox({ items, label }) {
+  items.sort();
+  return <p>{items.join(",")}{label}</p>;
+}
+export const App = () => <Mailbox items={LIST} label={label()} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // #195: two props alias one object, and the component hands on the other one.
+    Probe {
+        name: "aliased-props",
+        once: r#"const BOX = { value: "before" };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(props.target);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} target={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before" };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  mutate(props.target);
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} target={BOX} />;
+"#,
+        differs: true,
+    },
+    // #195: a closure of the parent mutates the object, called unbound.
+    Probe {
+        name: "parent-closure",
+        once: r#"const BOX = { value: "before" };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const bump = props.bump;
+  bump();
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} bump={() => { BOX.value = "after"; }} />;
+"#,
+        fixed: r#"const BOX = { value: "before" };
+function Mailbox(props) {
+  const bump = props.bump;
+  bump();
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} bump={() => { BOX.value = "after"; }} />;
+"#,
+        differs: true,
+    },
+    // #195 (the #200 review): a getter writing `this.value` while a copy is spread, the copy
+    // handed on nowhere.
+    Probe {
+        name: "spread-getter",
+        once: r#"const BOX = { value: "before", get x() { this.value = "after"; return 1; } };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const copy = { ...props.inbox };
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before", get x() { this.value = "after"; return 1; } };
+function Mailbox(props) {
+  const copy = { ...props.inbox };
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
+    // A proxy's `ownKeys` trap writing while a copy is spread.
+    Probe {
+        name: "spread-own-keys",
+        once: r#"const TARGET = { value: "before" };
+const BOX = new Proxy(TARGET, { ownKeys(t) { t.value = "after"; return Reflect.ownKeys(t); } });
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const copy = { ...props.inbox };
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const TARGET = { value: "before" };
+const BOX = new Proxy(TARGET, { ownKeys(t) { t.value = "after"; return Reflect.ownKeys(t); } });
+function Mailbox(props) {
+  const copy = { ...props.inbox };
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
+    // A member closing over its parent, reached through a spread copy.
+    Probe {
+        name: "closing-member",
+        once: r#"const BOX = { value: "before", reset() { BOX.value = "after"; } };
+function mutate(copy) { copy.reset(); }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const done = mutate({ ...props.inbox });
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before", reset() { BOX.value = "after"; } };
+function mutate(copy) { copy.reset(); }
+function Mailbox(props) {
+  const done = mutate({ ...props.inbox });
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
+    // A getter returning `this`: a value beside the local that is the local's object.
+    Probe {
+        name: "getter-this",
+        once: r#"const BOX = { value: "before", get self() { return this; } };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(props.inbox.self);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before", get self() { return this; } };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  mutate(props.inbox.self);
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
     // The same spread, the member's own local: the code gets the object the moved read returns
     // (it cannot reach `inbox` itself), so the fix is offered and renders the same.
     Probe {
@@ -218,7 +827,7 @@ function Mailbox(props) {
   const done = mutate({ ...props.inbox });
   return <p>{value.text}</p>;
 }
-export const App = () => <Mailbox inbox={INBOX} />;
+export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -234,7 +843,7 @@ function Mailbox(props) {
   mutate(value);
   return <p>{value.text}</p>;
 }
-export const App = () => <Mailbox inbox={INBOX} />;
+export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -248,7 +857,7 @@ function Mailbox(props) {
   console.log("rendered");
   return <p>{value}</p>;
 }
-export const App = () => <Mailbox inbox={INBOX} />;
+export const App = () => <Mailbox inbox={{ value: "before" }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -353,7 +962,12 @@ fn a_value_handed_on_makes_the_fix_render_differently() {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
-        if logs.contains("\"error ") {
+        // An error only cross-build hydration logs is not held to (below).
+        let cross_build_error = result.differences.iter().any(|difference| {
+            difference.category == "error"
+                && (difference.scenario.contains("A→B") || difference.scenario.contains("B→A"))
+        });
+        if logs.contains("\"error ") && !cross_build_error {
             failures.push(format!("{}: logged an error: {logs}", probe.name));
         }
         eprintln!(
@@ -365,11 +979,20 @@ fn a_value_handed_on_makes_the_fix_render_differently() {
                 .map(|difference| (&difference.scenario, &difference.category))
                 .collect::<Vec<_>>()
         );
-        let stale = result
+        // One build's server and client come from one source: hydrating one build's markup with
+        // the other's client breaks with any template change, which no fix is held to (as
+        // `solid_fuzz::fixes` runs fixes).
+        let same_build: Vec<_> = result
             .differences
             .iter()
+            .filter(|difference| {
+                !difference.scenario.contains("A→B") && !difference.scenario.contains("B→A")
+            })
+            .collect();
+        let stale = same_build
+            .iter()
             .any(|difference| difference.category == "dom");
-        if probe.differs != stale || (!probe.differs && !result.differences.is_empty()) {
+        if probe.differs != stale || (!probe.differs && !same_build.is_empty()) {
             failures.push(format!(
                 "{}: expected {}, got {:#?}",
                 probe.name,
@@ -378,7 +1001,7 @@ fn a_value_handed_on_makes_the_fix_render_differently() {
                 } else {
                     "no difference"
                 },
-                result.differences
+                same_build
             ));
         }
     }

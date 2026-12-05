@@ -228,10 +228,18 @@ export function View(props) @{
 /// opening (`solid_tsrx::spelling`); the result compiles and clears the diagnostic.
 #[test]
 fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
-    let source = "export function View({ as, value }) @{
+    // Rendered here, passed a string and a signal's read: the parameter fix needs every
+    // render site seen, each key the same at every read (#192, #195).
+    let source = "import { createSignal } from 'solid-js';
+const [name, setName] = createSignal('x');
+export { setName };
+function View({ as, value }) @{
   <{as} class=\"x\">
     <input {value} />
   </{as}>
+}
+export function Page() @{
+  <View as=\"div\" value={name()} />
 }
 ";
     let p = checked(&[("/src/view.tsrx", source)]);
@@ -245,10 +253,16 @@ fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
     let fixed = diagnostic.suggestions[0].apply(source);
     assert_eq!(
         fixed,
-        "export function View(props) @{
+        "import { createSignal } from 'solid-js';
+const [name, setName] = createSignal('x');
+export { setName };
+function View(props) @{
   <{props.as} class=\"x\">
     <input value={props.value} />
   </{props.as}>
+}
+export function Page() @{
+  <View as=\"div\" value={name()} />
 }
 "
     );
@@ -764,8 +778,9 @@ fn fixes_checked_on_request_are_the_fixes_checked_on_load() {
     let loads = lazy.fix_loads();
     // A floor that keeps this test exercising fixes: #117 (fixes #61) withholds the fixes that
     // would change behaviour (a destructured call in a handler, `<For>` in a component's
-    // children), 66 here.
-    assert!(offered >= 60, "{offered} fixes offered");
+    // children), and #192/#195 `no-destructure`'s parameter fix wherever a render site is
+    // unseen (these inputs' components are exported): 3 here.
+    assert!(offered >= 3, "{offered} fixes offered");
     assert!(
         loads as usize <= candidates,
         "{loads} loads for {candidates} fixes"

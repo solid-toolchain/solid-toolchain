@@ -104,11 +104,35 @@
 //! every path. No call is proven to leave its arguments alone (`String(props.inbox)` counts). A
 //! hand-off of the local's own value, of a value below it or beside it (`mutate(value)`,
 //! `` `${value}` ``, `mutate(props.other)`) gives the code the object the moved read returns,
-//! and keeps the fix; so does the parameter form, whose only path above a local's is the props
-//! object, which it cannot name but through `arguments` (refused). Not covered: a parent whose
-//! getter builds a new object at each read (`inbox={{ value: v() }}`), where a mutation of the
-//! local's object is lost to the moved reads, and a value beside the local that the parent
-//! aliased to an object above it (see `docs/rules/no-destructure.md`). The report stays.
+//! and keeps the fix as far as hand-offs go; so does the parameter form, whose only path above
+//! a local's is the props object, which it cannot name but through `arguments` (refused).
+//!
+//! Nor is the member fix offered unless the path is proven plain data at every render site
+//! (#192, #195): the props the component's parameter itself, the component rendered by this
+//! module's tags alone and neither writing nor handing on its props object
+//! (`CheckCx::props_unwritten`), and every tag passing, along each local's path, object literals
+//! of data properties down to a value read once or a constant that builds no object
+//! (`CheckCx::props_literal_path`). Anything else may be an object the parent shares with
+//! another prop or a closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`), builds
+//! anew at each read (`inbox={{ value: { text: t() } }}`: a mutation of the local's object is
+//! lost to the moved reads), or computes in a getter, a method or a proxy trap of its own that
+//! the component's code runs in between (an object spread runs the getters, bound or not).
+//!
+//! The parameter fix may change what renders only by following a reactive write: it moves each
+//! read (`props.inbox`) to every use, where the parent's expression runs again. So it is
+//! offered only where every key the pattern takes is proven the same value, the same object,
+//! at every read until a reactive write (`CheckCx::prop_stable`): the component rendered by
+//! this module's tags alone, its props neither written nor handed on, and every tag passing the
+//! key nothing, a string, a value the compiler passes plain (evaluated once), a constant that
+//! builds no object, or a bare read of a signal holding a value (`count()`,
+//! `Origins::value_signal`). Anything else may give each read a new object (`item={{ id }}`:
+//! `item === initial` turns false, a mutation of the local's object is lost, a getter or trap
+//! runs once per read: #192), a new JSX node (`icon={<b />}` rendered twice: one node moves,
+//! two do not), or plain data a call of the component's changed in between
+//! (`inbox={BOX.inner}`, then `swap()`: #195). A prop forwarded from the parent's own props,
+//! a memo and a derived signal are not proven (a memo or a derived signal may be pending where
+//! the destructuring read was not). Where every key is constant the pattern is not reported at
+//! all, so the fix remains only where some key is a signal's read. The report stays.
 //!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
@@ -543,7 +567,9 @@ impl<'a> Scan<'_, '_, 'a> {
         {
             return None;
         }
-        if self.hands_on_above(component, &paths) {
+        if self.hands_on_above(component, &paths)
+            || !self.literal_provenance(component, member, &paths)
+        {
             return None;
         }
         let mut edits = uses.edits;
@@ -588,6 +614,74 @@ impl<'a> Scan<'_, '_, 'a> {
                 handed.contains(&local[..end]) || (end > 0 && members.contains(&local[..end - 1]))
             })
         })
+    }
+
+    /// Whether every local's path (`paths`, each two keys or more: `inbox.value`) is a plain
+    /// data path at every render site: the member's root is the component's parameter itself,
+    /// the component is rendered by this module's tags alone and neither writes nor hands on
+    /// its props object, and every tag passes along the path object literals of data
+    /// properties down to a stable value (`inbox={{ value: v }}`, `CheckCx::props_literal_path`).
+    /// The moved read then goes through objects no code but the component's own holds, with no
+    /// getter, method or prototype of their own, to a value that is the same at every read: what
+    /// the destructuring read (#192, #195). Anything else may be an object the parent shares
+    /// with another prop or a closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`),
+    /// builds again at each read (`inbox={{ value: { text: t() } }}`), or computes in a getter,
+    /// a method or a proxy trap of its own, which the component's code may run in between: the
+    /// fix is not offered. Asked last, after every cheaper test passed.
+    fn literal_provenance(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        member: &Member<'_, 'a>,
+        paths: &[KeyPath],
+    ) -> bool {
+        let cx = self.cx;
+        let params = component.params();
+        let [parameter] = params.items.as_slice() else {
+            return false;
+        };
+        let BindingPattern::BindingIdentifier(binding) = &parameter.pattern else {
+            return false;
+        };
+        if binding.symbol_id.get() != Some(member.root) {
+            return false;
+        }
+        let Some(id) = cx.calls().function(component.node_id()) else {
+            return false;
+        };
+        if !cx.renders_alone(id) || !cx.props_unwritten(component, id, &cx.captures(component)) {
+            return false;
+        }
+        paths.iter().all(|path| {
+            let keys: Vec<&str> = path.iter().map(String::as_str).collect();
+            cx.props_literal_path(id, &keys)
+        })
+    }
+
+    /// Whether every key `pattern` takes is proven to read the same value, the same object, at
+    /// every read until a reactive write, at every render site: the component rendered by this
+    /// module's tags alone, its props neither written nor handed on, and each key passed plain,
+    /// a constant that builds no object or a bare read of a signal holding a value
+    /// (`CheckCx::prop_stable`). The parameter fix moves each read (`props.inbox`) from the
+    /// destructuring to every use, so the parent's expression runs again there; it may change
+    /// what renders only by following a reactive write. Anything else may give each read a new
+    /// object (an alias's identity, a mutation of the local's, a getter run per read: #192), a
+    /// new JSX node (one node inserted twice moves, two do not), or plain data a call of the
+    /// component's changed in between (#195). Asked last.
+    fn stable_parameter(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        pattern: &ObjectPattern<'a>,
+    ) -> bool {
+        let cx = self.cx;
+        let Some(id) = cx.calls().function(component.node_id()) else {
+            return false;
+        };
+        cx.renders_alone(id)
+            && cx.props_unwritten(component, id, &cx.captures(component))
+            && pattern.properties.iter().all(|property| {
+                solid_kernel::work::tick();
+                static_key(&property.key).is_some_and(|key| cx.prop_stable(id, key))
+            })
     }
 
     /// The paths below the props `component` may hand on ([`HandOffs`]). The props objects hold
@@ -714,10 +808,14 @@ impl<'a> Scan<'_, '_, 'a> {
         {
             return None;
         }
-        // No hand-off is asked about (#181): each local's path is one key (`props.inbox`), and
-        // only the props object itself is above it, which the component cannot name but through
-        // `arguments` (refused above). Handing on a local, or a member of it, gives the code the
-        // object `props.inbox` returns, which the moved read sees as the local did.
+        // No hand-off above a local is possible (#181): each local's path is one key
+        // (`props.inbox`), and only the props object itself is above it, which the component
+        // cannot name but through `arguments` (refused above). Handing on a local, or a member
+        // of it, gives the code the object `props.inbox` returns, which the moved read sees as
+        // the local did, unless the parent's getter builds a new one at each read (#192).
+        if !self.stable_parameter(component, pattern) {
+            return None;
+        }
         let mut edits = uses.edits;
         edits.push(Edit::new(pattern.span, "props"));
         Some(Suggestion::new(

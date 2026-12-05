@@ -3,35 +3,64 @@ use support::*;
 
 const RULE: &str = "solid/no-destructure";
 
+/// A render site of `Mailbox` passing object literals of data down every path the tests
+/// destructure: the member fix needs that provenance at every render site (#192, #195).
+const MAILBOX_SITE: &str = "\nexport const App = () => <Mailbox inbox={{ value: { text: \"t\" }, draft: { value: \"d\" }, inbox: open, address: address, pending: pending }} user={{ name: \"n\" }} />;";
+
+/// A signal holding a value (its setter exported: it may change) and `tag`, the one render site
+/// of a component: the parameter fix needs every key it moves the same value at every read
+/// until a reactive write, here a bare read of the signal (`s()`).
+fn signal_site(tag: &str) -> String {
+    format!(
+        "\nimport {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(\"x\");\nexport {{ setS }};\nexport const App = () => {tag};"
+    )
+}
+
 #[test]
 fn parameter() {
-    let source = "function Greeting({ name }) { return <h1>Hello {name}</h1>; }";
-    assert_eq!(spans(source, &check(RULE, source)), ["{ name }"]);
+    let component = "function Greeting({ name }) { return <h1>Hello {name}</h1>; }";
+    // No render site seen: reported, no fix.
+    assert_eq!(spans(component, &check(RULE, component)), ["{ name }"]);
+    assert!(check(RULE, component)[0].suggestions.is_empty());
+    let site = signal_site("<Greeting name={s()} />");
+    let source = format!("{component}{site}");
+    assert_eq!(spans(&source, &check(RULE, &source)), ["{ name }"]);
     assert_eq!(
-        fixed(RULE, source),
-        "function Greeting(props) { return <h1>Hello {props.name}</h1>; }"
+        fixed(RULE, &source),
+        format!("function Greeting(props) {{ return <h1>Hello {{props.name}}</h1>; }}{site}")
     );
 }
 
 #[test]
 fn arrow_with_types_renamed_and_quoted_keys() {
-    let source = r#"const Card = ({ title: heading, "aria-label": label }: Props) => (
-  <section aria-label={label}><h2>{heading}</h2></section>
-);"#;
+    let site = signal_site("<Card title={s()} aria-label={s()} />");
+    let source = format!(
+        r#"const Card = ({{ title: heading, "aria-label": label }}: Props) => (
+  <section aria-label={{label}}><h2>{{heading}}</h2></section>
+);{site}"#
+    );
     assert_eq!(
-        fixed(RULE, source),
-        r#"const Card = (props: Props) => (
-  <section aria-label={props["aria-label"]}><h2>{props.title}</h2></section>
-);"#
+        fixed(RULE, &source),
+        format!(
+            r#"const Card = (props: Props) => (
+  <section aria-label={{props["aria-label"]}}><h2>{{props.title}}</h2></section>
+);{site}"#
+        )
     );
 }
 
 #[test]
 fn shorthand_and_nested_functions() {
-    let source = "function Item({ id, label }) {\n  const select = () => send({ id });\n  return <li onClick={select}>{label}</li>;\n}";
+    // `id` is passed a constant, `label` a signal's read.
+    let site = signal_site("<Item id={1} label={s()} />");
+    let source = format!(
+        "function Item({{ id, label }}) {{\n  const select = () => send({{ id }});\n  return <li onClick={{select}}>{{label}}</li>;\n}}{site}"
+    );
     assert_eq!(
-        fixed(RULE, source),
-        "function Item(props) {\n  const select = () => send({ id: props.id });\n  return <li onClick={select}>{props.label}</li>;\n}"
+        fixed(RULE, &source),
+        format!(
+            "function Item(props) {{\n  const select = () => send({{ id: props.id }});\n  return <li onClick={{select}}>{{props.label}}</li>;\n}}{site}"
+        )
     );
 }
 
@@ -144,11 +173,11 @@ fn not_components() {
 
 #[test]
 fn hoc_argument_is_a_component() {
+    // Reported; no render site is seen, so no fix.
     let source = "export default Wrap(({ a }) => <i>{a}</i>);";
-    assert_eq!(
-        fixed(RULE, source),
-        "export default Wrap((props) => <i>{props.a}</i>);"
-    );
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["{ a }"]);
+    assert!(diagnostics[0].suggestions.is_empty());
 }
 
 #[test]
@@ -177,9 +206,12 @@ fn a_props_value_destructured_and_read_in_jsx() {
     assert!(diagnostics[0].suggestions.is_empty());
     // Called in the JSX itself, each call stays unbound: `this` stays `undefined`.
     let source = "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const { inbox, address } = props.inbox;\n  return <Show when={address()}>{inbox().status}</Show>;\n}";
+    let source = format!("{source}{MAILBOX_SITE}");
     assert_eq!(
-        fixed(RULE, source),
-        "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  return <Show when={(0, props.inbox.address)()}>{(0, props.inbox.inbox)().status}</Show>;\n}"
+        fixed(RULE, &source),
+        format!(
+            "import {{ Show }} from 'solid-js';\nfunction Mailbox(props) {{\n  return <Show when={{(0, props.inbox.address)()}}>{{(0, props.inbox.inbox)().status}}</Show>;\n}}{MAILBOX_SITE}"
+        )
     );
 }
 
@@ -189,25 +221,28 @@ fn a_props_value_destructured_and_read_in_jsx() {
 /// handler) is not fixed: with the prop absent it throws a message naming the callee as written.
 #[test]
 fn a_called_local_stays_unbound() {
+    let spinner = signal_site("<Spinner show={show} label={s()} />");
+    let format = signal_site("<A format={format} value={s()} />");
+    let tag = signal_site("<A tag={s()} />");
     for (source, after) in [
         (
-            "export function Spinner({ show }) { return <i>{show()}</i>; }",
-            "export function Spinner(props) { return <i>{(0, props.show)()}</i>; }",
+            format!("function Spinner({{ show, label }}) {{ return <i>{{show()}}{{label}}</i>; }}{spinner}"),
+            format!("function Spinner(props) {{ return <i>{{(0, props.show)()}}{{props.label}}</i>; }}{spinner}"),
         ),
         (
-            "function A({ format, value }) { return <i title={(format)(value)}>{format?.(value)}</i>; }",
-            "function A(props) { return <i title={((0, props.format))(props.value)}>{(0, props.format)?.(props.value)}</i>; }",
+            format!("function A({{ format, value }}) {{ return <i title={{(format)(value)}}>{{format?.(value)}}</i>; }}{format}"),
+            format!("function A(props) {{ return <i title={{((0, props.format))(props.value)}}>{{(0, props.format)?.(props.value)}}</i>; }}{format}"),
         ),
         (
-            "function A({ tag }) { return <i>{tag`x`}</i>; }",
-            "function A(props) { return <i>{(0, props.tag)`x`}</i>; }",
+            format!("function A({{ tag }}) {{ return <i>{{tag`x`}}</i>; }}{tag}"),
+            format!("function A(props) {{ return <i>{{(0, props.tag)`x`}}</i>; }}{tag}"),
         ),
         (
-            "function Mailbox(props) {\n  const { address } = props.inbox;\n  return <i>{address()}</i>;\n}",
-            "function Mailbox(props) {\n  return <i>{(0, props.inbox.address)()}</i>;\n}",
+            "function Mailbox(props) {\n  const { address } = props.inbox;\n  return <i>{address()}</i>;\n}\nexport const App = () => <Mailbox inbox={{ address: address }} />;".to_owned(),
+            "function Mailbox(props) {\n  return <i>{(0, props.inbox.address)()}</i>;\n}\nexport const App = () => <Mailbox inbox={{ address: address }} />;".to_owned(),
         ),
     ] {
-        assert_eq!(fixed(RULE, source), after, "{source}");
+        assert_eq!(fixed(RULE, &source), after, "{source}");
     }
     for source in [
         "function A({ onPick }) { return <button onClick={() => onPick()} />; }",
@@ -244,12 +279,10 @@ fn a_props_value_destructured_forms() {
         "{}",
         diagnostics[0].message
     );
-    let after = diagnostics[1].suggestions[0].apply(source);
-    assert!(
-        after.contains("<ul aria-label={props.style.text[\"aria-label\"]} style={{ tone: props.style.text.tone }}>"),
-        "{after}"
-    );
-    assert_eq!(check(RULE, &after).len(), 1);
+    // A merged props object: what `merge` reads at `style` is no render site's literal, so
+    // nothing proves `style.text` a plain data path (#192, #195). The fix of a string key and a
+    // shorthand use is below (`Row`).
+    assert!(diagnostics[1].suggestions.is_empty());
     for source in [
         "function Tags(props) {\n  const [first] = props.tags;\n  return <b>{first}</b>;\n}",
         "function Tags(props: { tags: Set<string> }) {\n  const [first] = props.tags;\n  return <b>{first}</b>;\n}",
@@ -259,10 +292,10 @@ fn a_props_value_destructured_forms() {
         assert_eq!(spans(source, &diagnostics).len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
-    let source = "function Row(props) {\n  const { 'aria-label': label, tone } = props.style;\n  return <i aria-label={label} style={{ tone }} />;\n}";
+    let source = "function Row(props) {\n  const { 'aria-label': label, tone } = props.style;\n  return <i aria-label={label} style={{ tone }} />;\n}\nexport const App = () => <Row style={{ 'aria-label': \"l\", tone: \"t\" }} />;";
     assert_eq!(
         fixed(RULE, source),
-        "function Row(props) {\n  return <i aria-label={props.style[\"aria-label\"]} style={{ tone: props.style.tone }} />;\n}"
+        "function Row(props) {\n  return <i aria-label={props.style[\"aria-label\"]} style={{ tone: props.style.tone }} />;\n}\nexport const App = () => <Row style={{ 'aria-label': \"l\", tone: \"t\" }} />;"
     );
 }
 
@@ -343,14 +376,25 @@ fn the_props_object_derived_by_solid() {
 
 #[test]
 fn a_parameter_named_props_and_a_string_key() {
+    let site = signal_site("<P props={s()} />");
     assert_eq!(
-        fixed(RULE, "export const P = ({ props }) => <div>{props}</div>;"),
-        "export const P = (props) => <div>{props.props}</div>;"
+        fixed(
+            RULE,
+            &format!("const P = ({{ props }}) => <div>{{props}}</div>;{site}")
+        ),
+        format!("const P = (props) => <div>{{props.props}}</div>;{site}")
     );
+    let site = signal_site("<Component a={s()} />");
     assert_eq!(
-        fixed(RULE, "let Component = ({ ['a']: a }) => <div a={a} />;"),
-        "let Component = (props) => <div a={props.a} />;"
+        fixed(
+            RULE,
+            &format!("const Component = ({{ ['a']: a }}) => <div a={{a}} />;{site}")
+        ),
+        format!("const Component = (props) => <div a={{props.a}} />;{site}")
     );
+    // A `let` binding may be written: its render sites are not proven. Reported, no fix.
+    let source = format!("let Component = ({{ ['a']: a }}) => <div a={{a}} />;{site}");
+    assert!(check(RULE, &source)[0].suggestions.is_empty());
 }
 
 /// A component-shaped function called directly can still receive a reactive props object (an
@@ -520,26 +564,35 @@ fn a_narrowing_the_fix_would_lose_withholds_it() {
 
 #[test]
 fn a_narrowing_the_fix_keeps_leaves_it() {
+    let i = signal_site("<I first={s()} />");
+    let j = signal_site("<J first={s()} />");
     for (source, fixed_source) in [
         // Narrowed in place, or in the handler that uses it.
         (
-            "export function I({ first }: { first: string | number }) {\n  return <b>{typeof first === \"string\" ? first.toUpperCase() : first}</b>;\n}",
-            "export function I(props: { first: string | number }) {\n  return <b>{typeof props.first === \"string\" ? props.first.toUpperCase() : props.first}</b>;\n}",
+            format!("function I({{ first }}: {{ first: string | number }}) {{\n  return <b>{{typeof first === \"string\" ? first.toUpperCase() : first}}</b>;\n}}{i}"),
+            format!("function I(props: {{ first: string | number }}) {{\n  return <b>{{typeof props.first === \"string\" ? props.first.toUpperCase() : props.first}}</b>;\n}}{i}"),
         ),
         (
-            "export function J({ first }: { first: string | number }) {\n  return <b onClick={() => { if (typeof first === \"string\") console.log(first.toUpperCase()); }}>{first}</b>;\n}",
-            "export function J(props: { first: string | number }) {\n  return <b onClick={() => { if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}>{props.first}</b>;\n}",
+            format!("function J({{ first }}: {{ first: string | number }}) {{\n  return <b onClick={{() => {{ if (typeof first === \"string\") console.log(first.toUpperCase()); }}}}>{{first}}</b>;\n}}{j}"),
+            format!("function J(props: {{ first: string | number }}) {{\n  return <b onClick={{() => {{ if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}}}>{{props.first}}</b>;\n}}{j}"),
         ),
         // A test of another prop, the props' type proven not a union.
         (
-            "export function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a)}>{a}</b>;\n}",
-            "export function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  return <b onClick={() => console.log(props.inbox.a)}>{props.inbox.a}</b>;\n}",
+            "function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a)}>{a}</b>;\n}\nexport const App = () => <D busy={false} inbox={{ a: \"x\" }} />;".to_owned(),
+            "function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  return <b onClick={() => console.log(props.inbox.a)}>{props.inbox.a}</b>;\n}\nexport const App = () => <D busy={false} inbox={{ a: \"x\" }} />;".to_owned(),
         ),
     ] {
-        assert_eq!(fixed(RULE, source), fixed_source);
+        assert_eq!(fixed(RULE, &source), fixed_source);
     }
-    // A file TypeScript does not check: nothing to keep.
-    let source = format!("// @ts-nocheck\n{}", NARROWED[0]);
+    // A file TypeScript does not check: nothing to keep. (Rendered with a signal's read: the
+    // fix is offered where nothing narrows.)
+    let narrowed = format!(
+        "{}{}",
+        NARROWED[0].replacen("export function", "function", 1),
+        signal_site("<A first={s()} />")
+    );
+    assert!(check(RULE, &narrowed)[0].suggestions.is_empty());
+    let source = format!("// @ts-nocheck\n{narrowed}");
     let diagnostics = check(RULE, &source);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
@@ -550,7 +603,7 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
         "//\u{a0}@ts-nocheck",
         "// @ts-nochec\u{212a}",
     ] {
-        let source = format!("{pragma}\n{}", NARROWED[0]);
+        let source = format!("{pragma}\n{narrowed}");
         let diagnostics = check(RULE, &source);
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
@@ -564,13 +617,14 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
 /// lookup each. Linear work.
 #[test]
 fn the_narrowing_costs_linear_work() {
+    let site = signal_site("<A first={s()} />");
     let nested = |n: usize| {
         let chain = (0..n).fold("first".to_owned(), |test, i| format!("({test} && x{i})"));
         let declared: String = (0..n)
             .map(|i| format!("const x{i} = props0 + {i};\n"))
             .collect();
         format!(
-            "const props0 = 1;\n{declared}export function A({{ first }}: {{ first: string }}) {{\n  if ({chain}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n"
+            "const props0 = 1;\n{declared}function A({{ first }}: {{ first: string }}) {{\n  if ({chain}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n{site}"
         )
     };
     let aliases = |n: usize| {
@@ -588,7 +642,7 @@ fn the_narrowing_costs_linear_work() {
             .map(|i| format!("  if (c{i}) console.log({i});\n"))
             .collect();
         format!(
-            "export function A({{ first }}: {{ first: string }}) {{\n{consts}{tests}  return <b>{{first}}</b>;\n}}\n"
+            "function A({{ first }}: {{ first: string }}) {{\n{consts}{tests}  return <b>{{first}}</b>;\n}}\n{site}"
         )
     };
     let handlers = |n: usize| {
@@ -596,10 +650,10 @@ fn the_narrowing_costs_linear_work() {
             .map(|i| format!("  if (globalThis.n === {i}) console.log({i});\n"))
             .collect();
         let uses: String = (0..n)
-            .map(|i| format!("<i onClick={{() => console.log(first, {i})}}>{{first}}</i>"))
+            .map(|i| format!("<i onClick={{() => console.log(first, {i})}}>{{String(first)}}</i>"))
             .collect();
         format!(
-            "export function A({{ first }}: {{ first: string }}) {{\n{tests}  return <b>{uses}</b>;\n}}\n"
+            "function A({{ first }}: {{ first: string }}) {{\n{tests}  return <b>{uses}</b>;\n}}\n{site}"
         )
     };
     // #170 review: n aliases of one comma-separated declaration, all read by one test: each
@@ -610,7 +664,7 @@ fn the_narrowing_costs_linear_work() {
             .collect();
         let test: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
         format!(
-            "const {};\nexport function A({{ first }}: {{ first: string }}) {{\n  if ({}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n",
+            "const {};\nfunction A({{ first }}: {{ first: string }}) {{\n  if ({}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n{site}",
             declared.join(", "),
             test.join(" && ")
         )
@@ -689,8 +743,11 @@ fn a_write_the_reads_could_see_withholds_the_fix() {
     }
     // Controls: writes to plain locals only, and a declaration in a loop head, keep the fix.
     for source in [
-        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  let n = 0;\n  n += 1;\n  for (const x of [1]) n = x;\n  return <b>{value}{n}</b>;\n}",
-        "export function View({ value }: { value: string }) {\n  let count = 0;\n  count++;\n  return <b>{value}{count}</b>;\n}",
+        "function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  let n = 0;\n  n += 1;\n  for (const x of [1]) n = x;\n  return <b>{value}{n}</b>;\n}\nexport const App = () => <View inbox={{ value: \"v\" }} />;".to_owned(),
+        format!(
+            "function View({{ value }}: {{ value: string }}) {{\n  let count = 0;\n  count++;\n  return <b>{{value}}{{count}}</b>;\n}}{}",
+            signal_site("<View value={s()} />")
+        ),
     ] {
         for header in ["", "// @ts-nocheck\n"] {
             let source = format!("{header}{source}");
@@ -712,7 +769,7 @@ fn a_write_the_reads_could_see_withholds_the_fix() {
 fn a_value_handed_on_above_a_local_withholds_the_fix() {
     let mailbox = |code: &str| {
         format!(
-            "import {{ For, createStore }} from 'solid-js';\nfunction Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  {code}\n  return <p>{{value}}</p>;\n}}"
+            "import {{ For, createStore }} from 'solid-js';\nfunction Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  {code}\n  return <p>{{value}}</p>;\n}}{MAILBOX_SITE}"
         )
     };
     // The suggestions of the report on `{ value }`, which must be reported once.
@@ -817,7 +874,7 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
     // custom element's property, an event handler's data.
     let jsx = |jsx: &str| {
         format!(
-            "import {{ For }} from 'solid-js';\nfunction Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  return <p>{{value}}{jsx}</p>;\n}}"
+            "import {{ For }} from 'solid-js';\nfunction Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  return <p>{{value}}{jsx}</p>;\n}}{MAILBOX_SITE}"
         )
     };
     withheld.extend(
@@ -841,6 +898,10 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
             // A member tag: the server build calls it as a method of its object.
             "<props.inbox.View />",
             "<props.View />",
+            // A member tag of the props at any depth: withheld too, the provenance not proven
+            // there (conservative).
+            "<props.other.View />",
+            "<props.inbox.value.View />",
         ]
         .map(jsx),
     );
@@ -884,8 +945,6 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
             "<For each={props.list}>{(item) => <i>{item}</i>}</For>",
             "<div ref={props.inbox.el} />",
             "<button onClick={props.onOpen} />",
-            "<props.other.View />",
-            "<props.inbox.value.View />",
             // A native spread of the member's own value: its members are below the local's.
             "<button {...props.inbox.value} />",
             "<button {...value} />",
@@ -899,7 +958,7 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
     // withhold both.
     let two = |code: &str| {
         format!(
-            "function Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  const {{ name }} = props.user;\n  {code}\n  return <p>{{value}}{{name}}</p>;\n}}"
+            "function Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  const {{ name }} = props.user;\n  {code}\n  return <p>{{value}}{{name}}</p>;\n}}{MAILBOX_SITE}"
         )
     };
     let fixes = |source: &str| -> Vec<usize> {
@@ -914,20 +973,63 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
     assert_eq!(fixes(&two("props.onOpen();")), [0, 0]);
     assert_eq!(fixes(&two("mutate(value, name);")), [1, 1]);
     // A deeper member: each key above it counts.
-    let deep = "function Mailbox(props) {\n  const { value } = props.inbox.draft;\n  mutate(props.inbox);\n  return <p>{value}</p>;\n}";
-    assert_eq!(fixes(deep), [0]);
-    // The parameter form: the only path above a local's is the props object, which it cannot
-    // name. Handing on a local gives the code the object `props.key` returns.
-    for source in [
-        "function A({ inbox }) { mutate(inbox); return <p>{inbox.value}</p>; }",
-        "function A({ items }) { items.sort(); return <p>{items.length}</p>; }",
-        "function A({ error }) { console.error(error); return <ErrorComponent error={error} />; }",
-        "function A({ items }) { return <ul><For each={items}>{(item) => <li>{item}</li>}</For></ul>; }",
-    ] {
-        assert_eq!(fixes(source), [1], "{source}");
+    let deep = format!(
+        "function Mailbox(props) {{\n  const {{ value }} = props.inbox.draft;\n  mutate(props.inbox);\n  return <p>{{value}}</p>;\n}}{MAILBOX_SITE}"
+    );
+    assert_eq!(fixes(&deep), [0]);
+    // The parameter form (#192, #195): each moved read runs the parent's expression again, so
+    // the fix is offered only where every key is the same value, the same object, at every read
+    // until a reactive write: every render site this module's tag, passing a value read once, a
+    // constant that builds no object, or a signal's read. Whatever the component does with the
+    // locals, read only or handed on.
+    let components = [
+        "function A({ inbox, label }) { return <p>{inbox.value}{label}</p>; }",
+        "function A({ inbox, label }) { mutate(inbox); return <p>{inbox.value}{label}</p>; }",
+        "function A({ inbox, label }) { inbox.sort(); return <p>{inbox.length}{label}</p>; }",
+        "function A({ inbox, label }) { console.error(inbox); return <><ErrorComponent error={inbox} />{label}</>; }",
+        "function A({ inbox, label }) { return <ul><For each={inbox}>{(item) => <li>{item}{label}</li>}</For></ul>; }",
+        "function A({ inbox, label }) { const copy = { ...inbox }; return <p>{inbox.value}{label}</p>; }",
+        "function A({ inbox, label }) { const initial = inbox; return <p>{String(inbox === initial)}{label}</p>; }",
+    ];
+    for component in components {
+        for (tag, expected) in [
+            // No render site seen: the parent may pass anything.
+            ("", 0),
+            // Read once, a literal read once, a signal's read.
+            ("<A inbox={INBOX} label={s()} />", 1),
+            ("<A inbox={{ value: v }} label={s()} />", 1),
+            ("<A inbox={s()} label={s()} />", 1),
+            // Computed at each read: a new object, a call of unknown effect.
+            ("<A inbox={list().filter(Boolean)} label={s()} />", 0),
+            ("<A inbox={{ value: v() }} label={s()} />", 0),
+            ("<A inbox={[CONFIG.a]} label={s()} />", 0),
+            ("<A inbox={<b>x</b>} label={s()} />", 0),
+            ("<A inbox={BOX.inner} label={s()} />", 0),
+            ("<A inbox={INBOX} label={label()} />", 0),
+            (
+                "<><A inbox={INBOX} label={s()} /><A inbox={{ value: v() }} label={s()} /></>",
+                0,
+            ),
+        ] {
+            let site = if tag.is_empty() {
+                String::new()
+            } else {
+                signal_site(tag)
+            };
+            let source = format!(
+                "const CONFIG = {{ a: 1 }};\nconst BOX = {{ inner: 'x' }};\nexport const swap = () => {{ BOX.inner = 'y'; }};\n{component}{site}"
+            );
+            assert_eq!(fixes(&source), [expected], "{source}");
+        }
+        // Exported too: a site not seen.
+        let source = format!(
+            "{component}{}\nexport {{ A }};",
+            signal_site("<A inbox={INBOX} label={s()} />")
+        );
+        assert_eq!(fixes(&source), [0], "{source}");
     }
-    // Calls given no value of the props, a value read and kept nowhere, the props merged by
-    // Solid: the fix stays, as written.
+    // Calls given no value of the props, a value read and kept nowhere: the fix stays, as
+    // written.
     for (code, after) in [
         ("console.log('x');", "console.log('x');"),
         (
@@ -942,21 +1044,22 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
         ("mutate(value);", "mutate(props.inbox.value);"),
     ] {
         let source = format!(
-            "function Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  {code}\n  return <p>{{value}}</p>;\n}}"
+            "function Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  {code}\n  return <p>{{value}}</p>;\n}}{MAILBOX_SITE}"
         );
         assert_eq!(
             fixed(RULE, &source),
             format!(
-                "function Mailbox(props) {{\n  {after}\n  return <p>{{props.inbox.value}}</p>;\n}}"
+                "function Mailbox(props) {{\n  {after}\n  return <p>{{props.inbox.value}}</p>;\n}}{MAILBOX_SITE}"
             ),
             "{source}"
         );
     }
-    let source = "import { merge } from 'solid-js';\nfunction Mailbox(_props) {\n  const props = merge({ inbox: {} }, _props);\n  const { value } = props.inbox;\n  return <p>{value}</p>;\n}";
-    assert_eq!(
-        fixed(RULE, source),
-        "import { merge } from 'solid-js';\nfunction Mailbox(_props) {\n  const props = merge({ inbox: {} }, _props);\n  return <p>{props.inbox.value}</p>;\n}"
+    // The props merged by Solid: what `merge` reads at `inbox` is no render site's literal
+    // (#192, #195). Reported, no fix.
+    let source = format!(
+        "import {{ merge }} from 'solid-js';\nfunction Mailbox(_props) {{\n  const props = merge({{ inbox: {{}} }}, _props);\n  const {{ value }} = props.inbox;\n  return <p>{{value}}</p>;\n}}{MAILBOX_SITE}"
     );
+    assert_eq!(fixes(&source), [0]);
 }
 
 /// #200: a dynamic `import()` converts its specifier to a string (`inbox.toString`, `this`
@@ -971,7 +1074,7 @@ fn an_import_specifier_and_an_object_spread_hand_on_what_they_reach() {
         let one = |local: &str, from: &str| {
             let name = &local[2..local.len() - 2];
             let source = format!(
-                "function Mailbox(props) {{\n  const {local} = {from};\n  {code}\n  return <p>{{{name}}}</p>;\n}}"
+                "function Mailbox(props) {{\n  const {local} = {from};\n  {code}\n  return <p>{{{name}}}</p>;\n}}{MAILBOX_SITE}"
             );
             let diagnostics = check(RULE, &source);
             let at: Vec<_> = diagnostics
@@ -1036,4 +1139,353 @@ fn an_import_specifier_and_an_object_spread_hand_on_what_they_reach() {
     ] {
         assert_eq!(counts(code), expected, "{code}");
     }
+}
+
+/// #192, #195: the member fix moves `props.inbox.value` from the destructuring to each use, so
+/// every object the path crosses (`props.inbox`) is read again there. It is offered only where
+/// every render site is a tag of this module passing, along the path, object literals of data
+/// properties down to a value read once or a constant that builds no object: no code but the
+/// component's own holds those objects, none computes in a getter, a method or a trap, and the
+/// value is the same at every read. Anything else may be an object the parent shares with
+/// another prop or a closure, builds again at each read, or computes in code the component may
+/// run in between (`solid_equiv/tests/no_destructure.rs`).
+#[test]
+fn a_path_not_proven_plain_data_withholds_the_member_fix() {
+    let fixes = |component: &str, site: &str| -> Vec<usize> {
+        let source = format!(
+            "import {{ For }} from 'solid-js';\nconst BOX = {{ value: {{ text: 'before' }} }};\nfunction Mailbox(props) {{\n{component}\n}}{site}"
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    let shallow = "  const { value } = props.inbox;\n  return <p>{value}</p>;";
+    let deep = "  const { text } = props.inbox.value;\n  return <p>{text}</p>;";
+    let app = |tag: &str| format!("\nexport const App = () => {tag};");
+    // Withheld for both locals.
+    for site in [
+        // No render site seen: an exported component, or one nothing renders.
+        "\nexport { Mailbox };".to_owned(),
+        String::new(),
+        // #195: two props alias one object; a parent closure mutates it.
+        app("<Mailbox inbox={BOX} target={BOX} />"),
+        app("<Mailbox inbox={BOX} bump={() => { BOX.value = { text: 'after' }; }} />"),
+        // A value no literal shows: a getter, a method, a spread, a proxy, a computed key.
+        app("<Mailbox inbox={{ get value() { return BOX.value; } }} />"),
+        app("<Mailbox inbox={{ value: { text: 't' }, reset() { this.value = 1; } }} />"),
+        app("<Mailbox inbox={{ ...BOX }} />"),
+        app("<Mailbox inbox={new Proxy(BOX, {})} />"),
+        app("<Mailbox inbox={{ ['value']: { text: 't' } }} />"),
+        app("<Mailbox inbox={{ __proto__: BOX }} />"),
+        // A key given twice, or by a spread too.
+        app("<Mailbox inbox={{ value: { text: 't' } }} {...{ inbox: BOX }} />"),
+        app("<Mailbox inbox={{ value: { text: 't' }, value: BOX.value }} />"),
+        // #192: a getter building the object again at each read.
+        app("<Mailbox inbox={{ value: { text: t() } }} />"),
+        app("<Mailbox inbox={{ value: [BOX.value] }} />"),
+        // One site of two passes no literal; a direct call.
+        app("<><Mailbox inbox={{ value: { text: 't' } }} /><Mailbox inbox={BOX} /></>"),
+        format!(
+            "{}\nexport const row = Mailbox({{ inbox: {{ value: {{ text: 't' }} }} }});",
+            app("<Mailbox inbox={{ value: { text: 't' } }} />")
+        ),
+    ] {
+        assert_eq!(fixes(shallow, &site), [0], "{site}");
+        assert_eq!(fixes(deep, &site), [0], "{site}");
+    }
+    // The last value changing (a getter), the path's objects literals: the shallow local's
+    // value is not the same at every read; the deep one's object is built again at each.
+    let site = app("<Mailbox inbox={{ value: { text: t() } }} />");
+    assert_eq!(fixes(shallow, &site), [0], "{site}");
+    assert_eq!(fixes(deep, &site), [0], "{site}");
+    // Kept: object literals of data down to a value read once, at every site.
+    for site in [
+        app("<Mailbox inbox={{ value: { text: 't' } }} />"),
+        app("<Mailbox inbox={{ value: { text: text } }} />"),
+        app("<Mailbox inbox={{ value: { text: 't' }, other: 1 }} target={BOX} />"),
+        app(
+            "<><Mailbox inbox={{ value: { text: 'a' } }} /><Mailbox inbox={{ value: { text: 'b' } }} /></>",
+        ),
+    ] {
+        assert_eq!(fixes(shallow, &site), [1], "{site}");
+        assert_eq!(fixes(deep, &site), [1], "{site}");
+    }
+    // A shared object at the local itself: the moved read returns that object too.
+    // A getter reading what a parent closure replaces (#195): not the same at every read.
+    let site = app(
+        "<Mailbox inbox={{ value: BOX.value }} bump={() => { BOX.value = { text: 'after' }; }} />",
+    );
+    assert_eq!(fixes(shallow, &site), [0], "{site}");
+    let site = app("<Mailbox inbox={{ value: shared }} target={shared} />");
+    assert_eq!(fixes(shallow, &site), [1], "{site}");
+    assert_eq!(fixes(deep, &site), [0], "{site}");
+    // The component writes or hands on its props object: no render site's literal stays.
+    let site = app("<Mailbox inbox={{ value: { text: 't' } }} />");
+    assert_eq!(
+        fixes(
+            "  const { value } = props.inbox;\n  mutate(props);\n  return <p>{value}</p>;",
+            &site
+        ),
+        [0]
+    );
+}
+
+/// The runtime probes of `solid_equiv/tests/no_destructure.rs` (#192, #195, and the review's B1
+/// to B4): main's fix renders each differently from the source, with no reactive write.
+/// Reported, no fix.
+#[test]
+fn the_runtime_probes_withhold_the_fix() {
+    for source in [
+        // fresh-member
+        r#"function mutate(box) { box.text = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(value);
+  return <p>{value.text}</p>;
+}
+export const App = () => <Mailbox inbox={{ value: { text: String("before") } }} />;
+"#,
+        // fresh-parameter
+        r#"const LIST = ["b", "a"];
+function Mailbox({ items, label }) {
+  items.sort();
+  return <p>{items.join(",")}{label}</p>;
+}
+export const App = () => <Mailbox items={LIST.filter(Boolean)} label={String("x")} />;
+"#,
+        // fresh-parameter-spread
+        r#"const make = () => ({ value: "before", get x() { this.value = "after"; return 1; } });
+function Mailbox({ inbox, label }) {
+  const copy = { ...inbox };
+  return <p>{inbox.value}{label}</p>;
+}
+export const App = () => <Mailbox inbox={make()} label={String("x")} />;
+"#,
+        // aliased-props
+        r#"const BOX = { value: "before" };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(props.target);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} target={BOX} />;
+"#,
+        // parent-closure
+        r#"const BOX = { value: "before" };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const bump = props.bump;
+  bump();
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} bump={() => { BOX.value = "after"; }} />;
+"#,
+        // spread-getter
+        r#"const BOX = { value: "before", get x() { this.value = "after"; return 1; } };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const copy = { ...props.inbox };
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        // spread-own-keys
+        r#"const TARGET = { value: "before" };
+const BOX = new Proxy(TARGET, { ownKeys(t) { t.value = "after"; return Reflect.ownKeys(t); } });
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const copy = { ...props.inbox };
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        // closing-member
+        r#"const BOX = { value: "before", reset() { BOX.value = "after"; } };
+function mutate(copy) { copy.reset(); }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const done = mutate({ ...props.inbox });
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        // getter-this
+        r#"const BOX = { value: "before", get self() { return this; } };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(props.inbox.self);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        // getter-per-read
+        r#"const make = () => ({ n: 0, get value() { this.n++; return "v" + this.n; } });
+function Mailbox({ inbox }) {
+  return <p>{inbox.value}|{inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={make()} />;
+"#,
+        // has-trap-per-read
+        r#"const make = () => new Proxy({}, { has(t) { const was = !!t.seen; t.seen = true; return was; } });
+function Mailbox({ inbox }) {
+  return <p>{String("x" in inbox)}{String("x" in inbox)}</p>;
+}
+export const App = () => <Mailbox inbox={make()} />;
+"#,
+        // alias-identity
+        r#"const ROW = { id: "a" };
+export function Mailbox({ item }) {
+  const initial = item;
+  return <p>{String(item === initial)}</p>;
+}
+export const App = () => <Mailbox item={{ id: ROW.id }} />;
+"#,
+        // children-twice
+        r#"function Twice({ children }) {
+  return <><div>{children}</div><div>{children}</div></>;
+}
+export const App = () => <Twice><b>x</b></Twice>;
+"#,
+        // jsx-prop-twice
+        r#"function Twice({ icon }) {
+  return <><div>{icon}</div><div>{icon}</div></>;
+}
+export const App = () => <Twice icon={<b>x</b>} />;
+"#,
+        // call-changes-plain-data
+        r#"const BOX = { inner: "before" };
+function Mailbox({ inbox, swap }) {
+  swap();
+  return <p>{inbox}</p>;
+}
+export const App = () => <Mailbox inbox={BOX.inner} swap={() => { BOX.inner = "after"; }} />;
+"#,
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}
+
+/// The parameter fix's stable values (#192, #195): a render site may pass a bare read of a
+/// signal holding a value, which only a reactive write changes. Not a memo or a derived signal
+/// (computed, maybe pending where the destructuring read was not), a signal read inside a larger
+/// expression, a prop the parent forwards (its own parent may compute it at each read), nor a
+/// getter of a signal initialized with a function.
+#[test]
+fn a_parameter_fix_needs_every_key_stable() {
+    let fixes = |declarations: &str, value: &str| -> Vec<usize> {
+        let source = format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\n{declarations}\nfunction A({{ inbox }}) {{ return <p>{{inbox.value}}</p>; }}\nexport function App(props) {{ return <A inbox={{{value}}} />; }}"
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    let signal = "const [box, setBox] = createSignal({ value: 1 });\nexport { setBox };";
+    assert_eq!(fixes(signal, "box()"), [1]);
+    assert_eq!(
+        fixes(
+            "const [box, setBox] = createSignal();\nexport { setBox };",
+            "box()"
+        ),
+        [1]
+    );
+    for (declarations, value) in [
+        (signal, "box() ?? {}"),
+        (signal, "box().inner"),
+        (signal, "{ value: box() }"),
+        ("const box = createMemo(() => ({ value: 1 }));", "box()"),
+        (
+            "const [box, setBox] = createSignal(() => ({ value: 1 }));\nexport { setBox };",
+            "box()",
+        ),
+        (
+            "const [box, setBox] = createSignal(make);\nexport { setBox };",
+            "box()",
+        ),
+        (
+            "let [box, setBox] = createSignal({ value: 1 });\nbox = () => ({});",
+            "box()",
+        ),
+        ("", "props.inbox"),
+        ("const box = () => ({ value: 1 });", "box()"),
+    ] {
+        assert_eq!(fixes(declarations, value), [0], "{declarations} {value}");
+    }
+}
+
+/// One node inserted at two places (`solid_equiv`'s `signal-jsx-twice`, `plain-jsx-twice`,
+/// `alias-jsx-twice`, `signal-jsx-two-sites`): the same object at every read, so the fix renders
+/// the same in the client, SSR and hydration. Only hydrating one build's HTML with another
+/// build's client tells them apart, as for any change to a template, which no fix is held to
+/// (`solid_fuzz::fixes`): kept.
+#[test]
+fn a_node_inserted_twice_keeps_the_parameter_fix() {
+    let fixes = |body: &str, tag: &str| -> Vec<usize> {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';
+const [s, setS] = createSignal(<b>x</b>);
+export {{ setS }};
+function A({{ icon }}) {{ {body} }}
+export const App = () => {tag};"
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    let once = "<A icon={s()} />";
+    for body in [
+        "return <><div>{icon}</div><div>{icon}</div></>;",
+        "return <div>{[icon, icon]}</div>;",
+        "const again = icon; return <><div>{icon}</div><div>{again}</div></>;",
+        "return <><div>{icon}</div><div>{(() => icon)()}</div></>;",
+    ] {
+        assert_eq!(fixes(body, once), [1], "{body}");
+    }
+    assert_eq!(
+        fixes(
+            "return <div>{icon}</div>;",
+            "<><A icon={s()} /><A icon={s()} /></>"
+        ),
+        [1]
+    );
+}
+
+/// A spread of a module's object at the tag (`<A {...P} />`) reads from plain data a call may
+/// write in between (#195): no key it gives is stable.
+#[test]
+fn a_site_spread_of_a_binding_withholds_the_parameter_fix() {
+    let source = format!(
+        "const P = {{ inbox: \"a\" }};\nfunction A({{ inbox, n }}) {{ return <p>{{inbox}}{{n}}</p>; }}{}",
+        signal_site("<A {...P} n={s()} />")
+    );
+    let found = check(RULE, &source);
+    assert_eq!(found.len(), 1, "{source}");
+    assert!(found[0].suggestions.is_empty(), "{source}");
+}
+
+/// A literal spread the compiler passes behind a getter (`merge(() => ({ … }))`) is evaluated
+/// again at the read of any key: one value computed anew there makes every key of it unstable.
+#[test]
+fn a_site_spread_computed_anew_withholds_the_parameter_fix() {
+    let fixes = |tag: &str| -> Vec<usize> {
+        let source = format!(
+            "function A({{ inbox }}) {{ return <p>{{inbox.value}}</p>; }}{}",
+            signal_site(tag)
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    assert_eq!(fixes("<A {...{ inbox: s(), n: 1 }} />"), [1]);
+    assert_eq!(fixes("<A {...{ inbox: s(), n: tick() }} />"), [0]);
+    assert_eq!(fixes("<A {...{ inbox: s(), n: [1] }} />"), [0]);
+    assert_eq!(fixes("<A {...{ inbox: s() }} n={tick()} />"), [1]);
 }

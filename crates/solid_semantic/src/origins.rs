@@ -111,6 +111,8 @@ pub struct Origins {
     constants: FxHashSet<SymbolId>,
     /// The accessors nothing can write ([`Origins::constant_accessor`]).
     constant_accessors: FxHashSet<SymbolId>,
+    /// The accessors of a signal holding a value ([`Origins::value_signal`]).
+    value_signals: FxHashSet<SymbolId>,
     /// The `const`s holding a read of the build's environment ([`Origins::environment`]).
     environment: FxHashSet<SymbolId>,
     /// The `const`s holding an object or array literal ([`Origins::literal_object`]).
@@ -166,6 +168,7 @@ impl Origins {
             constant_arrays: FxHashSet::default(),
             constants: FxHashSet::default(),
             constant_accessors: FxHashSet::default(),
+            value_signals: FxHashSet::default(),
             environment: FxHashSet::default(),
             literal_objects: FxHashSet::default(),
         };
@@ -176,6 +179,7 @@ impl Origins {
             constant_arrays,
             constants,
             constant_accessors,
+            value_signals,
             environment,
             literal_objects,
             ..
@@ -235,6 +239,7 @@ impl Origins {
             constant_arrays,
             constants,
             constant_accessors,
+            value_signals,
             environment,
             literal_objects,
         }
@@ -258,6 +263,16 @@ impl Origins {
     /// literal (a function would make it a derived signal).
     pub fn constant_accessor(&self, symbol: SymbolId) -> bool {
         self.constant_accessors.contains(&symbol)
+    }
+
+    /// Whether `symbol` is the accessor of a signal holding a value: `const [count, setCount] =
+    /// createSignal(0)`, imported from Solid, never written, its initial value absent or a
+    /// literal, a template, an object, an array, JSX or an operator's result (never a function:
+    /// `createSignal(fn)` is a derived signal, which may compute anew or be pending). A read
+    /// returns what the signal holds, which only its setter changes: the same value, the same
+    /// object, at every read until a reactive write.
+    pub fn value_signal(&self, symbol: SymbolId) -> bool {
+        self.value_signals.contains(&symbol)
     }
 
     /// Whether `symbol` is one of Solid's accessors (see [`Accessor`]).
@@ -420,6 +435,7 @@ struct Collect<'s> {
     constant_arrays: FxHashSet<SymbolId>,
     constants: FxHashSet<SymbolId>,
     constant_accessors: FxHashSet<SymbolId>,
+    value_signals: FxHashSet<SymbolId>,
     environment: FxHashSet<SymbolId>,
     literal_objects: FxHashSet<SymbolId>,
 }
@@ -459,6 +475,32 @@ impl Collect<'_> {
                     ) || static_expression(value, &Unbound).is_some()
                 })
             })
+    }
+
+    /// Whether `init` calls Solid's `createSignal` with no argument, or with a first argument
+    /// that is a value of its own shape ([`shape`]: a literal, a template, an object, an array,
+    /// JSX, an operator's result), never a function ([`Origins::value_signal`]).
+    fn value_signal_call(&self, init: &Expression<'_>) -> bool {
+        let Expression::CallExpression(call) = without_types(init) else {
+            return false;
+        };
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        let Some(symbol) = callee
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        else {
+            return false;
+        };
+        self.imports.is_solid(symbol, "createSignal")
+            && match call.arguments.first() {
+                None => true,
+                Some(argument) => argument
+                    .as_expression()
+                    .is_some_and(|value| shape(value) == Some(Holds::Value)),
+            }
     }
 
     /// The Solid primitive `init` calls (through type assertions and parentheses), and whether
@@ -512,6 +554,11 @@ impl<'a> Visit<'a> for Collect<'_> {
                         && self.writable_once(init)
                     {
                         self.constant_accessors.insert(symbol);
+                    }
+                    if matches!(declarator.id, BindingPattern::ArrayPattern(_))
+                        && self.value_signal_call(init)
+                    {
+                        self.value_signals.insert(symbol);
                     }
                 }
                 continue;

@@ -57,12 +57,13 @@ impl CheckCx<'_, '_> {
     /// The module's per-prop constancy, built on first use.
     pub fn prop_constancy(&self) -> &PropConstancy {
         self.shared.props.constancy.get_or_init(|| {
-            PropConstancy::find(
+            PropConstancy::find_reading(
                 &self.module.program,
                 &self.facts.scoping,
                 self.calls(),
                 self.facts.jsx(),
                 &|expression| self.reruns(expression).never_changes(),
+                &|expression| self.reads_value_signal(expression),
             )
         })
     }
@@ -75,6 +76,39 @@ impl CheckCx<'_, '_> {
             return Constancy::Unknown(Unproven::Sites);
         }
         self.prop_constancy().prop(id, key)
+    }
+
+    /// Whether `props.key` of the component `id` reads the same value, the same object, at every
+    /// read until a reactive write, at every render site ([`PropConstancy::stable`]): passed
+    /// plain, a constant that builds no object, or a bare read of a signal holding a value
+    /// ([`CheckCx::reads_value_signal`]). Built only for a component this module renders alone.
+    pub fn prop_stable(&self, id: FnId, key: &str) -> bool {
+        self.renders_alone(id) && self.prop_constancy().stable(id, key)
+    }
+
+    /// Whether `expression` is a bare call of a signal's accessor holding a value (`count()`,
+    /// `Origins::value_signal`): what it returns only the signal's setter changes.
+    fn reads_value_signal(&self, expression: &oxc_ast::ast::Expression<'_>) -> bool {
+        use oxc_ast::ast::Expression;
+        let Expression::CallExpression(call) = expression.without_parentheses() else {
+            return false;
+        };
+        let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+            return false;
+        };
+        call.arguments.is_empty()
+            && callee
+                .reference_id
+                .get()
+                .and_then(|reference| self.facts.scoping.get_reference(reference).symbol_id())
+                .is_some_and(|symbol| self.origins().value_signal(symbol))
+    }
+
+    /// Whether every render site of the component `id` is a tag passing, along `path`, object
+    /// literals of data properties down to a stable value ([`PropConstancy::literal`]). Built
+    /// only for a component this module renders alone.
+    pub fn props_literal_path(&self, id: FnId, path: &[&str]) -> bool {
+        self.renders_alone(id) && self.prop_constancy().literal(id, path)
     }
 
     /// Whether every render site of `id` is a tag of this module, from the call graph alone
