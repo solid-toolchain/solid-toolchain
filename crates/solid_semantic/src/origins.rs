@@ -350,7 +350,9 @@ impl Origins {
     /// What a rule needs where `.map` (which skips a hole) and a renderer that visits every
     /// index (Solid's `<For>`) must agree. The realm's built-ins are intact.
     pub fn dense_array(scoping: &Scoping, expression: &Expression<'_>) -> bool {
-        let expression = without_types(expression);
+        let Some(expression) = without_array_assertions(expression) else {
+            return false;
+        };
         if let Some(built) = Self::built_array(scoping, expression) {
             return match built {
                 BuiltArray::Literal(array) => !array
@@ -733,6 +735,33 @@ fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'
             Expression::TSAsExpression(inner) => &inner.expression,
             Expression::TSTypeAssertion(inner) => &inner.expression,
             _ => return expression,
+        };
+    }
+}
+
+/// `expression` without parentheses, `satisfies` and `!`, and through an assertion only to an
+/// array type (or `as const` of an array literal): `None` past any other assertion (`as Bag`,
+/// `as any`), whose receiver TypeScript then types as something `For` may not accept.
+fn without_array_assertions<'b, 'a>(
+    mut expression: &'b Expression<'a>,
+) -> Option<&'b Expression<'a>> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner)
+                if asserts_array(&inner.type_annotation, &inner.expression) =>
+            {
+                &inner.expression
+            }
+            Expression::TSTypeAssertion(inner)
+                if asserts_array(&inner.type_annotation, &inner.expression) =>
+            {
+                &inner.expression
+            }
+            Expression::TSAsExpression(_) | Expression::TSTypeAssertion(_) => return None,
+            _ => return Some(expression),
         };
     }
 }

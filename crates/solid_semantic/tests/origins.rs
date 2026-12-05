@@ -416,6 +416,8 @@ fn dense_arrays() {
         "Array.from(xs).map((x) => x).slice(1)",
         "([a, b] as string[])",
         "[a, b] satisfies string[]",
+        "[a, b] as const",
+        "<string[]>[a, b]",
     ] {
         assert!(dense(&format!("const probe = {init};")), "{init}");
     }
@@ -432,6 +434,11 @@ fn dense_arrays() {
         "[a].concat(xs)",
         "xs.filter(Boolean)",
         "[...xs]?.filter(Boolean)",
+        // An assertion to anything but an array type: TypeScript then types the receiver as
+        // that, which `For` may not accept (opus-170-171-round3).
+        "([a, b] as unknown as Bag)",
+        "([...xs] as any)",
+        "<Bag><unknown>[a, b]",
     ] {
         assert!(!dense(&format!("const probe = {init};")), "{init}");
     }
