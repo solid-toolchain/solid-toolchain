@@ -71,6 +71,11 @@ function turns(count) {
   });
 }
 
+/// A script's directive prologue (`'use strict';`), which must stay first to be one.
+function prologue(body) {
+  return /^(?:\s*(?:'[^'\\\n]*'|"[^"\\\n]*")\s*;)*/.exec(body)[0];
+}
+
 async function runCase(input) {
   // The log is the main realm's: the realm's own arrays have hooked indices.
   const log = [];
@@ -85,7 +90,7 @@ async function runCase(input) {
   // \`then\` and \`constructor\` are hooked). A script's body is the script itself (its
   // functions top-level, not in a block); a throw out of it is caught below.
   const code = input.script
-    ? `armed = true; ${input.body}\n; armed = false; __done = true;`
+    ? `${prologue(input.body)}armed = true; ${input.body.slice(prologue(input.body).length)}\n; armed = false; __done = true;`
     : `(async function probe(${params}) { try { ${input.body}\n } catch (e) { armed = false; __threw = e; return; } armed = false; __done = true; })(${params}); undefined`;
   context.__done = false;
   context.__threw = undefined;

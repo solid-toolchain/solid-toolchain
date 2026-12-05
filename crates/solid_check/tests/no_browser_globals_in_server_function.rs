@@ -423,3 +423,15 @@ fn not_through_a_redirected_solid() {
         ["document"]
     );
 }
+
+#[test]
+fn review_c5r3_annex_b_skipped() {
+    for source in [
+        r#"async function f() { "use server"; return document.title; }"#,
+        r#"async function f() { "use server"; { let x = 1; { function x() {} } } x; return document.title; }"#,
+        r#"async function f() { "use server"; { function x() {} } x; return document.title; }"#,
+        r#"export async function f() { "use server"; { let x = 1; { function x() {} } } x; return document.title; }"#,
+    ] {
+        eprintln!("REVIEW {:?} :: {source}", reported(source));
+    }
+}

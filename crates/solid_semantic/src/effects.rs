@@ -76,7 +76,10 @@
 //!   is copied to the global object's property of its name when the declaration is evaluated
 //!   (Annex B.3.2): a [`Kind::Setter`] where it is written, and a read of its name outside
 //!   that block a [`Kind::Getter`] ([`Context::annex`]). Inside a function the copy goes to
-//!   the function's own declarative variable, where nothing runs.
+//!   the function's own declarative variable, where nothing runs, unless a lexical binding of
+//!   the name between the block and the function makes it skipped (B.3.2.1): a read outside
+//!   the block then resolves past the function, to the global. Such a read is
+//!   [`Kind::Uninitialized`] wherever the copy may be skipped ([`Context::nested`]).
 //! - **`with`** (sloppy code only): a name inside its body may resolve to a property of its
 //!   object, through a getter or a proxy's `has` and `get`. In a module with a `with` anywhere
 //!   every identifier read, every `var` initializer and every assignment to a name is a
@@ -94,7 +97,8 @@
 //! pure: each node visited at most once, one hash-set lookup per identifier. It descends only
 //! along evaluated expressions and statements, never past [`crate::modes::MAX_DEPTH`] levels
 //! (deeper is [`Kind::Unlisted`]), so it does not recurse without bound. [`Context::of`],
-//! once per module, reads the program's top-level statements and every scope's flags.
+//! once per module (lazily, on the first question), walks the whole program once (the
+//! parameter lists, the block functions of a script) and reads every scope's flags.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -239,6 +243,14 @@ pub struct Context {
     /// an accessor defined before the script ran answers (or a `ReferenceError` where the
     /// global object could not take it). oxc resolves such a read to the function's symbol.
     pub annex: FxHashMap<SymbolId, Span>,
+    /// In a classic script, the functions declared in a block (or as an `if` branch) inside a
+    /// function, by symbol, with the span of that block. Annex B copies one to the function's
+    /// variable, unless a lexical binding of its name in between (a `let`, `const`, `class`, a
+    /// destructured `catch` parameter, a `for (let ...)` head, another `case`'s `let`) skips
+    /// the copy; oxc resolves a read outside the block to the function's symbol either way. A
+    /// read outside the block is not judged: [`Kind::Uninitialized`] (no binding, or the
+    /// global's).
+    pub nested: FxHashMap<SymbolId, Span>,
     /// Nothing is known (a module past the depth gate, which the walk behind [`Context::of`]
     /// must not enter): every answer is [`Kind::Unlisted`].
     pub opaque: bool,
@@ -253,6 +265,7 @@ impl Context {
         let mut scan = Scan {
             parameters: FxHashMap::default(),
             annex: FxHashMap::default(),
+            nested: FxHashMap::default(),
             script,
             block: None,
             functions: 0,
@@ -266,6 +279,7 @@ impl Context {
             }),
             parameters: scan.parameters,
             annex: scan.annex,
+            nested: scan.nested,
             opaque: false,
         }
     }
@@ -279,10 +293,11 @@ impl Context {
     }
 }
 
-/// The walk behind [`Context::parameters`] and [`Context::annex`].
+/// The walk behind [`Context::parameters`], [`Context::annex`] and [`Context::nested`].
 struct Scan {
     parameters: FxHashMap<ScopeId, Span>,
     annex: FxHashMap<SymbolId, Span>,
+    nested: FxHashMap<SymbolId, Span>,
     script: bool,
     /// The block whose statement list the walk is in, `None` directly in the program or a
     /// function body (where a function declaration is hoisted, not copied).
@@ -336,14 +351,17 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if self.script
-            && self.functions == 0
             && function.is_declaration()
             && let (Some(block), Some(symbol)) = (
                 self.block,
                 function.id.as_ref().and_then(|id| id.symbol_id.get()),
             )
         {
-            self.annex.insert(symbol, block);
+            if self.functions == 0 {
+                self.annex.insert(symbol, block);
+            } else {
+                self.nested.insert(symbol, block);
+            }
         }
         self.list(function.scope_id.get(), &function.params);
         self.within(None, |scan| walk::walk_function(scan, function, flags));
@@ -369,15 +387,17 @@ impl<'a> Visit<'a> for Scan {
     // The case block holds the lexical bindings; the discriminant is outside it.
     fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
         self.visit_expression(&statement.discriminant);
-        let cases = statement
-            .cases
-            .first()
-            .map(|case| Span::new(case.span.start, statement.span.end));
-        self.within(cases.or(self.block), |scan| {
-            for case in &statement.cases {
-                scan.visit_switch_case(case);
-            }
-        });
+        let Some(first) = statement.cases.first() else {
+            return;
+        };
+        self.within(
+            Some(Span::new(first.span.start, statement.span.end)),
+            |scan| {
+                for case in &statement.cases {
+                    scan.visit_switch_case(case);
+                }
+            },
+        );
     }
 
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
@@ -688,10 +708,16 @@ impl Walk<'_, '_> {
             return stop(span, Kind::Uninitialized);
         }
         // A classic script's block function (oxc places its symbol in the variable scope):
-        // read outside its block, the global's property; inside, the block's own binding.
+        // read outside its block, the global's property (outside every function) or a binding
+        // Annex B may not have made (inside one); inside, the block's own binding.
+        let outside = |block: &Span| !(block.start <= span.start && span.end <= block.end);
         if let Some(block) = self.oracle.context.annex.get(&symbol) {
-            if !(block.start <= span.start && span.end <= block.end) {
+            if outside(block) {
                 return stop(span, Kind::Getter);
+            }
+        } else if let Some(block) = self.oracle.context.nested.get(&symbol) {
+            if outside(block) {
+                return stop(span, Kind::Uninitialized);
             }
         } else if self.global_var(symbol) {
             return stop(span, Kind::Getter);

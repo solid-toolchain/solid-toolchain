@@ -626,7 +626,8 @@ fn block_functions_of_a_script_set_the_global() {
             "{source}"
         );
     }
-    // Inside a function of a script the copy goes to the function's declarative variable.
+    // Inside a function of a script the copy goes to the function's declarative variable (or
+    // is skipped): nothing runs where the declaration is.
     let script = Asked {
         script: true,
         ..Asked::default()
@@ -634,10 +635,71 @@ fn block_functions_of_a_script_set_the_global() {
     for source in [
         "function probe() { { function hook() {} } }",
         "function probe() { if (true) function hook() {} }",
-        "function probe() { hook; { function hook() {} } hook; }",
+        "function probe() { { let hook = 1; { function hook() {} } } }",
     ] {
         assert_eq!(first_with(source, "a.js", script), None, "{source}");
     }
+}
+
+/// Inside a function, Annex B skips the copy where a lexical binding of the name sits between
+/// the block and the function (opus-c5 B3): a read outside the block then resolves past the
+/// function. oxc resolves it to the function's symbol either way, so such a read is not judged.
+#[test]
+fn block_functions_in_functions_are_not_judged_outside_their_block() {
+    let script = Asked {
+        script: true,
+        ..Asked::default()
+    };
+    for source in [
+        // The seven shapes of the review: `let`, `const`, `class`, a destructured `catch`
+        // parameter, a `for (let ...)` head, another `case`'s `let`, the function's own body.
+        "function outer() { { let hook = 1; { function hook() {} } } (function probe() { hook; })(); }",
+        "function outer() { { const hook = 1; { function hook() {} } } (function probe() { hook; })(); }",
+        "function outer() { { class hook {} { function hook() {} } } (function probe() { hook; })(); }",
+        "function outer() { try { throw {}; } catch ({ hook }) { { function hook() {} } } (function probe() { hook; })(); }",
+        "function outer() { for (let hook of [1]) { function hook() {} } (function probe() { hook; })(); }",
+        "function outer() { switch (1) { case 0: let hook; case 1: { function hook() {} } } (function probe() { hook; })(); }",
+        "function probe() { { let hook = 1; { function hook() {} } } hook; }",
+        // Where the copy is made, conservatively the same: before the block, after it, from a
+        // nested function, an arrow, a method, several blocks deep, an `if` branch.
+        "function probe() { hook; { function hook() {} } }",
+        "function probe() { { function hook() {} } hook; }",
+        "function outer() { { function hook() {} } (function probe() { hook; })(); }",
+        "const outer = () => { { function hook() {} } (function probe() { hook; })(); };",
+        "var o = { m() { { function hook() {} } (function probe() { hook; })(); } };",
+        "function outer() { { { { function hook() {} } } } (function probe() { hook; })(); }",
+        "function outer() { if (true) function hook() {} (function probe() { hook; })(); }",
+        "function outer() { switch (1) { case 1: function hook() {} } (function probe() { hook; })(); }",
+    ] {
+        assert_eq!(
+            first_with(source, "a.js", script),
+            Some((Kind::Uninitialized, "hook".to_owned())),
+            "{source}"
+        );
+    }
+    // A parameter default reads past the body (its scope is the parameters'): oxc leaves the
+    // read unresolved, a global.
+    assert_eq!(
+        first_with(
+            "function outer(a = function probe() { hook; }) { { function hook() {} } }",
+            "a.js",
+            script
+        ),
+        Some((Kind::Global("hook".into()), "hook".to_owned()))
+    );
+    // Inside its block, the block's own binding; in a module (strict), block-scoped.
+    for source in [
+        "function outer() { { function hook() {} (function probe() { hook; })(); } }",
+        "function outer() { { function hook() {} { (function probe() { hook; })(); } } }",
+    ] {
+        assert_eq!(first_with(source, "a.js", script), None, "{source}");
+    }
+    assert_eq!(
+        first(
+            "function outer() { { let hook = 1; { function hook() {} } } (function probe() { hook; })(); }"
+        ),
+        Some((Kind::Global("hook".into()), "hook".to_owned()))
+    );
 }
 
 /// A classic script's block function read outside its block is the global object's property
@@ -666,8 +728,7 @@ fn block_functions_of_a_script_are_global_outside_their_block() {
             "{source}"
         );
     }
-    // A switch's discriminant is outside its case block (inside a function, the copy and the
-    // read are the function's declarative variable).
+    // A switch's discriminant is outside its case block.
     let program = Asked {
         script: true,
         query: Query::Program,
@@ -687,15 +748,11 @@ fn block_functions_of_a_script_are_global_outside_their_block() {
             "a.js",
             script
         ),
-        Some((
-            Kind::Control,
-            "switch (hook) { case 1: function hook() {} }".to_owned()
-        ))
+        Some((Kind::Uninitialized, "hook".to_owned()))
     );
     for source in [
         "{ function hook() {} function probe() { hook; } }",
         "switch (1) { case 1: function hook() {} function probe() { hook; } }",
-        "function outer() { { function hook() {} } function probe() { hook; } }",
     ] {
         assert_eq!(first_with(source, "a.js", script), None, "{source}");
     }

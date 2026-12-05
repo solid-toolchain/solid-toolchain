@@ -330,6 +330,330 @@ fn probes() -> Vec<Probe> {
             first: Some("o:get:Symbol(Symbol.toPrimitive)"),
             ..runs("import(o);", Kind::Import)
         },
+        // opus-c5-round3 probes (B3 and its siblings; the kinds are the oracle's).
+        // R3-1: generator/async in a block of a sloppy function: no Annex B, outside read is global.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { { function* hook() {} } (function probe() { hook; })(); } outer();",
+                global("hook"),
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { { async function hook() {} } (function probe() { hook; })(); } outer();",
+                global("hook"),
+            )
+        },
+        // R3-2: Annex B skipped in a function (an enclosing block's `let`): outside read is global.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { { let hook = 1; { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        // R3-3: strict code (class body): block functions are lexical only.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "class C { static m() { { function hook() {} } (function probe() { hook; })(); } } C.m();",
+                global("hook"),
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "'use strict'; function outer() { { function hook() {} } (function probe() { hook; })(); } outer();",
+                global("hook"),
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { 'use strict'; { function hook() {} } (function probe() { hook; })(); } outer();",
+                global("hook"),
+            )
+        },
+        // R3-4: top level, block function shadowed by an outer block's `let`.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "{ let hook = 1; { function hook() {} } } function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        // R3-5: else-if chain.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('hook:set'); }, configurable: true });",
+            script: true,
+            ..runs(
+                "if (false) ; else if (true) function hook() {}",
+                Kind::Setter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "if (false) ; else if (true) function hook() {} function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        // R3-6: switch default, discriminant read, case test read (inside the case block).
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "switch (1) { default: function hook() {} } function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..pure("switch (1) { default: function hook() {} function probe() { hook; } probe(); }")
+        },
+        // R3-7: the function's own name inside an `if`-branch function / a block function, called later.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set(v) { saved = v; }, configurable: true });",
+            script: true,
+            ..pure("if (true) function hook() { (function probe() { hook; })(); } saved();")
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set(v) { saved = v; }, configurable: true });",
+            script: true,
+            ..pure("{ function hook() { (function probe() { hook; })(); } } saved();")
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set(v) { saved = v; }, configurable: true });",
+            script: true,
+            ..pure(
+                "switch (1) { case 1: function hook() { (function probe() { hook; })(); } } saved();",
+            )
+        },
+        // R3-8: nested blocks in functions in blocks.
+        Probe {
+            seen: Seen::Conservative,
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            script: true,
+            ..runs(
+                "{ function outer() { { { function hook() {} } } (function probe() { hook; })(); } } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        // R3-9: catch parameter shadowing in a function.
+        Probe {
+            seen: Seen::Conservative,
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { try { throw 1; } catch (hook) { { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "try { throw 1; } catch (hook) { { function hook() {} } } function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..pure(
+                "try { throw 1; } catch (hook) { { function hook() {} } function probe() { hook; } probe(); }",
+            )
+        },
+        // R3-10: generator in a top-level block, read outside.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "{ function* hook() {} } function probe() { hook; } probe();",
+                global("hook"),
+            )
+        },
+        // R3-11: class static block at top level.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            script: true,
+            ..runs(
+                "class C { static { { function hook() {} } (function probe() { hook; })(); } }",
+                global("hook"),
+            )
+        },
+        // R3-12: function parameter named like the block function.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            script: true,
+            ..pure(
+                "function outer(hook) { { function hook() {} } (function probe() { hook; })(); } outer(1);",
+            )
+        },
+        // R3-13: optional chains past a link.
+        Probe {
+            setup: "o = null;",
+            seen: Seen::Nothing,
+            ..runs("delete o?.a[g()];", Kind::Unlisted)
+        },
+        Probe {
+            setup: "o = null;",
+            seen: Seen::Nothing,
+            ..runs("o?.a.b.c(g());", Kind::Getter)
+        },
+        Probe {
+            setup: "o = null;",
+            seen: Seen::Nothing,
+            ..runs("o?.a.b[g()];", Kind::Getter)
+        },
+        // R3-14: a let-before-use inside an `if` block function at top level, with a nested if.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('hook:set'); }, configurable: true });",
+            script: true,
+            ..runs("if (true) { if (true) function hook() {} }", Kind::Setter)
+        },
+        // Round-3 self-review: a parameter default reads past the body to the global; an arrow,
+        // a method, deep blocks, a read before the block: the copy is declarative (nothing
+        // runs), answered conservatively.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer(a = function probe() { hook; }) { { function hook() {} } a(); } outer();",
+                global("hook"),
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            seen: Seen::Conservative,
+            script: true,
+            ..runs(
+                "const outer = () => { { function hook() {} } (function probe() { hook; })(); }; outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            seen: Seen::Conservative,
+            script: true,
+            ..runs(
+                "var obj = { m() { { function hook() {} } (function probe() { hook; })(); } }; obj.m();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            seen: Seen::Conservative,
+            script: true,
+            ..runs(
+                "function outer() { { { { function hook() {} } } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() { fire('hook:set'); }, configurable: true });",
+            seen: Seen::Conservative,
+            script: true,
+            ..runs(
+                "function outer() { (function probe() { hook; })(); { function hook() {} } } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "const outer = () => { { let hook = 1; { function hook() {} } } (function probe() { hook; })(); }; outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "var obj = { m() { for (const hook of [1]) { function hook() {} } (function probe() { hook; })(); } }; obj.m();",
+                Kind::Uninitialized,
+            )
+        },
+        // A body function (not in a block) read from a parameter default: the parameters'
+        // scope does not see it.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer(a = function probe() { hook; }) { function hook() {} a(); } outer();",
+                global("hook"),
+            )
+        },
+        // R3-15 (the runner's negative controls, a `Pure` claim a script's later statement
+        // falsifies) failed as they must: not kept, as they cannot pass.
+        // R3-16: Annex B skipped inside a sloppy function: the outside read is the global's.
+        Probe {
+            script: true,
+            ..runs(
+                "function outer() { { let hook = 1; { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { { const hook = 1; { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { { class hook {} { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { try { throw {}; } catch ({ hook }) { { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { for (let hook of [1]) { function hook() {} } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('hook:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function outer() { switch (1) { case 0: let hook; case 1: { function hook() {} } } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
+            )
+        },
+        // The same body-level read, the query being the enclosing function's own body.
+        Probe {
+            script: true,
+            ..runs(
+                "function probe() { { let hook = 1; { function hook() {} } } hook; } probe();",
+                Kind::Uninitialized,
+            )
+        },
         // Round 3: the Annex B siblings. The `else` branch, a `switch` case, a labelled
         // function in a block, `try` and `catch` blocks: each copies to the global's setter.
         Probe {
@@ -394,10 +718,12 @@ fn probes() -> Vec<Probe> {
             ..pure("{ function hook() {} function probe() { hook; } probe(); }")
         },
         Probe {
+            seen: Seen::Conservative,
             setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() { fire('annex-b:set'); }, configurable: true });",
             script: true,
-            ..pure(
+            ..runs(
                 "function outer() { { function hook() {} } (function probe() { hook; })(); } outer();",
+                Kind::Uninitialized,
             )
         },
         // A top-level function (labelled or not) is the global's own data property in a plain
