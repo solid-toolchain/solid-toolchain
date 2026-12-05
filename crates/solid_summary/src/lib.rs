@@ -180,14 +180,19 @@ pub enum Fact {
     Constant(Constant),
     /// [`Summary::in_place`]: the props, sorted.
     InPlace(Vec<String>),
+    /// `isServer` of `@solidjs/web`, re-exported as it is through named re-exports: never a
+    /// summary's own line (a project host's query finds it along the re-export chain), `false`
+    /// in the client build and `true` in the server build.
+    IsServer,
 }
 
 impl Fact {
-    /// A text [`Fact::decode`] reads back: [`Constant::encode`]'s, or `inplace` and each prop
-    /// after a NUL (no prop holds one: a JSX attribute name).
+    /// A text [`Fact::decode`] reads back: [`Constant::encode`]'s, `isserver`, or `inplace` and
+    /// each prop after a NUL (no prop holds one: a JSX attribute name).
     pub fn encode(&self) -> String {
         match self {
             Fact::Constant(constant) => constant.encode(),
+            Fact::IsServer => "isserver".to_owned(),
             Fact::InPlace(keys) => {
                 let mut out = String::from("inplace");
                 for key in keys {
@@ -201,6 +206,9 @@ impl Fact {
 
     /// What [`Fact::encode`] wrote; `None` for any other text.
     pub fn decode(text: &str) -> Option<Fact> {
+        if text == "isserver" {
+            return Some(Fact::IsServer);
+        }
         match text.strip_prefix("inplace") {
             Some(keys) if keys.is_empty() || keys.starts_with('\0') => Some(Fact::InPlace(
                 keys.split('\0').skip(1).map(str::to_owned).collect(),
@@ -213,7 +221,7 @@ impl Fact {
     pub fn constant(&self) -> Option<&Constant> {
         match self {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) => None,
+            Fact::InPlace(_) | Fact::IsServer => None,
         }
     }
 }

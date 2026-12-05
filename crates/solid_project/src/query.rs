@@ -748,6 +748,53 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
     }
 }
 
+impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
+    /// Whether `file`'s export `name` is `isServer` of `@solidjs/web` re-exported as it is
+    /// ([`Fact::IsServer`]): a chain of named re-exports (`export { isServer } from
+    /// "@solidjs/web"`, or `import { isServer } from …; export { isServer }`, renamed or not),
+    /// each step to the one file every host loads ([`Exports::step`]), none a declaration
+    /// file's or a `"use server"` module's, the last naming `@solidjs/web` itself (the premise
+    /// of a direct import's fold: Solid's package). No star, no namespace.
+    fn reexports_is_server(&mut self, file: FileId, name: &str) -> bool {
+        let (mut file, mut name) = (file, name.to_owned());
+        let mut seen = FxHashSet::default();
+        loop {
+            solid_kernel::work::tick();
+            if !seen.insert((file, name.clone())) {
+                return false;
+            }
+            let graph = self.exports.graph;
+            if graph
+                .path(file)
+                .is_none_or(solid_summary::constants::is_declaration_file)
+            {
+                return false;
+            }
+            let Some(summary) = self.exports.summaries.summary(file) else {
+                return false;
+            };
+            if summary.server() {
+                return false;
+            }
+            let Some(Binding::ReExport {
+                specifier,
+                imported: Imported::Name(imported),
+            }) = summary.export(&name).map(|export| &export.binding)
+            else {
+                return false;
+            };
+            if specifier == solid_semantic::modes::IS_SERVER_MODULE {
+                return imported == "isServer";
+            }
+            let (specifier, imported) = (specifier.clone(), imported.clone());
+            let Target::File(next) = self.exports.step(file, &specifier) else {
+                return false;
+            };
+            (file, name) = (next, imported);
+        }
+    }
+}
+
 /// Whether `specifier` names a file relative to its importer (`./a`, `../a`, `.`, `..`): a path
 /// every loader and bundler resolves by the same rule as the graph (no package `exports`, no
 /// `paths` mapping, no workspace package read as its sources). Anything else (a bare
@@ -915,7 +962,7 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
         match self.fact(importer, specifier, name)? {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) => None,
+            Fact::InPlace(_) | Fact::IsServer => None,
         }
     }
 
@@ -982,7 +1029,9 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     /// (no type, no server reference, no declaration file).
     fn constant(&mut self, file: FileId, name: &str) -> Option<Fact> {
         let Resolved::Export { file, name, kind } = self.exports.resolve(file, name) else {
-            return None;
+            return self
+                .reexports_is_server(file, name)
+                .then_some(Fact::IsServer);
         };
         // A type has no value; a `"use server"` module's export is a server reference on the
         // client (a function), whatever its declaration holds.

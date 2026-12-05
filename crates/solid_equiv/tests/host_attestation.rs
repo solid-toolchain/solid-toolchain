@@ -515,3 +515,127 @@ console.log(JSON.stringify(out));
     }
     let _ = std::fs::remove_dir_all(&elsewhere);
 }
+
+/// The configs whose `import.meta.env.SSR` the reader attests (`RenderConfig::vite_env`, C3
+/// (b)), each with the config's text after its plugins.
+const ENV_ATTESTED: [&str; 4] = [
+    "",
+    ", resolve: { alias: { '~': '/src' }, dedupe: ['solid-js'] }",
+    ", server: { port: 3000 }, build: { outDir: 'out' }",
+    ", test: { environment: 'node' }",
+];
+
+/// Configs the reader refuses for it, each moving Solid's resolution in the SSR environment:
+/// the flag then is not the build's. (It also refuses keys it does not read, `define` among
+/// them, though Vite 8 keeps its own `SSR` over a `define` of it.)
+const ENV_REFUSED: [&str; 2] = [
+    ", ssr: { resolve: { conditions: ['browser'], externalConditions: ['browser'] } }",
+    ", environments: { ssr: { resolve: { conditions: ['browser'], externalConditions: ['browser'] } } }",
+];
+
+/// C3 (b): where the reader attests Vite's flags, `import.meta.env.SSR` is `true` exactly where
+/// Solid's server entry runs (`isServer` true) and `false` where its browser entry does, in the
+/// dev server (the SSR environment's module evaluated, the client's transformed and its
+/// prebundled `@solidjs/web` read) and in a build (the client's bundle and the server's, the
+/// latter evaluated by Node). Where it refuses, a config shows the two apart.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn the_attested_ssr_flag_is_the_build_s() {
+    let dir = std::env::temp_dir().join(format!("solid-equiv-env-{}", std::process::id()));
+    project(&dir);
+    std::fs::write(
+        dir.join("src/env.js"),
+        "import { isServer } from '@solidjs/web';\nexport const flags = { ssr: import.meta.env.SSR, server: isServer };\n",
+    )
+    .unwrap();
+    let text = |rest: &str| {
+        format!(
+            "import solid from '@solidjs/vite-plugin';\nexport default {{ plugins: [solid({{ ssr: true }})]{rest} }};\n"
+        )
+    };
+    let mut files = Vec::new();
+    for (index, rest) in ENV_ATTESTED.iter().chain(&ENV_REFUSED).enumerate() {
+        let path = dir.join(format!("vite.env.{index}.js"));
+        std::fs::write(&path, text(rest)).unwrap();
+        files.push(path.display().to_string());
+    }
+    let script = format!(
+        r#"import {{ build, createServer }} from "vite";
+const root = {root:?};
+const out = [];
+for (const configFile of {files}) {{
+  const server = await createServer({{
+    root, configFile, logLevel: "silent", appType: "custom",
+    server: {{ middlewareMode: true, hmr: false, watch: null }},
+    optimizeDeps: {{ noDiscovery: true, include: [] }},
+  }});
+  try {{
+    const ssr = (await server.ssrLoadModule("/src/env.js")).flags;
+    const client = (await server.environments.client.transformRequest("/src/env.js")).code;
+    const meta = server.environments.client.depsOptimizer?.metadata;
+    const web = meta && (meta.optimized["@solidjs/web"] ?? meta.discovered["@solidjs/web"]);
+    out.push({{
+      ssr_flag: ssr.ssr,
+      ssr_server: ssr.server,
+      client_flag_false: client.includes('"SSR": false'),
+      client_browser_entry: !!web && /\/dist\/web(\.dev)?\.js$/.test(web.src),
+    }});
+  }} finally {{
+    await server.close();
+  }}
+}}
+// Builds last: a build sets `NODE_ENV` for the process.
+for (const [index, configFile] of {files}.entries()) {{
+  const bundle = async (ssr) => {{
+    const result = await build({{
+      root, configFile, logLevel: "silent",
+      build: {{ write: false, minify: false, ssr: ssr ? "src/env.js" : false,
+        lib: ssr ? undefined : {{ entry: "src/env.js", formats: ["es"] }} }},
+    }});
+    return (Array.isArray(result) ? result[0] : result).output[0].code;
+  }};
+  const client = await bundle(false);
+  const server = await bundle(true);
+  const file = `${{root}}/built-${{index}}.mjs`;
+  (await import("node:fs")).writeFileSync(file, server);
+  const flags = (await import(file)).flags;
+  Object.assign(out[index], {{
+    built_client: /ssr: false,\s*server: false/.test(client),
+    built_ssr_flag: flags.ssr,
+    built_ssr_server: flags.server,
+  }});
+}}
+console.log(JSON.stringify(out));
+"#,
+        files = serde_json::to_string(&files).unwrap(),
+        root = dir.display().to_string(),
+    );
+    let seen = node(&dir, &script);
+    for (index, rest) in ENV_ATTESTED.iter().chain(&ENV_REFUSED).enumerate() {
+        let seen = &seen[index];
+        let flag = |name: &str| {
+            seen[name]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{name}: {seen}"))
+        };
+        let read = compile("/app/vite.config.js", &text(rest)).expect("a compile read");
+        if index < ENV_ATTESTED.len() {
+            assert_eq!(read.render.vite_env, Known::Known(true), "{rest}");
+            assert!(flag("ssr_flag") && flag("ssr_server"), "{rest}: {seen}");
+            assert!(
+                flag("client_flag_false") && flag("client_browser_entry"),
+                "{rest}: {seen}"
+            );
+            assert!(flag("built_client"), "{rest}: {seen}");
+            assert!(
+                flag("built_ssr_flag") && flag("built_ssr_server"),
+                "{rest}: {seen}"
+            );
+        } else {
+            assert_eq!(read.render.vite_env, Known::Unknown, "{rest}");
+            // The flag and Solid's entry apart in the SSR environment.
+            assert_ne!(flag("ssr_flag"), flag("ssr_server"), "{rest}: {seen}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

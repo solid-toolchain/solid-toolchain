@@ -6,7 +6,8 @@
 //!   [`TypeScope::Checked`]: it reports only what TypeScript would not, whatever the answer.
 //! - **Host render configuration** ([`RenderConfig`]): what the project builds (output mode,
 //!   hydration, whether a server render exists, the server runtime, the server-function
-//!   directive, import aliases, development or production, the effect wrapper). Each field is [`Known`] or
+//!   directive, import aliases, development or production, the effect wrapper, Vite's
+//!   `import.meta.env` flags). Each field is [`Known`] or
 //!   [`Known::Unknown`]; a rule whose premise is a field reports only when it is known.
 //!
 //! Neither is a fact any analysis computes from the tree: they come in through
@@ -304,6 +305,13 @@ pub struct RenderConfig {
     pub aliases: Known<Vec<Alias>>,
     /// A development build (`dev`), or production.
     pub dev: Known<bool>,
+    /// Vite compiles the module and replaces `import.meta.env.SSR` with `true` in the server
+    /// build and `false` in the client build (and `DEV`, `PROD` as `dev` says, where it is
+    /// known): a project host's reading of the one Vite config that compiles it, with nothing
+    /// in it that may replace a flag or move Solid's resolution in one environment
+    /// (`solid_project::builds::compile`). Never a test runner's module (whose runner picks
+    /// the environment). Only `Known(true)` attests anything.
+    pub vite_env: Known<bool>,
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.
     pub effect_wrapper: Known<bool>,
@@ -509,6 +517,7 @@ impl RenderConfig {
         server_directive: Known::Unknown,
         aliases: Known::Unknown,
         dev: Known::Unknown,
+        vite_env: Known::Unknown,
         effect_wrapper: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
@@ -545,6 +554,7 @@ impl RenderConfig {
             server_directive: self.server_directive.or(under.server_directive),
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
+            vite_env: self.vite_env.or(under.vite_env),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
             // A known build first; else the first reason that says more than "unstated".
             build: match (self.build, under.build) {
