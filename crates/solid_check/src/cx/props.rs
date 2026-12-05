@@ -39,6 +39,7 @@ use solid_semantic::prop_constancy::{
     Aliasing, Constancy, HandedOn, PropConstancy, SiteValue, Unproven,
 };
 use solid_semantic::snapshots::{Captures, Snapshot};
+use solid_semantic::values::Const;
 
 use crate::{CheckCx, ComponentFn};
 
@@ -49,7 +50,7 @@ pub(crate) struct Cells {
     alone: RefCell<FxHashMap<FnId, bool>>,
     /// [`CheckCx::props_unwritten`]'s answers, by function: each asked once.
     unwritten: RefCell<FxHashMap<FnId, bool>>,
-    /// [`CheckCx::parameter_member_constant`]'s unwritten test, by function: each asked once.
+    /// [`CheckCx::parameter_component`]'s unwritten test, by function: each asked once.
     /// Keyed by the function though computed from the parameter: `Calls::tracked` gives `Props`
     /// to a function's first parameter only, so one function has one such parameter.
     parameter: RefCell<FxHashMap<FnId, bool>>,
@@ -70,6 +71,7 @@ impl CheckCx<'_, '_> {
                 self.facts.jsx(),
                 &|expression| self.reruns(expression).never_changes(),
                 &|expression| self.reads_value_signal(expression),
+                self.values(),
             )
         })
     }
@@ -96,6 +98,18 @@ impl CheckCx<'_, '_> {
             return Err(Unproven::Sites);
         }
         self.prop_constancy().values(id, key)
+    }
+
+    /// The one primitive every render site of the component `id` passes at `key` (research C1,
+    /// [`PropConstancy::constant`]): `None` unless this module renders it alone
+    /// ([`CheckCx::renders_alone`]), the walk matched every site, and each passes there the same
+    /// value the module's constants know ([`CheckCx::value`]'s `Known`), or nothing
+    /// (`undefined`).
+    pub fn prop_value(&self, id: FnId, key: &str) -> Option<Const> {
+        if !self.renders_alone(id) {
+            return None;
+        }
+        self.prop_constancy().constant(id, key)
     }
 
     /// Whether some render site of the component `id` passes the same binding at `a` and `b`
@@ -272,21 +286,39 @@ impl CheckCx<'_, '_> {
     /// kind of `solid/reactivity`, asked from a call inside the component). The function is
     /// found from the parameter's scope; the answer is kept by function.
     pub fn parameter_member_constant(&self, parameter: SymbolId, key: &str) -> bool {
+        self.parameter_component(parameter)
+            .is_some_and(|id| self.prop_constant(id, key).is_constant())
+    }
+
+    /// What `props.key`, read on `parameter` itself, reads at every read in every render: the
+    /// one primitive every render site passes at `key` ([`CheckCx::prop_value`]), `parameter`
+    /// held as for [`CheckCx::parameter_member_constant`] (a rendered component's props
+    /// parameter, its only props object, unwritten, rendered by this module's tags alone).
+    pub fn parameter_member_value(&self, parameter: SymbolId, key: &str) -> Option<Const> {
+        let id = self.parameter_component(parameter)?;
+        self.prop_value(id, key)
+    }
+
+    /// The component whose props parameter `parameter` is, when the props object is held so
+    /// that a read of `parameter.key` returns what the render sites pass: the parameter of a
+    /// rendered component ([`Calls::tracked`](solid_semantic::Calls::tracked) is `Props`), the
+    /// component's only props object (no alias, no `merge`/`omit` of it: [`HandedOn::into`]
+    /// empty), unwritten ([`CheckCx::props_unwritten`]'s test over that one object), rendered
+    /// by this module's tags alone. Kept by function.
+    fn parameter_component(&self, parameter: SymbolId) -> Option<FnId> {
         let calls = self.calls();
         if calls.tracked(parameter) != Some(Tracked::Props) {
-            return false;
+            return None;
         }
         let scoping = &self.facts.scoping;
         let scope = scoping.symbol_scope_id(parameter);
         let flags = scoping.scope_flags(scope);
         if !flags.is_function() {
-            return false;
+            return None;
         }
-        let Some(id) = calls.function(scoping.get_node_id(scope)) else {
-            return false;
-        };
+        let id = calls.function(scoping.get_node_id(scope))?;
         if !self.renders_alone(id) {
-            return false;
+            return None;
         }
         let cached = self.shared.props.parameter.borrow().get(&id).copied();
         let unwritten = cached.unwrap_or_else(|| {
@@ -304,7 +336,7 @@ impl CheckCx<'_, '_> {
                 .insert(id, unwritten);
             unwritten
         });
-        unwritten && self.prop_constant(id, key).is_constant()
+        unwritten.then_some(id)
     }
 
     /// Where each binding of the module may be handed on ([`HandedOn`]), one walk on first use.

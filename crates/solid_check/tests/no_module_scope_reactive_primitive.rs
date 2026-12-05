@@ -80,7 +80,7 @@ fn a_signal_a_rendered_component_writes() {
     assert_eq!(reported(&source), ["createSignal(null)"]);
     let source = leak(
         "const [user, setUser] = createSignal({ name: \"\" });",
-        "setUser(props.user);",
+        "setUser(props.v);",
     );
     assert_eq!(reported(&source), ["createSignal({ name: \"\" })"]);
     // An exported setter: another module may write it back (sol-pr11 2).
@@ -260,6 +260,107 @@ fn written_by_a_server_render() {
     silent(&format!(
         "{SIGNAL}const [a, setA] = createSignal(0);\nfunction Child(props) {{ return <button onClick={{() => setA(props.v)}} />; }}\nexport const App = (props) => <div><Child v={{props.v}} /></div>;\n"
     ));
+}
+
+/// Research C1: `props.v` that every render site this module shows passes as one primitive the
+/// constants know (or leaves absent: `undefined`) writes that constant on every request, as
+/// `setA("seen")` does: silent, by the same decision. Two values, a value not known, a site not
+/// seen or hiding its keys, a props object written, aliased or merged: reported as before.
+#[test]
+fn a_prop_every_site_passes_as_one_constant() {
+    let module = |child: &str, app: &str| {
+        format!(
+            "{SIGNAL}const [a, setA] = createSignal(\"none\");\nconst K = \"seen\";\nfunction Child(props) {{ {child} return <p />; }}\nexport function App(props) {{ return <div>{app}</div>; }}\n"
+        )
+    };
+    for (child, app) in [
+        ("setA(props.v);", "<Child v=\"seen\" />"),
+        (
+            "setA(props.v);",
+            "<Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} />",
+        ),
+        ("setA((props.v));", "<Child v={`seen`} />"),
+        ("setA(props.v);", "<Child v={1} /><Child v={1} />"),
+        ("setA(props.v);", "<Child v=\"x\" {...{ v: \"seen\" }} />"),
+        // Absent at every site: `undefined`, as `setA(undefined)`.
+        ("setA(props.w);", "<Child v={props.v} />"),
+        // A key `Object.prototype` holds, passed at every site.
+        ("setA(props.toString);", "<Child toString=\"seen\" />"),
+    ] {
+        silent(&module(child, app));
+    }
+    for (child, app) in [
+        // Two values, or one site not known.
+        ("setA(props.v);", "<Child v=\"a\" /><Child v=\"b\" />"),
+        ("setA(props.v);", "<Child v=\"seen\" /><Child />"),
+        (
+            "setA(props.v);",
+            "<Child v=\"seen\" /><Child v={props.v} />",
+        ),
+        // A new object at each render; a `let`; a value a condition chooses.
+        ("setA(props.v);", "<Child v={{ n: 1 }} />"),
+        ("setA(props.v);", "<Child v={[1]} />"),
+        ("setA(props.v);", "<Child v={props.on ? \"a\" : \"b\"} />"),
+        // A literal spread with a getter: not followed.
+        (
+            "setA(props.v);",
+            "<Child {...{ get v() { return String(Math.random()); } }} />",
+        ),
+        // A spread of the caller's props, before or after.
+        ("setA(props.v);", "<Child {...props} v=\"seen\" />"),
+        ("setA(props.v);", "<Child v=\"seen\" {...props} />"),
+        // An absent key `Object.prototype` holds: the prototype's.
+        ("setA(props.toString);", "<Child />"),
+        // The props object written, aliased, merged or destructured first.
+        (
+            "props.v = String(Math.random()); setA(props.v);",
+            "<Child v=\"seen\" />",
+        ),
+        (
+            "Object.assign(props, { v: props.x }); setA(props.v);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+        ("const p = props; setA(p.v);", "<Child v=\"seen\" />"),
+        (
+            "Object.defineProperty(props, \"v\", { value: props.x }); setA(props.v);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+        (
+            "const q = arguments[0]; q.v = q.x; setA(props.v);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+        // The parameter itself reassigned, or shadowed by a `var` in a nested function.
+        (
+            "props = { v: String(Math.random()) }; setA(props.v);",
+            "<Child v=\"seen\" />",
+        ),
+        (
+            "if (props.x) props = { v: props.x }; setA(props.v);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+        (
+            "arguments[0] = { v: props.x }; setA(props.v);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+        // The value read is not `props.v` itself.
+        (
+            "setA(props.v + props.x);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+    ] {
+        let source = module(child, app);
+        assert_eq!(reported(&source), ["createSignal(\"none\")"], "{source}");
+    }
+    // A read through a parameter's pattern is the parameter's: not followed, reported as before.
+    let source = format!(
+        "{SIGNAL}const [a, setA] = createSignal(\"none\");\nfunction Child({{ v }}) {{ setA(v); return <p />; }}\nexport function App(props) {{ return <div><Child v=\"seen\" /></div>; }}\n"
+    );
+    assert_eq!(reported(&source), ["createSignal(\"none\")"]);
+    // Also rendered by a row callback: each row its own value.
+    let source = format!(
+        "{SIGNAL}const [a, setA] = createSignal(\"none\");\nconst ROWS = [{{ v: \"seen\" }}, {{ v: \"seen\" }}];\nfunction Child(props) {{ setA(props.v); return <p />; }}\nexport function App(props) {{ return <div><Child v=\"seen\" />{{ROWS.map(Child)}}</div>; }}\n"
+    );
+    assert_eq!(reported(&source), ["createSignal(\"none\")"]);
 }
 
 /// The component runs in a server render: rendered by a tag the server build runs, and nothing
