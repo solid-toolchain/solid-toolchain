@@ -15,6 +15,12 @@
 //! hoisting, a server function's name declared twice) is bubbled as the reference transform
 //! does, each case's declarations as `const`s at the top of the case.
 //!
+//! The pass does not run this on a module where pass hygiene answers for one of its moves (a
+//! direct `eval`, a `with`, a sloppy function declared in a block, a server function's name
+//! declared twice): the server facts report it as an error first
+//! ([`solid_semantic::server::hygiene`]). That covers the `var`, the unbound expression and the
+//! bubbled `switch` above, which stay only so the walks that read the plans agree.
+//!
 //! Ambient `declare function f(): T;` stays where it is: it has no body to hoist. An
 //! implementation's overload signatures go with it (the `const` has no types, and a signature
 //! left in place would declare the name again).
@@ -300,7 +306,7 @@ impl<'a> VisitMut<'a> for Bubbler<'_, '_, '_, 'a> {
         let cases = cases(switch, self.is_site());
         let moved = match cases {
             Cases::Kept { .. } => self.take_case_sites(switch),
-            Cases::Bubbled => Vec::new(),
+            Cases::Bubbled(_) => Vec::new(),
         };
         let outer = std::mem::replace(&mut self.cases, cases);
         walk_mut::walk_statement(self, statement);
