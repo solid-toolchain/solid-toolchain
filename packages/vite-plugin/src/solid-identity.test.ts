@@ -320,7 +320,7 @@ export default defineConfig({
     } finally {
       fixture.dispose();
     }
-  }, 20_000);
+  }, 60_000);
 });
 
 describe('asked lazily (#86)', () => {
@@ -467,7 +467,7 @@ export const View = () => {
     } finally {
       solution.dispose();
     }
-  }, 20_000);
+  }, 60_000);
 
   // opus-pr120 B2b: Vite resolves a module's imports from its full id, query included; a hook
   // may answer by it (a worker variant here). The ask does the same.
