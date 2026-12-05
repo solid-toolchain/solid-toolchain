@@ -540,7 +540,7 @@ impl RenderFacts {
     /// `noscript`, `iframe`, ...; a `form` in an HTML `form` of the same template), and for a
     /// node that is not a planned element. The premise is the root's markup parsed as written,
     /// as for every other answer of these facts: whether the tree is built so (an HTML element
-    /// in foreign content breaks out of it) is [`Reasons::MARKUP`] and the family's facts.
+    /// in foreign content breaks out of it) is [`Reasons::MARKUP_FOREIGN`] and the family's facts.
     pub fn namespace(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<Namespace> {
         self.mode(plans, mode)
             .elements
@@ -722,9 +722,16 @@ impl RenderFacts {
                     fact::forget_mounted(&mut element.effective, true);
                 }
                 // The parse may not build the element as written: what its own attributes
-                // leave is not known either (code at mount is outside the writers).
-                if scan.broken || raw || (markup && scan.attribute_jsx) {
-                    element.writer_reasons |= Reasons::MARKUP;
+                // leave is not known either (code at mount is outside the writers). Each cause
+                // is a reason of its own.
+                if scan.broken {
+                    element.writer_reasons |= Reasons::MARKUP_FOREIGN;
+                }
+                if raw {
+                    element.writer_reasons |= Reasons::MARKUP_RAW;
+                }
+                if markup && scan.attribute_jsx {
+                    element.writer_reasons |= Reasons::MARKUP_ATTRIBUTE;
                 }
             }
         }

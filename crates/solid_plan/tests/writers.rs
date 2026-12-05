@@ -184,7 +184,7 @@ fn spreads_before_and_after_the_winner() {
         let markup = if mode == Mode::Dom {
             Reasons::NONE
         } else {
-            Reasons::MARKUP
+            Reasons::MARKUP_RAW
         };
         assert_eq!(
             reasons,
@@ -401,7 +401,7 @@ fn the_elements_own_reasons() {
     // Raw server HTML elsewhere in the module: the server's markup may break.
     let source = r#"const v = <main><p innerHTML={h()} /><div title="t" /></main>;"#;
     let (_, _, winner, _, reasons) = ask(source, Mode::Ssr, title());
-    assert_eq!((winner, reasons), (Some(0), Reasons::MARKUP));
+    assert_eq!((winner, reasons), (Some(0), Reasons::MARKUP_RAW));
     let (_, _, _, _, reasons) = ask(source, Mode::Dom, title());
     assert_eq!(reasons, Reasons::NONE);
     // A refused form.
@@ -925,6 +925,107 @@ fn whether_innerhtml_leaves_other_content() {
     for tag in ["div", "p", "section", "h1", "span", "b"] {
         assert_eq!(content_differs(tag, &string("x"), "y"), Some(true), "{tag}");
     }
+}
+
+/// `MARKUP` is three reasons (C8, #69 item 4): raw server HTML anywhere in the module
+/// (`MARKUP_RAW`), JSX in an attribute value of the family (`MARKUP_ATTRIBUTE`), both in the
+/// markup modes only, and an HTML element in foreign content (`MARKUP_FOREIGN`), on a client
+/// only. Each is set alone for its cause, in the modes that keep it, and `MARKUP` is their
+/// mask.
+#[test]
+fn markup_is_three_reasons_each_in_its_modes() {
+    let markup_modes = &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable][..];
+    for (source, sink, cause, modes) in [
+        // `<Dynamic>` elsewhere in the module: raw server HTML.
+        (
+            r#"const v = <div style={{ color: "red" }} />; const w = <Dynamic component="b" />;"#,
+            Sink::Style,
+            Reasons::MARKUP_RAW,
+            markup_modes,
+        ),
+        // JSX in an attribute value of the family.
+        (
+            r#"const v = <div title={<b />} />;"#,
+            title(),
+            Reasons::MARKUP_ATTRIBUTE,
+            markup_modes,
+        ),
+        // An HTML element in SVG content: on a client.
+        (
+            r#"const v = <svg><div title="a" /></svg>;"#,
+            title(),
+            Reasons::MARKUP_FOREIGN,
+            &[Mode::Dom, Mode::DomHydratable][..],
+        ),
+    ] {
+        for mode in WEB {
+            let (.., reasons) = ask(source, mode, sink.clone());
+            let expected = if modes.contains(&mode) {
+                cause
+            } else {
+                Reasons::NONE
+            };
+            assert_eq!(reasons, expected, "{source} {mode:?}");
+            assert_eq!(
+                reasons.intersects(Reasons::MARKUP),
+                modes.contains(&mode),
+                "{source} {mode:?}"
+            );
+        }
+    }
+    assert_eq!(
+        Reasons::MARKUP,
+        Reasons::MARKUP_RAW | Reasons::MARKUP_ATTRIBUTE | Reasons::MARKUP_FOREIGN
+    );
+    assert_eq!(
+        format!("{:?}", Reasons::MARKUP),
+        "Reasons(MARKUP_RAW | MARKUP_ATTRIBUTE | MARKUP_FOREIGN)"
+    );
+}
+
+/// `content_differs` asks the content oracle (`solid_html::content::same_tree`) inside the
+/// children's grammar, where a tree has one spelling: over every pair of short texts, it answers
+/// as the texts' equality does (its answer before the oracle), and answers for every pair the
+/// grammar holds.
+#[test]
+fn the_oracle_answers_as_equality_in_the_childrens_grammar() {
+    use solid_plan::effective::print::content_differs;
+    use solid_semantic::values::Const;
+    const TOKENS: [&str; 9] = [
+        "x", "y", " ", "<b>", "</b>", "<i>", "</i>", "<span>", "</span>",
+    ];
+    let mut texts = vec![String::new()];
+    let mut layer = vec![String::new()];
+    for _ in 0..3 {
+        layer = layer
+            .iter()
+            .flat_map(|text| TOKENS.iter().map(move |token| format!("{text}{token}")))
+            .collect();
+        texts.extend(layer.iter().cloned());
+    }
+    let mut answered = 0;
+    for a in &texts {
+        for b in &texts {
+            if let Some(differs) = content_differs("div", &Const::String(a.as_str().into()), b) {
+                assert_eq!(differs, a != b, "{a:?} {b:?}");
+                answered += 1;
+            }
+        }
+    }
+    // The balanced texts (one level deep) of up to three tokens, every pair of them.
+    assert!(answered > 1500, "{answered}");
+    // The longest the grammar holds (`MAX_CHILDREN_MARKUP`): within the oracle's bounds, answered.
+    let long = "<b>x</b>".repeat(1023);
+    let other = format!("{long}y");
+    assert!(other.len() <= solid_plan::effective::print::MAX_CHILDREN_MARKUP);
+    let value = |text: &str| Const::String(text.into());
+    assert_eq!(content_differs("div", &value(&long), &long), Some(false));
+    assert_eq!(content_differs("div", &value(&long), &other), Some(true));
+    let words = "<span>a b</span> ".repeat(480);
+    assert_eq!(
+        content_differs("p", &value(&words), &format!("{words}z")),
+        Some(true)
+    );
 }
 
 /// The reasons are computed over the writers the mode keeps (C8, #59, #80 item 5): a writer one

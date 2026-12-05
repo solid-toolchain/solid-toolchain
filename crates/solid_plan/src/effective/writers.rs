@@ -114,10 +114,24 @@ impl Reasons {
     /// The server writes its own attribute in the sink first (a hydratable server's `_hk`,
     /// `$key` as `_key`), which the parser keeps over a later spelling.
     pub const SERVER_KEY: Reasons = Reasons(1 << 10);
-    /// The server's markup may not parse as written (raw server HTML in the module, JSX in an
-    /// attribute value of the family, which a server writes raw inside the quotes), or the
-    /// parser does not build the family as written (an HTML element in SVG or MathML content).
-    pub const MARKUP: Reasons = Reasons(1 << 11);
+    /// Raw server HTML or code that runs at parse anywhere in the module (an `innerHTML`, a
+    /// `<script>`, a `<style>`'s text, a `<plaintext>`, a text content operation of a value not
+    /// known at compile time, a spread on a native element, `Dynamic` or a component given an
+    /// `innerHTML` or an `is`, a custom element): the server's markup may not parse as written.
+    /// In the markup modes only (the server's, and a hydrating client, which adopts it).
+    pub const MARKUP_RAW: Reasons = Reasons(1 << 11);
+    /// JSX the mode emits in an attribute value of the element's family, which the server
+    /// writes raw inside the quotes (where a `"` ends the value). In the markup modes only.
+    pub const MARKUP_ATTRIBUTE: Reasons = Reasons(1 << 13);
+    /// The parser does not build the family as written: an HTML element in SVG or MathML
+    /// content outside an integration point (`<svg><div>` closes the `svg`). On a client (a
+    /// template, or what a hydrating client adopts).
+    pub const MARKUP_FOREIGN: Reasons = Reasons(1 << 15);
+    /// Any of the three causes the markup may not parse as written ([`Reasons::MARKUP_RAW`],
+    /// [`Reasons::MARKUP_ATTRIBUTE`], [`Reasons::MARKUP_FOREIGN`]): a mask for
+    /// [`Reasons::intersects`] and [`Reasons::without`], never set alone.
+    pub const MARKUP: Reasons =
+        Reasons(Reasons::MARKUP_RAW.0 | Reasons::MARKUP_ATTRIBUTE.0 | Reasons::MARKUP_FOREIGN.0);
     /// The plans hold no layout of the element in this mode: the planning refused it, or the
     /// universal mode over plans built for another renderer.
     pub const UNPLANNED: Reasons = Reasons(1 << 12);
@@ -131,7 +145,7 @@ impl Reasons {
     /// planned writer is written as.
     pub const ALIAS: Reasons = Reasons(1 << 14);
 
-    const NAMES: [(Reasons, &'static str); 14] = [
+    const NAMES: [(Reasons, &'static str); 16] = [
         (Reasons::SPREAD_BEFORE, "SPREAD_BEFORE"),
         (Reasons::SPREAD_AFTER, "SPREAD_AFTER"),
         (Reasons::REF_MAY_WRITE, "REF_MAY_WRITE"),
@@ -143,7 +157,9 @@ impl Reasons {
         (Reasons::ADOPTED, "ADOPTED"),
         (Reasons::PLATFORM, "PLATFORM"),
         (Reasons::SERVER_KEY, "SERVER_KEY"),
-        (Reasons::MARKUP, "MARKUP"),
+        (Reasons::MARKUP_RAW, "MARKUP_RAW"),
+        (Reasons::MARKUP_ATTRIBUTE, "MARKUP_ATTRIBUTE"),
+        (Reasons::MARKUP_FOREIGN, "MARKUP_FOREIGN"),
         (Reasons::UNPLANNED, "UNPLANNED"),
         (Reasons::ALIAS, "ALIAS"),
     ];
