@@ -176,10 +176,10 @@ export function List(props) {
         );
       }
     }
+    // `Greeting` is exported: a caller this module can't see may pass a `name` that is a fresh
+    // value at each read, so the parameter fix is withheld (#192, #195); the report stays.
     const destructure = diagnostics.find((d) => d.code === "solid/no-destructure");
-    expect(apply(SOURCE, destructure.suggestions[0])).toContain(
-      "export function Greeting(props) {\n  return <h1 className=\"title\">{title} {props.name}</h1>;"
-    );
+    expect(destructure.suggestions).toEqual([]);
   });
 
   test("solid/no-unused-signal reports a signal never written or never read, with no fix", () => {
