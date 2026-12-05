@@ -177,6 +177,35 @@ fn not_arrays() {
     assert!(!array("const a = b; const b = a; const probe = a;"));
 }
 
+/// The cycle path of the array chase (#111): every alias of a longer ring, and of a tail into
+/// one, is decided "not an array", whichever binding the chase starts from (the order it visits
+/// the bindings in is a hash map's), and the ring decides no binding outside it.
+#[test]
+fn alias_cycles_are_not_arrays() {
+    let ring = "const r0 = r4; const r1 = r0; const r2 = r1; const r3 = r2; const r4 = r3;";
+    for name in ["r0", "r1", "r2", "r3", "r4"] {
+        assert!(!array(&format!("{ring} const probe = {name};")), "{name}");
+    }
+    let tail = "const t0 = r2; const t1 = t0; const t2 = t1; const t3 = t2;";
+    for name in ["t0", "t1", "t2", "t3", "r0", "r3"] {
+        assert!(
+            !array(&format!("{ring} {tail} const probe = {name};")),
+            "{name}"
+        );
+    }
+    // A chain into the ring's tail is not an array either, and one beside it still is.
+    assert!(!array(&format!(
+        "{ring} {tail} const u = t3; const probe = u;"
+    )));
+    assert!(array(&format!(
+        "{ring} {tail} const list = [1]; const w = list; const probe = w;"
+    )));
+    // A cycle reached from a binding that holds something else is not an array either.
+    assert!(!array(&format!(
+        "{ring} const s: Collection = r1; const probe = s;"
+    )));
+}
+
 #[test]
 fn accessors() {
     let source = r#"

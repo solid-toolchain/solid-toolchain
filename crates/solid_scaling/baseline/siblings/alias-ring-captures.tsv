@@ -1,0 +1,7 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/alias-ring-captures@top	1248 2387277 -8 913	1248 2388785 -8 920	1248 2463071 -8 918	1298 2383457 -6 105	1298 2383459 -6 105	1248 2386423 -8 898	2540 2538193 -11 3390
+siblings/alias-ring-captures@function	880 2358448 -8 905	874 2359953 -8 912	880 2432819 -8 910	951 2354638 -5 98	951 2354640 -5 98	880 2357594 -8 890	2059 2432021 -9 1852
+siblings/alias-ring-captures@component-body	1551 3066223 -13 986	1539 3067901 -13 993	1551 3141796 -13 991	1626 3062760 -10 180	1551 3064320 -13 196	1551 3064534 -13 959	2385 3333250 -16 4302
+siblings/alias-ring-captures@effect	-5390 2362832 -8 905	-5396 2364337 -8 912	-5390 2437377 -8 910	-5319 2359027 -5 98	-5319 2359029 -5 98	-5390 2361978 -8 890	-4443 2922232 -16 2745
