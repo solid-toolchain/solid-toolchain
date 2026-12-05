@@ -121,7 +121,8 @@ impl Reasons {
     /// The plans hold no layout of the element in this mode: the planning refused it, or the
     /// universal mode over plans built for another renderer.
     pub const UNPLANNED: Reasons = Reasons(1 << 12);
-    /// A planned writer's spelling may or may not land in the sink: the sinks fold every
+    /// A spelling of a writer the mode keeps may or may not land in the sink (a writer the mode
+    /// leaves out, `prop:` on the server, has no spelling there): the sinks fold every
     /// spelling that may share one (another case, dashes or underscores, a `prop:` or
     /// namespace prefix, `className` beside `class`, `innerhtml` beside `innerHTML`), but only
     /// the sink's own spelling is known to write it (Solid 2.0.4 writes `className` as a
@@ -756,18 +757,9 @@ impl Writers {
             if entry.planned.is_empty() {
                 entry.name = name.to_owned();
             }
-            // What the mode leaves out writes nothing, under any spelling.
-            if !matches!(
-                fate,
-                Fate::Omitted(
-                    Omission::ClientProperty
-                        | Omission::ServerEvent
-                        | Omission::ServerRef
-                        | Omission::ServerOnly
-                        | Omission::Key
-                        | Omission::Xmlns
-                )
-            ) {
+            // The reasons are the writers' the mode keeps: what the mode leaves out writes
+            // nothing, under any spelling (an omission that leaves the sink empty writes it).
+            if kept || !matches!(fate, Fate::Omitted(_)) {
                 entry.spelling.add(spelling);
             }
             entry.planned.push(index);

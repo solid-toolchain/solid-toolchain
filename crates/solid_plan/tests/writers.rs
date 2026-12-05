@@ -926,3 +926,36 @@ fn whether_innerhtml_leaves_other_content() {
         assert_eq!(content_differs(tag, &string("x"), "y"), Some(true), "{tag}");
     }
 }
+
+/// The reasons are computed over the writers the mode keeps (C8, #59, #80 item 5): a writer one
+/// mode leaves out (`prop:` on the server, an event handler there, `$key` on a fresh client) is
+/// no other spelling in that mode, while the modes that keep it still answer `REPEATED` and
+/// `ALIAS`.
+#[test]
+fn a_writer_one_mode_leaves_out_counts_only_where_it_writes() {
+    let href = Sink::attribute("href", "a");
+    let source = r#"const v = <a href="javascript:x" prop:href="/" />;"#;
+    for mode in WEB {
+        let (planned, _, winner, _, reasons) = ask_tag(source, "a", mode, href.clone());
+        assert_eq!(planned, vec![0, 1], "{mode:?}");
+        if mode.server() {
+            assert_eq!((winner, reasons), (Some(0), Reasons::NONE), "{mode:?}");
+        } else {
+            assert_eq!(
+                (winner, reasons),
+                (None, Reasons::REPEATED | Reasons::ALIAS),
+                "{mode:?}"
+            );
+        }
+    }
+    // Content a mode drops for the JSX children (`textContent` on the DOM, a child property on
+    // the server) is no other spelling either.
+    for mode in WEB {
+        let (.., reasons) = ask(
+            r#"const v = <div textContent="a">x</div>;"#,
+            mode,
+            Sink::Content,
+        );
+        assert_eq!(reasons, Reasons::NONE, "{mode:?}");
+    }
+}
