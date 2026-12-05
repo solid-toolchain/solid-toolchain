@@ -385,11 +385,12 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let needs_timing = uses.iter().any(|&(.., top, _)| !top)
         || captures
             .iter()
-            .any(|(_, snapshot)| snapshot.pending.is_some());
+            .any(|(_, snapshot)| !snapshot.pending.is_empty());
     let timing = if needs_timing { cx.timing() } else { None };
     let settled = timing.map(|_| cx.settled());
     let calls = timing.map(|_| cx.calls());
-    let holds = |snapshot: &Snapshot| match snapshot.pending {
+    // Policy: the first computed source the snapshot waits on decides.
+    let holds = |snapshot: &Snapshot| match snapshot.pending_first() {
         None => true,
         Some(computed) => match (timing, settled) {
             (Some(timing), Some(settled)) => timing.changes(settled, computed),
@@ -434,7 +435,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
             && !snapshot.derived
             && snapshot.through.is_none()
             && snapshot.member.is_none()
-            && snapshot.pending.is_none()
+            && snapshot.pending.is_empty()
             && snapshot.candidates.is_empty()
             && match snapshot.roots.as_slice() {
                 [(root, Some(accessor))] => {

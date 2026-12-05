@@ -9,7 +9,7 @@
 //! one, but a `do … while`'s first pass and a loop over an array literal run whatever they
 //! hold); a final `return cond ? a : b`, `return cond && a` or `return a || b` whose first test
 //! (the logical's left) is one. A condition changes when it reads, whenever it is evaluated, a
-//! source that changes (the evaluation fact's `Reruns::Yes`: an accessor's call, a store's
+//! source that changes (the evaluation fact's certain slot, `Slots::certain`: an accessor's call, a store's
 //! member, whose writer the module shows, a memo's whose value `Timing::changes` shows changes,
 //! not one that re-runs to the same value, #149; through a proven `untrack(fn)` too, read once
 //! there), or, under the props premise (Solid's contract: a parent may pass any prop as a
@@ -65,7 +65,6 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
-use solid_semantic::evaluation::Reruns;
 use solid_semantic::snapshots::Captures;
 
 use super::narrowing::{Props, narrowed_in, union_free_props};
@@ -565,8 +564,8 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     }
 
     /// Whether `expression`'s value is proven able to change: it reads, whenever it is
-    /// evaluated, a source that changes. The evaluation fact's `Reruns::Yes` (an accessor's,
-    /// a memo's or a store's read that changes, `CheckCx::reruns`); or, through the operators,
+    /// evaluated, a source that changes. The evaluation fact's certain slot (an accessor's,
+    /// a memo's or a store's read that changes, `CheckCx::slots`); or, through the operators,
     /// members, calls and literals evaluated whenever the expression is (not a logical's right
     /// or a conditional's branch the constants do not select, nothing after a `?.`, nothing
     /// inside a function), a member of one of the component's props objects not proven
@@ -829,16 +828,18 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     }
 
     /// Whether `expression` is a proven tracked read of a source whose value changes: the
-    /// evaluation fact's `Reruns::Yes`, but a memo's call only when its value is shown to change
-    /// ([`Evidence::memo_changes`]: a memo that re-runs to the same value, `createMemo(() => {
-    /// s(); return "x"; })`, changes nothing, as `Captures` holds of a snapshot of it; #149).
+    /// evaluation fact's certain slot (`Slots::certain`: a changing read evaluated whenever the
+    /// expression is; a conditional read or an unknown leaf beside it never takes its place),
+    /// but a memo's call only when its value is shown to change ([`Evidence::memo_changes`]: a
+    /// memo that re-runs to the same value, `createMemo(() => { s(); return "x"; })`, changes
+    /// nothing, as `Captures` holds of a snapshot of it; #149). The slot holds the first such
+    /// read: when it is a memo whose value does not change, [`Evidence::changes_in`] asks each
+    /// part on its own.
     fn changing_read(&self, expression: &Expression<'_>) -> bool {
-        match self.cx.reruns(expression) {
-            Reruns::Yes(evidence) if evidence.kind == Tracked::Memo => {
-                self.memo_changes(evidence.symbol)
-            }
-            Reruns::Yes(_) => true,
-            _ => false,
+        match self.cx.slots(expression).certain {
+            Some(evidence) if evidence.kind == Tracked::Memo => self.memo_changes(evidence.symbol),
+            Some(_) => true,
+            None => false,
         }
     }
 
@@ -1068,7 +1069,8 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         if !snapshot.candidates.is_empty() {
             return false;
         }
-        if let Some(computed) = snapshot.pending
+        // Policy: the first computed source the snapshot waits on decides.
+        if let Some(computed) = snapshot.pending_first()
             && !cx
                 .timing()
                 .is_some_and(|timing| timing.changes(cx.settled(), computed))

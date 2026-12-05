@@ -309,7 +309,7 @@ impl CheckCx<'_, '_> {
         let Some(reads) = &snapshot.props else {
             return false;
         };
-        if reads.is_empty() || snapshot.pending.is_some() || !snapshot.candidates.is_empty() {
+        if reads.is_empty() || !snapshot.pending.is_empty() || !snapshot.candidates.is_empty() {
             return false;
         }
         reads
