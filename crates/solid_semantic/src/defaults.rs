@@ -62,7 +62,18 @@
 //!
 //! The values are booleans written as one of [`literal`]'s forms: what TypeScript 7.0.2 gives
 //! the literal type of the default (`keyed?: true`, `defer?: boolean`) and what reads, calls and
-//! writes nothing.
+//! writes nothing. Any other value restates a default only on the caller's proof
+//! ([`restated`]'s `folds`): the constants fold it to the default, and evaluating it runs no user
+//! code and completes (the effects oracle, [`crate::effects`]), so removing it removes nothing
+//! that runs.
+//!
+//! The other properties' test ([`Observes::Receiver`]) is not an effects question, and the
+//! effects oracle does not replace it: every other property is evaluated whether or not the
+//! option is there, before Solid sees the object, and nothing it runs can reach the object
+//! being built. What can tell is the value it leaves: a function with a `this` of its own that
+//! Solid calls on the object. Evaluating a binding that holds one (`fallback: fb`) runs no code,
+//! so an answer of "pure" would keep a report the server's `mapArray` disproves; and a template
+//! whose substitution runs `toString` leaves a string, which no call can be made on.
 //!
 //! The table is held to Solid 2.0.4 by `solid_equiv/tests/no_restated_default_options.rs`: each
 //! entry restated and left out, run in the DOM, SSR and hydration (the client hydrating its
@@ -221,6 +232,16 @@ pub struct Restated {
     /// The property's index in the object literal.
     pub property: usize,
     pub default: Default,
+    pub written: Written,
+}
+
+/// How a restated value is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// One of [`literal`]'s forms: TypeScript accepts it wherever it restates the default.
+    Literal,
+    /// Another form the caller proved (`folds`): what TypeScript says of it is not known.
+    Folded,
 }
 
 /// Why no option of an options object is proven to equal its absence ([`restated`]): what
@@ -245,12 +266,17 @@ pub enum Observes {
 /// (the module documentation, "Who else can tell"), in source order; `keys` is the object's
 /// ([`crate::values::keys`]). `Err` with the first reason when the object's other properties
 /// may observe it. An option is listed when it is defined once, as `name: value` (not
-/// computed, not a shorthand), with the default written as one of [`literal`]'s forms. One pass
-/// over the properties and one hash lookup per key.
+/// computed, not a shorthand), with the default written as one of [`literal`]'s forms
+/// ([`Written::Literal`]), or as a value `folds(value, default)` proves is that boolean,
+/// evaluated with no user code run ([`Written::Folded`]: asked only of a listed option's
+/// value that is not a literal form, once each, and only while no earlier property refused;
+/// such a value is a primitive, so it observes no receiver either). One pass over the
+/// properties and one hash lookup per key.
 pub fn restated(
     object: &ObjectExpression<'_>,
     options: Options,
     keys: &Keys,
+    mut folds: impl FnMut(&Expression<'_>, bool) -> bool,
 ) -> Result<Vec<Restated>, Observes> {
     if let Some(incomplete) = keys.incomplete {
         return Err(Observes::Incomplete(incomplete));
@@ -274,9 +300,12 @@ pub fn restated(
         let restates = (!key.computed)
             .then(|| options.of(name))
             .flatten()
-            .filter(|default| literal(value) == Some(default.value));
+            .and_then(|default| match literal(value) {
+                Some(stated) => (stated == default.value).then_some((default, Written::Literal)),
+                None => folds(value, default.value).then_some((default, Written::Folded)),
+            });
         match restates {
-            Some(default) => candidates.push((name, index, default)),
+            Some((default, written)) => candidates.push((name, index, default, written)),
             None if receiver_blind(value) => {}
             None => return Err(Observes::Receiver),
         }
@@ -284,7 +313,11 @@ pub fn restated(
     Ok(candidates
         .into_iter()
         .filter(|(name, ..)| defined[name] == 1)
-        .map(|(_, property, default)| Restated { property, default })
+        .map(|(_, property, default, written)| Restated {
+            property,
+            default,
+            written,
+        })
         .collect())
 }
 

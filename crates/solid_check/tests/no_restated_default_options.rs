@@ -1211,3 +1211,156 @@ fn the_fix_check_modules_are_reported_and_fixed() {
         }
     }
 }
+
+/// #71 item 5 (research C5): a value written in another form than a literal restates the
+/// default where the constants fold it to that boolean and the effects oracle proves that
+/// evaluating it runs no user code. TypeScript has diagnostics of its own on many such forms,
+/// so these are reported only where it reports nothing in the span: a file it does not check.
+#[test]
+fn values_the_facts_prove() {
+    const NOCHECK: &str = "// @ts-nocheck\n";
+    for value in [
+        "{(0, true)}",
+        "{!!1}",
+        "{1 === 1}",
+        "{void 0 === undefined}",
+        "{true as boolean}",
+        "{(true satisfies boolean)}",
+    ] {
+        let source = format!(
+            "{NOCHECK}{FOR}let el = <For each={{items()}} keyed={value}>{{(item) => <div />}}</For>;"
+        );
+        assert_eq!(
+            fixed(RULE, &source),
+            format!("{NOCHECK}{FOR}let el = <For each={{items()}}>{{(item) => <div />}}</For>;"),
+            "{source}"
+        );
+    }
+    for value in ["{(0, false)}", "{!!0}", "{1 !== 1}"] {
+        let source = format!(
+            "{NOCHECK}{SHOW}let el = <A><Show when={{user()}} keyed={value}><div /></Show><b /></A>;"
+        );
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    for value in [
+        "(0, false)",
+        "!!0",
+        "1 !== 1",
+        "void 0 === undefined ? false : true",
+    ] {
+        let source = format!("{NOCHECK}{MEMO}createMemo(() => a(), {{ lazy: {value} }});");
+        assert_eq!(
+            fixed(RULE, &source),
+            format!("{NOCHECK}{MEMO}createMemo(() => a());"),
+            "{source}"
+        );
+        let source =
+            format!("{NOCHECK}{MEMO}createMemo(() => a(), {{ name: \"m\", lazy: {value} }});");
+        assert_eq!(
+            fixed(RULE, &source),
+            format!("{NOCHECK}{MEMO}createMemo(() => a(), {{ name: \"m\" }});"),
+            "{source}"
+        );
+    }
+}
+
+/// The values the facts do not prove stay silent, even where TypeScript checks nothing: a read
+/// of a `const` the oracle does not prove initialized (a component may render before the
+/// module's `const` is, and the read throws), a call, a conversion, a member read, a global (a
+/// getter of the global object), a `let`, an import, an `await`, a value that is not the
+/// default, and the other properties' test, which is not an effects question.
+#[test]
+fn values_the_facts_do_not_prove_are_silent() {
+    const NOCHECK: &str = "// @ts-nocheck\n";
+    for (prelude, value) in [
+        ("const K = true;\n", "K"),
+        ("", "K"),
+        ("let K = true;\n", "K"),
+        ("var K = true;\n", "K"),
+        ("import { K } from \"./k\";\n", "K"),
+        ("", "globalThis.K"),
+        ("const o = { k: true };\n", "o.k"),
+        ("", "(f(), true)"),
+        ("", "1 > 0"),
+        ("", "!!K"),
+        ("const K = true;\n", "K === true"),
+        ("", "undefined"),
+        ("", "!!0"),
+        ("", "x === x"),
+    ] {
+        let source = format!(
+            "{NOCHECK}{FOR}{prelude}let el = <For each={{items()}} keyed={{{value}}}>{{(item) => <div />}}</For>;"
+        );
+        assert_none(RULE, &source);
+        let source = format!(
+            "{NOCHECK}{MEMO}{prelude}createMemo(() => a(), {{ lazy: {} }});",
+            value.replace("true", "false").replace("!!0", "!!1")
+        );
+        assert_none(RULE, &source);
+    }
+    // A `const` declared in the same function, before the read: still not proven initialized
+    // by the oracle, which walks the value alone.
+    assert_none(
+        RULE,
+        &format!(
+            "{NOCHECK}{FOR}function App() {{ const K = true; return <For each={{items()}} keyed={{K}}>{{(item) => <div />}}</For>; }}"
+        ),
+    );
+    // An `await` lets other jobs run where it is written.
+    assert_none(
+        RULE,
+        &format!(
+            "{NOCHECK}{FOR}async function App() {{ return <For each={{items()}} keyed={{await true}}>{{(item) => <div />}}</For>; }}"
+        ),
+    );
+    // The sibling test is about what a value is: `fb` runs nothing, and may be a function the
+    // server's `mapArray` calls on the options object.
+    for source in [
+        format!(
+            "{NOCHECK}import {{ mapArray }} from \"solid-js\";\nfunction fb() {{ return \"keyed\" in this; }}\nmapArray(() => [], (x) => x, {{ keyed: !!1, fallback: fb }});"
+        ),
+        format!(
+            "{NOCHECK}import {{ mapArray }} from \"solid-js\";\nfunction fb() {{ return \"keyed\" in this; }}\nmapArray(() => [], (x) => x, {{ keyed: true, fallback: fb }});"
+        ),
+        format!(
+            "{NOCHECK}{MEMO}createMemo(() => a(), {{ lazy: !!0, get name() {{ return \"lazy\" in this ? \"a\" : \"b\"; }} }});"
+        ),
+        format!("{NOCHECK}{MEMO}createMemo(() => a(), {{ lazy: !!0, ...o }});"),
+        format!("{NOCHECK}{MEMO}createMemo(() => a(), {{ lazy: !!0, lazy: false }});"),
+        format!("{NOCHECK}{SHOW}let el = <A><Show {{...p}} keyed={{!!0}} when={{a}} /><b /></A>;"),
+        format!("{NOCHECK}{FOR}let el = <For keyed={{!!1}} keyed each={{a}} />;"),
+    ] {
+        assert_none(RULE, &source);
+    }
+}
+
+/// A value not a literal form is reported only where TypeScript is known to report nothing in
+/// its span (the gate form of `Ask::Reported`): with no type layer, nothing in a checked file.
+#[test]
+fn values_the_facts_prove_wait_for_typescript() {
+    use solid_check::types::{Answer, Ask};
+    for source in [
+        format!("{MEMO}const m = createMemo(() => a(), {{ lazy: !!0 }});"),
+        format!("{FOR}let el = <For each={{items()}} keyed={{!!1}}>{{(item) => <div />}}</For>;"),
+    ] {
+        assert_none(RULE, &source);
+        let (found, pending) = check_typed(RULE, &source, |ask, _| match ask {
+            Ask::Reported => Answer::Yes,
+            _ => Answer::Unknown,
+        });
+        assert!(found.is_empty(), "{source}: {found:#?}");
+        assert_eq!(pending.len(), 1, "{source}");
+        let (found, _) = check_typed(RULE, &source, |_, _| Answer::No);
+        assert_eq!(found.len(), 1, "{source}");
+        let (found, _) = check_typed(RULE, &source, |_, _| Answer::Unknown);
+        assert!(found.is_empty(), "{source}: {found:#?}");
+        // JavaScript with no pragma: TypeScript may check it, so the same question.
+        let (found, _) = check_typed_as(
+            RULE,
+            &source.replace(": string", ""),
+            SourceType::jsx(),
+            |_, _| Answer::No,
+        );
+        assert_eq!(found.len(), 1, "{source}");
+    }
+}
