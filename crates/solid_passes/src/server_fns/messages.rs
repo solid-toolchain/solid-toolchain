@@ -31,11 +31,11 @@ fn unobservable_change(unobservable: &Unobservable, source: &str, filename: &str
     match &unobservable.reason {
         Reason::Script => format!(
             "{at}: server functions cannot be compiled in a classic script: this file has no \
-             `import` or `export`, so it is a script (sloppy, unless it says \"use strict\"), and \
-             the compiled file imports the server-function runtime, which makes it a module: \
-             strict, with a scope of its own, where a function declared as an `if` body or under \
-             a label is a syntax error. Add `export {{}};` to make the file a module, as a \
-             bundler such as Vite already reads it."
+             `import` or `export` (or is CommonJS), so it is a script (sloppy, unless it says \
+             \"use strict\"), and the compiled file imports the server-function runtime, which \
+             makes it an ES module: strict, with a scope of its own, where a function declared as \
+             an `if` body or under a label is a syntax error. Make the file an ES module \
+             (`export {{}};` does), as a bundler such as Vite already reads it."
         ),
         Reason::Eval => format!(
             "{at}: server functions cannot be compiled in a module that refers to `eval`: \

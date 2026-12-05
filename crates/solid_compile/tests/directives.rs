@@ -187,6 +187,18 @@ fn a_classic_script_bails() {
             "{message}"
         );
     }
+    // CommonJS is not an ES module either: the runtime's `import` beside `require` and
+    // `module.exports` (and its `if`-body declaration a syntax error).
+    let source = "if (x) function helper() {}\nasync function save() { \"use server\"; return helper(); }\nmodule.exports = { save };\n";
+    for file in ["/project/src/module.cjs", "/project/src/module.cts"] {
+        let message = bails(source, file);
+        assert!(
+            message.starts_with(&format!(
+                "{file}:2:1: server functions cannot be compiled in a classic script"
+            )),
+            "{message}"
+        );
+    }
 }
 
 /// A module is strict, and a function in a strict function has no Annex B binding either.

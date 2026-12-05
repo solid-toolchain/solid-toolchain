@@ -2,10 +2,13 @@
 //! server-function pass and for every walk that reads the tree as the pass leaves it (the
 //! sites, client dead-code removal).
 //!
-//! Bubbling turns a named function declaration into `const f = function f() {}` at the top of
-//! its statement list ([`Hoist::Const`], what the reference transform does everywhere). That is
-//! the declaration's own behavior wherever it is the only binding of its name in a block's
-//! lexical scope, and it is wrong in two places, where the pass does something else:
+//! Bubbling moves a named function declaration to the top of its statement list
+//! ([`Hoist::Const`]): a server function as `const f = function f() {}` (a `let` where the module
+//! writes its name), whose value the reference replaces, and any other declaration as itself
+//! (the reference transform makes every one a `const`, which a module of an import cycle meets
+//! uninitialized and a write rejects: #193). That is the declaration's own behavior wherever it
+//! is the only binding of its name in a block's lexical scope, and it is wrong in two places,
+//! where the pass does something else:
 //!
 //! - **A `switch` case.** A case's declaration belongs to the whole `switch` block: another case
 //!   may call it, and a `const` at the top of its own case would still be in its temporal dead
@@ -45,7 +48,8 @@ use super::bubbled;
 pub enum Hoist {
     /// Stays where it is: any statement but a hoisted function declaration.
     Kept,
-    /// `const f = function f() {}`, at the top of the list.
+    /// At the top of the list: `const f = function f() {}` for a server function (`let` where the
+    /// module writes its name), the declaration itself for any other.
     Const,
     /// `var f = function f() {}`, at the top of the list: a server function whose name another
     /// declaration of its scope binds, and the last function declaration of that name. (An

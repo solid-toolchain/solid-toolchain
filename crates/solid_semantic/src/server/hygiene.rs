@@ -6,7 +6,8 @@
 //!
 //! The answers:
 //! - **A classic script** ([`Reason::Script`]): a file with no `import` and no `export` is read
-//!   as a script (sloppy, unless it says `"use strict"`), and every rewrite of a function-level
+//!   as a script (sloppy, unless it says `"use strict"`), as is a CommonJS one (`.cjs`, `.cts`),
+//!   and every rewrite of a function-level
 //!   server function adds its runtime imports, which make the output a module: strict, with a
 //!   scope of its own, where top-level `this` is `undefined`, and where a function declared as
 //!   an `if` body or under a label (which the pass does not extract) is a syntax error. That
@@ -35,7 +36,7 @@ use oxc_span::Span;
 /// Why a change would be observable ([`Hygiene::observable`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// The file is a classic script, and the pass's output a module.
+    /// The file is a classic script (or CommonJS), and the pass's output an ES module.
     Script,
     /// A direct `eval` call in the module. (Also a `switch` whose cases bubbling leaves to the
     /// reference transform because it refers to `eval`: [`super::Unproven::Eval`].)
@@ -72,7 +73,8 @@ pub enum Change<'s, 'a> {
 pub struct Hygiene {
     /// The first direct `eval` call or `with` statement.
     eval_or_with: Option<Unobservable>,
-    /// The program is a classic script (no `import`, no `export`).
+    /// The program is not an ES module: a classic script (no `import`, no `export`), or
+    /// CommonJS.
     script: bool,
 }
 
@@ -93,7 +95,7 @@ impl Hygiene {
         let eval_or_with = present.then(|| first_eval_or_with(program)).flatten();
         Self {
             eval_or_with,
-            script: program.source_type.is_script(),
+            script: !program.source_type.is_module(),
         }
     }
 

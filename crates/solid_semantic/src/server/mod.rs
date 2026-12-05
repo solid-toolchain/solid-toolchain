@@ -1,8 +1,8 @@
 //! `"use server"` functions: which functions the server-function pass extracts, what each one
 //! is called, which exports a module-level directive registers, and what makes the file invalid.
 //!
-//! The pass first bubbles function declarations into `const f = function f() {}` at the top of
-//! their statement list, and only then looks for directives. The order it meets functions in
+//! The pass first bubbles function declarations to the top of their statement list (a server
+//! function into `const f = function f() {}`), and only then looks for directives. The order it meets functions in
 //! (which numbers same-named ids) and the names it gives them are therefore those of the bubbled
 //! tree. The visitors here walk the original tree in that order: in each statement list, the
 //! named function declarations last to first, then everything else ([`bubbled_order`]), under
