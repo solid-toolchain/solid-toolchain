@@ -32,7 +32,9 @@
   #149), or a local the props parameter's pattern binds. Unknown conditions
   (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
   they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
-  `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149), nor a memo
+  `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149) or by
+  every value its signals can take (`Calls::range`: `a() && b()`, `a` only ever written `1` or
+  `2`, is always truthy, #207), nor a memo
   that re-runs to the same value (`Timing::changes`, #149), a branch the constants never take, a return a
   finalizer overrides, a function only ever called with primitives
   (`FunctionUse::primitive_calls_only`) or used only as the rows of a `const` list of constants

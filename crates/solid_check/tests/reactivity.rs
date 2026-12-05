@@ -2175,3 +2175,109 @@ fn a_source_no_writer_is_named_for_decides_no_snapshot_branch() {
     let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0, {});\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst x = a() ?? b();\nreturn <p>{x}</p>;\n}";
     assert_none(RULE, source);
 }
+
+/// #207: a product that is `+0` whatever its sources hold is no snapshot of a changing value
+/// (`Calls::range`): one operand always `+0` (a literal, a signal or a memo only ever `0`), the
+/// other always a finite number at least `+0` (a signal only ever given such literals, a memo
+/// returning one's read). Anything that may make it `NaN` (`0 * Infinity`), `-0` (`0 * -1`) or
+/// another value keeps `main`'s report. Runtime: `signal_writes` `absorb-*` (equal), `keep-*`
+/// (stale).
+#[test]
+fn a_product_absorbing_every_change_is_no_snapshot() {
+    let page = |declarations: &str, init: &str| {
+        format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App(props) {{\n{declarations}\nconst x = {init};\nreturn <p>{{x}}</p>;\n}}"
+        )
+    };
+    let written = |values: &str| {
+        format!("const [b, setB] = createSignal(1);\nsetTimeout(() => {{ {values} }});")
+    };
+    for (declarations, init) in [
+        (written("setB(2);"), "0 * b()"),
+        (written("setB(2);"), "b() * 0"),
+        (written("setB(2);"), "(0) * (b() as number)"),
+        (written("setB(0); setB(1e300);"), "0 * b()"),
+        (written("setB(() => 3);"), "0.0 * b()"),
+        (
+            format!("{}\nconst [m] = createSignal(0);", written("setB(2);")),
+            "b() * m()",
+        ),
+        (
+            format!("{}\nconst [m] = createSignal(0);", written("setB(2);")),
+            "m() * b()",
+        ),
+        (
+            format!(
+                "{}\nconst m = createMemo(() => 0);\nconst n = createMemo(() => b());",
+                written("setB(2);")
+            ),
+            "n() * m()",
+        ),
+        (
+            format!(
+                "{}\nconst m = createMemo(() => 0);\nconst n = createMemo(() => b());",
+                written("setB(2);")
+            ),
+            "m() * n()",
+        ),
+    ] {
+        assert_none(RULE, &page(&declarations, init));
+    }
+    for (declarations, init) in [
+        // A value that may be infinite, `NaN`, negative, not a number, or unknown.
+        (written("setB(Infinity);"), "0 * b()"),
+        (written("setB(1e999);"), "0 * b()"),
+        (written("setB(NaN);"), "0 * b()"),
+        (written("setB(-1);"), "0 * b()"),
+        (written("setB(-0);"), "0 * b()"),
+        (written("setB('3');"), "0 * b()"),
+        (written("setB(null);"), "0 * b()"),
+        (written("setB(1n);"), "0 * b()"),
+        (written("setB(props.v);"), "0 * b()"),
+        (written("setB((v) => v + 1);"), "0 * b()"),
+        (written("setB();"), "0 * b()"),
+        (written("setB(2, 3);"), "0 * b()"),
+        (
+            format!("{}\nregister(setB);", written("setB(2);")),
+            "0 * b()",
+        ),
+        // Not a product that absorbs: another operator, a factor not always `0`, a sum inside.
+        (written("setB(2);"), "0 + b()"),
+        (written("setB(2);"), "1 * b()"),
+        (written("setB(2);"), "0 / b()"),
+        (written("setB(2);"), "0 * (b() + 1)"),
+        (written("setB(2);"), "0 * b() + b()"),
+        (
+            format!(
+                "{}\nconst [m, setM] = createSignal(0);\nsetTimeout(() => setM(1));",
+                written("setB(2);")
+            ),
+            "b() * m()",
+        ),
+        // A memo the module does not know the values of: given options, `async`, a block, a sum.
+        (
+            format!(
+                "{}\nconst m = createMemo(() => 0, {{ name: 'm' }});\nconst n = createMemo(() => b());",
+                written("setB(2);")
+            ),
+            "n() * m()",
+        ),
+        (
+            format!(
+                "{}\nconst m = createMemo(() => 0);\nconst n = createMemo(() => b() + 1);",
+                written("setB(2);")
+            ),
+            "n() * m()",
+        ),
+        (
+            format!(
+                "{}\nconst m = createMemo(() => {{ return 0; }});\nconst n = createMemo(() => b());",
+                written("setB(2);")
+            ),
+            "n() * m()",
+        ),
+    ] {
+        let source = page(&declarations, init);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}

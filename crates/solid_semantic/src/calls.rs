@@ -1445,6 +1445,78 @@ pub struct Held {
     pub nullish: bool,
 }
 
+/// What every value a source's reads can return shares, when the module knows each one
+/// ([`Calls::range`]): a set of primitive literals written as such (a boolean, a number, a
+/// string, `null`; never a big integer, `NaN`, `-0` or anything computed), summarised. A literal
+/// written as such is never negative and never `NaN`; `1e999` is `Infinity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    /// The truthiness every value has, when they all share one.
+    pub truthy: Option<bool>,
+    /// Whether every value is nullish, or none is, when that is shared.
+    pub nullish: Option<bool>,
+    /// Every value is a finite number, at least `+0` (`0 * v` is `+0` for each).
+    pub finite: bool,
+    /// Every value is the number `+0`.
+    pub zero: bool,
+}
+
+impl Range {
+    /// What a primitive literal written as such holds (no parentheses), alone.
+    pub fn literal(expression: &Expression<'_>) -> Option<Range> {
+        let (truthy, nullish, finite, zero) = match expression {
+            Expression::BooleanLiteral(literal) => (literal.value, false, false, false),
+            Expression::NumericLiteral(literal) => {
+                let value = literal.value;
+                (
+                    value != 0.0 && !value.is_nan(),
+                    false,
+                    value.is_finite() && value >= 0.0 && value.is_sign_positive(),
+                    value == 0.0 && value.is_sign_positive(),
+                )
+            }
+            Expression::StringLiteral(literal) => (!literal.value.is_empty(), false, false, false),
+            Expression::NullLiteral(_) => (false, true, false, false),
+            _ => return None,
+        };
+        Some(Range {
+            truthy: Some(truthy),
+            nullish: Some(nullish),
+            finite,
+            zero,
+        })
+    }
+
+    /// What the values of both ranges share.
+    fn join(self, other: Range) -> Range {
+        let shared = |a: Option<bool>, b: Option<bool>| if a == b { a } else { None };
+        Range {
+            truthy: shared(self.truthy, other.truthy),
+            nullish: shared(self.nullish, other.nullish),
+            finite: self.finite && other.finite,
+            zero: self.zero && other.zero,
+        }
+    }
+
+    /// The one literal's [`Held`], when the range is one literal's truthiness and nullishness.
+    fn held(self) -> Option<Held> {
+        Some(Held {
+            truthy: self.truthy?,
+            nullish: self.nullish?,
+        })
+    }
+}
+
+/// What a function literal given first to a call returns, when its body is one expression
+/// ([`CallRecord::returns`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Returned {
+    /// A primitive literal written as such.
+    Literal(Range),
+    /// A call with no argument (not optional) of a binding.
+    Read(SymbolId),
+}
+
 /// Whether a member read of a binding is a plain data read ([`Calls::data`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Data {
@@ -1530,7 +1602,9 @@ pub struct Calls {
     /// The setter uses that write the value their signal holds ([`Never::Inert`]), by start.
     unchanged: FxHashSet<u32>,
     /// The plain signals given a primitive literal first, and what it holds ([`Calls::held`]).
-    held: FxHashMap<SymbolId, Held>,
+    held: FxHashMap<SymbolId, Range>,
+    /// The sources whose every value the module knows ([`Calls::range`]).
+    ranges: FxHashMap<SymbolId, Range>,
     /// The plain signals [`Never::Inert`] holds of, found when first asked: a module no reader
     /// asks (the compiler's) never pays for them.
     inert: std::sync::OnceLock<FxHashSet<SymbolId>>,
@@ -1888,8 +1962,33 @@ impl Calls {
     /// does not change), so that only the branch it decides moves. Constant time after
     /// [`Calls::never`].
     pub fn held(&self, getter: SymbolId) -> Option<Held> {
-        let held = self.held.get(&getter).copied()?;
+        let held = self.held.get(&getter).copied()?.held()?;
         self.never(getter).map(|_| held)
+    }
+
+    /// What every value a call of `symbol` returns shares, when the module knows each value
+    /// it can return ([`Range`]); constant time:
+    ///
+    /// - a plain signal's accessor (a proven `createSignal` given a value, never a function,
+    ///   its tuple destructured into `const`s nothing writes) whose first argument is a
+    ///   primitive literal written as such (`createSignal(1)`, options too: none changes what
+    ///   it holds), and every use of whose setter, wherever it is (run or not), is a direct call
+    ///   (not `new`, not tagged, no spread) given exactly one argument: a primitive literal, or
+    ///   an arrow (not `async`) whose expression body is one (an updater: Solid 2.0.4's setter
+    ///   calls a function with the value held and writes what it returns). Any other use (passed
+    ///   on, exported, aliased, `.call`, another argument) leaves the values unknown. A setter
+    ///   nothing names writes nothing;
+    /// - a memo's accessor (a proven `createMemo` given only an arrow, not `async`, written in
+    ///   place: no options, so no `loadingValue`) whose expression body is a primitive literal,
+    ///   or a call with no argument of such a plain signal's accessor: what it returns is the
+    ///   memo's value.
+    ///
+    /// A fact about values, not about time: the source may change among them
+    /// ([`Calls::changes`] says whether it may). A reader may rest on what the values share
+    /// (a test whose truthiness every value settles never decides differently), never on one
+    /// value. `None` in an opaque module and for anything else.
+    pub fn range(&self, symbol: SymbolId) -> Option<Range> {
+        self.ranges.get(&symbol).copied()
     }
 
     /// The plain signals [`Never::Inert`] holds of ([`Calls::never`]).
@@ -2343,8 +2442,11 @@ struct CallRecord {
     /// compares by its text ([`Never::Inert`]).
     literal: Option<Span>,
     /// What its first argument holds, when that is a primitive literal written as such
-    /// ([`Calls::held`]).
-    first: Option<Held>,
+    /// ([`Calls::held`], [`Calls::range`]).
+    first: Option<Range>,
+    /// What its first argument returns, when that is an arrow (not `async`) whose body is one
+    /// expression ([`Returned`]: an updater given to a setter, a memo's function).
+    returns: Option<Returned>,
 }
 
 struct RawUse {
@@ -2667,21 +2769,6 @@ fn primitive_literal(argument: &Argument<'_>) -> Option<Span> {
         Argument::BigIntLiteral(literal) => Some(literal.span),
         _ => None,
     }
-}
-
-/// What `argument` holds when it is a primitive literal written as such (a boolean, a number, a
-/// string, `null`; no parentheses): its truthiness, and whether it is nullish.
-fn held_literal(argument: &Argument<'_>) -> Option<Held> {
-    let (truthy, nullish) = match argument {
-        Argument::BooleanLiteral(literal) => (literal.value, false),
-        Argument::NumericLiteral(literal) => {
-            (literal.value != 0.0 && !literal.value.is_nan(), false)
-        }
-        Argument::StringLiteral(literal) => (!literal.value.is_empty(), false),
-        Argument::NullLiteral(_) => (false, true),
-        _ => return None,
-    };
-    Some(Held { truthy, nullish })
 }
 
 /// Whether `expression`'s value is provably not a function: a literal, a template, an object or
@@ -3541,6 +3628,34 @@ impl Walk<'_> {
         self.enter_frame(id);
     }
 
+    /// What `argument` returns, when it is an arrow (not `async`) whose body is one expression
+    /// ([`Returned`]), parentheses around the arrow and around its body aside.
+    fn returned(&self, argument: &Expression<'_>) -> Option<Returned> {
+        let Expression::ArrowFunctionExpression(arrow) = unparenthesized(argument) else {
+            return None;
+        };
+        if arrow.r#async {
+            return None;
+        }
+        let body = unparenthesized(arrow.get_expression()?);
+        if let Some(range) = Range::literal(body) {
+            return Some(Returned::Literal(range));
+        }
+        let Expression::CallExpression(call) = body else {
+            return None;
+        };
+        if call.optional || !call.arguments.is_empty() {
+            return None;
+        }
+        let Expression::Identifier(callee) = &call.callee else {
+            return None;
+        };
+        self.scoping
+            .get_reference(callee.reference_id.get()?)
+            .symbol_id()
+            .map(Returned::Read)
+    }
+
     fn record_call(
         &mut self,
         node: NodeId,
@@ -3656,7 +3771,14 @@ impl Walk<'_> {
                 [argument] => primitive_literal(argument),
                 _ => None,
             },
-            first: arguments.first().and_then(held_literal),
+            first: arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .and_then(Range::literal),
+            returns: arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .and_then(|argument| self.returned(argument)),
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -4733,10 +4855,20 @@ impl Walk<'_> {
         // A `createSignal`'s only argument, when a primitive literal ([`Never::Inert`]); its
         // first, when one ([`Calls::held`]).
         let mut initials: FxHashMap<NodeId, Span> = FxHashMap::default();
-        let mut firsts: FxHashMap<NodeId, Held> = FxHashMap::default();
+        let mut firsts: FxHashMap<NodeId, Range> = FxHashMap::default();
+        // A `createMemo` given only an arrow whose body is one expression: what it returns
+        // ([`Calls::range`]).
+        let mut memo_returns: FxHashMap<NodeId, Returned> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
             solid_kernel::work::tick();
             if let Some((primitive, package, proven)) = primitive_of[index] {
+                if primitive == SolidPrimitive::CreateMemo
+                    && record.arguments == 1
+                    && record.spread.is_none()
+                    && let Some(returned) = record.returns
+                {
+                    memo_returns.insert(record.node, returned);
+                }
                 if primitive == SolidPrimitive::CreateSignal
                     && let Some(literal) = record.literal
                 {
@@ -5363,13 +5495,17 @@ impl Walk<'_> {
         let mut plain_signals: Vec<SymbolId> = Vec::new();
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
         // The plain signals given a primitive literal first ([`Calls::held`]).
-        let mut held: FxHashMap<SymbolId, Held> = FxHashMap::default();
+        let mut held: FxHashMap<SymbolId, Range> = FxHashMap::default();
+        // The sources whose every value the module knows ([`Calls::range`]).
+        let mut ranges: FxHashMap<SymbolId, Range> = FxHashMap::default();
         if !opaque {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
             let source = self.source;
             let text = |span: Span| source.get(span.start as usize..span.end as usize);
             let mut initial_of: FxHashMap<SymbolId, &str> = FxHashMap::default();
+            // The memos given an arrow whose body is one expression, and what it returns.
+            let mut memos: Vec<(SymbolId, Returned)> = Vec::new();
             for (node, call) in primitives.iter().filter(|(_, call)| call.proven) {
                 solid_kernel::work::tick();
                 match call.primitive {
@@ -5409,6 +5545,11 @@ impl Walk<'_> {
                         }
                     }
                     CreateMemo => {
+                        if let (Some(result), Some(&returned)) =
+                            (call.result, memo_returns.get(node))
+                        {
+                            memos.push((result, returned));
+                        }
                         let function = call
                             .callbacks
                             .iter()
@@ -5465,6 +5606,62 @@ impl Walk<'_> {
                     {
                         unchanged.insert(raw.used.span.start);
                     }
+                }
+            }
+            // Every value a plain signal given a primitive literal holds: that literal, and what
+            // each use of its setter writes, when every use is a direct call given one literal
+            // or an updater arrow returning one ([`Calls::range`]). One pass over the uses.
+            if !held.is_empty() {
+                let mut writes: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
+                for (&getter, &initial) in &held {
+                    solid_kernel::work::tick();
+                    ranges.insert(getter, initial);
+                    if let Some(&setter) = setters.get(&getter) {
+                        writes.insert(setter, getter);
+                    }
+                }
+                let mut unknown: FxHashSet<SymbolId> = FxHashSet::default();
+                for raw in &self.uses {
+                    solid_kernel::work::tick();
+                    let Some(&getter) = writes.get(&raw.symbol) else {
+                        continue;
+                    };
+                    let written = match raw.used.kind {
+                        UseKind::Call { .. } => raw
+                            .link
+                            .map(|link| &self.calls[link as usize])
+                            .filter(|record| {
+                                !record.plain && record.spread.is_none() && record.arguments == 1
+                            })
+                            .and_then(|record| {
+                                record.first.or(match record.returns {
+                                    Some(Returned::Literal(range)) => Some(range),
+                                    _ => None,
+                                })
+                            }),
+                        _ => None,
+                    };
+                    match (written, ranges.get_mut(&getter)) {
+                        (Some(written), Some(range)) => *range = range.join(written),
+                        _ => {
+                            unknown.insert(getter);
+                        }
+                    }
+                }
+                ranges.retain(|getter, _| !unknown.contains(getter));
+            }
+            // A memo returning a literal, or a plain signal's read whose values are known.
+            for (memo, returned) in memos {
+                solid_kernel::work::tick();
+                let range = match returned {
+                    Returned::Literal(range) => Some(range),
+                    Returned::Read(getter) => held
+                        .contains_key(&getter)
+                        .then(|| ranges.get(&getter).copied())
+                        .flatten(),
+                };
+                if let Some(range) = range {
+                    ranges.insert(memo, range);
                 }
             }
         }
@@ -5594,6 +5791,7 @@ impl Walk<'_> {
             plain_signals,
             unchanged,
             held,
+            ranges,
             inert: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,

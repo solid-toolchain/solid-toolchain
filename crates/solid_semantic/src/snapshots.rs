@@ -94,7 +94,9 @@
 //! - **neutral leaves**: literals, a binding never written (not a props object, not a reactive
 //!   source itself: those are no read), a static member chain of one, a global;
 //! - **operators**: template literals, unary (not `delete`), binary and logical operators and
-//!   conditionals,
+//!   conditionals; a product that is `+0` whatever its sources hold (one factor only ever `0`,
+//!   the other only ever a finite number at least `+0`: `0 * b()`, `n() * m()` with `m` always
+//!   `0`; `Calls::range`, #207) is a neutral leaf, its reads no evidence,
 //!
 //! with at least one leaf read once evaluated whenever the initializer is (not the right operand
 //! of a logical operator, not a conditional's branch: such a read may never run, and is no
@@ -2157,6 +2159,40 @@ impl Walk<'_> {
         crate::evaluation::held(self.scoping(), || self.sources.calls(), test)
     }
 
+    /// Whether `binary` is a product whose value is `+0` whatever the sources it reads hold
+    /// (`crate::evaluation::range`, `Calls::range`): one operand is always `+0` and the other
+    /// always a finite number at least `+0` (`0 * b()`, `b` only ever given `1` or `2`; `n() *
+    /// m()`, `m` always `0`). Never `NaN` (`0 * Infinity`) nor `-0` (`0 * -1`, which `Object.is`
+    /// and `1 / x` tell apart): every value is a literal written as such, never negative. Each
+    /// operand is a literal or a call with no argument of an accessor, so evaluating it again
+    /// runs nothing else; when it is, the callee's root is recorded in `roots`. Asked of the
+    /// call graph only for a `*` in a module that imports one of Solid's sources.
+    fn absorbed(
+        &self,
+        binary: &BinaryExpression<'_>,
+        roots: &mut Vec<(Span, Option<SymbolId>)>,
+    ) -> bool {
+        if binary.operator != BinaryOperator::Multiplication || !self.sources.solid().sources {
+            return false;
+        }
+        let range =
+            |operand| crate::evaluation::range(self.scoping(), || self.sources.calls(), operand);
+        let (Some(left), Some(right)) = (range(&binary.left), range(&binary.right)) else {
+            return false;
+        };
+        if !((left.zero && right.finite) || (right.zero && left.finite)) {
+            return false;
+        }
+        for operand in [&binary.left, &binary.right] {
+            if let Expression::CallExpression(call) = strip(operand)
+                && let Expression::Identifier(callee) = strip(&call.callee)
+            {
+                roots.push((callee.span, self.symbol(callee)));
+            }
+        }
+        true
+    }
+
     /// An initializer computed from reads made once (see the module documentation), as a
     /// snapshot, and the memos it waits on. `main`'s walk first, where every branch is one that
     /// may not run; when it finds none and a plain signal that never changes selects a branch
@@ -2228,6 +2264,11 @@ impl Walk<'_> {
                     stack.push((&unary.argument, conditional));
                 }
                 Expression::BinaryExpression(binary) => {
+                    // A product that is `+0` whatever its sources hold reads nothing that
+                    // changes its value ([`Walk::absorbed`]): its reads' roots only.
+                    if self.absorbed(binary, &mut roots) {
+                        continue;
+                    }
                     stack.push((&binary.right, conditional));
                     stack.push((&binary.left, conditional));
                 }

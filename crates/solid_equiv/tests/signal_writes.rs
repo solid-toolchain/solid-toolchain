@@ -57,9 +57,14 @@
 //!   `main-fp-disposed-child`); the props premise, an exported component this module renders
 //!   with a constant (`premise-exported-constant-site`; `main-fp-exported-constant-site`).
 //!   Documented in `docs/rules/listing/components-return-once.md` and `reactivity.md`.
-//! - **`main`'s reports that are not stale** (`main-fp-*`, unchanged here, to file): a test
-//!   whose changing read never flips its truthiness (`a() && b()`, `a` written `1` to `2`), and
-//!   a signal that never changes (inert) read beside a setterless one, in a test or a snapshot.
+//! - **Never flips, absorbed** (#207, `Calls::range`: every value a signal takes, its literal
+//!   and each write's, is a known primitive literal): a test whose truthiness every value
+//!   settles (`main-fp-reachable-same-truthiness`, `main-fp-changing-same-truthiness`,
+//!   `main-fp-inert-beside-setterless`, `flip-never-*`: silent, equal), a product always `+0`
+//!   (`absorb-*`: silent, equal); a write of the other truthiness, of a value the module does
+//!   not know (`Infinity`, `-1`, an object, a call), reported and stale (`keep-*`).
+//! - **`main`'s reports that are not stale** (`main-fp-*`, to file): a signal that never
+//!   changes (inert) read beside a setterless one, in a snapshot.
 //! - **Silent and stale, as on `main`** (follow-ups): a memo's body (`createSignal(true)`'s
 //!   `a() ? b() : 0`, `a() || b()`, an early return `if (!a()) return 0; return b();`: a memo's
 //!   reads are decided by the call graph's walk, before any proof), a source with no write
@@ -1155,6 +1160,7 @@ setTimeout(() => setB(1));"#,
     },
     Probe {
         name: "held-in-and-skip",
+        // `a` only ever `false`: the test never flips (#207, `Calls::range`), silent.
         declarations: r#""#,
         local: r#"const [a, setA] = createSignal(false);
 setTimeout(() => setA(false));
@@ -1163,7 +1169,7 @@ setTimeout(() => setB(1));"#,
         condition: r#"a() && b()"#,
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -2082,8 +2088,10 @@ const p = omit(props, "x");"#,
         reported: true,
         stale: false,
     },
-    // `main`'s reports that are not stale (to file; unchanged here): a write that never flips
-    // the test's truthiness, a signal that never changes read beside one that does not either.
+    // `main`'s reports that were not stale (#207): a write that never flips the test's
+    // truthiness (`Calls::range`: every value the signals take is a known literal of one
+    // truthiness), now silent; a signal that never changes read beside one that does not
+    // either, silent in a test for the same reason, still reported in a snapshot.
     Probe {
         name: "main-fp-reachable-same-truthiness",
         declarations: r#""#,
@@ -2093,7 +2101,7 @@ setTimeout(() => setA(2));"#,
         condition: r#"a() && b()"#,
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -2105,7 +2113,7 @@ setTimeout(() => setB(3));"#,
         condition: r#"b() && a()"#,
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -2117,7 +2125,7 @@ function never() { setA(2); }"#,
         condition: r#"a() && b()"#,
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -2131,6 +2139,217 @@ function never() { setA(2); }"#,
         rule: REACTIVITY,
         reported: true,
         stale: false,
+    },
+    // #207, track A: a test whose truthiness never flips whatever values its signals take
+    // (`Calls::range`), silent and equal; a write of the other truthiness or of a value the
+    // module does not know, reported and stale.
+    Probe {
+        name: "flip-never-same-falsy",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+setTimeout(() => setA(""));
+setTimeout(() => setA(() => null));"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "flip-never-equals-false",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1, { equals: false });
+setTimeout(() => setA(1e999));"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "flip-never-conditional-return",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal("x");
+setTimeout(() => setA("y"));"#,
+        condition: r#"(a() ? b() : 0)"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // The delta gate's matrix rows (`early-return/{lx,xl}/*`): a constant, or a second written
+    // signal, beside one written `2` then `3`, in both operand orders.
+    Probe {
+        name: "flip-never-matrix-constant-changing",
+        declarations: r#""#,
+        local: r#"const a = 1;
+const [b, setB] = createSignal(2);
+setTimeout(() => setB(3));"#,
+        condition: r#"b() && a"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "flip-never-matrix-reachable-changing",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1);
+const [b, setB] = createSignal(2);
+setTimeout(() => setA(2));
+setTimeout(() => setB(3));"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "keep-flip-two-to-zero",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(2);
+setTimeout(() => setA(0));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "keep-flip-two-to-zero-swapped",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);
+const [b, setB] = createSignal(2);
+setTimeout(() => setB(() => 0));"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "keep-flip-unknown-write",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+setTimeout(() => setA(Math.min(0, 1)));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "keep-flip-unknown-object",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1);
+setTimeout(() => setA({ valueOf: () => 0 }));"#,
+        condition: r#"a() * 1"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    // Arithmetic that absorbs every change: a product with a factor always `+0`, the other
+    // always a finite number at least `+0`, is always `+0` (silent, equal); a value that may
+    // make it `NaN` or `-0`, reported and stale (`1 / x` tells `-0` apart; Solid prints both
+    // `0`).
+    Probe {
+        name: "absorb-zero-literal",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(2));"#,
+        condition: r#"0 * b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "absorb-zero-inverse",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(() => 0));"#,
+        condition: r#"1 / (b() * 0)"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "absorb-zero-signal",
+        declarations: r#""#,
+        local: r#"const [n, setN] = createSignal(1);
+setTimeout(() => setN(2));
+const [m] = createSignal(0);"#,
+        condition: r#"n() * m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "absorb-zero-memos",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(2));
+const m = createMemo(() => 0);
+const n = createMemo(() => b());"#,
+        condition: r#"n() * m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "keep-absorb-infinity",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(Infinity));"#,
+        condition: r#"0 * b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "keep-absorb-infinite-literal",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(1e999));"#,
+        condition: r#"0 * b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "keep-absorb-negative",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(-1));"#,
+        condition: r#"1 / (0 * b())"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "keep-absorb-memo-changing",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(1);
+setTimeout(() => setB(2));
+const [z, setZ] = createSignal(0);
+setTimeout(() => setZ(1));
+const m = createMemo(() => z());
+const n = createMemo(() => b());"#,
+        condition: r#"n() * m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
     },
 ];
 
