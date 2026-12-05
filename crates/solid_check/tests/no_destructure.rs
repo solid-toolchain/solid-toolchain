@@ -700,3 +700,261 @@ fn a_write_the_reads_could_see_withholds_the_fix() {
         }
     }
 }
+
+/// #181: the member fix moves each read from the destructuring to its use, so code given an
+/// object that read goes through may change what the moved read sees:
+/// `Object.assign(props.inbox, { value: "after" })` makes `props.inbox.value` read `"after"`
+/// where `value` held `"before"` (`solid_equiv/tests/no_destructure.rs`). A hand-off of a value
+/// at a path strictly above a local's withholds the fix: an ancestor (`props.inbox` above
+/// `inbox.value`), or the props themselves, above every local. No call is known to leave its
+/// arguments alone. The report stays.
+#[test]
+fn a_value_handed_on_above_a_local_withholds_the_fix() {
+    let mailbox = |code: &str| {
+        format!(
+            "import {{ For, createStore }} from 'solid-js';\nfunction Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  {code}\n  return <p>{{value}}</p>;\n}}"
+        )
+    };
+    // The suggestions of the report on `{ value }`, which must be reported once.
+    let suggestions = |source: &str| {
+        let diagnostics = check(RULE, source);
+        let at: Vec<_> = diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                &source[diagnostic.span.start as usize..diagnostic.span.end as usize] == "{ value }"
+            })
+            .collect();
+        assert_eq!(at.len(), 1, "{source}\n{diagnostics:#?}");
+        at[0].suggestions.len()
+    };
+    let mut withheld: Vec<String> = [
+        // The issue's reproducers: the member's object, the props, a store's setter.
+        "Object.assign(props.inbox, { value: 'after' });",
+        "mutate(props.inbox);",
+        "mutate(props);",
+        "const [s, setS] = createStore({}); setS('box', props.inbox); setS('box', 'value', 'after');",
+        "Object.defineProperty(props, 'inbox', { value: {} });",
+        // A spread, `.call`, `.apply`, `Reflect.apply`.
+        "mutate(...[props.inbox]);",
+        "mutate.call(null, props.inbox);",
+        "mutate.apply(null, [props.inbox]);",
+        "Reflect.apply(mutate, null, [props.inbox]);",
+        // A method's receiver, at any depth: `this` is the member's object, or the props.
+        "props.inbox.reset();",
+        "props.inbox?.reset();",
+        "(props.inbox.reset)();",
+        "props.inbox.reset.call(props.inbox);",
+        "props.onOpen();",
+        // `new`, a tagged template's part or receiver.
+        "new Draft(props.inbox);",
+        "tag`${props.inbox}`;",
+        "props.inbox.tag`x`;",
+        // Through an alias, a local, a function's return, a literal, a handler, an inner
+        // declaration, an assignment, a loop.
+        "const box = props.inbox; const done = Object.assign(box, { value: 'after' });",
+        "const { inbox } = props; const done = mutate(inbox);",
+        "const get = () => props.inbox; Object.assign(get(), { value: 'after' });",
+        "function get() { return props.inbox; } Object.assign(get(), { value: 'after' });",
+        "mutate({ box: props.inbox });",
+        "mutate(flag ? props.inbox : other);",
+        "mutate(other || props.inbox);",
+        "const onClick = () => mutate(props.inbox);",
+        "if (flag) { const box = props.inbox; const done = mutate(box); }",
+        "let box; box = props.inbox;",
+        "for (const item of [props.inbox]) {}",
+        // A computed key, a literal: the path they hide counts as the shorter one.
+        "mutate(props[key]);",
+        "mutate(props.inbox[key]);",
+        "const o = { box: props.inbox }; mutate(o.box);",
+        "const { ...rest } = props; const done = mutate(rest);",
+        // No built-in is proven to leave its argument alone.
+        "String(props.inbox);",
+        "JSON.stringify(props);",
+        // A `var` declared again: the second is no props object Solid derives.
+        "var box = props.inbox; var box = mutate(props.inbox);",
+        // `await` (its `then`), an array pattern (its iterator), `using` (its disposer).
+        "const load = async () => { await props.inbox; };",
+        "const [first] = props.inbox;",
+        "const { inbox: [first] } = props;",
+        "const box = props.inbox; const [first] = box;",
+        "using handle = props.inbox;",
+        // A conversion (`toString`, `Symbol.toPrimitive`) of the member's object or the props.
+        "log(`${props.inbox}`);",
+        "log('' + props.inbox);",
+        "log(+props.inbox);",
+        "log(props.inbox < 1);",
+        "log(props.inbox == 'x');",
+        "log(props.inbox in table);",
+        "log(table[props.inbox]);",
+        "log(item instanceof props.inbox);",
+        "log(props.inbox instanceof Draft);",
+        // A computed key: an object literal's, a method's, a pattern's, a class field's.
+        "log({ [props.inbox]: 1 });",
+        "log({ [props.inbox]() {} });",
+        "const { [props.inbox]: x } = table;",
+        "class K { [props.inbox] = 1; }",
+        "let text = ''; text += props.inbox;",
+        "let box = props.inbox; box += '';",
+        "let box = props.inbox; box++;",
+        "let box = props.inbox; --box;",
+        "log(`${props}`);",
+        // A direct `eval`: it may name anything.
+        "eval(code);",
+        // A member written, updated or deleted, through an alias too. These seven are withheld on
+        // the base already (#182: any member write or `delete` withholds every fix).
+        "props.inbox.value = 'after';",
+        "const box = props.inbox; box.value = 'after';",
+        "const box = props.inbox; box.count++;",
+        "const box = props.inbox; delete box.value;",
+        "const box = props.inbox; [box.value] = ['after'];",
+        "const p = props; p.inbox.value = 'after';",
+        "const { inbox } = props; inbox.value = 'after';",
+    ]
+    .iter()
+    .map(|code| mailbox(code))
+    .collect();
+    // JSX: a component's prop, spread or child (Solid's own included), a `ref`, a directive, a
+    // custom element's property, an event handler's data.
+    let jsx = |jsx: &str| {
+        format!(
+            "import {{ For }} from 'solid-js';\nfunction Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  return <p>{{value}}{jsx}</p>;\n}}"
+        )
+    };
+    withheld.extend(
+        [
+            "<Editor inbox={props.inbox} />",
+            "<Editor {...props.inbox} />",
+            "<Editor {...props} />",
+            "<Editor>{props.inbox}</Editor>",
+            "<For each={[props.inbox]}>{(item) => <i>{item.value}</i>}</For>",
+            "<div ref={props.inbox} />",
+            "<div use:draft={props.inbox} />",
+            "<div prop:draft={props.inbox} />",
+            "<inbox-view draft={props.inbox} />",
+            "<button onClick={[mutate, props.inbox]} />",
+            // An event handler object: its `handleEvent` runs with `this` the object.
+            "<button onClick={props.inbox} />",
+            "<button on:click={props.inbox} />",
+            // A native element's spread sets each member: a handler object, an attribute.
+            "<button {...{ onClick: props.inbox }} />",
+            "<button {...props} />",
+            // A member tag: the server build calls it as a method of its object.
+            "<props.inbox.View />",
+            "<props.View />",
+        ]
+        .map(jsx),
+    );
+    for source in &withheld {
+        assert_eq!(suggestions(source), 0, "{source}");
+    }
+    // The local's own value, a value below it or beside it: the code gets the object the moved
+    // read returns too. The fix stays.
+    let mut kept: Vec<String> = [
+        "mutate(value);",
+        "value.reset();",
+        "console.error(value);",
+        "String(value);",
+        "mutate(value.deep);",
+        "mutate(props.other);",
+        "mutate(props.inbox.other);",
+        "props.list.sort();",
+        "props.inbox.other.reset();",
+        "const copy = [...props.list];",
+        // (Not as a statement: #170 reads a statement call's argument as a possible assertion.)
+        "const { other } = props.inbox; const done = mutate(other);",
+        "const box = props.inbox.other; const done = mutate(box);",
+        // The local's own value converted or awaited, a sibling's, a member compared.
+        "log(`${value}`);",
+        "log(`${props.inbox.value}`);",
+        "log(props.inbox.value + 1);",
+        "log(props.inbox === other);",
+        "log(props.inbox == null);",
+        "log({ [props.inbox.value]: 1 });",
+        "log({ inbox: 1 });",
+        "const load = async () => { await value; };",
+        "const [first] = props.list;",
+    ]
+    .iter()
+    .map(|code| mailbox(code))
+    .collect();
+    kept.extend(
+        [
+            "<Editor value={value} />",
+            "<Editor other={props.other} />",
+            "<For each={props.list}>{(item) => <i>{item}</i>}</For>",
+            "<div ref={props.inbox.el} />",
+            "<button onClick={props.onOpen} />",
+            "<props.other.View />",
+            "<props.inbox.value.View />",
+            // A native spread of the member's own value: its members are below the local's.
+            "<button {...props.inbox.value} />",
+            "<button {...value} />",
+            "<button {...props.other} />",
+        ]
+        .map(jsx),
+    );
+    let bad: Vec<_> = kept.iter().filter(|s| suggestions(s) != 1).collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+    // Two members: an ancestor of one withholds that one's fix alone; the props themselves
+    // withhold both.
+    let two = |code: &str| {
+        format!(
+            "function Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  const {{ name }} = props.user;\n  {code}\n  return <p>{{value}}{{name}}</p>;\n}}"
+        )
+    };
+    let fixes = |source: &str| -> Vec<usize> {
+        check(RULE, source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    assert_eq!(fixes(&two("mutate(props.inbox);")), [0, 1]);
+    assert_eq!(fixes(&two("mutate(props.user);")), [1, 0]);
+    assert_eq!(fixes(&two("mutate(props);")), [0, 0]);
+    assert_eq!(fixes(&two("props.onOpen();")), [0, 0]);
+    assert_eq!(fixes(&two("mutate(value, name);")), [1, 1]);
+    // A deeper member: each key above it counts.
+    let deep = "function Mailbox(props) {\n  const { value } = props.inbox.draft;\n  mutate(props.inbox);\n  return <p>{value}</p>;\n}";
+    assert_eq!(fixes(deep), [0]);
+    // The parameter form: the only path above a local's is the props object, which it cannot
+    // name. Handing on a local gives the code the object `props.key` returns.
+    for source in [
+        "function A({ inbox }) { mutate(inbox); return <p>{inbox.value}</p>; }",
+        "function A({ items }) { items.sort(); return <p>{items.length}</p>; }",
+        "function A({ error }) { console.error(error); return <ErrorComponent error={error} />; }",
+        "function A({ items }) { return <ul><For each={items}>{(item) => <li>{item}</li>}</For></ul>; }",
+    ] {
+        assert_eq!(fixes(source), [1], "{source}");
+    }
+    // Calls given no value of the props, a value read and kept nowhere, the props merged by
+    // Solid: the fix stays, as written.
+    for (code, after) in [
+        ("console.log('x');", "console.log('x');"),
+        (
+            "log(`${props.inbox.value}`);",
+            "log(`${props.inbox.value}`);",
+        ),
+        ("const n = props.count + 1;", "const n = props.count + 1;"),
+        (
+            "if (props.inbox.ready === true) start();",
+            "if (props.inbox.ready === true) start();",
+        ),
+        ("mutate(value);", "mutate(props.inbox.value);"),
+    ] {
+        let source = format!(
+            "function Mailbox(props) {{\n  const {{ value }} = props.inbox;\n  {code}\n  return <p>{{value}}</p>;\n}}"
+        );
+        assert_eq!(
+            fixed(RULE, &source),
+            format!(
+                "function Mailbox(props) {{\n  {after}\n  return <p>{{props.inbox.value}}</p>;\n}}"
+            ),
+            "{source}"
+        );
+    }
+    let source = "import { merge } from 'solid-js';\nfunction Mailbox(_props) {\n  const props = merge({ inbox: {} }, _props);\n  const { value } = props.inbox;\n  return <p>{value}</p>;\n}";
+    assert_eq!(
+        fixed(RULE, source),
+        "import { merge } from 'solid-js';\nfunction Mailbox(_props) {\n  const props = merge({ inbox: {} }, _props);\n  return <p>{props.inbox.value}</p>;\n}"
+    );
+}
