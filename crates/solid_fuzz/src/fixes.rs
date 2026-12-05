@@ -571,8 +571,9 @@ pub enum Failure {
     },
     /// The fixed source never finishes where the original does (a loop the fix adds).
     NeverFinishes,
-    /// TypeScript accepts the original (a TypeScript file it checks) and reports `error` on
-    /// the fixed source ([`typecheck`]).
+    /// A TypeScript configuration accepts the original (a TypeScript file it checks) and
+    /// reports `error` on the fixed source ([`typecheck`]: TypeScript 6 and 7, each with
+    /// `strictNullChecks` on and off).
     Types { error: String },
     /// A runtime contract: `solid_equiv` found an undeclared difference (the first; `all`:
     /// every undeclared one's `scenario [category] #digest`, in the runner's order: the digest
@@ -1527,6 +1528,20 @@ pub struct Stats {
     pub runtime: RuntimeStats,
     /// Of them, fixes the type half compared: to a TypeScript file TypeScript accepts.
     pub typed: usize,
+    /// The inputs on which TypeScript 6's and 7's pragma scanners disagree ([`pragmas`]).
+    pub pragmas: Vec<Pragma>,
+}
+
+/// An input on which the two pinned TypeScripts disagree on whether they check it: their
+/// pragma scanners read its leading comments differently (`@ts-nocheck` after a no-break space,
+/// `@ts-nocheck2`). A rule that relies on TypeScript checking a file must answer Unknown there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pragma {
+    pub key: String,
+    /// Whether TypeScript 6.0.3 checks the input.
+    pub ts6: bool,
+    /// Whether TypeScript 7.0.2 checks the input.
+    pub ts7: bool,
 }
 
 /// The whole check on `cases`: every rule's every fix. `threads` compile in parallel and run
@@ -1670,6 +1685,7 @@ pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding
         fixes: fixes.into_inner().unwrap(),
         runtime,
         typed: typed_compared,
+        pragmas: pragmas(cases),
     };
     (stats, findings)
 }
@@ -1685,39 +1701,50 @@ pub fn type_checked(case: &Case) -> bool {
         && !case.input.source.contains("@ts-nocheck")
 }
 
-/// What the type half says of a fixed source ([`typecheck`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Typed {
-    /// TypeScript rejects the original: a fix to it is not compared.
-    NotCompared,
-    /// TypeScript accepts the original and the fixed source.
-    Accepted,
-    /// TypeScript accepts the original, and reports this on the fixed source (its first
-    /// diagnostic: `TS<code> <line>:<column> <message>`).
-    Rejected(String),
-}
-
-/// The type half (`typecheck.cjs`, TypeScript from `packages/compiler`'s devDependencies, as
-/// the runtime half's Node packages): for each case, what TypeScript says of each of its fixed
-/// sources where it accepts the original, under `strict` with Solid 2.0.4's JSX types
-/// (`jsxImportSource: "@solidjs/web"`). Two programs: every original, then every fixed source
-/// of an accepted one, each file a module of its own.
-pub fn typecheck(cases: &[(&Case, Vec<String>)]) -> Vec<Vec<Typed>> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    if cases.is_empty() {
+/// The inputs of `cases` on which TypeScript 6's and 7's pragma scanners disagree
+/// (`typecheck.cjs`'s pragma probe): every TypeScript or JavaScript input that writes `@ts-`,
+/// each distinct leading comment region probed once by each version.
+pub fn pragmas(cases: &[Case]) -> Vec<Pragma> {
+    let asked: Vec<&Case> = cases
+        .iter()
+        .filter(|case| {
+            let name = &case.input.filename;
+            [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|extension| name.ends_with(extension))
+                && case.input.source.to_ascii_lowercase().contains("@ts-")
+        })
+        .collect();
+    if asked.is_empty() {
         return Vec::new();
     }
     let input = serde_json::json!({
-        "cases": cases
+        "pragmas": asked
             .iter()
-            .map(|(case, fixed)| serde_json::json!({
+            .map(|case| serde_json::json!({
                 "filename": case.input.filename,
                 "source": case.input.source,
-                "fixed": fixed,
             }))
             .collect::<Vec<_>>(),
     });
+    let answers: Vec<Value> =
+        serde_json::from_slice(&type_half(&input)).expect("the pragma probe's answers");
+    answers
+        .into_iter()
+        .map(|answer| Pragma {
+            key: asked[answer["index"].as_u64().expect("an index") as usize]
+                .key
+                .clone(),
+            ts6: answer["ts6"].as_bool().expect("ts6"),
+            ts7: answer["ts7"].as_bool().expect("ts7"),
+        })
+        .collect()
+}
+
+/// Runs `typecheck.cjs` on `input`: its stdout.
+fn type_half(input: &Value) -> Vec<u8> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("typecheck.cjs");
     let mut child = Command::new("node")
         .arg(&script)
@@ -1739,8 +1766,45 @@ pub fn typecheck(cases: &[(&Case, Vec<String>)]) -> Vec<Vec<Typed>> {
         "the type half failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    output.stdout
+}
+
+/// What the type half says of a fixed source ([`typecheck`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// Every configuration rejects the original: a fix to it is not compared.
+    NotCompared,
+    /// Every configuration that accepts the original accepts the fixed source.
+    Accepted,
+    /// A configuration accepts the original and reports this on the fixed source (its first
+    /// diagnostic: `TS<code> <line>:<column> <message> (tsc <version>, strictNullChecks
+    /// <on|off>)`).
+    Rejected(String),
+}
+
+/// The type half (`typecheck.cjs`, TypeScript 6.0.3 and 7.0.2 from `packages/compiler`'s
+/// devDependencies, as the runtime half's Node packages): for each case, what TypeScript says
+/// of each of its fixed sources, under `strict` with Solid 2.0.4's JSX types
+/// (`jsxImportSource: "@solidjs/web"`), in four configurations (each version, with
+/// `strictNullChecks` on and off). A fix is rejected when a configuration that accepts the
+/// original rejects it. Per configuration two programs: every original, then every fixed source
+/// of an accepted one, each file a module of its own.
+pub fn typecheck(cases: &[(&Case, Vec<String>)]) -> Vec<Vec<Typed>> {
+    if cases.is_empty() {
+        return Vec::new();
+    }
+    let input = serde_json::json!({
+        "cases": cases
+            .iter()
+            .map(|(case, fixed)| serde_json::json!({
+                "filename": case.input.filename,
+                "source": case.input.source,
+                "fixed": fixed,
+            }))
+            .collect::<Vec<_>>(),
+    });
     let answers: Vec<Vec<Value>> =
-        serde_json::from_slice(&output.stdout).expect("the type half's answers");
+        serde_json::from_slice(&type_half(&input)).expect("the type half's answers");
     assert_eq!(answers.len(), cases.len(), "an answer per case");
     answers
         .into_iter()
