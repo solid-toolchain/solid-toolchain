@@ -1,16 +1,19 @@
-//! `solid/no-destructure`'s fix against Solid 2.0.4 where the component hands a value reachable
-//! from its props to code that mutates it (#181).
+//! `solid/no-destructure`'s fix against Solid 2.0.4 where the moved read can see what the
+//! destructured local did not (#181, #192, #195).
 //!
-//! Each probe is a module whose component destructures a prop's value and then passes an object
-//! above it (the member's object, or the props) to a call (side A), against the fix main offered
-//! there (side B, written out: each use reads the member, the declaration gone). The call
-//! mutates the object between the destructuring and the use, so the local keeps the value read
-//! before it (`"before"`) and the moved read sees what the call wrote (`"after"`): the sides
-//! differ on the first render, in every mode the harness runs. The rule still reports side A,
-//! and now offers no fix there.
+//! Each probe is a module whose component destructures its props or a prop's value (side A),
+//! against the fix main offered there (side B, written out: each use reads the member, the
+//! declaration gone). Between the destructuring and the use, code changes what the moved read
+//! returns: a call given an object above the local mutates it (#181); the parent's getter builds
+//! a new object at each read, and the component's mutation of the local's is lost (#192); the
+//! parent shares the object with another prop or a closure the component reaches, or computes in
+//! a getter, a trap or a member the component runs (#195). The local keeps `"before"`, the moved
+//! read sees `"after"`: the sides differ on the first render, in every mode the harness runs. The
+//! rule still reports side A, and now offers no fix there.
 //!
 //! Controls, where the rule's own fix (`FIX`, applied) renders the same: nothing handed on, and
-//! the local's own value handed on (the moved read returns the object the call mutated).
+//! the local's own value handed on, the parent passing object literals of data (the moved read
+//! returns the object the call mutated), and a parameter's array read once by the parent.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -207,6 +210,210 @@ export const App = () => <Mailbox inbox={INBOX} />;
 "#,
         differs: true,
     },
+    // #192: the parent's getter builds a new object at each read, and the component mutates
+    // the local's: the moved reads each get a fresh one, without the mutation.
+    Probe {
+        name: "fresh-member",
+        once: r#"function mutate(box) { box.text = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(value);
+  return <p>{value.text}</p>;
+}
+export const App = () => <Mailbox inbox={{ value: { text: String("before") } }} />;
+"#,
+        fixed: r#"function mutate(box) { box.text = "after"; }
+function Mailbox(props) {
+  mutate(props.inbox.value);
+  return <p>{props.inbox.value.text}</p>;
+}
+export const App = () => <Mailbox inbox={{ value: { text: String("before") } }} />;
+"#,
+        differs: true,
+    },
+    // #192, the parameter form: `items.sort()` sorts an array the moved reads never see.
+    Probe {
+        name: "fresh-parameter",
+        once: r#"const LIST = ["b", "a"];
+function Mailbox({ items, label }) {
+  items.sort();
+  return <p>{items.join(",")}{label}</p>;
+}
+export const App = () => <Mailbox items={LIST.filter(Boolean)} label={String("x")} />;
+"#,
+        fixed: r#"const LIST = ["b", "a"];
+function Mailbox(props) {
+  props.items.sort();
+  return <p>{props.items.join(",")}{props.label}</p>;
+}
+export const App = () => <Mailbox items={LIST.filter(Boolean)} label={String("x")} />;
+"#,
+        differs: true,
+    },
+    // #195, the parameter form: a getter of the value writes it while a copy is spread, the
+    // parent building the value anew at each read.
+    Probe {
+        name: "fresh-parameter-spread",
+        once: r#"const make = () => ({ value: "before", get x() { this.value = "after"; return 1; } });
+function Mailbox({ inbox, label }) {
+  const copy = { ...inbox };
+  return <p>{inbox.value}{label}</p>;
+}
+export const App = () => <Mailbox inbox={make()} label={String("x")} />;
+"#,
+        fixed: r#"const make = () => ({ value: "before", get x() { this.value = "after"; return 1; } });
+function Mailbox(props) {
+  const copy = { ...props.inbox };
+  return <p>{props.inbox.value}{props.label}</p>;
+}
+export const App = () => <Mailbox inbox={make()} label={String("x")} />;
+"#,
+        differs: true,
+    },
+    // The control: a value read once (`items={LIST}`), the same array at every read.
+    Probe {
+        name: "stable-parameter",
+        once: r#"const LIST = ["b", "a"];
+function Mailbox({ items, label }) {
+  items.sort();
+  return <p>{items.join(",")}{label}</p>;
+}
+export const App = () => <Mailbox items={LIST} label={Math.random() > 2 ? "y" : "x"} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
+    // #195: two props alias one object, and the component hands on the other one.
+    Probe {
+        name: "aliased-props",
+        once: r#"const BOX = { value: "before" };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(props.target);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} target={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before" };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  mutate(props.target);
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} target={BOX} />;
+"#,
+        differs: true,
+    },
+    // #195: a closure of the parent mutates the object, called unbound.
+    Probe {
+        name: "parent-closure",
+        once: r#"const BOX = { value: "before" };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const bump = props.bump;
+  bump();
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} bump={() => { BOX.value = "after"; }} />;
+"#,
+        fixed: r#"const BOX = { value: "before" };
+function Mailbox(props) {
+  const bump = props.bump;
+  bump();
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} bump={() => { BOX.value = "after"; }} />;
+"#,
+        differs: true,
+    },
+    // #195 (the #200 review): a getter writing `this.value` while a copy is spread, the copy
+    // handed on nowhere.
+    Probe {
+        name: "spread-getter",
+        once: r#"const BOX = { value: "before", get x() { this.value = "after"; return 1; } };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const copy = { ...props.inbox };
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before", get x() { this.value = "after"; return 1; } };
+function Mailbox(props) {
+  const copy = { ...props.inbox };
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
+    // A proxy's `ownKeys` trap writing while a copy is spread.
+    Probe {
+        name: "spread-own-keys",
+        once: r#"const TARGET = { value: "before" };
+const BOX = new Proxy(TARGET, { ownKeys(t) { t.value = "after"; return Reflect.ownKeys(t); } });
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const copy = { ...props.inbox };
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const TARGET = { value: "before" };
+const BOX = new Proxy(TARGET, { ownKeys(t) { t.value = "after"; return Reflect.ownKeys(t); } });
+function Mailbox(props) {
+  const copy = { ...props.inbox };
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
+    // A member closing over its parent, reached through a spread copy.
+    Probe {
+        name: "closing-member",
+        once: r#"const BOX = { value: "before", reset() { BOX.value = "after"; } };
+function mutate(copy) { copy.reset(); }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const done = mutate({ ...props.inbox });
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before", reset() { BOX.value = "after"; } };
+function mutate(copy) { copy.reset(); }
+function Mailbox(props) {
+  const done = mutate({ ...props.inbox });
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
+    // A getter returning `this`: a value beside the local that is the local's object.
+    Probe {
+        name: "getter-this",
+        once: r#"const BOX = { value: "before", get self() { return this; } };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  mutate(props.inbox.self);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        fixed: r#"const BOX = { value: "before", get self() { return this; } };
+function mutate(box) { box.value = "after"; }
+function Mailbox(props) {
+  mutate(props.inbox.self);
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={BOX} />;
+"#,
+        differs: true,
+    },
     // The same spread, the member's own local: the code gets the object the moved read returns
     // (it cannot reach `inbox` itself), so the fix is offered and renders the same.
     Probe {
@@ -218,7 +425,7 @@ function Mailbox(props) {
   const done = mutate({ ...props.inbox });
   return <p>{value.text}</p>;
 }
-export const App = () => <Mailbox inbox={INBOX} />;
+export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -234,7 +441,7 @@ function Mailbox(props) {
   mutate(value);
   return <p>{value.text}</p>;
 }
-export const App = () => <Mailbox inbox={INBOX} />;
+export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -248,7 +455,7 @@ function Mailbox(props) {
   console.log("rendered");
   return <p>{value}</p>;
 }
-export const App = () => <Mailbox inbox={INBOX} />;
+export const App = () => <Mailbox inbox={{ value: "before" }} />;
 "#,
         fixed: FIX,
         differs: false,

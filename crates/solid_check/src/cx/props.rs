@@ -77,6 +77,20 @@ impl CheckCx<'_, '_> {
         self.prop_constancy().prop(id, key)
     }
 
+    /// Whether `props.key` of the component `id` reads the same object at every read, at every
+    /// render site ([`PropConstancy::stable`]): constant, and never a new object built behind a
+    /// getter. Built only for a component this module renders alone.
+    pub fn prop_stable(&self, id: FnId, key: &str) -> bool {
+        self.renders_alone(id) && self.prop_constancy().stable(id, key)
+    }
+
+    /// Whether every render site of the component `id` is a tag passing, along `path`, object
+    /// literals of data properties down to a stable value ([`PropConstancy::literal`]). Built
+    /// only for a component this module renders alone.
+    pub fn props_literal_path(&self, id: FnId, path: &[&str]) -> bool {
+        self.renders_alone(id) && self.prop_constancy().literal(id, path)
+    }
+
     /// Whether every render site of `id` is a tag of this module, from the call graph alone
     /// ([`PropConstancy::qualifies`]): the cheap test before the walk, kept by function.
     pub fn renders_alone(&self, id: FnId) -> bool {

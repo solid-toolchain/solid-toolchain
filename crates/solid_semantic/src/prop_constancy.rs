@@ -186,6 +186,23 @@ struct Component {
     /// Each key passed at some tag: `None` while every value is constant, else the first value
     /// that is not.
     keys: FxHashMap<CompactStr, Option<Span>>,
+    /// The keys some tag passes behind a getter whose constant value is a new object at each
+    /// evaluation (`items={[CONFIG.a]}`): the same value, never the same object.
+    fresh: FxHashSet<CompactStr>,
+    /// The tags (named or member) added: each a summary.
+    tags: u32,
+    /// Each key path a tag passes inside object literals ([`Summary::literals`]): how many tags
+    /// pass one there, whether every one of them is an object literal there, and whether every
+    /// one of them is stable (the same value, the same object, at every read).
+    literals: FxHashMap<Vec<CompactStr>, LiteralPath>,
+}
+
+/// What the tags pass at a key path inside object literals ([`Component::literals`]).
+#[derive(Clone, Copy, Debug)]
+struct LiteralPath {
+    tags: u32,
+    object: bool,
+    stable: bool,
 }
 
 impl Component {
@@ -201,6 +218,18 @@ impl Component {
                 *slot = changing;
             }
         }
+        self.fresh.extend(summary.fresh);
+        for (path, found) in summary.literals {
+            solid_kernel::work::tick();
+            let slot = self.literals.entry(path).or_insert(LiteralPath {
+                tags: 0,
+                object: true,
+                stable: true,
+            });
+            slot.tags += 1;
+            slot.object &= found.object;
+            slot.stable &= found.stable;
+        }
     }
 }
 
@@ -212,6 +241,47 @@ struct Summary {
     unknown: Option<Unproven>,
     /// `{...name}`: the binding, its identifier's start, the spread.
     spreads: Vec<(SymbolId, u32, Span)>,
+    /// The keys whose value is constant only behind a getter that builds a new object at each
+    /// read ([`Component::fresh`]).
+    fresh: Vec<CompactStr>,
+    /// The key paths an attribute's object literal shows, each once ([`literal_paths`]): an
+    /// attribute `inbox={{ value: v }}` gives `inbox` (an object) and `inbox.value`.
+    literals: Vec<(Vec<CompactStr>, LiteralPath)>,
+}
+
+impl Summary {
+    /// Each key path once, from a key passed once: a key passed twice at a tag (an attribute
+    /// written again, or given by a spread too), any key a spread of a binding may give, and a
+    /// path a literal shows twice (`{ value: a, value: b }`) are no literal path there.
+    fn unique_literals(&mut self) {
+        if self.literals.is_empty() {
+            return;
+        }
+        if !self.spreads.is_empty() {
+            self.literals.clear();
+            return;
+        }
+        let mut keys: FxHashMap<&str, u32> = FxHashMap::default();
+        for (key, _) in &self.found {
+            solid_kernel::work::tick();
+            *keys.entry(key.as_str()).or_default() += 1;
+        }
+        let mut paths: FxHashMap<Vec<CompactStr>, Option<LiteralPath>> = FxHashMap::default();
+        for (path, found) in self.literals.drain(..) {
+            solid_kernel::work::tick();
+            let once = path
+                .first()
+                .is_some_and(|key| keys.get(key.as_str()) == Some(&1));
+            paths
+                .entry(path)
+                .and_modify(|slot| *slot = None)
+                .or_insert(once.then_some(found));
+        }
+        self.literals = paths
+            .into_iter()
+            .filter_map(|(path, found)| Some((path, found?)))
+            .collect();
+    }
 }
 
 /// Per-prop constancy of the module's components (see the module documentation).
@@ -382,6 +452,7 @@ impl PropConstancy {
                 continue;
             };
             component.seen += 1;
+            component.tags += 1;
             for &(symbol, _, span) in &summary.spreads {
                 spread(id, symbol, span, component);
             }
@@ -534,6 +605,54 @@ impl PropConstancy {
         }
     }
 
+    /// Whether `props.key` of the component `id` reads the same object at every read, at every
+    /// render site: [`PropConstancy::prop`] is constant, and no tag passes the value behind a
+    /// getter that builds a new object at each read (`items={[CONFIG.a]}`: constant, a new
+    /// array each time). What a component that hands its local on to code that may mutate it
+    /// needs of the value it moves the read of.
+    pub fn stable(&self, id: FnId, key: &str) -> bool {
+        self.prop(id, key).is_constant()
+            && self
+                .seen(id)
+                .is_some_and(|component| !component.fresh.contains(key))
+    }
+
+    /// Whether every render site of the component `id` is a tag, and every tag passes at
+    /// `path`'s first key an object literal of data properties ([`literal_paths`]), each key
+    /// of `path` but the last naming such a literal again, and the last one a stable value:
+    /// `props.inbox.value` (`["inbox", "value"]`) reads at every tag what the tag wrote
+    /// there (`inbox={{ value: v }}`, `v` evaluated once or constant), through objects that no
+    /// code but the component's own holds, and that hold no getter, method or prototype of
+    /// their own. `false` for a path of fewer than two keys, a component with a spread or a
+    /// namespaced attribute at a tag, or rendered by a direct call or a row callback.
+    pub fn literal(&self, id: FnId, path: &[&str]) -> bool {
+        let Some(component) = self.seen(id) else {
+            return false;
+        };
+        if path.len() < 2
+            || component.unknown.is_some()
+            || component.tags == 0
+            || component.tags != component.seen
+            || !component.rows.is_empty()
+            || !component.for_rows.is_empty()
+        {
+            return false;
+        }
+        let mut prefix: Vec<CompactStr> = Vec::with_capacity(path.len());
+        for (index, key) in path.iter().enumerate() {
+            solid_kernel::work::tick();
+            prefix.push((*key).into());
+            let Some(found) = component.literals.get(&prefix) else {
+                return false;
+            };
+            let last = index + 1 == path.len();
+            if found.tags != component.tags || (!last && !found.object) || (last && !found.stable) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Whether every prop of the component `id` never changes (a rest pattern's object holds
     /// them all), and its keys are fixed at every tag (no spread).
     pub fn every(&self, id: FnId) -> Constancy {
@@ -660,7 +779,21 @@ impl Tags<'_> {
                             Some(JSXAttributeValue::ExpressionContainer(container)) => {
                                 match container.expression.as_expression() {
                                     Some(expression) => {
-                                        self.plain(expression, true) || constant(expression)
+                                        let plain = self.plain(expression, true);
+                                        literal_paths(
+                                            key,
+                                            expression,
+                                            plain,
+                                            constant,
+                                            &mut summary.literals,
+                                        );
+                                        plain || {
+                                            let fixed = constant(expression);
+                                            if fixed && builds_object(expression) {
+                                                summary.fresh.push(key.into());
+                                            }
+                                            fixed
+                                        }
                                     }
                                     None => false,
                                 }
@@ -682,7 +815,7 @@ impl Tags<'_> {
                         summary
                             .spreads
                             .push((symbol, identifier.span.start, spread.span));
-                    } else if !self.literal_spread(&spread.argument, &mut summary.found) {
+                    } else if !self.literal_spread(&spread.argument, &mut summary) {
                         summary.unknown.get_or_insert(Unproven::Spread(spread.span));
                     }
                 }
@@ -709,6 +842,7 @@ impl Tags<'_> {
                 .found
                 .push(("children".into(), (!text).then_some(span)));
         }
+        summary.unique_literals();
         summary
     }
 
@@ -737,6 +871,7 @@ impl Tags<'_> {
             .get_mut(&id)
             .expect("a qualifying component");
         component.seen += 1;
+        component.tags += 1;
         component.see(symbol);
         component.closing.extend(closing);
         component.add(summary);
@@ -922,31 +1057,39 @@ impl Tags<'_> {
 
     /// A spread of an object literal of plain data properties at static keys: each its own
     /// attribute. `false` for anything else.
-    fn literal_spread(
-        &self,
-        argument: &Expression<'_>,
-        found: &mut Vec<(CompactStr, Option<Span>)>,
-    ) -> bool {
+    fn literal_spread(&self, argument: &Expression<'_>, summary: &mut Summary) -> bool {
         let Expression::ObjectExpression(object) = argument.without_parentheses() else {
             return false;
         };
         // The literal passed as it is, one source object: every value read from it is the one
         // evaluated when the tag ran.
         let plain = self.plain(argument, false);
-        let start = found.len();
+        let start = summary.found.len();
+        let fresh = summary.fresh.len();
         for property in &object.properties {
             solid_kernel::work::tick();
             let ObjectPropertyKind::ObjectProperty(property) = property else {
-                found.truncate(start);
+                summary.found.truncate(start);
+                summary.fresh.truncate(fresh);
                 return false;
             };
             // A data property at a static key (a getter or a method is another kind).
             let Some(key) = static_key(&property.key) else {
-                found.truncate(start);
+                summary.found.truncate(start);
+                summary.fresh.truncate(fresh);
                 return false;
             };
-            let fixed = key != "ref" && (plain || (self.constant)(&property.value));
-            found.push((key.into(), (!fixed).then_some(property.span)));
+            let fixed = key != "ref"
+                && (plain || {
+                    let fixed = (self.constant)(&property.value);
+                    if fixed && builds_object(&property.value) {
+                        summary.fresh.push(key.into());
+                    }
+                    fixed
+                });
+            summary
+                .found
+                .push((key.into(), (!fixed).then_some(property.span)));
         }
         true
     }
@@ -971,6 +1114,133 @@ fn static_key<'b>(key: &'b PropertyKey<'_>) -> Option<&'b str> {
         _ => None,
     }
     .filter(|key| *key != "__proto__")
+}
+
+/// How many keys deep [`literal_paths`] follows nested literals.
+const LITERAL_DEPTH: usize = 8;
+
+/// Whether an object literal holds only data properties at static keys (no getter, setter,
+/// method, spread, computed key or `__proto__`): what it holds at a key is that property's
+/// value, which no code of its own computes, and nothing names the literal itself.
+fn data_object(object: &ObjectExpression<'_>) -> bool {
+    object.properties.iter().all(|property| {
+        solid_kernel::work::tick();
+        matches!(property, ObjectPropertyKind::ObjectProperty(property)
+            if static_key(&property.key).is_some())
+    })
+}
+
+/// The key paths an attribute's value (`expression`, at `key`) shows through object literals of
+/// data properties ([`data_object`]), into `out`: `key` itself when its value is one, then each
+/// of its properties, through nested literals (up to [`LITERAL_DEPTH`] keys; a worklist). A
+/// path is an object when its value is such a literal, and stable when it reads the same value,
+/// the same object, at every read of the prop: always when the compiler passes the attribute
+/// plain (evaluated once, when the tag runs); behind a getter (the literal built again at each
+/// read) when the value is constant and builds no object ([`builds_object`]). An object built
+/// behind a getter is new at each read, which nothing else holds: what matters is what it
+/// holds.
+fn literal_paths(
+    key: &str,
+    expression: &Expression<'_>,
+    plain: bool,
+    constant: &dyn Fn(&Expression<'_>) -> bool,
+    out: &mut Vec<(Vec<CompactStr>, LiteralPath)>,
+) {
+    let Expression::ObjectExpression(object) = unwrapped(expression) else {
+        return;
+    };
+    if !data_object(object) {
+        return;
+    }
+    let root = vec![CompactStr::from(key)];
+    out.push((
+        root.clone(),
+        LiteralPath {
+            tags: 1,
+            object: true,
+            stable: plain,
+        },
+    ));
+    let mut stack = vec![(root, &**object)];
+    while let Some((path, object)) = stack.pop() {
+        for property in &object.properties {
+            solid_kernel::work::tick();
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                continue;
+            };
+            let Some(name) = static_key(&property.key) else {
+                continue;
+            };
+            let mut child = path.clone();
+            child.push(name.into());
+            let value = &property.value;
+            match unwrapped(value) {
+                Expression::ObjectExpression(inner)
+                    if child.len() < LITERAL_DEPTH && data_object(inner) =>
+                {
+                    out.push((
+                        child.clone(),
+                        LiteralPath {
+                            tags: 1,
+                            object: true,
+                            stable: plain,
+                        },
+                    ));
+                    stack.push((child, &**inner));
+                }
+                _ => out.push((
+                    child,
+                    LiteralPath {
+                        tags: 1,
+                        object: false,
+                        stable: plain || (constant(value) && !builds_object(value)),
+                    },
+                )),
+            }
+        }
+    }
+}
+
+/// Whether evaluating `expression` may build a new object (a literal, a function, a call's
+/// result, `new`, a regular expression, JSX): a constant such value is equal at each
+/// evaluation, never the same object. A worklist over the operands that may be the value.
+fn builds_object(expression: &Expression<'_>) -> bool {
+    let mut stack = vec![expression];
+    while let Some(expression) = stack.pop() {
+        solid_kernel::work::tick();
+        match unwrapped(expression) {
+            Expression::ConditionalExpression(conditional) => {
+                stack.push(&conditional.consequent);
+                stack.push(&conditional.alternate);
+            }
+            Expression::LogicalExpression(logical) => {
+                stack.push(&logical.left);
+                stack.push(&logical.right);
+            }
+            Expression::SequenceExpression(sequence) => {
+                stack.extend(sequence.expressions.last());
+            }
+            Expression::AssignmentExpression(assignment) => stack.push(&assignment.right),
+            Expression::Identifier(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UnaryExpression(_)
+            | Expression::UpdateExpression(_)
+            | Expression::PrivateInExpression(_)
+            | Expression::ThisExpression(_)
+            | Expression::Super(_) => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// The keys of an object literal of data properties at static keys (no getter, setter,
