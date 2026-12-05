@@ -181,7 +181,7 @@ fn the_depth_measure_counts_every_level() {
 fn a_module_deeper_than_the_constants_walk_is_opaque() {
     // `MAX_DEPTH` levels with 4 MB of stack left (about 1.5 MB in a debug build).
     for (name, (opaque, answer)) in each_shape(4 << 20, |program, scoping| {
-        let values = Values::find(program, scoping, &Imports::find(program), None);
+        let values = Values::find(program, scoping, &Imports::find(program), None, false);
         let answer = scoping
             .get_root_binding("qd".into())
             .map(|symbol| values.binding(symbol));
@@ -215,6 +215,7 @@ fn a_long_chain_is_walked_without_counting_its_length() {
                     &scoping,
                     &Imports::find(&module.program),
                     None,
+                    false,
                 );
                 assert!(!values.opaque());
                 let symbol = scoping.get_root_binding("qd".into()).unwrap();

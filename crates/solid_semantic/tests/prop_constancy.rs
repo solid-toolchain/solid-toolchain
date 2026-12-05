@@ -22,7 +22,7 @@ fn constancy(source: &str, name: &str, key: &str) -> (Constancy, Constancy) {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let inputs = Inputs {
         scoping: &scoping,
@@ -834,7 +834,7 @@ fn ask_all(source: &str, components: usize, props: usize) {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let inputs = Inputs {
         scoping: &scoping,
@@ -908,7 +908,7 @@ fn ask_marked(source: &str, count: usize, keys: usize) {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let inputs = Inputs {
         scoping: &scoping,

@@ -7,6 +7,7 @@ use oxc_ast::ast::{Expression, JSXAttributeValue, ObjectExpression};
 use oxc_syntax::symbol::SymbolId;
 use solid_semantic::Import;
 use solid_semantic::values::{Exported, Outside, Value};
+use solid_syntax::comments::Kinds;
 
 use crate::CheckCx;
 
@@ -41,7 +42,10 @@ impl CheckCx<'_, '_> {
     /// `Known`, `OneOf`, `Dynamic` with its source, or `Unknown`), in the confident core the
     /// module documents. Imports are `Dynamic`, but for an exported constant the host's module
     /// summaries prove ([`CheckCx::imported`]: a project host's D8 `const` lines), which reads as
-    /// a local `const` of that value; an opaque module (`eval`, a classic script) answers `Unknown`. So
+    /// a local `const` of that value; an opaque module (`eval`, a classic script) answers `Unknown`.
+    /// A `.jsx`/`.tsx` file with no `import` or `export` that Solid's transform compiles into a
+    /// module is one (`solid_semantic::script::compiled_module`): the check host's premise,
+    /// unless a `@jsx…` pragma names another transform. So
     /// does a module deeper than [`MAX_PLANNED_DEPTH`](crate::depth::MAX_PLANNED_DEPTH), as for
     /// [`CheckCx::render`], with the reason [`CheckCx::depth`]: the constants' walk recurses on
     /// the tree, and a rule asks from inside the check's own walk, as deep as the node it checks.
@@ -51,11 +55,17 @@ impl CheckCx<'_, '_> {
                 return solid_semantic::Values::unknown();
             }
             let outside = self.outside();
+            let program = &self.module.program;
+            // The comments' kinds are read only where the answer matters (no module syntax).
+            let solid_jsx = solid_semantic::script::is_script(program)
+                && solid_semantic::script::jsx_file(self.module.source_type)
+                && !self.comments().all().intersects(Kinds::JSX_PRAGMA);
             solid_semantic::Values::find(
-                &self.module.program,
+                program,
                 &self.facts.scoping,
                 self.imports(),
                 outside.as_ref().map(|outside| outside as &dyn Outside),
+                solid_jsx,
             )
         })
     }

@@ -8,9 +8,10 @@
 //!
 //! Answer: `Ok(())`, or [`Unused`] with its reason. Confident core: the module documentation of
 //! `solid_semantic::retained` (what the module keeps: every rule errs towards "dropped") and of
-//! `solid_semantic::modes` (a kept use counts in a build only when it may run there:
-//! [`solid_semantic::modes::Run::possible`], so a use behind `import.meta.env.SSR`,
-//! `process.env.NODE_ENV` or any condition the build may fold is unknown, never a proof). The
+//! `solid_semantic::modes` (a kept use counts in a build only when the build may keep it:
+//! [`solid_semantic::modes::Run::kept`], so a use behind `import.meta.env.SSR`,
+//! `process.env.NODE_ENV` or any condition the build may fold is unknown, never a proof; one in
+//! a component's props or children counts, #185). The
 //! build is the host's ([`CheckCx::module_build`], the one fact of which build runs a module:
 //! a compile's own, a project's with no server render by what it resolves for); where the
 //! host does not know it (a server render exists, a test runner's module, another renderer),
@@ -64,7 +65,7 @@ impl<'c> CheckCx<'c, '_> {
             let mut last = Run::Never;
             let runs = uses.iter().any(|span| {
                 last = self.reach(*span).of(build);
-                last.possible() == Some(true)
+                last.kept() == Some(true)
             });
             if !runs {
                 return Err(Unused::Build(build, last));

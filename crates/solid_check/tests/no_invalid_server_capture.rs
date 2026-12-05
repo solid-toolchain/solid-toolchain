@@ -184,6 +184,24 @@ fn the_pass_s_decisions() {
 /// same token: the rule asks the type layer (`Ask::Rejected` with TS2683) and stays silent where
 /// TypeScript rejects that `this`. A typed receiver, an unchecked file and a run without a type
 /// layer keep the report. `arguments` (no TypeScript error) is never asked.
+/// A `.jsx` file with no `import` or `export`: the rule's constants fold it as the module the
+/// compile makes of it (`solid_semantic::Values::compiled`), the pass's do not (it finds a
+/// possible classic script opaque). Its dead-code proof is the pass's: `on` folds only once
+/// the file says it is a module.
+#[test]
+fn a_classic_script_s_dead_code_is_the_pass_s() {
+    let jsx = solid_kernel::SourceType::from_path("probe.jsx").unwrap();
+    let body = "const on = false;\nconst v = <p />;\nfunction make(local) {\n  return async () => { \"use server\"; return on && local; };\n}\n";
+    assert_eq!(
+        spans(body, &check_in(RULE, body, false, jsx)),
+        ["local"],
+        "{body}"
+    );
+    // The same function exported: a module by its text, where the pass folds `on`.
+    let module = body.replace("function make", "export function make");
+    assert!(check_in(RULE, &module, false, jsx).is_empty(), "{module}");
+}
+
 #[test]
 fn this_typescript_rejects_is_typescript_s() {
     use solid_check::types::{Answer, Ask};

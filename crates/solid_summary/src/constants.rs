@@ -218,7 +218,7 @@ pub(crate) fn exported_constants(
         }
     };
     let imports = solid_semantic::Imports::find(program);
-    let values = Values::find(program, scoping, &imports, None);
+    let values = Values::find(program, scoping, &imports, None, false);
     let mut found: Vec<(String, Constant)> = candidates
         .into_iter()
         .filter_map(|(name, candidate)| {

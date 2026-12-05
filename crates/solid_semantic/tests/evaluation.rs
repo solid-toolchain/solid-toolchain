@@ -57,7 +57,7 @@ fn answers_at(source: &str, path: &str, host: Host) -> Answers {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, host);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let inputs = Inputs {
         scoping: &scoping,
@@ -986,7 +986,7 @@ export const all = [o.x[read()], store.a.b[read()], [read()].filter(Boolean).fil
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let inputs = Inputs {
         scoping: &scoping,
@@ -1117,7 +1117,7 @@ fn asking_every_expression_is_linear() {
         let scoping = build_scoping(&module);
         let imports = Imports::find(&module.program);
         let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-        let values = Values::find(&module.program, &scoping, &imports, None);
+        let values = Values::find(&module.program, &scoping, &imports, None, false);
         let origins = Origins::find(&module.program, &scoping, &imports);
         let inputs = Inputs {
             scoping: &scoping,

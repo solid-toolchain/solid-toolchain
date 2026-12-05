@@ -465,11 +465,56 @@ fn strings() {
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert_eq!(found[0].2, "", "{body}");
     }
-    // In an opaque module (no `import` or `export`: maybe a classic script) the constants
-    // answer nothing: reported, no fix.
+    // No `import` or `export`: in a `.jsx` or `.tsx` file a native element makes the compiled
+    // file a module (`solid_semantic::script::compiled_module`), so the constants know the
+    // string: fixed. Not in a source with no path (`SourceType::jsx()`): Solid's plugin compiles
+    // only those files by default. Opaque there: reported, no fix.
+    let paths = ["probe.jsx", "probe.tsx"].map(|path| Setup {
+        dialect: SourceType::from_path(path).unwrap(),
+        ..JSX
+    });
+    for setup in &paths {
+        let found = reports(setup, r#"const v = <p style="color: red" />;"#);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].2, r#"const v = <p style={{"color":"red"}} />;"#);
+    }
     let found = reports(&JSX, r#"const v = <p style="color: red" />;"#);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].2, "");
+    for setup in &paths {
+        // Otherwise it may be a classic script, opaque: reported, no fix. A `@jsx` pragma
+        // names another transform; a `with` or a function a sloppy block also binds in its
+        // function (Annex B) is where the scopes, built for a script, are not the module's; an
+        // HTML-like comment or a top-level `await` read as a name is where the grammar is not
+        // the module's; a component's element or a fragment compiles to no import in some mode.
+        for source in [
+            "/** @jsx h */\nconst v = <p style=\"color: red\" />;",
+            "/* @jsxImportSource solid-js */\nconst v = <p style=\"color: red\" />;",
+            "with (o) {}\nconst v = <p style=\"color: red\" />;",
+            "{ function f() {} }\nconst v = <p style=\"color: red\" />;",
+            "function g() { if (x) { function f() {} } }\nconst v = <p style=\"color: red\" />;",
+            "const v = <p style=\"color: red\" />; <!-- note",
+            "const v = <p style=\"color: red\" />;\n--> note",
+            "const t = await + \"\";\nconst v = <p style=\"color: red\" />;",
+        ] {
+            if source.starts_with("with") && setup.dialect.is_typescript() {
+                continue;
+            }
+            let found = reports(setup, source);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_eq!(found[0].2, "", "{source}");
+        }
+        // Strict code, an `async` function or a generator in a block: no Annex B binding.
+        for source in [
+            "\"use strict\";\n{ function f() {} }\nconst v = <p style=\"color: red\" />;",
+            "{ async function f() {} function* g() {} }\nconst v = <p style=\"color: red\" />;",
+            "function g() { \"use strict\"; { function f() {} } }\nconst v = <p style=\"color: red\" />;",
+        ] {
+            let found = reports(setup, source);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_ne!(found[0].2, "", "{source}");
+        }
+    }
 }
 
 #[test]
