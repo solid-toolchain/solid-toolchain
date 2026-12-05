@@ -465,6 +465,56 @@ fn strings() {
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert_eq!(found[0].2, "", "{body}");
     }
+    // C8, #69 item 4: raw server HTML elsewhere in the module (`MARKUP_RAW`: `<Dynamic>`, an
+    // `innerHTML`, a `<script>`, a `<plaintext>`, before the element in its own root too) does
+    // not refuse the fix: both forms print the same bytes, which parse alike wherever they
+    // are. The fix check runs each (`solid_fuzz/fixes/style-prop-raw-markup-*.tsx`).
+    let dynamic = "import { Dynamic } from \"@solidjs/web\";\n";
+    for (body, fixed) in [
+        (
+            r#"<><p style="color: red" /><Dynamic component="b" /></>"#,
+            r#"<><p style={{"color":"red"}} /><Dynamic component="b" /></>"#,
+        ),
+        (
+            r#"<div><Dynamic component={s() ? "plaintext" : "b"} /><p style="color: red">x</p></div>"#,
+            r#"<div><Dynamic component={s() ? "plaintext" : "b"} /><p style={{"color":"red"}}>x</p></div>"#,
+        ),
+        (
+            r#"<div><i innerHTML={"<textarea>"} /><p style="color: red" /></div>"#,
+            r#"<div><i innerHTML={"<textarea>"} /><p style={{"color":"red"}} /></div>"#,
+        ),
+        (
+            r#"<div><script>{"x"}</script><p style="color: red" /><plaintext /></div>"#,
+            r#"<div><script>{"x"}</script><p style={{"color":"red"}} /><plaintext /></div>"#,
+        ),
+        // A `<Dynamic>` that renders the same tag with a style of its own, a spread on an
+        // ancestor (which may hold content or a `ref`, never this element's `style`).
+        (
+            r#"<div><Dynamic component="p" style="color: blue" /><p style="color: red" /></div>"#,
+            r#"<div><Dynamic component="p" style="color: blue" /><p style={{"color":"red"}} /></div>"#,
+        ),
+        (
+            r#"<div {...s()}><p style="color: red" /></div>"#,
+            r#"<div {...s()}><p style={{"color":"red"}} /></div>"#,
+        ),
+    ] {
+        let source = format!("{dynamic}{}", module(body));
+        let found = reports(&JSX, &source);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].2, format!("{dynamic}{}", module(fixed)), "{body}");
+    }
+    // Still no fix where the element's own family may not parse as written: JSX in an
+    // attribute value of the family (`MARKUP_ATTRIBUTE`, the server writes it raw inside the
+    // quotes while static), an HTML element in foreign content (`MARKUP_FOREIGN`).
+    for body in [
+        r#"<div title={<b />}><p style="color: red" /></div>"#,
+        r#"<p style="color: red" title={<b />} />"#,
+        r#"<svg><g><p style="color: red" /></g></svg>"#,
+    ] {
+        let found = reports(&JSX, &module(body));
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].2, "", "{body}");
+    }
     // No `import` or `export`: in a `.jsx` or `.tsx` file a native element makes the compiled
     // file a module (`solid_semantic::script::compiled_module`), so the constants know the
     // string: fixed. Not in a source with no path (`SourceType::jsx()`): Solid's plugin compiles

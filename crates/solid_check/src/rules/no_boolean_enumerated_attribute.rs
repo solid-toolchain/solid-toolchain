@@ -27,16 +27,27 @@
 //!   (`Value::OneOf`) is not proof that the boolean is ever written, nor a fold that holds only
 //!   while the realm's built-ins are intact (`Values::relies_on_builtins`: `String(x)`,
 //!   `.join()`, ...), which a program may replace.
-//! - **The element is built**: it is in its root's tree on a fresh client
-//!   (`Render::in_root_tree`: not where the parser drops or replaces it, `<select>`, `<option>`,
-//!   an ancestor's `innerHTML`, `<template>`, `<noscript>`; unanswered, and silent, in a module
-//!   with a `ref`, a spread or a custom element anywhere, whose code may move it).
+//! - **The element is built**: it is in its root's tree as a fresh client builds it
+//!   (`Render::built_as_written`: not where the parser drops or replaces it, `<select>`,
+//!   `<option>`, an ancestor's `innerHTML` or spread, `<template>`, `<noscript>`, a family with
+//!   an HTML element in foreign content, a client property that may replace children). Code a
+//!   `ref`, a spread or a custom element elsewhere in the module runs at mount is not asked
+//!   (#85 item 4): it may move the element or write the attribute afterwards, as any later
+//!   code may, and the report states what Solid prints for the boolean, not what later code
+//!   does. The element's own `ref` or spread is a writer of the attribute (below).
 //! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
 //!   hydratable SSR): the mode emits the element (`Render::emitted`), and the `draggable`
 //!   sink's writers (`Render::writers`) decide this attribute with no reason that anything else
-//!   on the element writes it (a spread, a ref, another spelling, a custom element, markup the
-//!   parser may rebuild; a hydrating client that adopts the server's markup writes nothing of
-//!   its own, and that markup is the hydratable server's).
+//!   on the element writes it (a spread, a ref, another spelling, a custom element, a family
+//!   the parser may rebuild: JSX in an attribute value of it, HTML in foreign content; a
+//!   hydrating client that adopts the server's markup writes nothing of its own, and that
+//!   markup is the hydratable server's). The reasons are read per cause in each mode (C8):
+//!   raw server HTML elsewhere in the module (`MARKUP_RAW`: a spread or a custom element
+//!   anywhere, an `innerHTML`, a `<script>`) is no such reason. It may keep the parser from
+//!   building the element (a `<plaintext>` before it reads the rest as text), never build it
+//!   with another `draggable`: an element built from the start tag holds the attributes the
+//!   tag writes (a clone the adoption agency makes too), so in every run that builds it the
+//!   state is the one reported.
 //! - **Nothing hydrates**: the host says `hydratable: false` or `serverRender: false`. A
 //!   hydrating client adopts whatever element the server printed at that place, which another
 //!   JSX branch (`isServer`, a prop) may have printed with the keyword: the writers of this
@@ -219,9 +230,10 @@ fn kept_everywhere(
     let node = element.node_id();
     // The parser makes an element of it where it is written: not dropped in a `<select>` or an
     // `<option>`, replaced by an ancestor's `innerHTML`, inert in a `<template>`, text in a
-    // `<noscript>` (the render facts' tree membership, answered on a fresh client; the
-    // server's markup is the same layout, parsed by the same rules).
-    if render.in_root_tree(node, Mode::Dom) != Some(true) {
+    // `<noscript>` (the render facts' tree membership as the fresh client builds it, before
+    // user code at mount, which may change anything afterwards; the server's markup is the
+    // same layout, parsed by the same rules).
+    if render.built_as_written(node, Mode::Dom) != Some(true) {
         return false;
     }
     let sink = Sink::Attribute("draggable".to_owned());
@@ -243,10 +255,15 @@ fn kept_everywhere(
             return false;
         };
         let writers = writers.of(&sink);
+        // Raw server HTML elsewhere in the module (`MARKUP_RAW`, in the markup modes: a spread
+        // or a custom element anywhere, an `innerHTML`, a `<script>`) may keep the parser from
+        // building the element, never give it another `draggable`: an element built from its
+        // start tag holds the attributes the tag writes.
+        let reasons = writers.reasons.without(Reasons::MARKUP_RAW);
         let reasons = if mode == Mode::DomHydratable {
-            writers.reasons.without(Reasons::ADOPTED)
+            reasons.without(Reasons::ADOPTED)
         } else {
-            writers.reasons
+            reasons
         };
         let kept = reasons.is_empty()
             && writers.winner.is_some_and(|index| {

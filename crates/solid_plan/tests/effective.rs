@@ -2839,3 +2839,62 @@ fn the_platform_fills_selectedcontent() {
         }
     }
 }
+
+/// `built_as_written` is `in_root_tree` without its premise on user code at mount (#85 item 4):
+/// a `ref`, a spread or a custom element elsewhere in the module no longer unanswers the tree;
+/// what the parser drops and what an ancestor's content writer may replace still does.
+#[test]
+fn built_as_written_lifts_only_code_at_mount() {
+    let answers = |source: &str| {
+        let planned = plan_of(source);
+        let b = nodes(&planned.plans, "b")[0];
+        let facts = facts_for(&planned);
+        WEB.map(|mode| {
+            (
+                facts.in_root_tree(&planned.plans, b, mode),
+                facts.built_as_written(&planned.plans, b, mode),
+            )
+        })
+    };
+    // `in_root_tree` unanswered in every mode; `built_as_written` `answer` on a fresh client.
+    let fresh = |answer: Option<bool>| {
+        WEB.map(|mode| (None, if mode == Mode::Dom { answer } else { None }))
+    };
+    // Code at mount elsewhere: only `built_as_written` answers, on a fresh client.
+    for source in [
+        r#"const v = <div><i ref={r} /><b /></div>;"#,
+        r#"const v = <div><b /><i ref={r} /></div>;"#,
+        r#"const v = <div><my-el /><b /></div>;"#,
+        r#"const v = <div><i is="my-i" /><b /></div>;"#,
+        r#"const v = <div><i {...p} /><b /></div>;"#,
+        r#"const v = <><div><b /></div><Box ref={r} /><i ref={r} /></>;"#,
+    ] {
+        assert_eq!(answers(source), fresh(Some(true)), "{source}");
+    }
+    // Without such code the two agree.
+    let plain = answers(r#"const v = <div><i /><b /></div>;"#);
+    for (mode, (rendered, built)) in WEB.into_iter().zip(plain) {
+        assert_eq!(rendered, built, "{mode:?}");
+        assert_eq!(built, (mode == Mode::Dom).then_some(true), "{mode:?}");
+    }
+    // Still unanswered: an ancestor's `ref` or spread (a writer of its content), the
+    // element's own spread, the parser's drops, an ancestor's `innerHTML`, a client property
+    // that may replace children, HTML in foreign content.
+    for source in [
+        r#"const v = <div ref={r}><b /></div>;"#,
+        r#"const v = <div {...p}><b /></div>;"#,
+        r#"const v = <div><i ref={r} /><b {...p} /></div>;"#,
+        r#"const v = <div><i ref={r} /><select><option><b /></option></select></div>;"#,
+        r#"const v = <div><i ref={r} /><template><b /></template></div>;"#,
+        r#"const v = <div><i ref={r} /><p innerHTML={h}><b /></p></div>;"#,
+        r#"const v = <div><select prop:length={0} /><b /></div>;"#,
+        r#"const v = <svg><div><i ref={r} /><b /></div></svg>;"#,
+    ] {
+        assert_eq!(answers(source), fresh(None), "{source}");
+    }
+    // What the mode never builds is never built (a `<noscript>`'s children on a client).
+    let noscript = answers(r#"const v = <div><i ref={r} /><noscript><b /></noscript></div>;"#);
+    for (mode, (rendered, built)) in WEB.into_iter().zip(noscript) {
+        assert_eq!(rendered, built, "{mode:?}");
+    }
+}

@@ -41,8 +41,8 @@ There is no fix: the keyword is not an equivalent rewrite of what Solid prints.
 | Is it an HTML element? | `solid_plan::breaks_out`: a tag the HTML parser makes an HTML element of wherever it is written (the tree builder's breakout list: `div`, `span`, `li`, `p`, `img`, ...); not a universal renderer's (`universal_tag`, `RenderConfig::dom_tag`) | any other tag (`button`, `a`, `section`, an SVG or MathML element, a custom element, a component) |
 | Is the value the boolean? | `CheckCx::attribute_value`: `Value::Known(Const::Bool(..))`, or a bare attribute | a choice (`Value::OneOf`), a signal, a prop, a call, a fold through a built-in a program may replace (`Values::relies_on_builtins`: `String(true) === "true"`) |
 | Does the state differ? | `true` on a tag whose `auto` state is not draggable (not `img`, `embed`); `false` on `img` | the states agree |
-| Is the element built? | `Render::in_root_tree(node, Dom)` | dropped or replaced by the parser (`<select>`, `<option>`, an ancestor's `innerHTML`, `<template>`, `<noscript>`); a module with a `ref`, spread or custom element anywhere (unanswered) |
-| Is this attribute what every web mode leaves? | per mode (DOM, hydratable DOM, SSR, hydratable SSR): `Render::emitted`, `Writers::of(Sink::Attribute("draggable"))` with this attribute the winner and no reason (a hydrating client's `ADOPTED` aside: it keeps the hydratable server's markup) | a spread, a ref on the element, another spelling (`Draggable`, `prop:draggable`), a custom element, markup the parser may rebuild |
+| Is the element built? | `Render::built_as_written(node, Dom)`: the tree as a fresh client builds it, before user code at mount (a `ref`, a spread or a custom element elsewhere may change it afterwards, as any later code may: #85 item 4) | dropped or replaced by the parser (`<select>`, `<option>`, an ancestor's `innerHTML`, `ref` or spread, `<template>`, `<noscript>`, HTML in foreign content, a client property that may replace children) |
+| Is this attribute what every web mode leaves? | per mode (DOM, hydratable DOM, SSR, hydratable SSR): `Render::emitted`, `Writers::of(Sink::Attribute("draggable"))` with this attribute the winner and no reason (a hydrating client's `ADOPTED` aside: it keeps the hydratable server's markup) | a spread, a ref on the element, another spelling (`Draggable`, `prop:draggable`), a custom element, a family the parser may rebuild (`MARKUP_ATTRIBUTE`, `MARKUP_FOREIGN`); raw server HTML elsewhere (`MARKUP_RAW`: a spread or a custom element anywhere, an `innerHTML`, a `<script>`) is no reason, as it may keep the parser from building the element but never builds it with another `draggable` |
 | What does it print? | `effective::print(Sink::Attribute, mode, value)`: `""` for `true`, absent for `false` | (always answered for a boolean) |
 | Does a build render it? | `CheckCx::reach` (`Run::possible`) | both builds `Never` or unknown (an unreferenced function, a dead branch) |
 | Does nothing hydrate? | `RenderConfig::hydratable` known `false`, or `server_render` known `false` | the project may hydrate (`true` or unknown): the hydrating client adopts the server's element, whose writer may be another branch (sol-pr22-r2 B1) |
@@ -50,12 +50,16 @@ There is no fix: the keyword is not an equivalent rewrite of what Solid prints.
 
 ## Runtime evidence
 
-`crates/solid_equiv/tests/no_boolean_enumerated_attribute.rs`: 26 probes compiled by this
+`crates/solid_equiv/tests/no_boolean_enumerated_attribute.rs`: 38 probes compiled by this
 compiler and run against Solid 2.0.4 (`runner/modes.cjs`: DOM, hydratable DOM and SSR, production
 and development; `el.draggable` on the clients, the server's markup through HTML's algorithm,
 which jsdom implements), and through the harness's hydration of the server's markup. Every
 reported probe leaves the other state in every build, every agreeing one the same state, and the
-rule's verdict is the probe's.
+rule's verdict is the probe's. #85 item 4: beside a `ref`, a spread or a custom element elsewhere,
+and raw server HTML before the element (an `innerHTML` whose unclosed `<b draggable="true">` the
+parser reconstructs around it), the element keeps the printed state; where a sibling's `ref`
+writes the attribute at mount, the server's markup holds the printed state and the clients the
+`ref`'s write (reported: the report is what Solid prints, not what later code does).
 
 ## Not reported (false negatives)
 
@@ -65,8 +69,8 @@ rule's verdict is the probe's.
   native state or an ancestor may make the same: sol-pr22 P2).
 - `draggable` on a tag that is no breakout tag (`button`, `a`, `section`, `label`, ...), whose
   namespace depends on its parent (#19's namespace fact will decide it).
-- A module with a `ref`, a spread or a custom element anywhere (the render facts do not answer
-  tree membership there).
+- An element under an ancestor's `ref` or spread (a writer of the ancestor's content), or
+  with its own.
 - A value that is not one known boolean.
 - In a checked file with no type layer, any value.
 - Where the project may hydrate (`hydratable` not known `false`, a server that renders).

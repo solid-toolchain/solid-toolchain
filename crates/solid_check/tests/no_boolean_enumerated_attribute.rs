@@ -270,12 +270,62 @@ fn elements_not_checked() {
         "<div innerHTML={props.h}><b draggable /></div>",
         "<template><b draggable /></template>",
         "<noscript><b draggable /></noscript>",
-        // A ref anywhere in the module: its code may move the element (tree membership is
-        // unanswered).
-        "<div><i ref={props.r} /><b draggable /></div>",
+        // An ancestor's spread may hold content that replaces it; a client property that may
+        // replace children makes the family's tree unknown.
+        "<div {...props}><b draggable /></div>",
+        "<div><select prop:length={0} /><b draggable /></div>",
         // Another spelling.
         "<div Draggable />",
         "<div attr:draggable />",
+    ] {
+        silent(jsx);
+    }
+}
+
+/// #85 item 4: a `ref`, a spread or a custom element elsewhere in the module runs code at
+/// mount, which may change the tree afterwards as any later code may; the rule asks the tree as
+/// the client builds it (`Render::built_as_written`), and the writers per cause in each mode
+/// (C8: the raw server HTML a spread or a custom element makes is no reason). The element's
+/// own `ref` or spread is a writer of the attribute, and an ancestor's `ref` or spread a writer
+/// of its content: still silent.
+#[test]
+fn code_at_mount_elsewhere_is_not_asked() {
+    for (jsx, span) in [
+        ("<div><i ref={props.r} /><b draggable /></div>", "draggable"),
+        ("<div><my-el /><b draggable /></div>", "draggable"),
+        ("<div><i {...props} /><b draggable /></div>", "draggable"),
+        // Raw server HTML elsewhere (`MARKUP_RAW`) may keep the element from being built, never
+        // give it another value.
+        (
+            "<div><i innerHTML={props.h} /><b draggable /></div>",
+            "draggable",
+        ),
+        (
+            "<div><script>{\"x\"}</script><b draggable /></div>",
+            "draggable",
+        ),
+        ("<div><b is=\"my-b\" /><b draggable /></div>", "draggable"),
+        (
+            "<div><i ref={(el) => el.parentNode.querySelector(\"b\").setAttribute(\"draggable\", \"true\")} /><b draggable /></div>",
+            "draggable",
+        ),
+        (
+            "<><i ref={props.r} /><img draggable={false} /></>",
+            "draggable={false}",
+        ),
+    ] {
+        reported(jsx, &[span]);
+    }
+    for jsx in [
+        // An ancestor's own `ref` may write its content (`REF_MAY_WRITE`), which its JSX
+        // children then are not.
+        "<div ref={props.r}><b draggable /></div>",
+        "<div ref={props.r}><b draggable ref={props.s} /></div>",
+        "<div><i ref={props.r} /><b {...props} draggable /></div>",
+        "<div {...props}><i ref={props.r} /><b draggable /></div>",
+        "<div><i ref={props.r} /><select><option><b draggable /></option></select></div>",
+        "<div><i ref={props.r} /><template><b draggable /></template></div>",
+        "<div><i ref={props.r} /><div innerHTML={props.h}><b draggable /></div></div>",
     ] {
         silent(jsx);
     }

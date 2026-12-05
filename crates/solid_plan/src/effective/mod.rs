@@ -137,6 +137,9 @@
 //!   element the mode does not emit. It is membership in the root's tree, not reachability:
 //!   whether a root is mounted at all (a discarded value, a branch of a conditional, a value
 //!   passed to code that drops it, a mount that throws) is never answered.
+//!   [`RenderFacts::built_as_written`] is the same answer without the premise on user code at
+//!   mount (a `ref`, a spread or a custom element anywhere in the module): the tree as the mode
+//!   builds it, which that code may change afterwards, as any later code may.
 //! - **Emission** ([`RenderFacts::emitted`]), except for what a hydrating client adopts, and
 //!   the [`Verdict`]s, which are the compiler's own validation of the elements it emits.
 //!
@@ -313,6 +316,8 @@ struct ElementFacts {
     merged_style: bool,
     emitted: Option<bool>,
     rendered: Option<bool>,
+    /// `rendered` before the premise on user code at mount ([`RenderFacts::built_as_written`]).
+    built: Option<bool>,
     /// The namespace the parser creates it in ([`RenderFacts::namespace`]).
     namespace: Option<Namespace>,
 }
@@ -527,6 +532,25 @@ impl RenderFacts {
             .and_then(|element| element.rendered)
     }
 
+    /// Whether the planned native element at `node` is in its root's tree in `mode` as the mode
+    /// builds it, before any user code runs on the tree: [`RenderFacts::in_root_tree`] without
+    /// its premise that no `ref`, spread or custom element anywhere in the module runs code at
+    /// mount (such code may move or remove the element afterwards, as any later code may).
+    /// Everything else still decides it as there: the parser's own drops and moves (inside a
+    /// `<select>`'s `<option>`, a `<template>`'s inert content, a `<noscript>`, a family with an
+    /// HTML element in foreign content), an ancestor's content writer that is not its plain JSX
+    /// children (`innerHTML`, `textContent`, a spread, which may hold one), the element's own
+    /// spread or a replacing attribute, a client property that may replace children, a
+    /// document shell; only on a fresh client, never of the server's markup. `Some(true)`
+    /// wherever `in_root_tree` is; `None` when not known or not a planned element. Membership,
+    /// not reachability, as `in_root_tree`. Read from the same walk: no other question.
+    pub fn built_as_written(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+        self.mode(plans, mode)
+            .elements
+            .get(&node)
+            .and_then(|element| element.built)
+    }
+
     /// The namespace the HTML parser creates the planned native element at `node` in, in
     /// `mode` (`solid_html::namespace`): on a fresh client (`Mode::Dom`, a universal renderer's)
     /// its template's, from the root's wrapper (`solid_html::xml_wrapper`, its static `xmlns`)
@@ -710,6 +734,9 @@ impl RenderFacts {
             for element in facts.elements.values_mut() {
                 solid_kernel::work::tick();
                 let scan = &scans[element.family];
+                if scan.broken || scan.tree {
+                    element.built = element.built.filter(|built| !built);
+                }
                 if scan.mounted || scan.broken || scan.tree {
                     element.rendered = element.rendered.filter(|rendered| !rendered);
                     if scan.mounted || scan.broken {
@@ -1004,6 +1031,7 @@ impl RenderFacts {
                         merged_style,
                         emitted: public_emitted,
                         rendered: public_rendered,
+                        built: public_rendered,
                         namespace,
                     },
                 );
