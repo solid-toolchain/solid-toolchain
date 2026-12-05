@@ -100,6 +100,18 @@ impl<'c> Render<'c> {
         self.facts.in_root_tree(self.plans, node, mode)
     }
 
+    /// Whether the native element at `node` is in its root's tree in `mode` as the mode builds
+    /// it, before user code runs at mount (`RenderFacts::built_as_written`: `in_root_tree`
+    /// without its premise on a `ref`, spread or custom element elsewhere in the module);
+    /// `None` when not known.
+    pub fn built_as_written(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+    ) -> Option<bool> {
+        self.facts.built_as_written(self.plans, node, mode)
+    }
+
     /// The backend's verdicts on the native element at `node` in `mode`.
     pub fn verdicts(
         self,

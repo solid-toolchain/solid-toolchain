@@ -42,6 +42,10 @@ enum Agree {
     Yes,
     /// Not reported, not asserted (the rule leaves it: another tag, a value it does not know).
     Unasserted,
+    /// Reported: Solid prints the boolean's text (the server's markup is in the other state),
+    /// and user code elsewhere in the module writes the attribute at mount (a sibling's `ref`),
+    /// which the client's readings show (#85 item 4: code at mount is not asked).
+    WrittenAtMount,
 }
 
 struct Probe {
@@ -99,6 +103,87 @@ const PROBES: &[Probe] = &[
         false,
         Agree::No,
         true,
+    ),
+    // #85 item 4: a `ref`, a spread or a custom element elsewhere in the module runs code at
+    // mount, which the rule does not ask (the tree as the client builds it), and the raw server
+    // HTML a spread or a custom element makes (`MARKUP_RAW`) is no reason: reported.
+    probe(
+        "<div><i ref={(el) => { el.title = \"seen\"; }} /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><my-el /><img id=\"t\" draggable={false} /></div>",
+        false,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><b is=\"my-b\" /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><i innerHTML={globalThis.h ?? \"<u>u</u>\"} /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><i {...(YES ? { title: \"s\" } : {})} /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    // Raw server HTML elsewhere (`MARKUP_RAW`) may keep the element from being built (here an
+    // `innerHTML` that opens a `<b>` the parser closes again), never give it another value.
+    probe(
+        "<div><i innerHTML={\"<b draggable=\\\"true\\\">\"} /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><script>{\"x\"}</script><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    // A `<Dynamic>` that renders the same tag with the keyword, beside the element: silent (a
+    // component's markup among the children is not proven to leave the element as written).
+    probe(
+        "<div><Dynamic component=\"b\" draggable=\"true\" /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div><i ref={(el) => el.parentNode.querySelector(\"b\").setAttribute(\"draggable\", \"true\")} /><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::WrittenAtMount,
+        false,
+    ),
+    // Still silent: the element's own `ref` or spread may write the attribute; an ancestor's
+    // `ref` or spread may write its content.
+    probe(
+        "<div ref={(el) => { el.dataset.seen = \"1\"; }}><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div><b id=\"t\" ref={(el) => el.setAttribute(\"draggable\", \"true\")} draggable>x</b></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div {...(YES ? { title: \"s\" } : {})}><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::Unasserted,
+        false,
     ),
     // The states agree: not reported.
     probe(
@@ -188,7 +273,7 @@ const PROBES: &[Probe] = &[
     ),
 ];
 
-const HEADER: &str = "// @ts-nocheck\nimport { isServer, renderToString } from \"@solidjs/web\";\nconst YES = true;\nconst NO = false;\n";
+const HEADER: &str = "// @ts-nocheck\nimport { Dynamic, isServer, renderToString } from \"@solidjs/web\";\nconst YES = true;\nconst NO = false;\n";
 
 /// The probe as the builds run it: `App`, then each build's reading (`m`).
 fn module(probe: &Probe) -> String {
@@ -363,7 +448,8 @@ fn draggable_states_agree_with_the_rule() {
     let mut checked = 0usize;
     for (index, probe) in PROBES.iter().enumerate() {
         let reports = reported(&module(probe), Known::Known(false));
-        if reports != (probe.agree == Agree::No) {
+        let reported_probe = matches!(probe.agree, Agree::No | Agree::WrittenAtMount);
+        if reports != reported_probe {
             failures.push(format!("{}: reported {reports}", probe.jsx));
         }
         let lines = readings[2 * index..2 * index + 2].concat();
@@ -377,6 +463,10 @@ fn draggable_states_agree_with_the_rule() {
                         Agree::No => state == probe.meant,
                         Agree::Yes => state != probe.meant,
                         Agree::Unasserted => false,
+                        // The server prints the boolean's text; the clients read what the
+                        // `ref` wrote over it.
+                        Agree::WrittenAtMount if line.contains(" server: ") => state == probe.meant,
+                        Agree::WrittenAtMount => state != probe.meant,
                     };
                     if wrong {
                         failures.push(format!("{}: {line}", probe.jsx));
@@ -385,7 +475,7 @@ fn draggable_states_agree_with_the_rule() {
             }
         }
         // A reported element is built in every build and environment.
-        if probe.agree == Agree::No
+        if reported_probe
             && lines
                 .iter()
                 .filter(|line| matches!(state(line), Ok(Some(_))))
@@ -476,6 +566,9 @@ fn hydration_keeps_the_server_s_state() {
                 Agree::No => state == probe.meant,
                 Agree::Yes => state != probe.meant,
                 Agree::Unasserted => false,
+                // The server's markup holds the boolean's text; a client the `ref`'s write.
+                Agree::WrittenAtMount if run.starts_with("server") => state == probe.meant,
+                Agree::WrittenAtMount => state != probe.meant,
             };
             if wrong {
                 failures.push(format!("{} {run}: {tree}", probe.jsx));
