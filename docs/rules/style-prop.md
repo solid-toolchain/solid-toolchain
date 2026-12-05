@@ -63,9 +63,13 @@ their declarations where the object prints the very text the string prints.
   template with a substitution. In a file TypeScript may check, a name csstype types with only
   keywords (`position`, `fill-rule`, `mask-type`) may reject the value, which only TypeScript
   tells: the fix is then `Suggestion::verified` (research 2.3, T1; #69 item 2), offered only
-  where the type layer types the edited file and finds no semantic diagnostic the original
-  lacks (`Ask::Verify`): `position: fixed` is fixed, `position: fixd` (TS2322) is not, and with
-  no type layer (`--no-types`) or no answer neither is. The type decides only that the fix
+  where the type layer types the edited file and finds no diagnostic the original lacks
+  (`Ask::Verify`): `position: fixed` is fixed, `position: fixd` (TS2322) is not, and with
+  no type layer (`--no-types`) or no answer neither is. At most 8 such fixes are typed per file
+  (`solid_types::MAX_VERIFIED`); past them the fixes are withheld, in the editor too (no code
+  action asks for them; an edit types the file's first 8 again, which an edit removing some
+  of them brings others into). The human CLI output prints no fixes and
+  types none. The type decides only that the fix
   type-checks; what it renders is the printed text's proof. The object prints the string's own text: the DOM's compiled code is the same,
   byte for byte, and the server's markup too (`style="color:red;"`, whose `;` the server keeps
   and an object does not print, is reported without a fix: under `[style="color:red;"]

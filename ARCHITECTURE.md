@@ -2367,8 +2367,11 @@ answered by tsrs linked into the binary.
     emit (`getDeclarationEmit`: exports, `declare global`/`declare module`, a script's
     globals, with the emit's own diagnostics) and the program's source files must be the
     original's, or the answer is unknown (opus-23 B1: an importer's TS2322, a global clash's
-    TS2403 land in another file). Same declarations and files: no other file's diagnostics
-    can change, and the snapshot read nothing the base's did not (the disk cache's outside
+    TS2403 land in another file). The emit stands for what other files read except where it
+    drops a type they still observe, which answers unknown outright: a `private` member
+    (`new A()["x"]` is typed; the `.d.ts` prints `private x;`), an `@internal` declaration
+    (`stripInternal`), any diagnostic of the emit's own (a type it cannot print; round 2).
+    Same declarations and files: no other file's diagnostics can change, and the snapshot read nothing the base's did not (the disk cache's outside
     inputs stay complete). Clean in every program, all of them asked: yes; new in one: no;
     otherwise unknown. It decides that a fix type-checks under TypeScript 7, never that it
     behaves the same (the rule's proof); a fix clean under 7 and rejected under 6 is the fix

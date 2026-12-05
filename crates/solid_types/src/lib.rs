@@ -88,7 +88,8 @@
 //!   repeats, so one error the fix removes and another of the same text it makes elsewhere are
 //!   two anchors: no. Other files are not checked: the file's declaration emit (what they read
 //!   of it: exports, `declare global`, a script's globals) and the program's source files must
-//!   be the original's, or unknown. New in a program: no; none, the same declarations and files,
+//!   be the original's, or unknown; so is a file whose emit drops a type others still read (a
+//!   `private` member, an `@internal` declaration, an emit diagnostic). New in a program: no; none, the same declarations and files,
 //!   in every program that can hold the file: yes; a failed request, a doubt about the programs,
 //!   a `.tsrx` file: unknown.
 //!
@@ -1112,8 +1113,11 @@ impl TsrsOracle {
     /// and the emit's own diagnostics, by code and text), what every other file of the program
     /// sees of it: its exports, its `declare global` and `declare module` blocks, a script's
     /// globals, its `/// <reference`s. `None`: the request failed, the emit was skipped or
-    /// wrote nothing.
-    fn surface(&mut self, snapshot: u64, project: &Value, path: &str) -> Option<u64> {
+    /// wrote nothing. `Some(None)`: the emit does not stand for what other files see
+    /// ([`lossy_emit`]: a `private` member, whose type the emit drops but `new A()["x"]`
+    /// reads, or any diagnostic of the emit's own, where it could not print a type as the
+    /// checker has it).
+    fn surface(&mut self, snapshot: u64, project: &Value, path: &str) -> Option<Option<u64>> {
         let emitted = self
             .call(
                 "getDeclarationEmit",
@@ -1128,11 +1132,19 @@ impl TsrsOracle {
             return None;
         }
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        let mut lossy = emitted
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .is_some_and(|diagnostics| !diagnostics.is_empty());
         for output in outputs {
             solid_kernel::work::tick();
             let text = output.get("text")?.as_str()?;
+            lossy |= lossy_emit(text);
             hasher.update(&(text.len() as u64).to_le_bytes());
             hasher.update(text.as_bytes());
+        }
+        if lossy {
+            return Some(None);
         }
         // Positions aside (the edits move them): what was reported, as a sorted list.
         let mut reported: Vec<(u64, String)> = emitted
@@ -1156,7 +1168,7 @@ impl TsrsOracle {
             hasher.update(&(message.len() as u64).to_le_bytes());
             hasher.update(message.as_bytes());
         }
-        Some(hasher.digest())
+        Some(Some(hasher.digest()))
     }
 
     /// One [`Ask::Verify`]: the verdict on `edits` applied to `text`, in the judging `projects`
@@ -1167,13 +1179,17 @@ impl TsrsOracle {
     /// - its syntactic and semantic diagnostics are compared with the original's
     ///   ([`verdict`]): a new one is [`Verdict::Breaks`];
     /// - its declaration surface ([`TsrsOracle::surface`]) and the program's source files must
-    ///   be the original's, or [`Verdict::Surface`] (unknown). This is what makes the file's
-    ///   own diagnostics enough: another file of the program reads only the edited file's
-    ///   declarations (an importer's types, a clashing `declare global`), so with the same
-    ///   declarations and the same files no other file's diagnostics can change, and nothing
-    ///   the snapshot reads differs from what the original's read (the disk cache's outside
-    ///   inputs, `TypeReply::inputs`, list the base snapshot's programs). Comparing every
-    ///   file's diagnostics instead would check the whole program per fix.
+    ///   be the original's, or [`Verdict::Surface`] (unknown). Another file of the program
+    ///   reads the edited file through its declarations (an importer's types, a clashing
+    ///   `declare global`), which the emit prints, except where the emit drops a type another
+    ///   file still reads: a `private` member (`new A()["x"]`), an `@internal` declaration under
+    ///   `stripInternal`, a type the emit cannot print (any diagnostic of its own). Those
+    ///   answer [`Verdict::Surface`] outright ([`lossy_emit`]). With the same declarations
+    ///   and the same files, nothing the snapshot reads differs from what the original's read
+    ///   (the disk cache's outside inputs, `TypeReply::inputs`, list the base snapshot's
+    ///   programs). Comparing every importer's diagnostics instead would need the reverse
+    ///   edges, which tsrs does not list and the host's graph does not hold whole (a
+    ///   `require`, an `import()` type, a `/// <reference`).
     ///
     /// Nothing new, the same surface and files, in every program that can hold the file:
     /// [`Verdict::Clean`]. A failed request, a program not rebuilt: unknown.
@@ -1256,7 +1272,13 @@ impl TsrsOracle {
         edits: &[solid_kernel::Edit],
     ) -> Verdict {
         let shifts = Shifts::new(text, edits);
-        let mut same = true;
+        // `@internal` (in the text or the edits): under `stripInternal` the emit leaves the
+        // declaration out on both sides while importers still read it, whatever the program's
+        // options say (opus-23 round 2).
+        let mut same = !text.contains("@internal")
+            && !edits
+                .iter()
+                .any(|edit| edit.replacement.contains("@internal"));
         for (project, before) in projects.iter().zip(before) {
             solid_kernel::work::tick();
             let mut entries = Vec::new();
@@ -1287,7 +1309,8 @@ impl TsrsOracle {
             ) else {
                 return Verdict::Unknown;
             };
-            same = surface == before.surface
+            same = surface.is_some()
+                && surface == before.surface
                 && names.len() == before.files.len()
                 && names
                     .iter()
@@ -1938,6 +1961,31 @@ enum Verdict {
     Unknown,
 }
 
+/// Whether a declaration emit's `text` drops a type another file can still read: it names a
+/// `private` member (a TS `private` property, method, accessor or constructor parameter
+/// property, a JSDoc `@private` in JavaScript, a private constructor), which `.d.ts` prints
+/// without its type while `new A()["x"]` in an importer is typed (opus-23 round 2, B1). A
+/// `private` anywhere in the text counts (a comment's word too: conservative); an ECMAScript
+/// `#private` field, which the emit prints as `#private;` and nothing outside reads, does not.
+fn lossy_emit(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    starts_of(bytes, b"private").any(|at| {
+        let before = at.checked_sub(1).map(|at| bytes[at]);
+        let after = bytes.get(at + 7).copied();
+        !before.is_some_and(|byte| word(byte) || byte == b'#') && !after.is_some_and(word)
+    })
+}
+
+/// The starts of `needle` in `haystack`.
+fn starts_of<'h>(haystack: &'h [u8], needle: &'h [u8]) -> impl Iterator<Item = usize> + 'h {
+    haystack
+        .windows(needle.len())
+        .enumerate()
+        .filter(move |(_, window)| *window == needle)
+        .map(|(at, _)| at)
+}
+
 /// The most [`Ask::Verify`] questions typed per file in a batch (each an overlay of the file
 /// and a check of it): the others are unknown, their fixes withheld. A rule that offers one fix
 /// per element (`solid/style-prop`) would otherwise cost a check of the whole file per element.
@@ -1952,8 +2000,8 @@ type Entry = (u64, String, Option<u64>);
 struct Judged {
     /// Its syntactic and semantic diagnostics.
     entries: Vec<Entry>,
-    /// Its declaration surface ([`TsrsOracle::surface`]).
-    surface: u64,
+    /// Its declaration surface ([`TsrsOracle::surface`]; `None`: the emit is lossy).
+    surface: Option<u64>,
     /// The program's source files ([`config_key`]s), in order.
     files: std::sync::Arc<Vec<String>>,
 }
@@ -2618,6 +2666,24 @@ mod tests {
         assert_eq!(Pragma::of("\"use client\";\n// @ts-check\n"), Pragma::None);
         assert_eq!(Pragma::of("/// @ts-check\nlet a;"), Pragma::Check);
         assert_eq!(Pragma::of("/* open\n// @ts-check\n"), Pragma::None);
+    }
+
+    /// [`lossy_emit`]: a `private` member, whatever it is, but not an ECMAScript `#private`
+    /// field nor a name that holds the word.
+    #[test]
+    fn a_private_member_makes_the_emit_lossy() {
+        assert!(lossy_emit("export declare class A {\n    private x;\n}\n"));
+        assert!(lossy_emit("export declare class A {\n    private m;\n}\n"));
+        assert!(lossy_emit(
+            "export declare class A {\n    private constructor();\n}\n"
+        ));
+        assert!(!lossy_emit("export declare class A {\n    #private;\n}\n"));
+        assert!(!lossy_emit(
+            "export declare const privateKey: string;\nexport declare const isPrivate: boolean;\nexport declare const $private_: 1;\n"
+        ));
+        assert!(!lossy_emit(
+            "export declare class A {\n    protected x: number;\n}\n"
+        ));
     }
 
     #[test]

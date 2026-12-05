@@ -337,8 +337,17 @@ fn a_fix_is_offered_only_where_the_edited_file_type_checks() {
 /// Runs `probe` on `files` (the first one probed) under the flat config; whether its fix is
 /// offered, and the oracle's statistics.
 fn probed_files(probe: &'static Probe, files: &[(&str, &str)]) -> (bool, solid_types::Stats) {
+    probed_config(probe, TSCONFIG, files)
+}
+
+/// [`probed_files`] under `config`.
+fn probed_config(
+    probe: &'static Probe,
+    config: &str,
+    files: &[(&str, &str)],
+) -> (bool, solid_types::Stats) {
     let root = scratch(probe.id.trim_start_matches("probe/"));
-    write(&root, "tsconfig.json", TSCONFIG);
+    write(&root, "tsconfig.json", config);
     let files: Vec<(String, String)> = files
         .iter()
         .map(|(path, text)| (write(&root, path, text), (*text).to_owned()))
@@ -783,4 +792,297 @@ fn a_cached_verdict_is_withdrawn_by_an_edit_too() {
     warm.update_many_owned(vec![(g.clone(), globals("absolute"))]);
     assert!(!offered(&warm), "withdrawn by the edit");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The flat config with `extra` options added.
+fn config_with(extra: &str) -> String {
+    TSCONFIG.replacen(
+        "\"strict\": true,",
+        &format!("\"strict\": true, {extra},"),
+        1,
+    )
+}
+
+const IMPORTS_A: &str = "import { A } from \"./a\";\n";
+
+const PRIVATE_FIELD: Probe = Probe {
+    id: "probe/private-field",
+    edits: &[("x = 1;", "x = \"s\";")],
+};
+const PRIVATE_METHOD: Probe = Probe {
+    id: "probe/private-method",
+    edits: &[("return 1;", "return \"s\";")],
+};
+const PRIVATE_PARAMETER: Probe = Probe {
+    id: "probe/private-parameter",
+    edits: &[("private x: number", "private x: string")],
+};
+const INTERNAL: Probe = Probe {
+    id: "probe/internal",
+    edits: &[("n = 1;", "n = \"bad\";")],
+};
+
+/// opus-23 round 2, B1: the declaration emit hides types an importer still reads. A `private`
+/// member is printed without its type (`private x;`), yet `new A()["x"]` is typed; an
+/// `@internal` export under `stripInternal` is left out on both sides. Each fix makes TS2322 in
+/// `b.ts` (`tsc` 6.0.3 and 7.0.2): withheld (unknown). The private field, the private method
+/// and the `@internal` export rest on the emit being lossy; a private parameter property's type
+/// is its constructor parameter's, which the emit prints, so that row changes the emit.
+#[test]
+fn a_fix_behind_what_the_emit_hides_is_withheld() {
+    let importer = |use_: &str| format!("{IMPORTS_A}const k: number = {use_};\nexport {{ k }};\n");
+    let strip = config_with("\"stripInternal\": true");
+    let rows: [(&Probe, String, &str, String); 4] = [
+        (
+            &PRIVATE_FIELD,
+            TSCONFIG.to_owned(),
+            "export class A { private x = 1; }\n",
+            importer("new A()[\"x\"]"),
+        ),
+        (
+            &PRIVATE_METHOD,
+            TSCONFIG.to_owned(),
+            "export class A { private m() { return 1; } }\n",
+            importer("new A()[\"m\"]()"),
+        ),
+        (
+            &PRIVATE_PARAMETER,
+            TSCONFIG.to_owned(),
+            "export class A { constructor(private x: number) {} }\n",
+            importer("new A(1 as never)[\"x\"]"),
+        ),
+        (
+            &INTERNAL,
+            strip,
+            "/** @internal */\nexport const n = 1;\n",
+            "import { n } from \"./a\";\nconst k: number = n;\nexport { k };\n".to_owned(),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (probe, config, a, b) in &rows {
+        let (shown, stats) = probed_config(probe, config, &[("src/a.ts", a), ("src/b.ts", b)]);
+        if shown || stats.verified != 1 || (stats.breaks, stats.surface) != (0, 1) {
+            wrong.push(format!("{}: offered {shown}: {stats:?}", probe.id));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The self-review of round 2: every way the declaration emit might hide or erase a type
+/// another file observes, each with a fix that breaks an importer (`b.ts`: TS2322 under `tsc`
+/// 6.0.3 and 7.0.2 after the fix) unless noted. Each is withheld (the emit changes, or is
+/// lossy); the overload implementation, which no importer sees, is offered.
+#[test]
+fn every_way_the_emit_hides_a_type_is_withheld() {
+    struct Row {
+        probe: Probe,
+        config: Option<&'static str>,
+        a: &'static str,
+        others: &'static [(&'static str, &'static str)],
+        offered: bool,
+    }
+    let rows = [
+        // `protected`: printed with its type.
+        Row {
+            probe: Probe {
+                id: "probe/protected",
+                edits: &[("x = 1;", "x = \"s\";")],
+            },
+            config: None,
+            a: "export class A { protected x = 1; }\n",
+            others: &[(
+                "src/b.ts",
+                "import { A } from \"./a\";\nconst k: number = new A()[\"x\"];\nexport { k };\n",
+            )],
+            offered: false,
+        },
+        // An overload's implementation signature: no importer sees it (nothing breaks).
+        Row {
+            probe: Probe {
+                id: "probe/overload",
+                edits: &[("return 1;", "return \"s\";")],
+            },
+            config: None,
+            a: "export function f(x: number): number;\nexport function f(x: unknown): unknown { return 1; }\n",
+            others: &[(
+                "src/b.ts",
+                "import { f } from \"./a\";\nconst k: number = f(1);\nexport { k };\n",
+            )],
+            offered: true,
+        },
+        // A `typeof` query of a local: the local is printed beside it.
+        Row {
+            probe: Probe {
+                id: "probe/typeof",
+                edits: &[("local = 1;", "local = \"s\";")],
+            },
+            config: None,
+            a: "const local = 1;\nexport const v: typeof local = local;\n",
+            others: &[(
+                "src/b.ts",
+                "import { v } from \"./a\";\nconst k: number = v;\nexport { k };\n",
+            )],
+            offered: false,
+        },
+        // An inferred type the emit cannot name (a type another module does not export).
+        Row {
+            probe: Probe {
+                id: "probe/unnameable",
+                edits: &[("v = make();", "v = make2();")],
+            },
+            config: None,
+            a: "import { make, make2 } from \"./c\";\nexport const v = make();\n",
+            others: &[
+                (
+                    "src/c.ts",
+                    "interface Hidden { x: number }\ninterface Hidden2 { x: string }\nexport function make(): Hidden { return { x: 1 }; }\nexport function make2(): Hidden2 { return { x: \"s\" }; }\n",
+                ),
+                (
+                    "src/b.ts",
+                    "import { v } from \"./a\";\nconst k: number = v.x;\nexport { k };\n",
+                ),
+            ],
+            offered: false,
+        },
+        // A body whose type the emit prints only under an error (`isolatedDeclarations`,
+        // TS9007 on both sides): lossy.
+        Row {
+            probe: Probe {
+                id: "probe/isolated",
+                edits: &[("return 1;", "return \"s\";")],
+            },
+            config: Some("\"isolatedDeclarations\": true, \"declaration\": true"),
+            a: "export function f() { return 1; }\n",
+            others: &[(
+                "src/b.ts",
+                "import { f } from \"./a\";\nconst k: number = f();\nexport { k };\n",
+            )],
+            offered: false,
+        },
+        // A `declare module` augmentation in the edited file.
+        Row {
+            probe: Probe {
+                id: "probe/augment",
+                edits: &[("y: number", "y: string")],
+            },
+            config: None,
+            a: "export {};\ndeclare module \"./c\" { interface I { y: number } }\n",
+            others: &[
+                ("src/c.ts", "export interface I { x: number }\n"),
+                (
+                    "src/b.ts",
+                    "import type { I } from \"./c\";\ndeclare const i: I;\nconst k: number = i.y;\nexport { k };\n",
+                ),
+            ],
+            offered: false,
+        },
+        // JSDoc `@private` in checked JavaScript: printed `private x;`, lossy.
+        Row {
+            probe: Probe {
+                id: "probe/js-private",
+                edits: &[("this.x = 1;", "this.x = \"s\";")],
+            },
+            config: None,
+            a: "",
+            others: &[(
+                "src/b.ts",
+                "import { A } from \"./a.js\";\nconst k: number = new A()[\"x\"];\nexport { k };\n",
+            )],
+            offered: false,
+        },
+        // `export *` switched to a module exporting the same name with another type.
+        Row {
+            probe: Probe {
+                id: "probe/export-star",
+                edits: &[("from \"./c\"", "from \"./d\"")],
+            },
+            config: None,
+            a: "export * from \"./c\";\n",
+            others: &[
+                ("src/c.ts", "export const n = 1;\n"),
+                ("src/d.ts", "export const n = \"s\";\n"),
+                (
+                    "src/b.ts",
+                    "import { n } from \"./a\";\nconst k: number = n;\nexport { k };\n",
+                ),
+            ],
+            offered: false,
+        },
+        // An enum member's value.
+        Row {
+            probe: Probe {
+                id: "probe/enum",
+                edits: &[("A = 1", "A = 2")],
+            },
+            config: None,
+            a: "export enum E { A = 1 }\n",
+            others: &[(
+                "src/b.ts",
+                "import { E } from \"./a\";\nconst k: E.A = E.A;\nconst one: 1 = k;\nexport { one };\n",
+            )],
+            offered: false,
+        },
+        // A `unique symbol` widened to `symbol` (a conditional type tells them apart).
+        Row {
+            probe: Probe {
+                id: "probe/unique-symbol",
+                edits: &[("Symbol();", "Symbol() as symbol;")],
+            },
+            config: None,
+            a: "export const s = Symbol();\n",
+            others: &[(
+                "src/b.ts",
+                "import { s } from \"./a\";\ntype T = symbol extends typeof s ? 1 : 2;\nconst k: T = 2;\nexport { k };\n",
+            )],
+            offered: false,
+        },
+        // An expando property on a function.
+        Row {
+            probe: Probe {
+                id: "probe/expando",
+                edits: &[("prop = 1;", "prop = \"s\";")],
+            },
+            config: None,
+            a: "export function f() {}\nf.prop = 1;\n",
+            others: &[(
+                "src/b.ts",
+                "import { f } from \"./a\";\nconst k: number = f.prop;\nexport { k };\n",
+            )],
+            offered: false,
+        },
+    ];
+    let mut wrong = Vec::new();
+    for row in &rows {
+        let probe: &'static Probe = Box::leak(Box::new(Probe {
+            id: row.probe.id,
+            edits: row.probe.edits,
+        }));
+        let mut config = row.config.map_or_else(|| TSCONFIG.to_owned(), config_with);
+        if probe.id == "probe/isolated" {
+            // TS5053: `allowJs` cannot be set beside `isolatedDeclarations`.
+            config = config.replace(", \"allowJs\": true", "");
+        }
+        let (path, a) = if probe.id == "probe/js-private" {
+            (
+                "src/a.js",
+                "// @ts-check\nexport class A {\n  constructor() {\n    /** @private */\n    this.x = 1;\n  }\n}\n",
+            )
+        } else {
+            ("src/a.ts", row.a)
+        };
+        let mut files = vec![(path, a)];
+        files.extend(row.others.iter().copied());
+        let (shown, stats) = probed_config(probe, &config, &files);
+        eprintln!(
+            "self-review {}: offered {shown}, breaks {}, surface {}, unknown {}",
+            probe.id, stats.breaks, stats.surface, stats.unknown
+        );
+        if shown != row.offered {
+            wrong.push(format!(
+                "{}: offered {shown}, expected {}: {stats:?}",
+                probe.id, row.offered
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
