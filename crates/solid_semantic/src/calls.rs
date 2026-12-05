@@ -1659,9 +1659,11 @@ pub struct Calls {
     /// The proven memos given only an arrow whose body is one expression, and what it returns
     /// ([`Calls::range`]).
     memos: Vec<(SymbolId, Returned)>,
-    /// The sources whose every value the module knows ([`Calls::range`]), found when first
-    /// asked: a module no reader asks (the compiler's) never pays for them.
-    ranges: std::sync::OnceLock<FxHashMap<SymbolId, Range>>,
+    /// The sources whose every value the module knows ([`Calls::range`]), and the plain
+    /// signals each write of which has the other truthiness than the initial literal's
+    /// ([`Calls::flips`]), found when first asked: a module no reader asks (the compiler's)
+    /// never pays for them.
+    ranges: std::sync::OnceLock<(FxHashMap<SymbolId, Range>, FxHashSet<SymbolId>)>,
     /// The plain signals [`Never::Inert`] holds of, found when first asked: a module no reader
     /// asks (the compiler's) never pays for them.
     inert: std::sync::OnceLock<FxHashSet<SymbolId>>,
@@ -2079,30 +2081,58 @@ impl Calls {
         }
         self.ranges
             .get_or_init(|| self.find_ranges())
+            .0
             .get(&symbol)
             .copied()
     }
 
-    /// The sources [`Calls::range`] answers for.
-    fn find_ranges(&self) -> FxHashMap<SymbolId, Range> {
+    /// Whether the plain signal `getter` ([`Calls::range`]'s: a primitive literal first, every
+    /// use of its setter a direct call writing a primitive literal, or an updater arrow
+    /// returning one) is written at least once, and every write's value has the other
+    /// truthiness than the initial literal's (`createSignal(false)`, only ever `setS(true)` or
+    /// `setS(1)`). So no run of writes, however batched, brings it back to the initial
+    /// truthiness: once a write commits, its reads' truthiness has flipped for good. Not
+    /// whether any write runs, nor when: the reader asks that of each use
+    /// ([`Calls::uses`] of [`Calls::setter`]). Research C6; constant time after the first
+    /// question (one pass with [`Calls::range`]'s).
+    pub fn flips(&self, getter: SymbolId) -> bool {
+        if self.held.is_empty() {
+            return false;
+        }
+        self.ranges
+            .get_or_init(|| self.find_ranges())
+            .1
+            .contains(&getter)
+    }
+
+    /// The sources [`Calls::range`] answers for, and the signals [`Calls::flips`] holds of.
+    fn find_ranges(&self) -> (FxHashMap<SymbolId, Range>, FxHashSet<SymbolId>) {
         let mut written: FxHashMap<NodeId, Range> = FxHashMap::default();
         for &(node, range) in &self.writes {
             solid_kernel::work::tick();
             written.insert(node, range);
         }
         let mut ranges: FxHashMap<SymbolId, Range> = FxHashMap::default();
+        let mut flips: FxHashSet<SymbolId> = FxHashSet::default();
         for (&getter, &initial) in &self.held {
             solid_kernel::work::tick();
             let mut range = Some(initial);
+            // Every write so far has the other truthiness than the initial literal's.
+            let mut flipped = initial.truthy.map(|truthy| (!truthy, 0usize));
             if let Some(&setter) = self.setters.get(&getter) {
                 for (_, used) in self.uses(setter) {
                     solid_kernel::work::tick();
-                    range = match (range, used.kind) {
-                        (Some(range), UseKind::Call { call }) => {
-                            written.get(&call).map(|&write| range.join(write))
-                        }
+                    let write = match used.kind {
+                        UseKind::Call { call } => written.get(&call).copied(),
                         _ => None,
                     };
+                    flipped = flipped.filter(|&(other, _)| {
+                        write.is_some_and(|write| write.truthy == Some(other))
+                    });
+                    if let Some((_, count)) = &mut flipped {
+                        *count += 1;
+                    }
+                    range = range.zip(write).map(|(range, write)| range.join(write));
                     if range.is_none() {
                         break;
                     }
@@ -2110,6 +2140,9 @@ impl Calls {
             }
             if let Some(range) = range {
                 ranges.insert(getter, range);
+                if flipped.is_some_and(|(_, count)| count > 0) {
+                    flips.insert(getter);
+                }
             }
         }
         // A memo returning a literal, or a plain signal's read whose values are known.
@@ -2127,7 +2160,7 @@ impl Calls {
                 ranges.insert(memo, range);
             }
         }
-        ranges
+        (ranges, flips)
     }
 
     /// The functions nothing may run however their holder runs ([`Never::Inert`]): a member of
