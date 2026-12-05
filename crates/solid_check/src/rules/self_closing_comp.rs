@@ -161,6 +161,10 @@ impl Check for SelfClosingComp {
         "solid/self-closing-comp"
     }
 
+    fn options(&self) -> String {
+        format!("component: {:?}, html: {:?}", self.component, self.html)
+    }
+
     fn description(&self) -> &'static str {
         "An element with no children written with a closing tag (or, by the options, one that should not self-close written self-closing)"
     }

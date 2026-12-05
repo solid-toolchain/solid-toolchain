@@ -2353,6 +2353,7 @@ dependencies = [
 name = "solid_project"
 version = "0.0.0"
 dependencies = [
+ "ignore",
  "memchr",
  "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",

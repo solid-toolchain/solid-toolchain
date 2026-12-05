@@ -58,6 +58,12 @@ pub trait Check: Sync {
     fn rule(&self) -> &'static str;
     /// One sentence on what the rule reports.
     fn description(&self) -> &'static str;
+    /// The options this instance runs with, as they change what it reports (empty for a rule
+    /// with none): part of a [`RuleSetting`]'s identity, its equality and its `Debug` (which a
+    /// persistent cache keys on), so two configurations are never taken for one.
+    fn options(&self) -> String {
+        String::new()
+    }
     /// The facts it reads: within [`NEEDS`], plus [`Needs::PLANS`] when it reads
     /// [`CheckCx::plans`]. A host that analyzes only for checks builds the render plans only
     /// when a rule it runs declares them ([`reads_plans`]), so a rule that reads plans without
@@ -262,10 +268,22 @@ impl std::fmt::Debug for RuleSetting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RuleSetting")
             .field("rule", &self.check.rule())
+            .field("options", &self.check.options())
             .field("severity", &self.severity)
             .finish()
     }
 }
+
+/// The same rule, with the same options ([`Check::options`]), at the same severity.
+impl PartialEq for RuleSetting {
+    fn eq(&self, other: &Self) -> bool {
+        self.check.rule() == other.check.rule()
+            && self.severity == other.severity
+            && self.check.options() == other.check.options()
+    }
+}
+
+impl Eq for RuleSetting {}
 
 /// Every rule as a warning.
 pub fn recommended() -> Vec<RuleSetting> {

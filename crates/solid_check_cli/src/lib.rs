@@ -28,6 +28,11 @@ options:
                          without one, the solid/v2-strict preset)
   --rule <id>=<level>    set a rule's level: off, warn or error, or 0, 1 or 2 (repeatable;
                          wins over --config)
+  --render <json>        what the project builds, as the configuration's `render` object
+                         (e.g. '{\"hydratable\":false}'): each field it
+                         sets wins over the file's and the Vite config's (repeatable)
+  --server-directive <d> the directive the project's server-function pass extracts, or
+                         `false` when none runs (wins over the file's `serverDirective`)
   --deny-warnings        exit with 1 when there is any warning too
   --watch                keep the project loaded and recheck on every file change, printing
                          only the files whose results changed
@@ -56,6 +61,9 @@ struct Args {
     format: Format,
     config: Option<PathBuf>,
     rules: Vec<String>,
+    /// `--render` objects, in order.
+    render: Vec<String>,
+    server_directive: Option<String>,
     deny_warnings: bool,
     watch: bool,
     timings: bool,
@@ -115,6 +123,8 @@ fn parse_args(given: impl IntoIterator<Item = String>) -> Result<Option<Args>, S
         format: Format::Human,
         config: None,
         rules: Vec::new(),
+        render: Vec::new(),
+        server_directive: None,
         deny_warnings: false,
         watch: false,
         timings: false,
@@ -148,6 +158,8 @@ fn parse_args(given: impl IntoIterator<Item = String>) -> Result<Option<Args>, S
             }
             "--config" => args.config = Some(PathBuf::from(value("--config")?)),
             "--rule" => args.rules.push(value("--rule")?),
+            "--render" => args.render.push(value("--render")?),
+            "--server-directive" => args.server_directive = Some(value("--server-directive")?),
             "--deny-warnings" => args.deny_warnings = true,
             "--watch" => args.watch = true,
             "--timings" => args.timings = true,
@@ -393,8 +405,15 @@ fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
     for flag in &args.rules {
         config.set_rule_flag(flag)?;
     }
-    // `render.generate` unset: the root's Vite config may declare Solid's output mode.
-    config.with_vite_output(root);
+    for flag in &args.render {
+        config.set_render_flag(flag)?;
+    }
+    if let Some(flag) = &args.server_directive {
+        config.set_server_directive_flag(flag)?;
+    }
+    // What the root's Vite config proves of Solid's compiles, where the file and the flags do
+    // not say.
+    config.with_vite(root);
     // Whether the server may run with DOM globals installed: the root's manifests.
     config.with_server_installs(root);
     Ok(config)

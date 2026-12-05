@@ -78,7 +78,39 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   `html`, an invalid value warned and the defaults used); an unknown preset, rule or level is a configuration
   error (exit 2). (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves
   relative imports only.) `render` says what the project builds; a rule whose premise is a field
-  left out is silent. With `"serverRender": false` the build every module runs in is the one the
+  left out is silent. Where `render` leaves a field out, the root's Vite config may say it
+  (`solid_project::builds::compile`, read as written, never run): only when it is the one
+  config that compiles the project's modules (the project in one repository: a `.git`
+  directory at the root or above it, no `.git` file, none nested in another; no other config of
+  Vite or Vitest in that repository or above the root, and no code file there naming Vite, as a
+  programmatic build or a tool's config does; no workspace at the root or above it; no other
+  config file of Vite's at the root, and no script running `vite` with `--config`, `--mode` or
+  another root), the `@solidjs/vite-plugin` Node resolves is a 3.0.x release (no prerelease),
+  and its default export is an object literal
+  (or `defineConfig` of one, with no `mode` or `__proto__`) whose `plugins` are calls of known
+  plugins (Solid's, `vite-tsconfig-paths`, Tailwind's), `@solidjs/vite-plugin`'s called with an
+  object literal of static keys among `ssr`, `start`, `solid` (keys among `generate`,
+  `hydratable`, `effectWrapper`) and `serverFunctions` (`true`, `false`, or keys among
+  `directive`). Any other key, a `__proto__` included, attests nothing. Then: `generate` is
+  each build's own (the DOM's in the client build, the server's in the server build) unless
+  `solid.generate` says otherwise;
+  `hydratable` is `ssr` (a boolean literal, `false` when absent) unless `solid.hydratable`
+  says otherwise; `serverRender` is `true` with `ssr: true` or `start`; `effectWrapper` is
+  `solid.effectWrapper` (`true` when absent, the compiler's default; unknown for anything but
+  a boolean literal, with no default under it); and with `serverFunctions` (no `filter`, the default directive) the
+  modules under `src/` the pass's default filter holds are checked with `"use server"` as the
+  directive. A test runner's file keeps only `solid.hydratable` (Vitest compiles
+  `hydratable: false`), and nothing where Vitest may read another config (a `vitest.*` file at
+  the root, a script running `vitest` with `--config`, `--root` or `--workspace`, `test`
+  naming `projects` or `workspace`). A value not written as a literal leaves its field
+  unknown. What it proves holds for the modules under the root only. A built bundle the walk
+  reads also names Vite: an unignored `dist/` (the app's own `vite build` output not in
+  `.gitignore`), or any committed bundle importing `vite`, turns these settings off. `--watch` rereads it when a config of Vite or Vitest, a `package.json`, a
+  workspace's marker, an ignore file or code naming Vite in the project changes, or a
+  directory is moved, and checks again only when what it gives changed; not when a directory
+  above the root, or the installed plugin, changes.
+  `--render '<json>'` (a `render` object) and `--server-directive <directive>|false` win over the
+  file and the Vite config, field by field (`--render` is repeatable). With `"serverRender": false` the build every module runs in is the one the
   resolver's platform and listed conditions pick for `solid-js` (`--platform browser`: the
   client build; `node`: its server entry, with or without `--conditions`, as Node adds `node`
   to them; a browser platform with a runtime's condition: unknown), which

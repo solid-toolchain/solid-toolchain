@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 use support::{Client, Project, apply_edits, codes, uri};
 
@@ -1856,6 +1858,205 @@ fn a_page_or_public_file_change_republishes() {
     );
     let published = client.take_published();
     assert_eq!(reported(&published, &other), Some(false), "{published:#?}");
+    client.shutdown();
+}
+
+/// A rule's options changed in `solid-check.json` (`solid/self-closing-comp`'s `html`): the
+/// checks differ, so the file is checked again (the reload's comparison covers every rule's
+/// options).
+#[test]
+fn a_rule_s_options_changed_check_again() {
+    const RULE: &str = "solid/self-closing-comp";
+    let app = "export const A = () => <div></div>;\n";
+    let config =
+        |html: &str| format!(r#"{{ "rules": {{ "{RULE}": ["warn", {{ "html": "{html}" }}] }} }}"#);
+    let all = config("all");
+    let project = Project::new(
+        "rule-options",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("solid-check.json", all.as_str()),
+            ("src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&RULE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    // Only the rule's options change: the checks differ, so every file is checked again.
+    project.write("solid-check.json", &config("none"));
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("solid-check.json")), "type": 2 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    client.shutdown();
+}
+
+/// H1 in the editor: the root's Vite config attests what Solid's plugin compiles
+/// (`solid/style-prop` needs the output mode), and a second Vite config created anywhere in
+/// the workspace withdraws it (another app may compile the same modules otherwise), as removing
+/// it brings it back.
+#[test]
+fn a_second_vite_app_withdraws_what_the_root_s_config_proves() {
+    const STYLE: &str = "solid/style-prop";
+    let app = "// @ts-nocheck\nexport const A = () => <div style=\"color: red\" />;\n";
+    let project = Project::new(
+        "vite-attests",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "type": "module" }"#),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+            ),
+            ("src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&STYLE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    project.write("web/vite.config.ts", "export default {};\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web/vite.config.ts")), "type": 1 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    std::fs::remove_file(project.path("web/vite.config.ts")).unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web/vite.config.ts")), "type": 3 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    client.shutdown();
+}
+
+/// H1: a folder created or moved in is one event (a client's `**/*` watcher), and its contents
+/// may never be reported (inotify misses what was written in a new directory before it watched
+/// it): the server reads the folder. A second app's config deep in it withdraws what the root's
+/// config proves; the folder removed (one event again) brings the root's back.
+#[test]
+fn a_folder_created_with_a_second_vite_app_withdraws_the_root_s() {
+    const STYLE: &str = "solid/style-prop";
+    let app = "// @ts-nocheck\nexport const A = () => <div style=\"color: red\" />;\n";
+    let project = Project::new(
+        "vite-attests-folder",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "type": "module" }"#),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+            ),
+            ("src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)], file: &std::path::Path| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&STYLE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published, &file), Some(true), "{published:#?}");
+    // `mkdir -p web/app`, then the config: only the folder is reported.
+    project.write("web/app/vite.config.ts", "export default {};\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web")), "type": 1 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published, &file), Some(false), "{published:#?}");
+    std::fs::remove_dir_all(project.path("web")).unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web")), "type": 3 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published, &file), Some(true), "{published:#?}");
+    client.shutdown();
+}
+
+/// H1, B2: two workspace folders, two Vite apps whose configs differ. The first folder's
+/// config (the one read) proves its own modules' compile and nothing of the second's: there a
+/// class with three outcomes stays silent (its build, `effectWrapper: false`, writes it once),
+/// while the first folder's copy (bound in an effect, nothing hydrating) is reported.
+#[test]
+fn a_workspace_folder_s_vite_config_holds_only_there() {
+    const CLASS: &str = "solid/prefer-structured-class";
+    let view = "// @ts-nocheck\nimport { createSignal } from 'solid-js';\nconst [kind, setKind] = createSignal('a');\nexport function A() { return <div class={`base ${kind() === 'a' ? 'x' : kind() === 'b' ? 'y' : 'z'}`} onClick={() => setKind('b')} />; }\n";
+    let app = |name: &str, wrapper: &str| {
+        let config = format!(
+            "import solid from '@solidjs/vite-plugin';\nexport default {{ plugins: [solid({{ solid: {{ effectWrapper: {wrapper} }} }})] }};\n"
+        );
+        Project::new(
+            name,
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                (
+                    "package.json",
+                    r#"{ "type": "module", "scripts": { "build": "vite build" } }"#,
+                ),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+                ),
+                ("vite.config.mjs", config.as_str()),
+                ("src/view.jsx", view),
+            ],
+        )
+    };
+    let (a, b) = (app("vite-folder-a", "true"), app("vite-folder-b", "false"));
+    let mut client = Client::start_folders(&[&a.root, &b.root], json!({}));
+    let (in_a, in_b) = (a.path("src/view.jsx"), b.path("src/view.jsx"));
+    client.open(&in_a, view);
+    client.open(&in_b, view);
+    client.wait_loaded();
+    let published = client.take_published();
+    let reported = |file: &Path| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&CLASS.to_owned()))
+    };
+    assert_eq!(reported(&in_a), Some(true), "{published:#?}");
+    assert_eq!(reported(&in_b), Some(false), "{published:#?}");
     client.shutdown();
 }
 

@@ -16,6 +16,10 @@
 //! Imports whose edges moved then load what they now name (packages, files outside the root)
 //! and packages nothing imports any more are dropped.
 //!
+//! A directory created or moved in is read once its batch gathered, and each file under it goes
+//! through as if it had its own event (`solid_project::directory_files`): inotify never reports
+//! a file written in a new directory before it watched it, and a directory moved in is one event.
+//!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
 //! watched too when it is outside the root), and the root's Vite config (the output mode it
 //! declares to Solid's plugin), are read again when edited, created or removed, with the `--rule` and resolution flags applied over it as at startup: new levels
@@ -47,6 +51,19 @@ fn resolution_config(path: &Path) -> bool {
     name == "package.json"
         || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json"))
+}
+
+/// Whether `path`, in an event of `kind`, is a directory removed or renamed from: gone, and
+/// reported as a folder or named with no extension (a backend may not say which it was).
+fn gone_directory(kind: &notify::EventKind, path: &Path) -> bool {
+    match kind {
+        notify::EventKind::Remove(notify::event::RemoveKind::Folder) => !path.exists(),
+        notify::EventKind::Remove(_)
+        | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
+            !path.exists() && path.extension().is_none()
+        }
+        _ => false,
+    }
 }
 
 /// The configuration as watch mode follows it.
@@ -132,17 +149,46 @@ pub fn run(
         let mut settings_changed = false;
         // Files the type layer's answers depend on (configurations, lockfiles, `.d.ts`).
         let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut take = |event: notify::Result<notify::Event>| {
+        // Takes an event in; the paths it created or renamed to (those that are directories
+        // are read once the batch gathered, below), and the directories it removed or renamed
+        // from (the project's files under them are taken as removed).
+        let mut take = |event: notify::Result<notify::Event>| -> (Vec<PathBuf>, Vec<PathBuf>) {
+            let mut created = Vec::new();
+            let mut gone = Vec::new();
             if let Ok(event) = event {
-                // The configuration file, or the root's Vite config (the output mode it
-                // declares to Solid's plugin, `Config::with_vite_output`).
+                // The configuration file, or a file that moves what the root's Vite config
+                // proves of Solid's compiles (`Config::with_vite`): a config of Vite or Vitest,
+                // a manifest, a workspace's marker, an ignore file, code naming Vite (a
+                // programmatic build); a directory moved in, or moved out or removed (gone, one
+                // with no extension: FSEvents reports `rm -rf` of a directory as the directory
+                // alone), which may bring one into or out of the walk; or a repository's `.git`
+                // created or removed at the root or above it (`compile::repository`). A
+                // directory created or moved in is read once the batch gathered (below). What is
+                // reloaded rechecks nothing unless the checks it gives differ.
                 settings_changed |= event.paths.iter().any(|path| {
                     *path == settings.path
-                        || (path.parent() == Some(root)
-                            && path
+                        || (path.file_name() == Some(std::ffi::OsStr::new(".git"))
+                            && path.parent().is_some_and(|parent| root.starts_with(parent))
+                            && matches!(
+                                event.kind,
+                                notify::EventKind::Create(_)
+                                    | notify::EventKind::Remove(_)
+                                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                            ))
+                        || (path.starts_with(root)
+                            && !path
+                                .components()
+                                .any(|part| part.as_os_str() == "node_modules")
+                            && (path
                                 .file_name()
                                 .and_then(|name| name.to_str())
-                                .is_some_and(solid_project::builds::is_vite_config_name))
+                                .is_some_and(solid_project::builds::compile::is_host_input)
+                                || solid_project::builds::compile::code_names_vite(path)
+                                || (matches!(
+                                    event.kind,
+                                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                                ) && path.is_dir())
+                                || gone_directory(&event.kind, path)))
                 });
                 for path in &event.paths {
                     let name = path.to_string_lossy();
@@ -180,12 +226,70 @@ pub fn run(
                         environment.insert(path.clone());
                     }
                 }
+                if matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                ) {
+                    created.extend(event.paths.iter().cloned());
+                }
+                gone.extend(
+                    event
+                        .paths
+                        .iter()
+                        .filter(|path| path.starts_with(root) && gone_directory(&event.kind, path))
+                        .cloned(),
+                );
                 paths.extend(event.paths);
             }
+            (created, gone)
         };
-        take(first);
+        let (created, gone) = take(first);
+        let mut created: BTreeSet<PathBuf> = created.into_iter().collect();
+        let mut gone: BTreeSet<PathBuf> = gone.into_iter().collect();
         while let Ok(event) = receiver.recv_timeout(Duration::from_millis(30)) {
-            take(event);
+            let (more_created, more_gone) = take(event);
+            created.extend(more_created);
+            gone.extend(more_gone);
+        }
+        // A directory created or moved in: its files, read from the disk, go through as if
+        // each had its own event, which may not have come (`solid_project::directory_files`).
+        // Read after the batch's quiet, by when the watcher watches it: what is written there
+        // later comes as its own events, and one heard twice is read the same.
+        let mut read: Vec<PathBuf> = Vec::new();
+        for path in created {
+            if read.iter().any(|dir| path.starts_with(dir))
+                || !path.starts_with(root)
+                || path
+                    .components()
+                    .any(|part| part.as_os_str() == "node_modules" || part.as_os_str() == ".git")
+                // Not a link: the walk (`compile::sole_vite_app`) follows none.
+                || !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
+            {
+                continue;
+            }
+            read.push(path);
+        }
+        for dir in &read {
+            for file in solid_project::directory_files(dir) {
+                let _ = take(Ok(notify::Event::new(notify::EventKind::Create(
+                    notify::event::CreateKind::File,
+                ))
+                .add_path(file)));
+            }
+        }
+        // A directory removed or moved out, whose files' own events may not have come: the
+        // project's files under it go through as gone (they no longer read).
+        for dir in &gone {
+            let graph = loaded.project.graph();
+            paths.extend(
+                graph
+                    .files()
+                    .filter_map(|file| graph.path(file))
+                    .map(Path::new)
+                    .filter(|file| file.starts_with(dir))
+                    .map(Path::to_path_buf),
+            );
         }
         // Files outside what the project holds (`Project::disk_changed`, which reads each for
         // what it may move): a module file (a `.mjs`, a gitignored emit) beside one a constant
@@ -262,28 +366,33 @@ pub fn run(
                         eprintln!("solid-check: warning: {warning}");
                     }
                     let update_start = Instant::now();
-                    let all: Vec<FileId> = loaded.project.graph().files().collect();
-                    if resolve != settings.resolve {
-                        let update = loaded.project.set_resolver(
-                            NodeResolver::new(resolve.clone()).with_observed_workspace(
-                                vec![root.to_owned()],
-                                vec![root.to_owned()],
-                            ),
-                        );
-                        settings.resolve = resolve;
-                        absorb(update, &mut dirty);
-                        // Any import may now name a file to load.
-                        reresolved.extend(all.iter().copied());
+                    let checks = config
+                        .checks()
+                        .resolved_with(resolve.platform, resolve.conditions.as_deref());
+                    // Nothing moved (a directory or a manifest written that says nothing new):
+                    // nothing to check again. The checks' equality covers every field, every
+                    // rule's options included.
+                    if resolve == settings.resolve && loaded.project.checks() == Some(&checks) {
+                        update_time += update_start.elapsed();
+                    } else {
+                        let all: Vec<FileId> = loaded.project.graph().files().collect();
+                        if resolve != settings.resolve {
+                            let update = loaded.project.set_resolver(
+                                NodeResolver::new(resolve.clone()).with_observed_workspace(
+                                    vec![root.to_owned()],
+                                    vec![root.to_owned()],
+                                ),
+                            );
+                            settings.resolve = resolve;
+                            absorb(update, &mut dirty);
+                            // Any import may now name a file to load.
+                            reresolved.extend(all.iter().copied());
+                        }
+                        loaded.project.set_checks(Some(checks));
+                        dirty.extend(all);
+                        update_time += update_start.elapsed();
+                        edited.push(report.display(&settings.path.to_string_lossy()).to_owned());
                     }
-                    loaded
-                        .project
-                        .set_checks(Some(config.checks().resolved_with(
-                            settings.resolve.platform,
-                            settings.resolve.conditions.as_deref(),
-                        )));
-                    dirty.extend(all);
-                    update_time += update_start.elapsed();
-                    edited.push(report.display(&settings.path.to_string_lossy()).to_owned());
                 }
                 Err(error) => {
                     let error = error.to_string();
