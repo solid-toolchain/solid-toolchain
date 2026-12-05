@@ -757,7 +757,8 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
-  `Ask::ArrayMap`; unknown: silent; either only where TypeScript checks the module, #171,
+  `Ask::ArrayMap`, with `Ask::Declared` at each name the receiver is read through; unknown:
+  silent; either only where TypeScript checks the module, #171,
   unless the receiver is a dense array the facts prove, `Origins::dense_array`), but not a plain list (evaluating
   it subscribes to nothing, and its mutation re-runs nothing; a literal of constants, or a
   `const` holding one: `Origins::constant_array`; a fresh array the built-ins make from values
@@ -2375,7 +2376,12 @@ answered by tsrs linked into the binary.
     own canonical `// @ts-check` is an effective `checkJs` for it in `Ask::Checked` (T3, #188:
     the type layer reads it from the text; `noCheck`, config errors and membership still
     decide, and such a file is never proven unchecked); a `// @ts-nocheck` or an ambiguous
-    spelling: unknown.
+    spelling: unknown. T3's declaration form (#171), `Ask::Declared` (silence tier): the
+    symbol at a token, through its aliases, is declared only in TypeScript's own library or in
+    files `Ask::Checked` answers yes for that are no declaration file and hold no `declare`;
+    `prefer-for` asks it at each name its receiver is read through. It reads the declaring
+    files' leading comments and `declare`s, which their signatures do not show: a stale file
+    asking it asks again when an edit changed those (`coverage_token`).
   - **Fix gates and `Ask::Verify`** (research 2.3, T1 and T4). A case's suggestion may hang on
     questions of its own (`Pending::gate`): offered only when each answers yes, withheld
     otherwise and with no type layer; the diagnostic keeps its own outcome. A rule marks a fix

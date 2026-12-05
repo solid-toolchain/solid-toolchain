@@ -95,9 +95,28 @@ pub enum Ask {
     /// fact's conditions, [`TypeScope`]), and none of their programs holds the file. Unknown
     /// otherwise: no type layer, a doubt anywhere (a config with errors, a program holding the
     /// file through a project reference or as an external library, `noCheck`, a file in a
-    /// skipped cache or under `node_modules`). Pragmas are not read: [`TypeScope::of_file`]
-    /// decides a file with one first (`CheckCx::type_scope_asked`).
+    /// skipped cache or under `node_modules`). The file's own leading pragmas, as TypeScript
+    /// reads them, count: a canonical `// @ts-check` is an effective `checkJs` for that file in
+    /// the programs holding it (it is then never proven unchecked: an editor's inferred project
+    /// checks it too), and a `// @ts-nocheck` or a spelling TypeScript versions read apart is
+    /// unknown (#188). A rule reads [`TypeScope::of_file`] first, which decides a file with
+    /// such a pragma without asking.
     Checked,
+    /// Whether the symbol at the token (an identifier or a member's name) is declared only
+    /// where TypeScript checks the declaration against what runs (research T3's declaration
+    /// form, #171): the symbol, through its aliases (`import`, `export … from`, `import * as`),
+    /// has declarations, and each is TypeScript's own standard library (`lib.*.d.ts`, the
+    /// built-ins as the standard describes them) or in a file [`Ask::Checked`] answers yes for,
+    /// that is not a declaration file and holds no `declare` (an ambient declaration: nothing
+    /// runs what it states). No: a declaration in a declaration file (`.d.ts`, a package's
+    /// types), or in a file proven unchecked (JavaScript no checking program holds: its JSDoc
+    /// `@type` states what TypeScript never checked). Unknown otherwise: no type layer, no
+    /// symbol (`any`, an index signature), a declaring file holding `declare`, a doubt about
+    /// its programs. **Silence tier**: a rule asks it beside the
+    /// question whose answer it reports on, so a type stated where nothing checks it grants
+    /// nothing. It reads the declaration, not the producer: a binding declared in a checked
+    /// file whose value came from elsewhere (a callback's parameter, a cast) answers yes.
+    Declared,
     /// Whether the type at the token is `any`. Asked at a spread on a native element (`{...rest}`,
     /// the identifier or the member's name): TypeScript checks none of the element's attributes
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
@@ -168,6 +187,7 @@ impl Ask {
             Ask::AcceptsFunction => "accepts-function",
             Ask::Any => "any",
             Ask::Checked => "checked",
+            Ask::Declared => "declared",
             // imports:begin
             Ask::MissingExport => "missing-export",
             Ask::ExportedBy(SolidModule::Solid) => "exported-by:solid-js",
@@ -236,6 +256,7 @@ impl Ask {
             "accepts-function" => Some(Ask::AcceptsFunction),
             "any" => Some(Ask::Any),
             "checked" => Some(Ask::Checked),
+            "declared" => Some(Ask::Declared),
             // imports:begin
             "missing-export" => Some(Ask::MissingExport),
             "exported-by:solid-js" => Some(Ask::ExportedBy(SolidModule::Solid)),
@@ -903,6 +924,7 @@ mod tests {
             Ask::AcceptsFunction,
             Ask::Any,
             Ask::Checked,
+            Ask::Declared,
             Ask::MissingExport,
             Ask::ExportedBy(super::SolidModule::Solid),
             Ask::ExportedBy(super::SolidModule::Web),
