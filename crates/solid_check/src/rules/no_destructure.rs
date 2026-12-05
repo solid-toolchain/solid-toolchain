@@ -88,7 +88,8 @@
 //! `solid_equiv/tests/no_destructure.rs`). Above every path: the props object itself, Solid's
 //! `merge`/`omit`/`splitProps` of it, a method of it called (`props.onPick()`: `this` is the
 //! props), a rest of it, and any value whose path a computed key or a literal hides past the
-//! keys it shows. Handed on: a call's or `new`'s argument (spread, `.call` and `.apply`
+//! keys it shows; an object literal's spread holds the value's members, not the value
+//! (`mutate({ ...props.inbox })` hands on what is below `inbox`). Handed on: a call's or `new`'s argument (spread, `.call` and `.apply`
 //! included), a method call's receiver at any depth, a tagged template's part or receiver, a
 //! member tag's object (`<props.inbox.View />`: a method call on the server), an attribute,
 //! spread or child of a component tag (Solid's `<For>` and `<Show>` included) or a custom
@@ -97,7 +98,7 @@
 //! `for…of` or array pattern (the iterator), an `await` (`then`), a `using` (the disposer), a
 //! conversion (a template literal's part, `+`, `<`, loose `==` and the other operators that
 //! convert, `instanceof`'s both sides, `++` of a binding, a computed key of a member, an object
-//! literal, a pattern or a class), a value returned,
+//! literal, a pattern or a class, a dynamic `import()`'s specifier), a value returned,
 //! thrown, yielded, stored or bound anywhere but the body's own top-level declarations (a
 //! member written or deleted withholds every fix already, above). A direct `eval` is above
 //! every path. No call is proven to leave its arguments alone (`String(props.inbox)` counts). A
@@ -606,6 +607,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     let holds = Holds {
                         path: KeyPath::new(),
                         extends: true,
+                        members: false,
                     };
                     (symbol, vec![holds])
                 })
@@ -1285,18 +1287,23 @@ fn chain_keys(member: &StaticMemberExpression<'_>) -> KeyPath {
 /// `extends`) a value somewhere below it, whose own keys are not the props': one reached
 /// through an array or object literal, a computed key, a private field or an array pattern. A
 /// member read extends the path only where it `extends`; elsewhere the shorter path stands for
-/// it, which is above more paths.
+/// it, which is above more paths. A value that `members` is a new object holding the members of
+/// the value at `path` (an object literal's spread of it), not that value: handing it on hands
+/// those members alone. Only [`HandOffs::hand`] and a native element's spread tell it apart;
+/// anywhere else it stands for the value at `path` (not `extends`), which is above more paths.
 #[derive(Clone, Debug)]
 struct Holds {
     path: KeyPath,
     extends: bool,
+    members: bool,
 }
 
 /// The walk of [`Scan::handed_paths`]: the paths below the props of the values the component
 /// may hand to code that can mutate them (#181). A value's path ([`HandOffs::paths`]): a root
 /// binding's, extended by a member chain's static keys, through parentheses, type syntax, a
 /// conditional's branches, a logical operand, a sequence's last expression, `await`, and an
-/// array or object literal holding it (an assignment is a hand-off of its own). A hand-off:
+/// array or object literal holding it (an assignment is a hand-off of its own); an object
+/// literal's spread of it holds its members ([`Holds::members`]). A hand-off:
 /// - an argument of a call or `new`, spread or not (`Object.assign(props.inbox, …)`,
 ///   `mutate(props)`, `f.call(x, props.inbox)`, a store setter given `props.inbox`), the
 ///   receiver of a method call at any depth (`props.inbox.push(x)`: `inbox`; `props.onPick()`:
@@ -1310,7 +1317,8 @@ struct Holds {
 ///   literal's part, an operand of a converting operator (`+`, `<`, loose `==` but against
 ///   `null`/`undefined`, …), `++`/`--` or a compound assignment of a binding, a computed key
 ///   (a member's, an object literal's, a class member's, a pattern's), the left of `in`;
-///   both sides of `instanceof` (`C[Symbol.hasInstance](x)`);
+///   both sides of `instanceof` (`C[Symbol.hasInstance](x)`); a dynamic `import()`'s specifier
+///   (its options are only read);
 /// - in JSX: a member tag's object (`<props.inbox.View />`, a method call on the server), any
 ///   attribute, spread or child of a component tag (Solid's own included: `<For>` hands each
 ///   item to its callback, which nothing here follows), of a custom element (its properties are
@@ -1354,14 +1362,25 @@ impl HandOffs<'_> {
     /// (outermost first) and whether a literal or a computed key came between.
     fn paths(&mut self, expression: &Expression<'_>) -> Vec<Holds> {
         let mut found = Vec::new();
-        let mut stack: Vec<(&Expression<'_>, Vec<&str>, bool)> =
-            vec![(expression, Vec::new(), false)];
-        while let Some((expression, mut keys, closed)) = stack.pop() {
+        let mut stack: Vec<(&Expression<'_>, Vec<&str>, bool, bool)> =
+            vec![(expression, Vec::new(), false, false)];
+        while let Some((expression, mut keys, closed, members)) = stack.pop() {
             solid_kernel::work::tick();
             let expression = unwrap_ts(expression);
             let (object, key) = match expression {
                 Expression::Identifier(identifier) => {
+                    let start = found.len();
                     self.holds_of(identifier, &keys, closed, &mut found);
+                    // An object literal's spread: the members of the value at the path, where the
+                    // path is the value's own (a closed one may hide a member of it).
+                    if members {
+                        for holds in &mut found[start..] {
+                            if holds.extends {
+                                holds.extends = false;
+                                holds.members = true;
+                            }
+                        }
+                    }
                     continue;
                 }
                 Expression::StaticMemberExpression(member) => {
@@ -1376,44 +1395,45 @@ impl HandOffs<'_> {
                     ChainElement::ComputedMemberExpression(member) => (&member.object, None),
                     ChainElement::PrivateFieldExpression(member) => (&member.object, None),
                     ChainElement::TSNonNullExpression(inner) => {
-                        stack.push((&inner.expression, keys, closed));
+                        stack.push((&inner.expression, keys, closed, members));
                         continue;
                     }
                     ChainElement::CallExpression(_) => continue,
                 },
                 Expression::ConditionalExpression(conditional) => {
-                    stack.push((&conditional.consequent, keys.clone(), closed));
-                    stack.push((&conditional.alternate, keys, closed));
+                    stack.push((&conditional.consequent, keys.clone(), closed, members));
+                    stack.push((&conditional.alternate, keys, closed, members));
                     continue;
                 }
                 Expression::LogicalExpression(logical) => {
-                    stack.push((&logical.left, keys.clone(), closed));
-                    stack.push((&logical.right, keys, closed));
+                    stack.push((&logical.left, keys.clone(), closed, members));
+                    stack.push((&logical.right, keys, closed, members));
                     continue;
                 }
                 Expression::SequenceExpression(sequence) => {
                     if let Some(last) = sequence.expressions.last() {
-                        stack.push((last, keys, closed));
+                        stack.push((last, keys, closed, members));
                     }
                     continue;
                 }
                 Expression::AwaitExpression(inner) => {
-                    stack.push((&inner.argument, keys, closed));
+                    stack.push((&inner.argument, keys, closed, members));
                     continue;
                 }
-                // A literal holding the value: its own keys are not the props'.
+                // A literal holding the value: its own keys are not the props'. (A literal's
+                // members are its elements and property values, whatever `members` says of it.)
                 Expression::ArrayExpression(array) => {
                     if self.explored.insert((array.span.start, array.span.end)) {
                         for element in &array.elements {
                             match element {
                                 ArrayExpressionElement::SpreadElement(spread) => {
-                                    stack.push((&spread.argument, Vec::new(), true));
+                                    stack.push((&spread.argument, Vec::new(), true, false));
                                 }
                                 ArrayExpressionElement::Elision(_) => {}
                                 _ => stack.extend(
                                     element
                                         .as_expression()
-                                        .map(|element| (element, Vec::new(), true)),
+                                        .map(|element| (element, Vec::new(), true, false)),
                                 ),
                             }
                         }
@@ -1425,10 +1445,12 @@ impl HandOffs<'_> {
                         for property in &object.properties {
                             match property {
                                 ObjectPropertyKind::ObjectProperty(property) => {
-                                    stack.push((&property.value, Vec::new(), true));
+                                    stack.push((&property.value, Vec::new(), true, false));
                                 }
+                                // It copies the value's own members (reads, which run its
+                                // getters), not the value: the literal holds those members.
                                 ObjectPropertyKind::SpreadProperty(spread) => {
-                                    stack.push((&spread.argument, Vec::new(), true));
+                                    stack.push((&spread.argument, Vec::new(), false, true));
                                 }
                                 // A method's or accessor's return is a `return` of its own.
                                 ObjectPropertyKind::MethodProperty(_) => {}
@@ -1444,9 +1466,9 @@ impl HandOffs<'_> {
             match key {
                 Some(key) => {
                     keys.push(key);
-                    stack.push((object, keys, closed));
+                    stack.push((object, keys, closed, members));
                 }
-                None => stack.push((object, Vec::new(), true)),
+                None => stack.push((object, Vec::new(), true, members)),
             }
         }
         found
@@ -1473,6 +1495,7 @@ impl HandOffs<'_> {
             found.push(Holds {
                 path,
                 extends: holds.extends && !closed,
+                members: false,
             });
         }
     }
@@ -1518,6 +1541,7 @@ impl HandOffs<'_> {
                 .map(|holds| Holds {
                     path: holds.path.clone(),
                     extends: false,
+                    members: false,
                 })
                 .collect()
         };
@@ -1543,6 +1567,7 @@ impl HandOffs<'_> {
                                     Holds {
                                         path,
                                         extends: holds.extends,
+                                        members: false,
                                     }
                                 })
                                 .collect(),
@@ -1574,14 +1599,19 @@ impl HandOffs<'_> {
         }
     }
 
-    /// `expression`'s value handed on: its paths recorded. Nothing more once the props
-    /// themselves are (the empty path, above every other).
+    /// `expression`'s value handed on: its paths recorded (a new object holding a value's
+    /// members: their path). Nothing more once the props themselves are (the empty path, above
+    /// every other).
     fn hand(&mut self, expression: &Expression<'_>) {
         if self.handed.contains(&KeyPath::new()) {
             return;
         }
         for holds in self.paths(expression) {
-            self.handed.insert(holds.path);
+            if holds.members {
+                self.members.insert(holds.path);
+            } else {
+                self.handed.insert(holds.path);
+            }
         }
     }
 
@@ -1732,6 +1762,14 @@ impl<'a> Visit<'a> for HandOffs<'_> {
         walk::walk_computed_member_expression(self, member);
     }
 
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        // The specifier converted to a string: its `toString`, `this` the value. The options
+        // are only read (`Get(options, "with")`, then the attributes' own members, each a
+        // string or the import rejects), as a member read or an object spread reads.
+        self.hand(&import.source);
+        walk::walk_import_expression(self, import);
+    }
+
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
         self.arguments(&new.arguments);
         walk::walk_new_expression(self, new);
@@ -1859,7 +1897,7 @@ impl<'a> Visit<'a> for HandOffs<'_> {
                         // attribute. A value whose path stops short (a literal, a computed key)
                         // may be the member itself.
                         for holds in self.paths(&spread.argument) {
-                            if holds.extends {
+                            if holds.extends || holds.members {
                                 self.members.insert(holds.path);
                             } else {
                                 self.handed.insert(holds.path);
