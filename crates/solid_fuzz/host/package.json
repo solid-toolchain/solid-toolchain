@@ -1,0 +1,10 @@
+{
+  "name": "solid-fuzz-host-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@solidjs/signals": "2.0.4",
+    "@solidjs/web": "2.0.4",
+    "solid-js": "2.0.4"
+  }
+}
