@@ -1,0 +1,237 @@
+//! Client dead-code removal against Node and Solid 2.0.4's runtime (`runner/server_modules.cjs`,
+//! no bundler): #206 and every pattern position a use can sit in. Each module declares `a`, which
+//! only a server function reads, in a pattern position, with `helper` (from `./util.mjs`) in its
+//! default, key or initializer, and calls `helper` from client code too. Before #206's fix the
+//! removed element's default was counted twice, `helper` reached zero, and its import went: the
+//! client build threw a `ReferenceError`.
+//!
+//! Every module is built for the client and the server, in production and development, as
+//! JavaScript and as TypeScript, and run:
+//!
+//! - as written (its directives do nothing in place), its client function and its server
+//!   function called;
+//! - each server build, which behaves the same;
+//! - each client build, whose client function gives the same result, beside a `./db.server.mjs`
+//!   that throws when loaded: the server-only module, and the code reading it, is still gone
+//!   from the client (its text is checked too).
+//!
+//! Needs Node and `pnpm install`, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use solid_equiv::runner_dir;
+use solidjs_compiler::{TransformDirectivesOptions, transform_directives};
+
+/// The declarations of `a` (with what surrounds it), each a module of its own.
+const SHAPES: &[&str] = &[
+    // #206 as filed.
+    "const { a = helper() } = db.find();",
+    "const [a = helper()] = db.find();",
+    // Nested patterns behind a default, and defaults inside nested patterns.
+    "const { x: { a } = helper() } = db.find();",
+    "const { y: { a } = helperObject() } = db.find();",
+    "const { x: { a = helper() } = {} } = db.find();",
+    "const { x: [a = helper()] = [] } = db.find();",
+    "const [[a = helper()] = []] = db.find();",
+    "const [[a] = helper()] = db.find();",
+    "const [{ a = helper() }] = db.find();",
+    // Computed keys, alone and beside a default.
+    "const { [helper()]: a } = db.find();",
+    "const { [helper()]: a = helper() } = db.find();",
+    // Rest elements holding a pattern.
+    "const [...[a = helper()]] = db.find();",
+    "const [...{ 0: a = helper() }] = db.find();",
+    "const [, ...[, a = helper()]] = db.find();",
+    "const [, a = helper()] = db.find();",
+    // A nested default whose own default holds the helper too.
+    "const { x: { a = helper() } = { a: helper() } } = db.find();",
+    // Wherever the declaration sits: a block, a `switch` case, a label, an `if` body, a
+    // `for` initializer.
+    "{ const { a = helper() } = db.find(); }",
+    "switch (0) { case 0: const [a = helper()] = db.find(); }",
+    "l: var { a = helper() } = db.find();",
+    "if (globalThis) var [a = helper()] = db.find();",
+    "for (let [a = helper()] = db.find(); false; ) {}",
+    // Beside a kept declarator, and beside a kept element.
+    "const { a = helper() } = db.find(), kept = 1;",
+    "const { a = helper(), z } = { z: \"z\" };\nexport const zz = z;",
+    // A loop's pattern (the element the server function's name, a global there, shadows goes;
+    // the loop stays), a catch parameter (never removed).
+    "for (const { a = helper() } of [{}]) {}",
+    "for (const [a = helper()] of [[]]) {}",
+    "for (const { x: [a = helper()] = [] } of [{}]) {}",
+    "for (const { a = helper() } in { k: 1 }) {}",
+    "try { JSON.parse(\"\"); } catch ({ a = helper() }) {}",
+    // Parameter defaults, assignment patterns and a class field, in code that goes whole.
+    "function a({ x = helper() } = {}, [y = helper()] = []) { return [x, y, db.find()]; }",
+    "function a() { let x; ({ x = helper() } = db.find()); [x = helper()] = [x]; return x; }",
+    "const a = ({ x = helper() } = {}) => [x, db.find()];",
+    "class a { x = helper(); y = db.find(); }",
+    // A binding the client writes leaves its pattern for a declarator of its own.
+    "let { a = helper() } = db.find();\nexport function reset() { a = 1; }",
+    "let [a = helper()] = db.find();\nexport function reset() { a = 1; }",
+    "let { x: { a = helper() } = {} } = db.find();\nexport function reset() { a = 1; }",
+];
+
+/// Server functions in a removed element's default: the generated `createServerReference`
+/// call goes with it, and the generated import stays for `read`.
+const GENERATED: &[&str] = &[
+    "const [a = async () => { \"use server\"; return 1; }] = [];",
+    "const { a = async () => { \"use server\"; return 1; } } = {};",
+    "const { x: [a = async () => { \"use server\"; return 1; }] = [] } = {};",
+];
+
+const UTIL: &str = "export function helper() { return \"helper\"; }\nexport function helperObject() { return { a: \"object\" }; }\n";
+/// Both array-like and object-like, so each shape destructures it.
+const DB: &str = "export const db = { find: () => Object.assign([[\"n\"], \"e\"], { helper: \"k\", x: Object.assign([\"xa\"], { a: \"xa\" }), z: \"z\" }) };\n";
+const DB_IN_CLIENT: &str = "throw new Error(\"the server-only module reached the client\");\n";
+
+fn source(shape: &str) -> String {
+    let db = if shape.contains("db.") {
+        "import { db } from \"./db.server.mjs\";\n"
+    } else {
+        ""
+    };
+    format!(
+        "import {{ helper, helperObject }} from \"./util.mjs\";\n{db}{shape}\nexport async function list() {{ \"use server\"; return typeof a; }}\nexport function client() {{ return [helper(), helperObject()]; }}\n"
+    )
+}
+
+fn compile(source: &str, typescript: bool, client: bool, env: &str) -> String {
+    let extension = if typescript { "ts" } else { "js" };
+    let options = TransformDirectivesOptions {
+        filename: Some(format!("/app/src/module.{extension}")),
+        root: Some("/app".into()),
+        mode: Some(if client { "client" } else { "server" }.into()),
+        env: Some(env.into()),
+        ..Default::default()
+    };
+    transform_directives(source.to_owned(), Some(options))
+        .unwrap_or_else(|error| panic!("{}:\n{source}", error.reason))
+        .code
+}
+
+fn run(modules: &[serde_json::Value]) -> Vec<String> {
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("server_modules.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(modules).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    results
+        .iter()
+        .map(|result| result["result"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn module(code: &str, build: &str, typescript: bool, probe: &str) -> serde_json::Value {
+    let db = if build == "client" { DB_IN_CLIENT } else { DB };
+    serde_json::json!({
+        "key": "client-removal",
+        "code": code,
+        "build": build,
+        "typescript": typescript,
+        "script": false,
+        "probe": probe,
+        "siblings": { "util.mjs": UTIL, "db.server.mjs": db },
+    })
+}
+
+const BUILDS: [(bool, bool, &str); 8] = [
+    (false, false, "production"),
+    (false, false, "development"),
+    (false, true, "production"),
+    (false, true, "development"),
+    (true, false, "production"),
+    (true, false, "development"),
+    (true, true, "production"),
+    (true, true, "development"),
+];
+
+/// Runs each source as written and in every build; `client_probe` reads what the client build
+/// can (its client functions), `server_probe` that and the server functions.
+fn check(sources: &[String], client_probe: &str, server_probe: &str) {
+    let mut modules = Vec::new();
+    let mut failures = Vec::new();
+    for source in sources {
+        modules.push(module(source, "server", false, client_probe));
+        modules.push(module(source, "server", false, server_probe));
+        for (typescript, client, env) in BUILDS {
+            let code = compile(source, typescript, client, env);
+            if client && (code.contains("db.server") || code.contains("db.")) {
+                failures.push(format!("server-only code in the client build:\n{code}"));
+            }
+            let (build, probe) = if client {
+                ("client", client_probe)
+            } else {
+                ("server", server_probe)
+            };
+            modules.push(module(&code, build, typescript, probe));
+        }
+    }
+    let results = run(&modules);
+    for (source, results) in sources.iter().zip(results.chunks(2 + BUILDS.len())) {
+        let [written_client, written_server, builds @ ..] = results else {
+            unreachable!("ten runs a source");
+        };
+        if !written_client.starts_with("ok ") || !written_server.starts_with("ok ") {
+            failures.push(format!(
+                "as written: {written_client} / {written_server}\n{source}"
+            ));
+        }
+        for ((typescript, client, env), result) in BUILDS.iter().zip(builds) {
+            let expected = if *client {
+                written_client
+            } else {
+                written_server
+            };
+            if result != expected {
+                failures.push(format!(
+                    "client {client}, typescript {typescript}, {env}: {result}, as written {expected}\n{source}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_removed_pattern_element_keeps_what_the_client_still_uses() {
+    let sources: Vec<String> = SHAPES.iter().map(|shape| source(shape)).collect();
+    check(
+        &sources,
+        "async (m) => [m.client(), m.reset?.() ?? null, m.zz ?? null]",
+        "async (m) => [m.client(), m.reset?.() ?? null, m.zz ?? null, await m.list()]",
+    );
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_removed_default_keeps_the_generated_import() {
+    let sources: Vec<String> = GENERATED
+        .iter()
+        .map(|shape| {
+            format!("{shape}\nexport const read = async () => {{ \"use server\"; return a; }};\n")
+        })
+        .collect();
+    check(
+        &sources,
+        "async (m) => [typeof m.read]",
+        "async (m) => [typeof m.read, typeof (await m.read())]",
+    );
+}

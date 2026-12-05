@@ -403,6 +403,10 @@ beside the untouched modules of its import cycle when it has one, and
 Solid 2.0.4's own server or browser build: the server build behaves as the module as written
 (its references called in a request event), and the client build's references carry the same
 ids;
+`tests/client_removal.rs`: client dead-code removal (#206) through the same runner: a
+binding only a server function reads, in every pattern position beside a helper the client still
+calls, built for the client and the server, in production and development, as JavaScript and
+TypeScript; each build behaves as written and the client build never loads the server-only module;
 `tests/style_prop.rs`: `solid/style-prop`'s verdicts against what the DOM, SSR and hydration
 leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, which reads the
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
