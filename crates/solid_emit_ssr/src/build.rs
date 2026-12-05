@@ -291,6 +291,13 @@ fn take_sources<'a>(
     impl<'a> VisitMut<'a> for Take<'a, '_> {
         fn enter_node(&mut self, _: oxc_ast::AstType) {
             solid_kernel::work::tick();
+            // The scaling gate's `corpus-ssr-slowdown` mutant (`solid_kernel::work::mutant`): a
+            // constant factor in the SSR emitter alone (units per node of each root's JSX),
+            // which the corpus gate's total lets through and its SSR workloads do not.
+            #[cfg(solid_scaling)]
+            if solid_kernel::work::mutant("corpus-ssr-slowdown") {
+                solid_kernel::work::add(72);
+            }
         }
 
         fn visit_jsx_element(&mut self, element: &mut JSXElement<'a>) {
