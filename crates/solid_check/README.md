@@ -61,10 +61,15 @@ what guarantees a check is read-only.
 - `CheckCx::modes()` and `CheckCx::reach(span)` (FACTS.md M, `src/cx/modes.rs`): whether a
   node runs in the client build and in the server build, `Reach { client, server }`, each
   `Run::{Runs, Never, Unknown(Why)}` (`solid_semantic::modes`): conditions folded by the
-  constants with `isServer` (from `@solidjs/web`) bound per build and `window`/`document`
+  constants with `isServer` (from `@solidjs/web`, by name, through its namespace, or
+  re-exported as the host proves) bound per build, `import.meta.env.SSR`/`DEV`/`PROD` only as
+  the host attests Vite (`RenderConfig::vite_env`, `CheckCx::meta_env`), and `window`/`document`
   objects in the client build, abrupt completions per build, unreferenced function declarations;
   `Unknown` with its reason (`Data`, `Environment`, `Entangled`, `Builtins`, `TooDeep`). Ranges,
-  binary search; above the depth gate `TooDeep`. Built for the first consumer that needs an
+  binary search; above the depth gate `TooDeep`. `Never` too in a build where every site of a
+  function that does not escape never runs (`CheckCx::called`, `solid_semantic::called`: a
+  worklist over the call graph, built only where a mode answer is `Never`; recursion, cycles
+  and directives that cross builds claim nothing). Built for the first consumer that needs an
   answer, never before: `no-write-in-pure-computation` asks last, of a write it would report
   (a write the client build never runs). `no-invalid-server-capture` hands the pass's check
   `CheckCx::pass_modes` (`cx/server.rs`) instead, which it asks at its first capture (the
@@ -217,6 +222,17 @@ what guarantees a check is read-only.
   props premise of `reactivity`, `no-destructure` and `components-return-once` asks it;
   `no-module-scope-reactive-primitive` does not (a constant written into module-scope state
   still leaks between requests).
+- `CheckCx::prop_values(id, key)` and `CheckCx::props_aliased(id, a, b)` (research C1,
+  `src/cx/props.rs`): under per-prop constancy, what each render site passes at a key, one
+  `SiteValue::{Constant, Plain, Getter { fresh }, Unknown(Unproven)}` per site (the key's
+  last writer in source order; a spread of a binding, a namespaced or `__proto__` attribute
+  there: `Unknown`; any site not seen: `Err(Unproven::Sites)`), and whether one site passes
+  the same binding at two keys (`Aliasing::{Disjoint, Shared, Unknown}`; an absent inherited
+  key such as `toString` never disjoint). A method called on the props parameter
+  (`props.f()`) is no hand-off when every site's value there is inert
+  (`PropConstancy::inert_method`: an arrow, a function literal or a frozen `const` literal's
+  method of no parameter returning a constant, naming neither `this`, `super` nor
+  `arguments`; #207), and a frozen literal's member (`f={o.m}`) is constant.
 - `CheckCx::comments()` and `CheckCx::comment_meaning(span)` (FACTS2 K): the module's comment
   table (`solid_syntax::comments::CommentTable`, the module's own slot, shared with the
   compile's `requireImportSource` and refresh readers) and what the comments starting inside a

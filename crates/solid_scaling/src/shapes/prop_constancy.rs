@@ -111,4 +111,18 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
             "<ui.K{i} s={{{i}}} /><C {{...shared}} />"
         ))
     )),
+    // Research C1, #207: n components each calling two methods of its props (`props.f()`,
+    // `props.g()`), every tag passing an inert arrow and a frozen literal's method of n
+    // (`g={o.mI}`): each method call asks `PropConstancy::inert_method` (a lookup), the frozen
+    // literal is read once in the second walk, each member's key a lookup there.
+    construct!("prop-constancy-methods", Siblings, Module, |n| format!(
+        "const o = Object.freeze({{ {} }});\n{}\nexport const App = () => <div>{}</div>;",
+        items(n, ", ", |i| format!("m{i}() {{ return {i}; }}")),
+        items(n, "\n", |i| format!(
+            "function C{i}(props) {{ props.f(); if (props.g()) return null; return <b>{{props.n}}</b>; }}"
+        )),
+        items(n, "", |i| format!(
+            "<C{i} f={{() => {i}}} g={{o.m{i}}} n={{1}} />"
+        ))
+    )),
 ];

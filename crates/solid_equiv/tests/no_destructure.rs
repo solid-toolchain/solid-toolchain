@@ -570,6 +570,68 @@ export const App = () => <A {...P} swap={() => { P.inbox = "after"; }} n={s()} /
 "#,
         differs: true,
     },
+    // Several text children once the transform drops a comment or `{}` (the C1 review's round
+    // 3): `get children() { return ["A", "B"]; }`, a new array at each read, so the moved read
+    // is not the local's object. No fix.
+    Probe {
+        name: "children-text-split-by-comment",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Box({ children, label }) {
+  const initial = children;
+  return <p>{String(children === initial)}|{label}</p>;
+}
+export const App = () => <Box label={label()}>A{/* c */}B</Box>;
+"#,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Box(props) {
+  const initial = props.children;
+  return <p>{String(props.children === initial)}|{props.label}</p>;
+}
+export const App = () => <Box label={label()}>A{/* c */}B</Box>;
+"#,
+        differs: true,
+    },
+    Probe {
+        name: "children-text-split-by-empty-expression",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Box({ children, label }) {
+  children.push("!");
+  return <p>{children}|{label}</p>;
+}
+export const App = () => <Box label={label()}>A{}B</Box>;
+"#,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Box(props) {
+  props.children.push("!");
+  return <p>{props.children}|{props.label}</p>;
+}
+export const App = () => <Box label={label()}>A{}B</Box>;
+"#,
+        differs: true,
+    },
+    // The control: one text child, `children: "AB"`, the same string at every read.
+    Probe {
+        name: "children-one-text",
+        once: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Box({ children, label }) {
+  const initial = children;
+  return <p>{String(children === initial)}|{label}</p>;
+}
+export const App = () => <Box label={label()}>AB</Box>;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
     // A function child, passed plain, called twice.
     Probe {
         name: "children-function",

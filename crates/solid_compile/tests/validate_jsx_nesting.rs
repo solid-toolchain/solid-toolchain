@@ -249,6 +249,28 @@ fn silent_where_the_parser_may_keep_it_or_nothing_renders_it() {
     }
 }
 
+/// C3 (a): a component the module renders only on the server is never rendered by the client
+/// build, so the client's modes are silent on its template; one whose sites are not all seen
+/// (exported) may be rendered by the client, and is reported there.
+#[test]
+fn a_component_rendered_only_on_the_server_is_not_the_client_s() {
+    let server_only = "import { isServer } from '@solidjs/web';\nfunction Server() { return <p><div /></p>; }\nexport const A = () => (isServer ? <Server /> : <i />);";
+    let exported = "import { isServer } from '@solidjs/web';\nexport function Server() { return <p><div /></p>; }\nexport const A = () => (isServer ? <Server /> : <i />);";
+    for (name, generate) in WEB {
+        let server = name.starts_with("ssr");
+        assert_eq!(
+            reported(server_only, generate()).len(),
+            usize::from(server),
+            "{name}: {server_only}"
+        );
+        assert_eq!(
+            reported(exported, generate()).len(),
+            1,
+            "{name}: {exported}"
+        );
+    }
+}
+
 /// Universal output lays out no HTML template: silent, as its compile is.
 #[test]
 fn silent_for_universal_output() {

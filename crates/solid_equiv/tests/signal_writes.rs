@@ -51,6 +51,17 @@
 //!   a derived signal, a store or a candidate call. A snapshot of several memos keeps
 //!   `main`'s first-pending answer (`m() + n()`: silent, stale; `m() * n()`, `m` always `0`:
 //!   silent, equal).
+//! - **Research C1, #207** (`c1-*`): a method of the props called bare (`props.f()`) in a
+//!   component rendered alone, every site passing an inert value there (a literal arrow, a
+//!   frozen literal's method: `PropConstancy::inert_method`), and a frozen literal's member:
+//!   silent, equal (`main` reports them); a computed `<Show keyed>` value: silent, equal. An
+//!   arrow reading a signal (`f={() => n()}`): reported, stale; held in a `const`, silent and
+//!   stale as on `main` (a call is no snapshot). A function naming `this`: reported, equal.
+//!   The C1 review's: a literal spread then an attribute at one key (the attribute, the last
+//!   writer: silent, equal; the other order: reported, stale), a value the static marker marks
+//!   (written as a data property: silent, equal), a `__proto__` attribute whose method defines
+//!   a getter on the props object (every key hidden, the compilers disagreeing: reported; equal
+//!   with this compiler, which writes an own property, stale with the official one).
 //! - **Reported, not stale, by the rule's premises** (`premise-*`): the lifetime premise, a
 //!   component its parent unmounts before its prop changes (`premise-prop-disposed-child`;
 //!   `main`'s bare `if (props.n)` alike, `main-fp-prop-disposed-child`, and `if (b())`,
@@ -149,6 +160,23 @@ const CONSTANT_SITES: &str =
 const LITERAL_FUNCTION: &str = "export function App() {\n  return <Child f={() => 0} />;\n}\n";
 /// A method of a frozen object.
 const FROZEN_METHOD: &str = "const o = Object.freeze({ m() { return 0; } });\nexport function App() {\n  return <Child f={o.m} />;\n}\n";
+/// A literal arrow reading a signal a timer writes: the call's value changes.
+const ARROW_READS_SIGNAL: &str = "export function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  return <Child f={() => n()} />;\n}\n";
+/// A literal function naming `this`, which writes the props object.
+const FUNCTION_NAMES_THIS: &str =
+    "export function App() {\n  return <Child f={function () { return this.n; }} n={0} />;\n}\n";
+/// A literal spread reading a signal a timer writes, then an attribute at the same key: the
+/// attribute, the last writer, is what the props object reads (C1 review).
+const SPREAD_THEN_ATTRIBUTE: &str = "export function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  return <Child {...{ n: n() }} n={0} />;\n}\n";
+/// The same, in the other order: the spread's value, which changes, is read.
+const ATTRIBUTE_THEN_SPREAD: &str = "export function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  return <Child n={0} {...{ n: n() }} />;\n}\n";
+/// A signal's read the static marker marks: written `n: n()`, evaluated once (C1 review).
+const STATIC_MARKER: &str = "export function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  return <Child n={/*@static*/ n()} />;\n}\n";
+/// A `__proto__` attribute whose method defines a getter on its `this`, the props object
+/// (C1 review): with the official compiler the props object inherits it, and `props.n` then
+/// reads the signal (stale, the review's run); this compiler, which the probes run, writes an
+/// own `["__proto__"]` property instead (equal here). The compilers disagree: every key hidden.
+const PROTO_ATTRIBUTE: &str = "export function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  const carrier = { f() { Object.defineProperty(this, \"n\", { get: () => n(), configurable: true }); return 0; } };\n  return <Child __proto__={carrier} n={0} />;\n}\n";
 /// The prop never passed.
 const NOT_PASSED: &str = "export function App() {\n  return <Child />;\n}\n";
 /// A `<Show keyed>` parent: a new `Child` for every value, each given it as plain data.
@@ -2049,6 +2077,159 @@ const p = omit(props, "x");"#,
         shape: Shape::ChildSnapshotIn(SHOW_KEYED, false),
         rule: REACTIVITY,
         reported: false,
+        stale: false,
+    },
+    // Research C1, #207: a method of the props called bare in a component rendered alone
+    // (`props.f()`, the props object its `this`) is no hand-off when every site passes an
+    // inert value there (`PropConstancy::inert_method`: an arrow or a frozen literal's method
+    // of no parameter returning a constant): silent, equal (`main` reports them). A computed
+    // `<Show keyed>` value is written plain (already silent). A call whose value changes, or
+    // a function naming `this`, keeps the report.
+    Probe {
+        name: "c1-prop-literal-function",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f()"#,
+        shape: Shape::ChildIn(LITERAL_FUNCTION, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-snap-prop-literal-function",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f()"#,
+        shape: Shape::ChildSnapshotIn(LITERAL_FUNCTION, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-frozen-method",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f()"#,
+        shape: Shape::ChildIn(FROZEN_METHOD, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-frozen-method-member",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f"#,
+        shape: Shape::ChildIn(FROZEN_METHOD, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-show-keyed",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(SHOW_KEYED, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-arrow-reads-signal",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f()"#,
+        shape: Shape::ChildIn(ARROW_READS_SIGNAL, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    // A call's value is no snapshot `solid/reactivity` holds (a value computed with operators
+    // only): silent and stale, as on `main`.
+    Probe {
+        name: "c1-snap-prop-arrow-reads-signal",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f()"#,
+        shape: Shape::ChildSnapshotIn(ARROW_READS_SIGNAL, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "c1-prop-function-names-this",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.f()"#,
+        shape: Shape::ChildIn(FUNCTION_NAMES_THIS, false),
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    // The C1 review's rows: a key's last writer in source order is what the props object
+    // reads (a literal spread then an attribute: silent, equal; the other order: reported,
+    // stale); a value the static marker marks is written as a data property (silent, equal);
+    // a `__proto__` attribute hides every key at its site (reported: the official compiler
+    // makes it the props' prototype, stale there; this one an own property, equal here).
+    Probe {
+        name: "c1-prop-spread-then-attribute",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(SPREAD_THEN_ATTRIBUTE, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-snap-prop-spread-then-attribute",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildSnapshotIn(SPREAD_THEN_ATTRIBUTE, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-attribute-then-spread",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(ATTRIBUTE_THEN_SPREAD, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "c1-snap-prop-static-marker",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildSnapshotIn(STATIC_MARKER, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-static-marker",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(STATIC_MARKER, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c1-prop-proto-attribute",
+        declarations: r#""#,
+        local: r#"if (props.f) props.f();"#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(PROTO_ATTRIBUTE, false),
+        rule: CRO,
+        reported: true,
         stale: false,
     },
     // The lifetime premise (docs/rules/listing/components-return-once.md): a component its

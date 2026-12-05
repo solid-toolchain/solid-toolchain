@@ -10,7 +10,9 @@
 //! first use, by a rule about to report on the props premise (never before its cheaper checks),
 //! from the call graph ([`CheckCx::calls`]), the JSX facts (the compiler's plain-or-getter
 //! decision) and the evaluation fact ([`CheckCx::reruns`]); one walk of the module, skipped when
-//! no function qualifies. The same whichever rule asks first.
+//! no function qualifies. The same whichever rule asks first. Underneath, what each render site
+//! passes at a key (research C1): [`CheckCx::prop_values`] (one `SiteValue` per site) and
+//! [`CheckCx::props_aliased`] (one site passing the same binding at two keys).
 //!
 //! A value passed plain is a data property of the props object, which code holding the object
 //! can write (`props.text = …`, `Object.assign(props, …)`, a helper given `props`): a later read
@@ -19,7 +21,9 @@
 //! ([`CheckCx::props_unwritten`], opus-pr151 B1): no member written (`Calls::uses`'
 //! `Member { write: true }`, at any key and depth), and no reference that may hand the object
 //! on (`solid_semantic::prop_constancy::HandedOn`: anything but a member read that is not a
-//! method's receiver, an object pattern's initializer, a JSX spread at a tag that also passes
+//! method's receiver (a method called on the parameter at a static key whose every site's value
+//! is inert, `PropConstancy::inert_method`, #207, is no hand-off), an object
+//! pattern's initializer, a JSX spread at a tag that also passes
 //! an attribute or a kept child (else the component may get the object itself:
 //! `createComponent(D, props)`, or `merge`'s one truthy source), or the initializer of
 //! another of its props objects); and, for a `function`, its code never reads its `arguments`
@@ -31,7 +35,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_semantic::{ScopeId, SymbolId};
 use solid_semantic::calls::{FnId, Tracked, UseKind};
-use solid_semantic::prop_constancy::{Constancy, HandedOn, PropConstancy, Unproven};
+use solid_semantic::prop_constancy::{
+    Aliasing, Constancy, HandedOn, PropConstancy, SiteValue, Unproven,
+};
 use solid_semantic::snapshots::{Captures, Snapshot};
 
 use crate::{CheckCx, ComponentFn};
@@ -76,6 +82,30 @@ impl CheckCx<'_, '_> {
             return Constancy::Unknown(Unproven::Sites);
         }
         self.prop_constancy().prop(id, key)
+    }
+
+    /// What each render site of the component `id` passes at `key` (research C1,
+    /// [`PropConstancy::values`]): `Err(Unproven::Sites)` unless this module renders it alone
+    /// ([`CheckCx::renders_alone`]) and the walk matched every site.
+    pub fn prop_values(
+        &self,
+        id: FnId,
+        key: &str,
+    ) -> Result<impl Iterator<Item = SiteValue> + '_, Unproven> {
+        if !self.renders_alone(id) {
+            return Err(Unproven::Sites);
+        }
+        self.prop_constancy().values(id, key)
+    }
+
+    /// Whether some render site of the component `id` passes the same binding at `a` and `b`
+    /// (research C1, [`PropConstancy::aliased`]). Built only for a component this module renders
+    /// alone.
+    pub fn props_aliased(&self, id: FnId, a: &str, b: &str) -> Aliasing {
+        if !self.renders_alone(id) {
+            return Aliasing::Unknown(Unproven::Sites);
+        }
+        self.prop_constancy().aliased(id, a, b)
     }
 
     /// Whether `props.key` of the component `id` reads the same value, the same object, at every
@@ -163,7 +193,19 @@ impl CheckCx<'_, '_> {
             .map(|object| object.symbol)
             .collect();
         let function = matches!(component, ComponentFn::Function(_));
-        let unwritten = self.objects_unwritten(&objects, function, component.scope());
+        let parameter =
+            component
+                .params()
+                .items
+                .first()
+                .and_then(|parameter| match &parameter.pattern {
+                    oxc_ast::ast::BindingPattern::BindingIdentifier(binding) => {
+                        binding.symbol_id.get()
+                    }
+                    _ => None,
+                });
+        let unwritten =
+            self.objects_unwritten(&objects, function, component.scope(), (id, parameter));
         self.shared
             .props
             .unwritten
@@ -175,12 +217,17 @@ impl CheckCx<'_, '_> {
     /// [`CheckCx::props_unwritten`]'s test, over the props objects `objects` of a function
     /// whose scope is `scope` (`function`: a non-arrow `function`, which has its own
     /// `arguments`): no member written, none handed on but to another of `objects`, and no
-    /// `arguments` read. Linear in the objects' uses.
+    /// `arguments` read. A method called on the parameter (`parameter`: the component `id`'s
+    /// props parameter, `props.f()`) hands it on as `this` unless every render site passes at
+    /// that key an inert value ([`PropConstancy::inert_method`]: an arrow function or a
+    /// function literal of no parameter returning a constant, naming no `this`, nothing); on
+    /// any other props object, it does. Linear in the objects' uses.
     fn objects_unwritten(
         &self,
         objects: &[SymbolId],
         function: bool,
         scope: Option<ScopeId>,
+        (id, parameter): (FnId, Option<SymbolId>),
     ) -> bool {
         let calls = self.calls();
         let written = objects.iter().any(|&object| {
@@ -195,11 +242,19 @@ impl CheckCx<'_, '_> {
             let handed = self.handed_on();
             let symbols: FxHashSet<SymbolId> = objects.iter().copied().collect();
             objects.iter().any(|&object| {
+                let receivers = handed.receivers(object);
                 handed.escapes(object)
                     || handed.into(object).iter().any(|into| {
                         solid_kernel::work::tick();
                         !symbols.contains(into)
                     })
+                    || (!receivers.is_empty()
+                        && (Some(object) != parameter
+                            || !self.renders_alone(id)
+                            || receivers.iter().any(|key| {
+                                solid_kernel::work::tick();
+                                !self.prop_constancy().inert_method(id, key)
+                            })))
             })
         };
         let arguments =
@@ -236,7 +291,12 @@ impl CheckCx<'_, '_> {
         let cached = self.shared.props.parameter.borrow().get(&id).copied();
         let unwritten = cached.unwrap_or_else(|| {
             let unwritten = self.handed_on().into(parameter).is_empty()
-                && self.objects_unwritten(&[parameter], !flags.is_arrow(), Some(scope));
+                && self.objects_unwritten(
+                    &[parameter],
+                    !flags.is_arrow(),
+                    Some(scope),
+                    (id, Some(parameter)),
+                );
             self.shared
                 .props
                 .parameter
