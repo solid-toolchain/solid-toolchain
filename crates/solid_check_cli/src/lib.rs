@@ -262,6 +262,9 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     loaded
         .project
         .set_fix_checks_on_request(args.format != Format::Json);
+    // Likewise a fix offered only where the edited file type-checks (`Ask::Verify`): typed
+    // (an overlay and a check of the file each) only where printed.
+    loaded.project.set_typed_fixes(args.format == Format::Json);
     loaded.project.set_reader(Some(Arc::new(|path: &str| {
         std::fs::read_to_string(path).ok()
     })));

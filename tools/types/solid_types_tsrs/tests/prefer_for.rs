@@ -71,8 +71,8 @@ const ROWS: &[Row] = &[
         typed: &[],
     },
     // `// @ts-check` JavaScript, in a project without `checkJs`: the file's own canonical pragma
-    // makes TypeScript check it, so `Ask::Checked` (which reads only the projects' `checkJs`) is
-    // not asked (#188, research T3): reported on the `ArrayMap` answer, as in TypeScript.
+    // makes TypeScript check it, so `Ask::Checked` reads it as an effective `checkJs` for the
+    // file (#188, research T3): reported, as in TypeScript.
     Row {
         name: "jsdoc_checked",
         extension: "jsx",
@@ -192,4 +192,99 @@ fn reported_only_over_a_proven_array() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Runs the rule with the type layer on `files` (paths under a scratch root, with their
+/// texts) and returns what it shows in `probed`.
+fn typed_run(name: &str, files: &[(&str, &str)], probed: &str) -> Vec<String> {
+    let root = std::env::temp_dir().join(format!(
+        "solid-types-prefer-for-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let mut sources = Vec::new();
+    for (path, text) in files {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, text).unwrap();
+        if !path.ends_with(".json") {
+            sources.push((at.to_string_lossy().into_owned(), (*text).to_owned()));
+        }
+    }
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
+    let rule = solid_check::rule("solid/prefer-for").expect("the rule");
+    let mut project = Project::with_checks(
+        resolver,
+        Checks {
+            render: RenderConfig {
+                generate: Known::Known(OutputMode::Dom),
+                ..Checks::default_render()
+            },
+            rules: vec![RuleSetting::new(rule, Severity::Warning)],
+            project_rules: Vec::new(),
+            ..Checks::default()
+        },
+    );
+    project.update_many_owned(sources);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let batch = project.type_plan();
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    project.apply_types(&batch, reply);
+    let path = root.join(probed).to_string_lossy().into_owned();
+    let text = files.iter().find(|(at, _)| *at == probed).unwrap().1;
+    let out = shown(&project, &path, text);
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
+/// opus-23 B3: a `// @ts-check` JavaScript file is checked by the programs that hold it, as
+/// with `checkJs`, and only by them: under `noCheck`, or outside every config, a custom
+/// collection's `.map` (JSDoc typed as an array, given an object with its own `map`) is not
+/// reported. Held by a checking program, it is (the `jsdoc_checked` row, #188).
+#[test]
+fn a_ts_check_pragma_is_check_js_for_its_file_only() {
+    const LIST: &str = "// @ts-check\n/** @param {{items: string[]}} props */\nexport function List(props) {\n  return <ul>{props.items.map(item => <li>{item}</li>)}</ul>;\n}\nList({items: {map(render) { return render(\"custom\"); }}});\n";
+    const MAP: &str = "props.items.map(item => <li>{item}</li>)";
+    let config = |options: &str, include: &str| {
+        format!(
+            r#"{{"compilerOptions":{{"allowJs":true,"checkJs":false,{options}"noEmit":true,"jsx":"preserve"}},"include":[{include}]}}"#
+        )
+    };
+    let checked = config("", r#""*.jsx""#);
+    assert_eq!(
+        typed_run(
+            "pragma-checked",
+            &[("tsconfig.json", &checked), ("list.jsx", LIST)],
+            "list.jsx"
+        ),
+        [MAP]
+    );
+    let no_check = config(r#""noCheck":true,"#, r#""*.jsx""#);
+    assert_eq!(
+        typed_run(
+            "pragma-nocheck",
+            &[("tsconfig.json", &no_check), ("list.jsx", LIST)],
+            "list.jsx"
+        ),
+        Vec::<String>::new()
+    );
+    let elsewhere = config("", r#""src""#);
+    assert_eq!(
+        typed_run(
+            "pragma-outside",
+            &[
+                ("tsconfig.json", &elsewhere),
+                ("src/index.js", "export const x = 1;\n"),
+                ("list.jsx", LIST)
+            ],
+            "list.jsx"
+        ),
+        Vec::<String>::new()
+    );
 }

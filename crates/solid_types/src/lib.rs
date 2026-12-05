@@ -77,16 +77,20 @@
 //!
 //! - [`Ask::Verify`] (research 2.3, T1): answered last, and only where one of the cases gating a
 //!   suggestion on it reports that suggestion under the file's other answers
-//!   (`TypeRequest::verify`, `Pending::offers`); unknown otherwise, nothing typed. The file's
-//!   text with the suggestion's edits applied is layered over the snapshot (`updateSnapshot`
-//!   with a `layer` file system: the other overlays stay; released once read), and its
-//!   semantic diagnostics in every program judging the file ([`Ask::Rejected`]'s) are compared
-//!   with the original's as a multiset of (code, message with its chain, anchor): the anchor is
-//!   the start outside the edits (the original's moved by them, in UTF-16) or the edit it
-//!   starts in. tsrs lists a file's diagnostics by position and merges only exact repeats, so
-//!   one error the fix removes and another of the same text it makes elsewhere are two anchors:
-//!   no. New in a program: no; none, in every program that can hold the file: yes; a failed
-//!   request, a doubt about the programs, a `.tsrx` file: unknown.
+//!   (`TypeRequest::verify`, `Pending::offers`), at most [`MAX_VERIFIED`] per file; unknown
+//!   otherwise, nothing typed. The file's text with the suggestion's edits applied is layered
+//!   over the snapshot (`updateSnapshot` with a `layer` file system: the other overlays stay;
+//!   released once read). In every program judging the file ([`Ask::Rejected`]'s), its
+//!   syntactic and semantic diagnostics are compared with the original's as a multiset of
+//!   (code, message with its chain, anchor): the anchor is the start outside the edits (the
+//!   original's moved by them, in UTF-16); a diagnostic of the edited text starting inside an
+//!   edit is always new. tsrs lists a file's diagnostics by position and merges only exact
+//!   repeats, so one error the fix removes and another of the same text it makes elsewhere are
+//!   two anchors: no. Other files are not checked: the file's declaration emit (what they read
+//!   of it: exports, `declare global`, a script's globals) and the program's source files must
+//!   be the original's, or unknown. New in a program: no; none, the same declarations and files,
+//!   in every program that can hold the file: yes; a failed request, a doubt about the programs,
+//!   a `.tsrx` file: unknown.
 //!
 //! - [`Ask::Any`]: the type at the token (a spread's identifier, or a member's name) has the
 //!   `any` flag: yes; another type: no; no type: unknown.
@@ -169,6 +173,11 @@ pub struct Stats {
     pub verify_skipped: usize,
     pub breaks: usize,
     pub verify_time: Duration,
+    /// [`Ask::Verify`]: the fixes left unknown past [`MAX_VERIFIED`] in a file, and those
+    /// whose edited text changed the file's declarations or the program's files
+    /// ([`Verdict::Surface`]).
+    pub verify_over_budget: usize,
+    pub surface: usize,
     /// Time in the API, all batches.
     pub busy: Duration,
     /// The answers given: proven, disproven, unknown.
@@ -596,11 +605,21 @@ impl TsrsOracle {
         &mut self,
         snapshot: u64,
         path: &str,
+        text: &str,
         programs: Option<&solid_project::ProgramConfigs>,
         index: &Membership,
     ) -> Answer {
         self.stats.memberships += 1;
         let javascript = solid_project::is_javascript(path);
+        // The file's own pragmas (#188, opus-23 B3): a canonical `// @ts-check` is an
+        // effective `checkJs` for this file in any program holding it (`noCheck`, a config
+        // error, the program's membership still decide); a `// @ts-nocheck`, or a spelling
+        // TypeScript versions read apart: not proven either way.
+        let pragma = Pragma::of(text);
+        if pragma == Pragma::Doubt {
+            return Answer::Unknown;
+        }
+        let checks_js = |info: &ProjectInfo| info.checks_js || pragma == Pragma::Check;
         let key = config_key(path);
         let mut doubt = index.doubt;
         // The file's default project, when it is a configured one the index does not hold.
@@ -636,7 +655,7 @@ impl TsrsOracle {
             .chain(extra.as_ref().map(|info| (info, false)));
         for (info, known_held) in candidates {
             solid_kernel::work::tick();
-            if javascript && !info.checks_js {
+            if javascript && !checks_js(info) {
                 continue;
             }
             let held = match self.call(
@@ -680,8 +699,11 @@ impl TsrsOracle {
         match programs {
             // No config holds it: an editor's inferred project is then the program that
             // reports, by options no file holds (sol-pr32 3).
+            // With its pragma, the file is checked by whatever program holds it, an editor's
+            // inferred one included: never proven unchecked.
             Some(programs)
                 if !doubt
+                    && pragma == Pragma::None
                     && !(index.live && index.untracked)
                     && javascript
                     && programs.decides(path)
@@ -719,7 +741,7 @@ impl TsrsOracle {
             let answer = match self.memo.checked.get(path) {
                 Some(answer) => *answer,
                 None => {
-                    let answer = self.checked(snapshot, path, programs, membership);
+                    let answer = self.checked(snapshot, path, text, programs, membership);
                     self.memo.checked.insert(path.to_owned(), answer);
                     answer
                 }
@@ -975,13 +997,10 @@ impl TsrsOracle {
 
     /// [`Ask::Verify`] for the file's questions (research 2.3, T1): each asked only where one of
     /// the cases gating a suggestion on it reports that suggestion under the other `answers`
-    /// ([`solid_check::types::Pending::offers`]; unknown otherwise, nothing typed). Then the
-    /// file's text with the suggestion's edits applied is typed in a snapshot of its own (an
-    /// overlay layered on the current snapshot, released after), and its semantic diagnostics
-    /// in every program judging the file ([`TsrsOracle::judging`]) are compared with the
-    /// original's ([`verdict`]): one the original lacks in any program, no (it breaks); none
-    /// in any, and those programs are all that can hold the file, yes (clean); otherwise
-    /// unknown. A `.tsrx` file (typed through its mapper) is unknown.
+    /// ([`solid_check::types::Pending::offers`]; unknown otherwise, nothing typed), and at most
+    /// [`MAX_VERIFIED`] per file (the rest unknown: each costs a snapshot and a check of the
+    /// whole file). Each is judged by [`TsrsOracle::verify_one`]. A `.tsrx` file (typed through
+    /// its mapper) is unknown.
     #[allow(clippy::too_many_arguments)]
     fn verify(
         &mut self,
@@ -995,9 +1014,10 @@ impl TsrsOracle {
         holders: Option<&Holders>,
         answers: &mut [Answer],
     ) {
-        if !questions
-            .iter()
-            .any(|question| matches!(question.ask, Ask::Verify(_)))
+        if is_mapped(path)
+            || !questions
+                .iter()
+                .any(|question| matches!(question.ask, Ask::Verify(_)))
         {
             return;
         }
@@ -1006,22 +1026,44 @@ impl TsrsOracle {
             .copied()
             .zip(answers.iter().copied())
             .collect();
+        // The original's side, read once for the file's fixes (`None` inside: a request failed).
+        let mut judged: Option<(Vec<Value>, bool, Option<Vec<Judged>>)> = None;
+        let mut typed = 0usize;
         for (index, question) in questions.iter().enumerate() {
             solid_kernel::work::tick();
-            if !matches!(question.ask, Ask::Verify(_)) || is_mapped(path) {
+            if !matches!(question.ask, Ask::Verify(_)) {
                 continue;
             }
-            let Some(fix) = verify.iter().find(|fix| fix.question == *question) else {
+            // `verify` is sorted by question ([`solid_project::Verify`]).
+            let Ok(at) = verify.binary_search_by(|fix| fix.question.cmp(question)) else {
                 continue;
             };
+            let fix = &verify[at];
             let lookup = |asked: &Question| known.get(asked).copied().unwrap_or_default();
             if !fix.cases.iter().any(|case| case.offers(question, lookup)) {
                 self.stats.verify_skipped += 1;
                 continue;
             }
+            if typed == MAX_VERIFIED {
+                self.stats.verify_over_budget += 1;
+                continue;
+            }
+            typed += 1;
             let started = Instant::now();
-            let verdict =
-                self.verify_one(snapshot, project, path, text, &fix.edits, programs, holders);
+            if judged.is_none() {
+                let (projects, all) = self.judging(project, path, programs, holders);
+                let before = projects
+                    .iter()
+                    .map(|project| self.judged(snapshot, project, path))
+                    .collect::<Option<Vec<Judged>>>();
+                judged = Some((projects, all, before));
+            }
+            let verdict = match &judged {
+                Some((projects, all, Some(before))) => {
+                    self.verify_one(snapshot, projects, *all, before, path, text, &fix.edits)
+                }
+                _ => Verdict::Unknown,
+            };
             self.stats.verify_time += started.elapsed();
             self.stats.verified += 1;
             if std::env::var_os("SOLID_TYPES_DEBUG").is_some() {
@@ -1036,37 +1078,121 @@ impl TsrsOracle {
                     self.stats.breaks += 1;
                     Answer::No
                 }
+                Verdict::Surface => {
+                    self.stats.surface += 1;
+                    Answer::Unknown
+                }
                 Verdict::Unknown => Answer::Unknown,
             };
         }
     }
 
-    /// One [`Ask::Verify`]: the verdict on `edits` applied to `text` (see [`TsrsOracle::verify`]).
+    /// What [`Ask::Verify`] compares of the file at `path` in `project`, in `snapshot`
+    /// ([`Judged`]). `None`: a request failed, or the declaration emit is not there to compare.
+    fn judged(&mut self, snapshot: u64, project: &Value, path: &str) -> Option<Judged> {
+        let semantic = self.diagnostics(snapshot, project, path)?;
+        let mut entries = semantic.all.clone();
+        let Ok(Value::Array(syntactic)) = self.call(
+            "getSyntacticDiagnostics",
+            json!({ "snapshot": snapshot, "project": project, "files": [path] }),
+        ) else {
+            return None;
+        };
+        entries.extend(Diagnosed::of(&syntactic).all);
+        let surface = self.surface(snapshot, project, path)?;
+        let files = std::sync::Arc::clone(&self.listing(snapshot, project.as_str()?)?.keys);
+        Some(Judged {
+            entries,
+            surface,
+            files,
+        })
+    }
+
+    /// A hash of `path`'s declaration emit in `project` (`getDeclarationEmit`: its output texts
+    /// and the emit's own diagnostics, by code and text), what every other file of the program
+    /// sees of it: its exports, its `declare global` and `declare module` blocks, a script's
+    /// globals, its `/// <reference`s. `None`: the request failed, the emit was skipped or
+    /// wrote nothing.
+    fn surface(&mut self, snapshot: u64, project: &Value, path: &str) -> Option<u64> {
+        let emitted = self
+            .call(
+                "getDeclarationEmit",
+                json!({ "snapshot": snapshot, "project": project, "files": [path] }),
+            )
+            .ok()?;
+        if emitted.get("emitSkipped").and_then(Value::as_bool) != Some(false) {
+            return None;
+        }
+        let outputs = emitted.get("outputFiles")?.as_array()?;
+        if outputs.is_empty() {
+            return None;
+        }
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        for output in outputs {
+            solid_kernel::work::tick();
+            let text = output.get("text")?.as_str()?;
+            hasher.update(&(text.len() as u64).to_le_bytes());
+            hasher.update(text.as_bytes());
+        }
+        // Positions aside (the edits move them): what was reported, as a sorted list.
+        let mut reported: Vec<(u64, String)> = emitted
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|diagnostic| {
+                let mut message = String::new();
+                message_of(diagnostic, &mut message);
+                (
+                    diagnostic.get("code").and_then(Value::as_u64).unwrap_or(0),
+                    message,
+                )
+            })
+            .collect();
+        reported.sort_unstable();
+        for (code, message) in reported {
+            solid_kernel::work::tick();
+            hasher.update(&code.to_le_bytes());
+            hasher.update(&(message.len() as u64).to_le_bytes());
+            hasher.update(message.as_bytes());
+        }
+        Some(hasher.digest())
+    }
+
+    /// One [`Ask::Verify`]: the verdict on `edits` applied to `text`, in the judging `projects`
+    /// (`all`: they are every program that can hold the file), whose original side is
+    /// `before`. The edited text is layered over the snapshot (`updateSnapshot` with a `layer`
+    /// file system; released once read), and in each program:
+    ///
+    /// - its syntactic and semantic diagnostics are compared with the original's
+    ///   ([`verdict`]): a new one is [`Verdict::Breaks`];
+    /// - its declaration surface ([`TsrsOracle::surface`]) and the program's source files must
+    ///   be the original's, or [`Verdict::Surface`] (unknown). This is what makes the file's
+    ///   own diagnostics enough: another file of the program reads only the edited file's
+    ///   declarations (an importer's types, a clashing `declare global`), so with the same
+    ///   declarations and the same files no other file's diagnostics can change, and nothing
+    ///   the snapshot reads differs from what the original's read (the disk cache's outside
+    ///   inputs, `TypeReply::inputs`, list the base snapshot's programs). Comparing every
+    ///   file's diagnostics instead would check the whole program per fix.
+    ///
+    /// Nothing new, the same surface and files, in every program that can hold the file:
+    /// [`Verdict::Clean`]. A failed request, a program not rebuilt: unknown.
     #[allow(clippy::too_many_arguments)]
     fn verify_one(
         &mut self,
         snapshot: u64,
-        project: &Value,
+        projects: &[Value],
+        all: bool,
+        before: &[Judged],
         path: &str,
         text: &str,
         edits: &[solid_kernel::Edit],
-        programs: Option<&solid_project::ProgramConfigs>,
-        holders: Option<&Holders>,
     ) -> Verdict {
         let Some(edited) = edited(text, edits) else {
             return Verdict::Unknown;
         };
         if edited == text {
             return Verdict::Clean;
-        }
-        let (projects, all) = self.judging(project, path, programs, holders);
-        let mut before = Vec::with_capacity(projects.len());
-        for project in &projects {
-            solid_kernel::work::tick();
-            match self.diagnostics(snapshot, project, path) {
-                Some(reported) => before.push(reported),
-                None => return Verdict::Unknown,
-            }
         }
         let files: serde_json::Map<String, Value> =
             std::iter::once((path.to_owned(), Value::String(edited.clone()))).collect();
@@ -1108,37 +1234,70 @@ impl TsrsOracle {
                         && info.get("dirty").and_then(Value::as_bool) != Some(false)
                 })
             });
-        if stale {
-            let _ = self.call("release", json!({ "snapshot": derived }));
-            return Verdict::Unknown;
-        }
-        let mut after = Vec::with_capacity(projects.len());
-        for project in &projects {
-            solid_kernel::work::tick();
-            self.stats.diagnostics += 1;
-            match self.call(
-                "getSemanticDiagnostics",
-                json!({ "snapshot": derived, "project": project, "files": [path] }),
-            ) {
-                Ok(Value::Array(diagnostics)) => after.push(Diagnosed::of(&diagnostics)),
-                _ => break,
-            }
-        }
+        let verdict = if stale {
+            Verdict::Unknown
+        } else {
+            self.judge_derived(derived, projects, all, before, path, text, edits)
+        };
         let _ = self.call("release", json!({ "snapshot": derived }));
-        if after.len() != projects.len() {
-            return Verdict::Unknown;
-        }
+        verdict
+    }
+
+    /// [`TsrsOracle::verify_one`]'s reading of the derived snapshot.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_derived(
+        &mut self,
+        derived: u64,
+        projects: &[Value],
+        all: bool,
+        before: &[Judged],
+        path: &str,
+        text: &str,
+        edits: &[solid_kernel::Edit],
+    ) -> Verdict {
         let shifts = Shifts::new(text, edits);
-        for (before, after) in before.iter().zip(&after) {
+        let mut same = true;
+        for (project, before) in projects.iter().zip(before) {
             solid_kernel::work::tick();
-            if let Some(code) = verdict(before, after, &shifts) {
+            let mut entries = Vec::new();
+            for method in ["getSyntacticDiagnostics", "getSemanticDiagnostics"] {
+                self.stats.diagnostics += 1;
+                match self.call(
+                    method,
+                    json!({ "snapshot": derived, "project": project, "files": [path] }),
+                ) {
+                    Ok(Value::Array(diagnostics)) => {
+                        entries.extend(Diagnosed::of(&diagnostics).all);
+                    }
+                    _ => return Verdict::Unknown,
+                }
+            }
+            if let Some(code) = verdict(&before.entries, &entries, &shifts) {
                 return Verdict::Breaks(code);
             }
+            if !same {
+                continue;
+            }
+            let Some(surface) = self.surface(derived, project, path) else {
+                return Verdict::Unknown;
+            };
+            let Ok(Value::Array(names)) = self.call(
+                "getSourceFileNames",
+                json!({ "snapshot": derived, "project": project }),
+            ) else {
+                return Verdict::Unknown;
+            };
+            same = surface == before.surface
+                && names.len() == before.files.len()
+                && names
+                    .iter()
+                    .zip(before.files.iter())
+                    .all(|(name, key)| name.as_str().map(config_key).as_ref() == Some(key));
         }
-        if all {
-            Verdict::Clean
-        } else {
-            Verdict::Unknown
+        match (same, all) {
+            (false, _) => Verdict::Surface,
+            (true, true) => Verdict::Clean,
+            (true, false) => Verdict::Unknown,
         }
     }
 
@@ -1715,9 +1874,8 @@ struct Diagnosed {
     by_code: FxHashMap<u64, Vec<u64>>,
     /// Every start, sorted ([`Ask::Reported`]).
     starts: Vec<u64>,
-    /// Each diagnostic as [`Ask::Verify`] compares them: its code, its message (the top-level
-    /// text, then each message of its chain, depth first), its start (`None`: no position).
-    all: Vec<(u64, String, Option<u64>)>,
+    /// Each diagnostic as [`Ask::Verify`] compares them ([`Entry`]).
+    all: Vec<Entry>,
 }
 
 impl Diagnosed {
@@ -1774,7 +1932,30 @@ enum Verdict {
     Clean,
     /// A program reports this code where the original has no such diagnostic.
     Breaks(u64),
+    /// Nothing new in the file, but its declarations or the program's files changed: another
+    /// file may break (unknown).
+    Surface,
     Unknown,
+}
+
+/// The most [`Ask::Verify`] questions typed per file in a batch (each an overlay of the file
+/// and a check of it): the others are unknown, their fixes withheld. A rule that offers one fix
+/// per element (`solid/style-prop`) would otherwise cost a check of the whole file per element.
+pub const MAX_VERIFIED: usize = 8;
+
+/// A diagnostic as [`Ask::Verify`] compares them: its code, its message (the top-level text,
+/// then each message of its chain, depth first), its start (`None`: no position).
+type Entry = (u64, String, Option<u64>);
+
+/// What [`Ask::Verify`] compares of a file in one program, before and after the edits
+/// ([`TsrsOracle::judged`]).
+struct Judged {
+    /// Its syntactic and semantic diagnostics.
+    entries: Vec<Entry>,
+    /// Its declaration surface ([`TsrsOracle::surface`]).
+    surface: u64,
+    /// The program's source files ([`config_key`]s), in order.
+    files: std::sync::Arc<Vec<String>>,
 }
 
 /// `text` with `edits` (sorted, as a suggestion holds them) applied; `None` when they overlap,
@@ -1797,11 +1978,11 @@ fn edited(text: &str, edits: &[solid_kernel::Edit]) -> Option<String> {
 }
 
 /// Where a diagnostic is, for [`verdict`]: a start outside every edit, in the edited text's
-/// UTF-16 offsets (the original's moved by the edits before it), or the edit it starts in.
+/// UTF-16 offsets (the original's moved by the edits before it), or inside an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Anchor {
     At(u64),
-    Edit(usize),
+    Edit,
     Nowhere,
 }
 
@@ -1810,21 +1991,55 @@ enum Anchor {
 struct Shifts(Vec<(u64, u64, u64)>);
 
 impl Shifts {
+    /// Each edit trimmed to its core first: the bytes its replacement shares with the text it
+    /// replaces at either end are left out (`const b` → `/* c */ const b` inserts the comment
+    /// only), so a diagnostic there is anchored as one outside every edit, the text around it
+    /// being the same. Only what an edit really rewrites hides where an error went.
     fn new(text: &str, edits: &[solid_kernel::Edit]) -> Shifts {
-        let bytes: Vec<u32> = edits
+        let cores: Vec<(u32, u32, &str)> = edits
             .iter()
-            .flat_map(|edit| [edit.span.start, edit.span.end])
+            .map(|edit| {
+                let (start, end) = (edit.span.start as usize, edit.span.end as usize);
+                let old = &text[start..end];
+                let new = edit.replacement.as_str();
+                let mut prefix = old
+                    .bytes()
+                    .zip(new.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                while !old.is_char_boundary(prefix) {
+                    prefix -= 1;
+                }
+                let mut suffix = old[prefix..]
+                    .bytes()
+                    .rev()
+                    .zip(new[prefix..].bytes().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                while !old.is_char_boundary(old.len() - suffix) {
+                    suffix -= 1;
+                }
+                (
+                    (start + prefix) as u32,
+                    (end - suffix) as u32,
+                    &new[prefix..new.len() - suffix],
+                )
+            })
+            .collect();
+        let bytes: Vec<u32> = cores
+            .iter()
+            .flat_map(|&(start, end, _)| [start, end])
             .collect();
         let units = utf16_offsets(text, &bytes);
         Shifts(
-            edits
+            cores
                 .iter()
                 .zip(units.chunks(2))
-                .map(|(edit, range)| {
+                .map(|(&(_, _, replacement), range)| {
                     (
                         u64::from(range[0]),
                         u64::from(range[1]),
-                        edit.replacement.encode_utf16().count() as u64,
+                        replacement.encode_utf16().count() as u64,
                     )
                 })
                 .collect(),
@@ -1837,12 +2052,12 @@ impl Shifts {
             return Anchor::Nowhere;
         };
         let mut delta: i64 = 0;
-        for (index, &(start, end, length)) in self.0.iter().enumerate() {
+        for &(start, end, length) in &self.0 {
             if pos < start {
                 break;
             }
             if pos < end {
-                return Anchor::Edit(index);
+                return Anchor::Edit;
             }
             delta += length as i64 - (end - start) as i64;
         }
@@ -1855,13 +2070,13 @@ impl Shifts {
             return Anchor::Nowhere;
         };
         let mut delta: i64 = 0;
-        for (index, &(start, end, length)) in self.0.iter().enumerate() {
+        for &(start, end, length) in &self.0 {
             let moved = (start as i64 + delta) as u64;
             if pos < moved {
                 break;
             }
             if pos < moved + length {
-                return Anchor::Edit(index);
+                return Anchor::Edit;
             }
             delta += length as i64 - (end - start) as i64;
         }
@@ -1875,17 +2090,27 @@ impl Shifts {
 /// text elsewhere (a fix that removes one error and makes another just like it). `tsrs` lists
 /// a file's diagnostics sorted by position and drops only exact repeats (same position, text
 /// and related information), so two equal texts at two places are two entries on both sides.
-fn verdict(before: &Diagnosed, after: &Diagnosed, shifts: &Shifts) -> Option<u64> {
+/// A diagnostic of the edited text that starts inside an edit's core ([`Shifts::new`]: what it
+/// rewrites, the text it keeps at either end aside) is always new: within it nothing tells an
+/// error the edit kept from one it moved (one replacement that fixes the error on its first
+/// line and makes the same on its second), so none is matched there.
+fn verdict(before: &[Entry], after: &[Entry], shifts: &Shifts) -> Option<u64> {
     let mut held: FxHashMap<(u64, &str, Anchor), usize> = FxHashMap::default();
-    for (code, message, pos) in &before.all {
+    for (code, message, pos) in before {
         solid_kernel::work::tick();
-        *held
-            .entry((*code, message.as_str(), shifts.before(*pos)))
-            .or_default() += 1;
+        let anchor = shifts.before(*pos);
+        if matches!(anchor, Anchor::Edit) {
+            continue;
+        }
+        *held.entry((*code, message.as_str(), anchor)).or_default() += 1;
     }
-    for (code, message, pos) in &after.all {
+    for (code, message, pos) in after {
         solid_kernel::work::tick();
-        match held.get_mut(&(*code, message.as_str(), shifts.after(*pos))) {
+        let anchor = shifts.after(*pos);
+        if matches!(anchor, Anchor::Edit) {
+            return Some(*code);
+        }
+        match held.get_mut(&(*code, message.as_str(), anchor)) {
             Some(count) if *count > 0 => *count -= 1,
             _ => return Some(*code),
         }
@@ -2028,6 +2253,61 @@ fn asks_rejected(batch: &TypeBatch) -> bool {
             .iter()
             .any(|question| question.ask.reads_diagnostics())
     })
+}
+
+/// A file's `// @ts-check` and `// @ts-nocheck` pragmas, as [`TsrsOracle::checked`] reads them
+/// from its text: the line comments before its first token (after a `#!` line), the last
+/// one winning, as TypeScript reads them (`solid_semantic::pragmas`, which reads the parsed
+/// file's comments; the oracle has the text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pragma {
+    None,
+    /// The last is a canonical `// @ts-check` (TypeScript 6 and 7 read it alike).
+    Check,
+    /// The last is `// @ts-nocheck`, or a pragma is spelled so TypeScript versions may read it
+    /// apart, or the leading comments hold a character this scan does not read as TypeScript's
+    /// scanner does (a non-ASCII space).
+    Doubt,
+}
+
+impl Pragma {
+    fn of(text: &str) -> Pragma {
+        use solid_syntax::comments::{ts_check_canonical, ts_check_like, ts_check_pragma};
+        let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if rest.starts_with("#!") {
+            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
+        }
+        let mut last = None;
+        let mut doubt = false;
+        loop {
+            solid_kernel::work::tick();
+            let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if let Some(body) = trimmed.strip_prefix("//") {
+                let end = body
+                    .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                    .unwrap_or(body.len());
+                let comment = &body[..end];
+                doubt |= ts_check_like(comment) && ts_check_canonical(comment).is_none();
+                if let Some(check) = ts_check_pragma(comment) {
+                    last = Some(check);
+                }
+                rest = &body[end..];
+            } else if let Some(body) = trimmed.strip_prefix("/*") {
+                let Some(end) = body.find("*/") else {
+                    break;
+                };
+                rest = &body[end + 2..];
+            } else {
+                doubt |= trimmed.starts_with(|c: char| !c.is_ascii() && c.is_whitespace());
+                break;
+            }
+        }
+        match (doubt, last) {
+            (true, _) | (false, Some(false)) => Pragma::Doubt,
+            (false, Some(true)) => Pragma::Check,
+            (false, None) => Pragma::None,
+        }
+    }
 }
 
 /// What [`Ask::Checked`] reads of a configured project, from its snapshot response.
@@ -2208,18 +2488,17 @@ mod tests {
 
     use super::*;
 
-    fn diagnosed(entries: &[(u64, &str, u64)]) -> Diagnosed {
-        Diagnosed {
-            all: entries
-                .iter()
-                .map(|(code, message, pos)| (*code, (*message).to_owned(), Some(*pos)))
-                .collect(),
-            ..Diagnosed::default()
-        }
+    fn diagnosed(entries: &[(u64, &str, u64)]) -> Vec<Entry> {
+        entries
+            .iter()
+            .map(|(code, message, pos)| (*code, (*message).to_owned(), Some(*pos)))
+            .collect()
     }
 
-    /// [`Ask::Verify`]'s comparison: an error the edits move or keep is not new; one they make
-    /// is, even with the text of one they remove elsewhere; a multibyte text counts in UTF-16.
+    /// [`Ask::Verify`]'s comparison: an error the edits move is not new; one they make is, even
+    /// with the text of one they remove elsewhere, and so is any inside an edit (opus-23 B2:
+    /// one edit that moves an error from its first line to its second); a multibyte text counts
+    /// in UTF-16.
     #[test]
     fn verdicts_anchor_each_diagnostic() {
         use solid_kernel::{Edit, Span};
@@ -2254,9 +2533,28 @@ mod tests {
         let removed = diagnosed(&[(2322, m, u64::from(at("2")))]);
         let moved = diagnosed(&[(2322, m, u64::from(at("c")) + 1)]);
         assert_eq!(verdict(&removed, &moved, &shifts), Some(2322));
-        // The same error inside the same edit: kept, not new; inside another: new.
+        // The error at `2`, where `2` → `22` inserts after it: outside the edit's core, kept.
         let kept = diagnosed(&[(2322, m, u64::from(at("2")))]);
         assert_eq!(verdict(&removed, &kept, &shifts), None);
+        // One edit over two lines that fixes the first and breaks the second (opus-23 B2): the
+        // new error starts in what the edit rewrites, so it is new, whatever it matches.
+        let text2 = "let x: number = \"s\";\nlet y: number = 1;";
+        let after2 = "let x: number = 1;\nlet y: number = \"s\";";
+        let whole = [Edit::new(Span::new(0, text2.len() as u32), after2)];
+        let shifts2 = Shifts::new(text2, &whole);
+        let y = after2.find("y:").unwrap() as u64;
+        assert_eq!(shifts2.before(Some(4)), Anchor::At(4));
+        assert_eq!(shifts2.after(Some(y)), Anchor::Edit);
+        assert_eq!(
+            verdict(
+                &diagnosed(&[(2322, m, 4)]),
+                &diagnosed(&[(2322, m, y)]),
+                &shifts2
+            ),
+            Some(2322)
+        );
+        // An error the edit removes (it started inside the edit) leaves nothing behind.
+        assert_eq!(verdict(&removed, &diagnosed(&[]), &shifts), None);
         // Two of one text where there was one: the second is new.
         let twice = diagnosed(&[(1, "x", 0), (1, "x", 0)]);
         assert_eq!(
@@ -2271,8 +2569,8 @@ mod tests {
         let edits = [Edit::new(Span::new(x, x + 1), "yy")];
         let shifts = Shifts::new(text, &edits);
         let units = text[..x as usize].encode_utf16().count() as u64;
-        assert_eq!(shifts.before(Some(units)), Anchor::Edit(0));
-        assert_eq!(shifts.after(Some(units + 1)), Anchor::Edit(0));
+        assert_eq!(shifts.before(Some(units)), Anchor::Edit);
+        assert_eq!(shifts.after(Some(units + 1)), Anchor::Edit);
         assert_eq!(shifts.after(Some(units + 2)), Anchor::At(units + 2));
         assert_eq!(shifts.before(Some(units + 1)), Anchor::At(units + 2));
         // Overlapping or out-of-range edits are refused.
@@ -2291,6 +2589,35 @@ mod tests {
             edited("abc", &[Edit::new(Span::new(1, 2), "XY")]).as_deref(),
             Some("aXYc")
         );
+    }
+
+    /// [`Pragma::of`]: the leading line comments, the last pragma winning, TypeScript 6 and 7
+    /// alike or a doubt.
+    #[test]
+    fn pragmas_are_read_from_the_leading_comments() {
+        assert_eq!(Pragma::of("// @ts-check\nlet a;"), Pragma::Check);
+        assert_eq!(
+            Pragma::of("#!/usr/bin/env node\n/* x */\n// @ts-check\nlet a;"),
+            Pragma::Check
+        );
+        assert_eq!(Pragma::of("let a;\n// @ts-check\n"), Pragma::None);
+        assert_eq!(Pragma::of("/* @ts-check */\nlet a;"), Pragma::None);
+        assert_eq!(Pragma::of("// @ts-check\n// @ts-nocheck\n"), Pragma::Doubt);
+        assert_eq!(Pragma::of("// @ts-nocheck\n// @ts-check\n"), Pragma::Check);
+        assert_eq!(Pragma::of("//\u{a0}@ts-check\n"), Pragma::Doubt);
+        assert_eq!(Pragma::of("\u{a0}// @ts-check\n"), Pragma::Doubt);
+        assert_eq!(Pragma::of("// plain\nlet a;"), Pragma::None);
+        // Checklist P: a digit suffix (7 reads `ts-check`, 6 `ts-check2`), prose naming the
+        // pragma, the canonical pragma then such prose, a directive before it.
+        assert_eq!(Pragma::of("// @ts-check2\nlet a;"), Pragma::Doubt);
+        assert_eq!(Pragma::of("// see ts-check\nlet a;"), Pragma::None);
+        assert_eq!(
+            Pragma::of("// @ts-check\n// see ts-check below\nlet a;"),
+            Pragma::Check
+        );
+        assert_eq!(Pragma::of("\"use client\";\n// @ts-check\n"), Pragma::None);
+        assert_eq!(Pragma::of("/// @ts-check\nlet a;"), Pragma::Check);
+        assert_eq!(Pragma::of("/* open\n// @ts-check\n"), Pragma::None);
     }
 
     #[test]

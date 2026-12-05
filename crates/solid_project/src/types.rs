@@ -154,6 +154,8 @@ pub struct TypeRequest {
     /// provisional), and the disk cache key's membership part ([`crate::Project`]'s
     /// `checked_key`), as of the plan.
     pub(crate) checked: Option<(u64, Option<u128>)>,
+    /// [`TypeState::verify_epoch`] when planned.
+    pub(crate) verify_epoch: u64,
 }
 
 /// An [`Ask::Verify`] question of a [`TypeRequest`] (research 2.3, T1): the edits of the
@@ -173,23 +175,31 @@ pub(crate) fn verify_list<'c>(
     cases: impl Iterator<Item = &'c solid_check::types::Pending>,
 ) -> Vec<Verify> {
     let mut list: Vec<Verify> = Vec::new();
-    for case in cases {
+    // Each question's place in `list`, and the last case listed for it.
+    let mut at: FxHashMap<Question, (usize, usize)> = FxHashMap::default();
+    for (number, case) in cases.enumerate() {
         for gate in &case.fixes {
             for question in &gate.questions {
+                solid_kernel::work::tick();
                 if !matches!(question.ask, Ask::Verify(_)) {
                     continue;
                 }
-                match list.iter_mut().find(|verify| verify.question == *question) {
-                    Some(verify) => {
-                        if !verify.cases.contains(case) {
-                            verify.cases.push(case.clone());
+                match at.get_mut(question) {
+                    Some((index, last)) => {
+                        // A case is listed once (it may gate several fixes on one question).
+                        if *last != number {
+                            *last = number;
+                            list[*index].cases.push(case.clone());
                         }
                     }
-                    None => list.push(Verify {
-                        question: *question,
-                        edits: gate.suggestion.edits.clone(),
-                        cases: vec![case.clone()],
-                    }),
+                    None => {
+                        at.insert(*question, (list.len(), number));
+                        list.push(Verify {
+                            question: *question,
+                            edits: gate.suggestion.edits.clone(),
+                            cases: vec![case.clone()],
+                        });
+                    }
                 }
             }
         }
@@ -378,6 +388,16 @@ pub(crate) struct TypeState {
     pub were_scripts: FxHashSet<FileId>,
     /// A script was removed since the last pass: its globals went with it.
     pub script_removed: bool,
+    /// [`crate::Project::set_typed_fixes`] turned off: no [`Ask::Verify`] is typed (each
+    /// answers unknown, its fix withheld) and no answer set holding one is kept in the disk
+    /// cache.
+    pub untyped_fixes: bool,
+    /// Bumped on every edit of a project file (see [`crate::Project`]'s `drop_verified`): a
+    /// reply planned before one types fixes against texts that changed since, so its
+    /// [`Ask::Verify`] answers are dropped.
+    pub verify_epoch: u64,
+    /// The files whose answers hold an [`Ask::Verify`] one (a superset).
+    pub verify_files: FxHashSet<FileId>,
     /// The files that may wait for answers: every file whose questions, answers or staleness
     /// changed since the last plan (a superset; the plan keeps those that do), so neither
     /// [`crate::Project::wants_types`] nor the plan looks at the others.

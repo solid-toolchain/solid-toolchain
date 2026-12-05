@@ -641,11 +641,11 @@ export function App(props) {{
     }
 }
 
-/// #188 (research T3): a canonical `// @ts-check` makes TypeScript check a JavaScript file
-/// whatever the project's `checkJs`, so `Ask::Checked` (which reads only the projects') is not
-/// asked there; without the pragma, or in a TypeScript file, it is.
+/// #188, opus-23 B3: `Ask::Checked` is asked whatever the file's pragma: a `// @ts-check`
+/// makes TypeScript check the file only in a program that holds it, without `noCheck` (the
+/// type layer reads the pragma as an effective `checkJs`).
 #[test]
-fn a_canonical_ts_check_pragma_is_not_asked_again() {
+fn checked_is_asked_under_a_ts_check_pragma_too() {
     let body = "/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <ul>{rows.map((r) => <li>{r}</li>)}</ul>;\n";
     let asked = |source: &str, dialect| {
         let (diagnostics, pending) = check_typed_as(RULE, source, dialect, |_, _| Answer::Yes);
@@ -660,7 +660,7 @@ fn a_canonical_ts_check_pragma_is_not_asked_again() {
     let jsx = solid_kernel::SourceType::jsx();
     assert_eq!(
         asked(&format!("// @ts-check\n{body}"), jsx),
-        [Ask::ArrayMap]
+        [Ask::ArrayMap, Ask::Checked]
     );
     assert_eq!(asked(body, jsx), [Ask::ArrayMap, Ask::Checked]);
     assert_eq!(

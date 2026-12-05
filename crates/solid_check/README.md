@@ -247,13 +247,14 @@ what guarantees a check is read-only.
   (`Pending::gate`, `Pending::fixes`: offered only when each answers yes, withheld with no
   type layer; the diagnostic keeps its own outcome; `Pending::questions` lists the case's own,
   `Pending::own`, then the fixes'). A rule marks a fix `Suggestion::verified` and the runner
-  gates it on `Ask::Verify` (the edited file type-checks as the original: its semantic
-  diagnostics a sub-multiset of the original's by code, message and anchor), offered unasked
-  in a file TypeScript does not check, withheld where TypeScript versions may read its pragmas
-  apart; it decides only that the fix type-checks. `Ask::Reported` (T2): TypeScript reports
-  anything starting in a span, the gate `CheckCx::report_where_unreported` (silence tier).
-  `CheckCx::checked_unless_pragma` (T3, #188): `Ask::Checked` unless a canonical
-  `// @ts-check` decides it.
+  gates it on `Ask::Verify` (the edited file type-checks as the original: its syntactic and
+  semantic diagnostics a sub-multiset of the original's by code, message and anchor, none
+  starting inside an edit, its declarations and its programs' files unchanged), offered
+  unasked in a file TypeScript does not check, withheld where TypeScript versions may read its
+  pragmas apart; it decides only that the fix type-checks. `Ask::Reported` (T2): TypeScript
+  reports a semantic diagnostic (syntactic ones are not read) starting in a span, the gate
+  `CheckCx::report_where_unreported` (silence tier). T3 (#188): the type layer reads a
+  canonical `// @ts-check` as an effective `checkJs` for `Ask::Checked`.
   `asks_types(rules)`. `Ask::Any` (a gate): the type at a token is `any`. `TypeScope::of(program,
   programs)` and `CheckCx::type_scope()`: whether TypeScript checks the file, three-valued
   (`Checked`, `Unchecked`, `Unknown`; `solid_semantic::host`): its pragmas, its dialect, then

@@ -188,14 +188,21 @@ impl Check for Probe {
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let source = cx.source();
-        let edits = self
+        // Only in the probed file: the others lack a needle.
+        let Some(edits) = self
             .edits
             .iter()
             .map(|(needle, replacement)| {
-                let at = source.find(needle).expect("the needle") as u32;
-                Edit::new(Span::new(at, at + needle.len() as u32), *replacement)
+                let at = source.find(needle)? as u32;
+                Some(Edit::new(
+                    Span::new(at, at + needle.len() as u32),
+                    *replacement,
+                ))
             })
-            .collect();
+            .collect::<Option<Vec<Edit>>>()
+        else {
+            return;
+        };
         let fix = Suggestion::new("probe", edits).verified();
         cx.report(Span::new(0, 5), "probe", vec![fix]);
     }
@@ -223,6 +230,22 @@ const REWRITTEN: Probe = Probe {
     id: "probe/rewritten",
     // The error's own text replaced with text that keeps it: the same error, in the edit.
     edits: &[("const b: number = \"y\"", "const b: number = \"yy\"")],
+};
+const SWAPPED: Probe = Probe {
+    id: "probe/swapped",
+    // One edit over the three lines, rewriting each from its start (`const` → `let`): `b`'s
+    // error fixed and the same error made on `c`, `a`'s kept (opus-23 B2). As many errors of
+    // one text inside the edit before and after, but within one edit nothing tells an error
+    // kept from one moved, so any there is new.
+    edits: &[(
+        "const b: number = \"y\";\nconst a: number = \"x\";\nconst c: number = 1;",
+        "let b: number = 1;\nlet a: number = \"x\";\nlet c: number = \"y\";",
+    )],
+};
+const SYNTAX: Probe = Probe {
+    id: "probe/syntax",
+    // A syntax error (TS1109): not a semantic diagnostic (opus-23 B1).
+    edits: &[("c: number = 1;", "c: number = ;")],
 };
 
 /// Where the probed file lies: `src/a.ts` under the one config, or `pkg/dev/a.ts`, held by the
@@ -296,15 +319,126 @@ fn a_fix_is_offered_only_where_the_edited_file_type_checks() {
     for (probe, offered) in [
         (&FIXED, true),
         (&SHIFTED, true),
-        // The edit keeps the error it holds: not new.
+        // The edit keeps the error it holds: its core (`"y"` → `"yy"`, one `y` inserted) is
+        // after the error's start, which is then anchored outside it: not new.
         (&REWRITTEN, true),
+        (&SWAPPED, false),
         (&BROKEN, false),
         (&SAME_TEXT_MOVED, false),
+        (&SYNTAX, false),
     ] {
         let (shown, stats) = probed(probe, Layout::Flat);
         assert_eq!(shown, offered, "{}: {stats:?}", probe.id);
         assert_eq!(stats.verified, 1, "{}: one overlay typed", probe.id);
         assert_eq!(stats.breaks, usize::from(!offered), "{}", probe.id);
+    }
+}
+
+/// Runs `probe` on `files` (the first one probed) under the flat config; whether its fix is
+/// offered, and the oracle's statistics.
+fn probed_files(probe: &'static Probe, files: &[(&str, &str)]) -> (bool, solid_types::Stats) {
+    let root = scratch(probe.id.trim_start_matches("probe/"));
+    write(&root, "tsconfig.json", TSCONFIG);
+    let files: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, text)| (write(&root, path, text), (*text).to_owned()))
+        .collect();
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
+    let mut project = Project::with_checks(
+        resolver,
+        Checks {
+            rules: vec![RuleSetting::new(probe, Severity::Warning)],
+            project_rules: Vec::new(),
+            ..Checks::default()
+        },
+    );
+    project.update_many_owned(files.clone());
+    let file = project.graph().file(&files[0].0).unwrap();
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let batch = project.type_plan();
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    project.apply_types(&batch, reply);
+    let shown = project.diagnostics(file);
+    assert_eq!(shown.len(), 1, "{}", probe.id);
+    let _ = std::fs::remove_dir_all(&root);
+    (!shown[0].suggestions.is_empty(), oracle.stats.clone())
+}
+
+const EXPORTED: Probe = Probe {
+    id: "probe/exported",
+    // `n`'s type changes: an importer breaks (TS2322 in `b.ts`).
+    edits: &[("n = 1;", "n = \"bad\";")],
+};
+const GLOBAL: Probe = Probe {
+    id: "probe/global",
+    // A global clashing with another file's (TS2403 in `b.ts`).
+    edits: &[(
+        "export {};\n// a",
+        "export {}; declare global { var g: string; }\n// a",
+    )],
+};
+const PULLS_IN: Probe = Probe {
+    id: "probe/pulls-in",
+    // A side-effect import of a file no program held (outside `include`): its own errors
+    // join the program.
+    edits: &[("export {};\n// a", "import \"../c\";\nexport {};\n// a")],
+};
+const BODY: Probe = Probe {
+    id: "probe/body",
+    // A local's value: nothing another file reads.
+    edits: &[("number = 2;", "number = 3;")],
+};
+
+/// opus-23 B1: a fix is judged by more than its own file's semantic diagnostics. Another file
+/// reads its declarations: an edit that changes them (an export's type, a `declare global`)
+/// is not proven (unknown, withheld), whatever the file's own diagnostics say; one that keeps
+/// them is clean.
+#[test]
+fn a_fix_that_changes_what_other_files_read_is_withheld() {
+    let exporter = "export const n = 1;\nconst local: number = 2;\nexport { local };\n";
+    let importer = "import { n } from \"./a\";\nconst k: number = n;\nexport { k };\n";
+    for (probe, files, offered) in [
+        (
+            &EXPORTED,
+            [("src/a.ts", exporter), ("src/b.ts", importer)],
+            false,
+        ),
+        (
+            &GLOBAL,
+            [
+                ("src/a.ts", "export {};\n// a\n"),
+                (
+                    "src/b.ts",
+                    "declare global { var g: number; }\nexport {};\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            &PULLS_IN,
+            [
+                ("src/a.ts", "export {};\n// a\n"),
+                ("c.ts", "const z: number = \"bad\";\nexport {};\n"),
+            ],
+            false,
+        ),
+        (
+            &BODY,
+            [("src/a.ts", exporter), ("src/b.ts", importer)],
+            true,
+        ),
+    ] {
+        let (shown, stats) = probed_files(probe, &files);
+        assert_eq!(shown, offered, "{}: {stats:?}", probe.id);
+        assert_eq!(stats.verified, 1, "{}: one overlay typed", probe.id);
+        assert_eq!(
+            stats.surface,
+            usize::from(!offered),
+            "{}: {stats:?}",
+            probe.id
+        );
     }
 }
 
@@ -494,5 +628,159 @@ fn a_span_typescript_reports_anything_on_is_left_to_it() {
     // TS2322 starts at `b`: left to TypeScript. Nothing at `c`: reported.
     assert_eq!(codes(&project, &path), ["probe/at-clean"]);
     assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// opus-23 B5: a live project (the language server, `--watch`) drops every verified fix on an
+/// edit of any file: a `declare global` in a module is neither an import nor a script, so the
+/// staleness cutoff does not reach the file whose fix it breaks. The fix is withheld at once
+/// (the file in the update's dirty set), asked again, and withheld for good once TypeScript
+/// rejects it.
+#[test]
+fn an_ambient_edit_withdraws_a_verified_fix() {
+    let root = scratch("ambient");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true }, "include": ["src"] }"#,
+    );
+    let element = "export const element = <div style=\"position:fixed\" />;\n";
+    let globals = |position: &str| {
+        format!(
+            "export {{}};\ndeclare global {{ namespace JSX {{ interface IntrinsicElements {{\n  div: {{ style?: string | {{ position: \"{position}\" }} }} }} }} }}\n"
+        )
+    };
+    let a = write(&root, "src/a.tsx", element);
+    let g = write(&root, "src/globals.ts", &globals("fixed"));
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
+    let rule = solid_check::rule("solid/style-prop").expect("the rule");
+    let mut project = Project::with_checks(
+        resolver,
+        Checks {
+            render: RenderConfig {
+                generate: Known::Known(OutputMode::Dom),
+                ..Checks::default_render()
+            },
+            rules: vec![RuleSetting::new(rule, Severity::Warning)],
+            project_rules: Vec::new(),
+            ..Checks::default()
+        },
+    );
+    project.update_many_owned(vec![
+        (a.clone(), element.to_owned()),
+        (g.clone(), globals("fixed")),
+    ]);
+    let file = project.graph().file(&a).unwrap();
+    let offered = |project: &Project<NodeResolver>| {
+        let shown = project.diagnostics(file);
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        !shown[0].suggestions.is_empty()
+    };
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let mut round = |project: &mut Project<NodeResolver>| {
+        let batch = project.type_plan();
+        let reply = oracle.answer(&batch);
+        assert!(reply.is_ok(), "{reply:?}");
+        project.apply_types(&batch, reply);
+    };
+    round(&mut project);
+    assert!(offered(&project), "clean under `fixed`");
+    // The ambient type now takes `absolute` only: the object form is TS2322.
+    write(&root, "src/globals.ts", &globals("absolute"));
+    let update = project.update_many_owned(vec![(g.clone(), globals("absolute"))]);
+    assert!(
+        update.dirty.files.contains(&file),
+        "the withdrawn fix is published"
+    );
+    assert!(!offered(&project), "withheld at once");
+    assert!(project.wants_types(), "asked again");
+    round(&mut project);
+    assert!(!offered(&project), "TS2322 under `absolute`");
+    // A reply planned and typed before an ambient edit, applied after it: its verdict was
+    // read in the old programs, so it is dropped (and asked again), never shown.
+    write(&root, "src/globals.ts", &globals("fixed"));
+    project.update_many_owned(vec![(g.clone(), globals("fixed"))]);
+    let batch = project.type_plan();
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    write(&root, "src/globals.ts", &globals("absolute"));
+    project.update_many_owned(vec![(g.clone(), globals("absolute"))]);
+    project.apply_types(&batch, reply);
+    assert!(!offered(&project), "a verdict from before the edit");
+    assert!(project.wants_types(), "asked again");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A verdict taken from the disk cache is withdrawn by a later edit as an answered one is: a
+/// warm project (every answer from the cache) then edited.
+#[test]
+fn a_cached_verdict_is_withdrawn_by_an_edit_too() {
+    let root = scratch("ambient-cached");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true }, "include": ["src"] }"#,
+    );
+    let element = "export const element = <div style=\"position:fixed\" />;\n";
+    let globals = |position: &str| {
+        format!(
+            "export {{}};\ndeclare global {{ namespace JSX {{ interface IntrinsicElements {{\n  div: {{ style?: string | {{ position: \"{position}\" }} }} }} }} }}\n"
+        )
+    };
+    let a = write(&root, "src/a.tsx", element);
+    let g = write(&root, "src/globals.ts", &globals("fixed"));
+    let store = std::sync::Arc::new(solid_project::cache::MemoryStore::new());
+    let rule = solid_check::rule("solid/style-prop").expect("the rule");
+    let open = || {
+        // What the test wrote settles first (a file changed within a clock tick of the
+        // session's start keeps nothing, #164).
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let resolver = NodeResolver::new(ResolveOptions::default());
+        resolver.set_workspace(vec![root.clone()]);
+        let mut project = Project::with_checks(
+            resolver,
+            Checks {
+                render: RenderConfig {
+                    generate: Known::Known(OutputMode::Dom),
+                    ..Checks::default_render()
+                },
+                rules: vec![RuleSetting::new(rule, Severity::Warning)],
+                project_rules: Vec::new(),
+                ..Checks::default()
+            },
+        );
+        project.set_store(Some(store.clone()));
+        project.update_many_owned(vec![
+            (a.clone(), element.to_owned()),
+            (g.clone(), globals("fixed")),
+        ]);
+        project.set_type_env(1);
+        project
+    };
+    let offered = |project: &Project<NodeResolver>| {
+        let file = project.graph().file(&a).unwrap();
+        let shown = project.diagnostics(file);
+        assert_eq!(shown.len(), 1, "{shown:#?}");
+        !shown[0].suggestions.is_empty()
+    };
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let mut cold = open();
+    let batch = cold.type_plan();
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    cold.apply_types(&batch, reply);
+    assert!(offered(&cold));
+    let mut warm = open();
+    let batch = warm.type_plan();
+    assert!(
+        batch.requests.is_empty() && batch.from_cache > 0,
+        "{batch:?}"
+    );
+    warm.apply_types(&batch, Ok(solid_project::TypeReply::default()));
+    assert!(offered(&warm), "from the cache");
+    write(&root, "src/globals.ts", &globals("absolute"));
+    warm.update_many_owned(vec![(g.clone(), globals("absolute"))]);
+    assert!(!offered(&warm), "withdrawn by the edit");
     let _ = std::fs::remove_dir_all(&root);
 }

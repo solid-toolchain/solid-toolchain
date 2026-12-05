@@ -2542,6 +2542,7 @@ dependencies = [
  "solid_check",
  "solid_kernel",
  "solid_project",
+ "solid_syntax",
  "solid_tsrx_mapper",
  "xxhash-rust",
 ]

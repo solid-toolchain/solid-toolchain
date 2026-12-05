@@ -76,18 +76,6 @@ impl CheckCx<'_, '_> {
         (self.types && self.type_scope() == TypeScope::Unknown).then(Question::checked)
     }
 
-    /// [`Question::checked`], unless the module's own pragma decides it (research T3, #188): a
-    /// canonical `// @ts-check` TypeScript versions read alike makes TypeScript check the file
-    /// whatever the project's `checkJs`, so the type layer is not asked (it reads only the
-    /// projects' options). `None` then: the file is checked. For a rule whose report rests on
-    /// TypeScript checking the file, asked beside the question the report hangs on.
-    pub fn checked_unless_pragma(&self) -> Option<Question> {
-        let program = &self.module.program;
-        let decided = !solid_semantic::pragmas::ambiguous(program)
-            && solid_semantic::pragmas::ts_check(program) == Some(true);
-        (!decided).then(Question::checked)
-    }
-
     /// Reports `diagnostic` only where TypeScript does not check the file (D12: a rule reports
     /// what TypeScript would not): at once when `type_scope` is [`TypeScope::Unchecked`],
     /// never when it is checked, and when it is unknown only if the type layer answers
