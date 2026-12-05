@@ -2,9 +2,9 @@
 //! export's evaluated value (the terminal initializer its binding traces to) and the client
 //! build is rebuilt from those exports alone, so an export it cannot trace is an error.
 //!
-//! The pass bubbles the top-level function declarations first (`const f = function f() {}`
-//! hoisted, `export { f }` or `export default f` left in place, and a generated binding for an
-//! anonymous default export), then traces. This walks the original statements in that order.
+//! The pass bubbles the top-level function declarations first (an exported one as `const f =
+//! function f() {}` hoisted, `export { f }` or `export default f` left in place, any other
+//! hoisted as itself, and a generated binding for an anonymous default export), then traces. This walks the original statements in that order.
 //! A declaration whose name another top-level declaration binds stays where it is
 //! ([`super::Hoist::Kept`]): no `const` holds it, so it is not a binding the trace can end on.
 //!

@@ -1,9 +1,9 @@
 import { createServerReference as createServerReference_1 } from "@solidjs/web/server-functions";
 import { registerServerReference as registerServerReference_1 } from "@solidjs/web/server-functions";
-const saveUserImpl = async function saveUserImpl(user) {
+async function saveUserImpl(user) {
 	await saveToDb(user);
 	return user;
-};
+}
 // Export-value registration: each export's *evaluated value* is the server
 // function, so server-side wrappers (validation, logging, mock delays)
 // compose onto every call path — HTTP dispatch and in-process SSR calls

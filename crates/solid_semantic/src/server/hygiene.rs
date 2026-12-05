@@ -2,9 +2,20 @@
 //! code can tell, or it bails. [`Hygiene::observable`] is the one question each such change asks
 //! first; where it answers, the server-function pass keeps the module as written and reports
 //! [`super::ServerError::Unobservable`], as it does for every shape it cannot compile. It never
-//! models what a direct `eval`, a `with` or Annex B would do with the change.
+//! models what a direct `eval`, a `with` or a classic script would do with the change.
 //!
-//! The three answers:
+//! The answers:
+//! - **A classic script** ([`Reason::Script`]): a file with no `import` and no `export` is read
+//!   as a script (sloppy, unless it says `"use strict"`), as is a CommonJS one (`.cjs`, `.cts`),
+//!   and every rewrite of a function-level
+//!   server function adds its runtime imports, which make the output a module: strict, with a
+//!   scope of its own, where top-level `this` is `undefined`, and where a function declared as
+//!   an `if` body or under a label (which the pass does not extract) is a syntax error. That
+//!   subsumes every other answer of such a file. Under Vite the file is a module already (it
+//!   is served and bundled as one), so the bail costs nothing there: `export {}` makes the
+//!   source say so. All sloppy code is in such a file, so this also answers for Annex B (a
+//!   sloppy function declared in a block is also bound in its enclosing function, B.3.3).
+//!   The answer is the program's source type, read before any walk.
 //! - **A direct `eval` or a `with` in the scope chain** ([`Reason::Eval`], [`Reason::With`]). A
 //!   direct `eval` names bindings by strings no identifier spells: it can read a generated
 //!   binding, assign a function declaration turned into a `const`, or (in sloppy code) declare a
@@ -12,9 +23,6 @@
 //!   object's property. Every rewrite of the server-function pass adds bindings at the top of
 //!   the module (its runtime imports), so the scope chain of each of its changes holds the
 //!   module scope, and with it every direct `eval` and `with` of the module.
-//! - **Sloppy code declaring a function in a block** ([`Reason::AnnexB`]), a `switch` case
-//!   included. Outside strict mode such a declaration may also be bound in its enclosing
-//!   function (Annex B.3.3), a binding a `const` or `let` in the block does not make.
 //! - **A name declared more than once in its scope** ([`Reason::Redeclared`]): by a parameter, a
 //!   `var` or another function declaration of its var scope, or by another declaration of the
 //!   same `switch`'s cases. Which declaration the name ends up bound to is then an ordering
@@ -25,18 +33,16 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 
-use super::bubbled;
-
 /// Why a change would be observable ([`Hygiene::observable`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
+    /// The file is a classic script (or CommonJS), and the pass's output an ES module.
+    Script,
     /// A direct `eval` call in the module. (Also a `switch` whose cases bubbling leaves to the
     /// reference transform because it refers to `eval`: [`super::Unproven::Eval`].)
     Eval,
     /// A `with` statement in the module.
     With,
-    /// `name` is a function declared in a block (or a `switch` case) of sloppy code.
-    AnnexB { name: String },
     /// `name` is declared more than once in the scope that binds it.
     Redeclared { name: String },
 }
@@ -52,34 +58,33 @@ pub struct Unobservable {
 /// What a pass is about to do.
 pub enum Change<'s, 'a> {
     /// Introduce a binding (a runtime import or a `serverFunction_1` at the top of the module, a
-    /// `let` above a `switch`, a generated discriminant).
-    Binding,
-    /// Move the function declaration `function` out of its place. `in_block`: it is declared in
-    /// a block's list or a `switch` case's, not a var scope's. `redeclared`: another
+    /// `let` above a `switch`, a generated discriminant). `at`: the function it serves, the first
+    /// the pass extracts (or would: a declaration it cannot), where the answer points.
+    Binding { at: Span },
+    /// Move the function declaration `function` out of its place. `redeclared`: another
     /// declaration of its scope binds its name too.
     Move {
         function: &'s Function<'a>,
-        in_block: bool,
         redeclared: bool,
     },
 }
 
 /// What [`Hygiene::observable`] reads of one module, found once.
-pub struct Hygiene<'s> {
-    /// `None` where the module's scopes are not built (a module-level directive file, which
-    /// moves no declaration out of a block).
-    scoping: Option<&'s Scoping>,
+pub struct Hygiene {
     /// The first direct `eval` call or `with` statement.
     eval_or_with: Option<Unobservable>,
+    /// The program is not an ES module: a classic script (no `import`, no `export`), or
+    /// CommonJS.
+    script: bool,
 }
 
-impl<'s> Hygiene<'s> {
+impl Hygiene {
     /// With `scoping`, the parser's marks answer whether the module calls `eval` directly or
     /// has a `with` (a direct call marks its scope and every ancestor: the module scope; a
     /// `with` body is a scope of its own), and the tree is walked only for the location of one
     /// that is there. Without, one walk of the tree answers, and none where the source spells
     /// neither `eval` nor `with`.
-    pub fn new(program: &Program<'_>, scoping: Option<&'s Scoping>) -> Self {
+    pub fn new(program: &Program<'_>, scoping: Option<&Scoping>) -> Self {
         let present = match scoping {
             Some(scoping) => scoping.root_scope_flags().contains_direct_eval() || has_with(scoping),
             None => {
@@ -89,68 +94,44 @@ impl<'s> Hygiene<'s> {
         };
         let eval_or_with = present.then(|| first_eval_or_with(program)).flatten();
         Self {
-            scoping,
             eval_or_with,
+            script: !program.source_type.is_module(),
         }
     }
 
     /// Whether `change` would be observable, why and where: the one predicate every binding the
     /// server-function pass introduces and every declaration it moves is asked before the pass
-    /// makes it. `None`: none of the three answers applies. (That is not a proof that no code
-    /// can tell: a plain assignment to a function declaration turned into a `const` is outside
-    /// them.)
+    /// makes it. `None`: none of the answers applies. That is not a proof that no code can
+    /// tell, and the pass keeps the rest unobservable by what it emits: a function declaration
+    /// it does not extract stays a declaration (hoisted, and writable), and a server function's
+    /// binding is a `let` where the module writes its name. What it cannot keep is a server
+    /// function's own hoisting: its binding holds the reference the runtime creates when the
+    /// module runs, so a module of an import cycle that reads it before then meets it
+    /// uninitialized (as the reference transform's `const` does).
     pub fn observable(&self, change: &Change<'_, '_>) -> Option<Unobservable> {
         if let Some(found) = &self.eval_or_with {
             return Some(found.clone());
         }
+        if self.script {
+            let span = match change {
+                Change::Binding { at } => *at,
+                Change::Move { function, .. } => function.span,
+            };
+            let reason = Reason::Script;
+            return Some(Unobservable { reason, span });
+        }
         let Change::Move {
             function,
-            in_block,
-            redeclared,
+            redeclared: true,
         } = change
         else {
             return None;
         };
         let id = function.id.as_ref();
-        let name = || id.map_or("", |id| id.name.as_str()).to_owned();
+        let name = id.map_or("", |id| id.name.as_str()).to_owned();
         let span = id.map_or(function.span, |id| id.span);
-        if *redeclared {
-            let reason = Reason::Redeclared { name: name() };
-            return Some(Unobservable { reason, span });
-        }
-        if *in_block && !self.strict(function) {
-            let reason = Reason::AnnexB { name: name() };
-            return Some(Unobservable { reason, span });
-        }
-        None
-    }
-
-    /// Whether `function` is declared in strict code; not without the module's scopes.
-    fn strict(&self, function: &Function<'_>) -> bool {
-        let Some(scoping) = self.scoping else {
-            return false;
-        };
-        let holding = function
-            .scope_id
-            .get()
-            .and_then(|scope| scoping.scope_parent_id(scope));
-        holding.is_some_and(|scope| scoping.scope_flags(scope).is_strict_mode())
-    }
-
-    /// The first function declaration of a block's or a `switch` case's list (a site's body
-    /// included) that [`Hygiene::observable`] answers for as moved: in sloppy code every one
-    /// is (Annex B), so the tree is walked only where the module's top level is sloppy.
-    pub fn first_in_block(&self, program: &Program<'_>) -> Option<Unobservable> {
-        let scoping = self.scoping?;
-        if scoping.root_scope_flags().is_strict_mode() {
-            return None;
-        }
-        let mut walk = InBlock {
-            hygiene: self,
-            found: None,
-        };
-        walk.visit_program(program);
-        walk.found
+        let reason = Reason::Redeclared { name };
+        Some(Unobservable { reason, span })
     }
 }
 
@@ -160,47 +141,6 @@ fn has_with(scoping: &Scoping) -> bool {
         solid_kernel::work::tick();
         scoping.scope_flags(scope).is_with()
     })
-}
-
-struct InBlock<'h, 's> {
-    hygiene: &'h Hygiene<'s>,
-    found: Option<Unobservable>,
-}
-
-impl InBlock<'_, '_> {
-    fn list(&mut self, statements: &[Statement<'_>]) {
-        if self.found.is_some() {
-            return;
-        }
-        for function in statements.iter().filter_map(bubbled) {
-            solid_kernel::work::tick();
-            let change = Change::Move {
-                function,
-                in_block: true,
-                redeclared: false,
-            };
-            if let Some(found) = self.hygiene.observable(&change) {
-                self.found = Some(found);
-                return;
-            }
-        }
-    }
-}
-
-impl<'a> Visit<'a> for InBlock<'_, '_> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-        solid_kernel::work::tick();
-    }
-
-    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
-        self.list(&block.body);
-        walk::walk_block_statement(self, block);
-    }
-
-    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
-        self.list(&case.consequent);
-        walk::walk_switch_case(self, case);
-    }
 }
 
 /// The first direct `eval` call or `with` statement of the module, in source order: a call

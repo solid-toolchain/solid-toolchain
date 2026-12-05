@@ -2,10 +2,13 @@
 //! server-function pass and for every walk that reads the tree as the pass leaves it (the
 //! sites, client dead-code removal).
 //!
-//! Bubbling turns a named function declaration into `const f = function f() {}` at the top of
-//! its statement list ([`Hoist::Const`], what the reference transform does everywhere). That is
-//! the declaration's own behavior wherever it is the only binding of its name in a block's
-//! lexical scope, and it is wrong in two places, where the pass does something else:
+//! Bubbling moves a named function declaration to the top of its statement list
+//! ([`Hoist::Const`]): a server function as `const f = function f() {}` (a `let` where the module
+//! writes its name), whose value the reference replaces, and any other declaration as itself
+//! (the reference transform makes every one a `const`, which a module of an import cycle meets
+//! uninitialized and a write rejects: #193). That is the declaration's own behavior wherever it
+//! is the only binding of its name in a block's lexical scope, and it is wrong in two places,
+//! where the pass does something else:
 //!
 //! - **A `switch` case.** A case's declaration belongs to the whole `switch` block: another case
 //!   may call it, and a `const` at the top of its own case would still be in its temporal dead
@@ -18,8 +21,10 @@
 //!   that is no better, so the server facts report the module as an error there.
 //! - **A name another declaration of its var scope binds.** In a function body (or a script's
 //!   top level), a function declaration may share its name with a parameter, a `var` or
-//!   another function declaration; a `const` would declare it twice, a syntax error. The
-//!   declaration stays where it is ([`Hoist::Kept`]). A server function cannot stay, so it is
+//!   another function declaration, and a server function in a program or a namespace body with
+//!   a TypeScript namespace that emits code (which merges into any other function, hoisted as
+//!   itself); a `const` would declare it twice, a syntax error. The declaration stays where it
+//!   is ([`Hoist::Kept`]). A server function cannot stay, so it is
 //!   hoisted as `var f = function f() {}` when it is the last declaration of its name (the one
 //!   the binding starts with: [`Hoist::Var`]), and as an expression statement bound to nothing
 //!   when a later declaration overrides it ([`Hoist::Unbound`]). Either moves one declaration of
@@ -44,7 +49,8 @@ use super::bubbled;
 pub enum Hoist {
     /// Stays where it is: any statement but a hoisted function declaration.
     Kept,
-    /// `const f = function f() {}`, at the top of the list.
+    /// At the top of the list: `const f = function f() {}` for a server function (`let` where the
+    /// module writes its name), the declaration itself for any other.
     Const,
     /// `var f = function f() {}`, at the top of the list: a server function whose name another
     /// declaration of its scope binds, and the last function declaration of that name. (An
@@ -114,6 +120,8 @@ pub fn plan<'a>(
         List::Scope => {
             // The function declarations of the list, by name: how many, and the last.
             let mut declared: FxHashMap<&str, (u32, usize)> = FxHashMap::default();
+            // The names of the list's server functions.
+            let mut sites: FxHashSet<&str> = FxHashSet::default();
             for (index, statement) in statements.iter().enumerate() {
                 solid_kernel::work::tick();
                 if let Some(function) = bubbled(statement) {
@@ -121,6 +129,9 @@ pub fn plan<'a>(
                     let entry = declared.entry(name).or_insert((0, index));
                     entry.0 += 1;
                     entry.1 = index;
+                    if is_site(function) {
+                        sites.insert(name);
+                    }
                 }
             }
             if declared.is_empty() {
@@ -149,6 +160,13 @@ pub fn plan<'a>(
                 }
             }
             var_names(statements, &mut also_bound);
+            // A namespace merges into a function hoisted as itself; only a server function's
+            // `const` would declare its name twice.
+            namespace_names(statements, &mut |name| {
+                if sites.contains(name) {
+                    also_bound(name);
+                }
+            });
             if redeclared.is_empty() {
                 return None;
             }
@@ -319,6 +337,49 @@ pub fn hoist(plan: Option<&[Hoist]>, index: usize, statement: &Statement<'_>) ->
         Some(plan) => plan[index],
         None if bubbled(statement).is_some() => Hoist::Const,
         None => Hoist::Kept,
+    }
+}
+
+/// Calls `bound` with every name a TypeScript namespace of `statements` (a program's or a
+/// namespace body's list) binds at runtime: TypeScript merges `namespace f {}` into a function
+/// declaration `f` of the same list, and emits an assignment to `f` for it, which a `const`
+/// beside it rejects (a build error under esbuild). A `declare` namespace, and one whose body
+/// declares only types, emits nothing; any other body counts as emitting (a nested namespace
+/// included, unread).
+fn namespace_names<'s>(statements: &'s [Statement<'_>], bound: &mut impl FnMut(&'s str)) {
+    fn types_only(statement: &Statement<'_>) -> bool {
+        match statement {
+            Statement::TSInterfaceDeclaration(_) | Statement::TSTypeAliasDeclaration(_) => true,
+            Statement::ExportDeclaration(export) => matches!(
+                export.declaration,
+                Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_)
+            ),
+            _ => false,
+        }
+    }
+    for statement in statements {
+        solid_kernel::work::tick();
+        let namespace = match statement {
+            Statement::TSNamespaceDeclaration(namespace) => namespace,
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::TSNamespaceDeclaration(namespace) => namespace,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if namespace.declare {
+            continue;
+        }
+        let emits = match &namespace.body {
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => !block.body.iter().all(|it| {
+                solid_kernel::work::tick();
+                types_only(it)
+            }),
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(_) => true,
+        };
+        if emits {
+            bound(namespace.id.name.as_str());
+        }
     }
 }
 

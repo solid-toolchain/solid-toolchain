@@ -470,7 +470,8 @@ fn function_expression<'a>(mut function: ArenaBox<'a, Function<'a>>) -> Expressi
     Expression::FunctionExpression(function)
 }
 
-/// `const f = function f() {}` (or `var`, for a name another declaration of its scope binds).
+/// `const f = function f() {}` (or `let` for a name the module writes, `var` for a name another
+/// declaration of its scope binds).
 fn function_to_declaration<'a>(
     function: ArenaBox<'a, Function<'a>>,
     kind: VariableDeclarationKind,
@@ -489,14 +490,6 @@ fn function_to_declaration<'a>(
         binding.symbol_id.set(symbol);
     }
     statement
-}
-
-/// `const f = function f() {}`.
-fn function_to_const<'a>(
-    function: ArenaBox<'a, Function<'a>>,
-    ast: &AstBuilder<'a>,
-) -> Statement<'a> {
-    function_to_declaration(function, VariableDeclarationKind::Const, ast)
 }
 
 /// `export { name }`.

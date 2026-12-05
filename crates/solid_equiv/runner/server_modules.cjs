@@ -11,7 +11,9 @@
 // one file, which erases a local type's export as TypeScript does), `script` runs the code as
 // a classic (sloppy) script in a context of its own instead, its global object standing for the
 // namespace, `probe` the source of an async function of the module's namespace whose result
-// is serialized.
+// is serialized. `siblings` (optional, modules only) maps file names to the code of untouched
+// modules written beside it, the module itself as `main.mjs`, so they can import each other
+// (an import cycle) by relative path; the module is loaded first.
 // Output (stdout): a JSON array of `{ key, result }`, `result` `ok <json>`, or the load or
 // probe error.
 
@@ -63,7 +65,15 @@ async function run(dir, index, testCase) {
   }
   const entry = testCase.build === "client" ? clientEntry : serverEntry;
   code = code.replace(RUNTIME, JSON.stringify(pathToFileURL(entry).href));
-  const file = path.join(dir, `module${index}.mjs`);
+  let file = path.join(dir, `module${index}.mjs`);
+  if (testCase.siblings) {
+    const own = path.join(dir, `module${index}`);
+    fs.mkdirSync(own);
+    for (const [name, sibling] of Object.entries(testCase.siblings)) {
+      fs.writeFileSync(path.join(own, name), sibling);
+    }
+    file = path.join(own, "main.mjs");
+  }
   fs.writeFileSync(file, code);
   let namespace;
   try {
