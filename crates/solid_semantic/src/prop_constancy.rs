@@ -156,6 +156,13 @@
 //! hold one object; a member, a call or a literal may hold the other's object; an absent
 //! inherited key reads the prototype's value, `Object.prototype.toString` at another key).
 //!
+//! [`PropConstancy::constant`] is the one primitive every site passes at a key: at each site
+//! the key's last writer is a value the module's constants know ([`Values::of`]'s `Known`, asked
+//! of a literal, an untagged template, an operator's result or a binding's identifier, at walk
+//! time; never an array, never through a replaceable built-in), or the key is absent
+//! (`undefined`, unless `Object.prototype` holds it), all the same (`Object.is`); `None` for a
+//! site hiding its keys or spreading a `const`, a row callback, or any site not seen.
+//!
 //! [`PropConstancy::inert_method`] (for `props.f()`, which hands the props object on as `this`):
 //! at every site the key is absent, a primitive, an arrow function, or a non-arrow function
 //! literal or frozen literal's method whose code names neither `this`, `super` nor `arguments`
@@ -198,6 +205,7 @@ use oxc_syntax::symbol::SymbolId;
 
 use crate::calls::{Calls, Escape, FnId, Role, SiteKind, UseKind};
 use crate::jsx::JsxFacts;
+use crate::values::{Const, Value, Values};
 
 /// Whether a prop never changes (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,6 +355,8 @@ struct Found {
     /// `o.k` passed as a getter, `o` a `const`: constant once the second walk finds `o` a
     /// frozen literal with an own data property `k` ([`frozen_literal`]).
     frozen: Option<(SymbolId, CompactStr)>,
+    /// The primitive the constants know it is ([`known`]), for [`PropConstancy::constant`].
+    known: Option<Const>,
 }
 
 impl Found {
@@ -360,6 +370,7 @@ impl Found {
             shape: Shape::Primitive,
             this: This::Free,
             frozen: None,
+            known: None,
         }
     }
 
@@ -373,6 +384,7 @@ impl Found {
             shape: Shape::Other,
             this: This::Bound,
             frozen: None,
+            known: None,
         }
     }
 
@@ -394,9 +406,9 @@ impl Found {
     }
 }
 
-/// What a site passes at a key, kept for [`PropConstancy::values`] and
-/// [`PropConstancy::aliased`].
-#[derive(Clone, Copy, Debug)]
+/// What a site passes at a key, kept for [`PropConstancy::values`],
+/// [`PropConstancy::aliased`] and [`PropConstancy::constant`].
+#[derive(Clone, Debug)]
 struct Passed {
     /// The site's index in [`Component::records`].
     site: u32,
@@ -404,6 +416,8 @@ struct Passed {
     value: SiteValue,
     span: Span,
     shape: Shape,
+    /// The primitive the constants know it is ([`known`]).
+    known: Option<Const>,
 }
 
 /// What every site passes at one key: each value (the last writer at each site), and what they
@@ -570,6 +584,22 @@ impl Spreads {
 }
 
 impl Component {
+    /// Each site, in [`PropConstancy::values`]' order, with the last writer of `key` it passes
+    /// (none: the key is absent there, or the site hides it). The key's values are kept in site
+    /// order, at most one per site: walked beside the sites, nothing allocated.
+    fn given<'c>(&'c self, key: &str) -> impl Iterator<Item = (&'c Site, Option<&'c Passed>)> + 'c {
+        let mut passed = self
+            .keys
+            .get(key)
+            .map_or(&[][..], |key| &key.passed)
+            .iter()
+            .peekable();
+        self.records.iter().enumerate().map(move |(index, site)| {
+            solid_kernel::work::tick();
+            (site, passed.next_if(|passed| passed.site as usize == index))
+        })
+    }
+
     /// One site's summary, once the second walk is done: its spreads resolved (each a
     /// followed `const` literal, at most [`SITE_CONSTS`] different ones sharing no key, else
     /// every key hidden), each value's frozen member and `this` resolved, and each key's last
@@ -683,6 +713,7 @@ impl Component {
                 value: found.value,
                 span: found.span,
                 shape: found.shape,
+                known: found.known,
             });
         }
         for (path, found) in summary.literals {
@@ -840,12 +871,21 @@ impl PropConstancy {
         jsx: &JsxFacts,
         constant: &dyn Fn(&Expression<'_>) -> bool,
     ) -> Self {
-        Self::find_reading(program, scoping, calls, jsx, constant, &|_| false)
+        Self::find_reading(
+            program,
+            scoping,
+            calls,
+            jsx,
+            constant,
+            &|_| false,
+            &Values::unknown(),
+        )
     }
 
     /// [`PropConstancy::find`], with `reads`: whether an attribute's expression is a read that
     /// returns the same value, the same object, at every read until a reactive write (a signal's
-    /// accessor called bare, `count()`: `Origins::value_signal`), for [`PropConstancy::stable`].
+    /// accessor called bare, `count()`: `Origins::value_signal`), for [`PropConstancy::stable`];
+    /// and `values`, the module's constants, for [`PropConstancy::constant`].
     pub fn find_reading(
         program: &Program<'_>,
         scoping: &Scoping,
@@ -853,6 +893,7 @@ impl PropConstancy {
         jsx: &JsxFacts,
         constant: &dyn Fn(&Expression<'_>) -> bool,
         reads: &dyn Fn(&Expression<'_>) -> bool,
+        values: &Values,
     ) -> Self {
         let mut components: FxHashMap<FnId, Component> = FxHashMap::default();
         // The tags' name spans, by start: each one a render site of a qualifying component.
@@ -897,6 +938,7 @@ impl PropConstancy {
             jsx,
             constant,
             reads,
+            values,
             tags: &tags,
             members: &members,
             components: &mut components,
@@ -1164,26 +1206,48 @@ impl PropConstancy {
         key: &str,
     ) -> Result<impl Iterator<Item = SiteValue> + '_, Unproven> {
         let component = self.seen(id).ok_or(Unproven::Sites)?;
-        // The key's values in site order, at most one per site (its last writer): walked beside
-        // the sites, nothing allocated.
-        let mut passed = component
-            .keys
-            .get(key)
-            .map_or(&[][..], |key| &key.passed)
-            .iter()
-            .peekable();
-        Ok(component
-            .records
-            .iter()
-            .enumerate()
-            .map(move |(index, site)| {
-                solid_kernel::work::tick();
-                let given = passed.next_if(|passed| passed.site as usize == index);
-                match site.hidden.or(site.spread.map(Unproven::Spread)) {
-                    Some(why) => SiteValue::Unknown(why),
-                    None => given.map_or(SiteValue::Constant, |passed| passed.value),
-                }
-            }))
+        Ok(component.given(key).map(|(site, given)| {
+            match site.hidden.or(site.spread.map(Unproven::Spread)) {
+                Some(why) => SiteValue::Unknown(why),
+                None => given.map_or(SiteValue::Constant, |passed| passed.value),
+            }
+        }))
+    }
+
+    /// The one primitive every render site of the component `id` passes at `key` (research
+    /// C1, over [`PropConstancy::values`]' sites): `props.key` reads it at every read, in every
+    /// render. `Some` only when every site is seen, none hides its keys or spreads a `const`
+    /// ([`SiteValue::Unknown`] there), none is a row callback (each row its own value), and at
+    /// each one the key's last writer is a value the module's constants know ([`Values::of`]'s
+    /// `Known`, never an array, never through a built-in a program may replace: a string
+    /// attribute, an attribute without a value, a literal, a `const` holding one), or the key
+    /// is absent there (`undefined`, unless `Object.prototype` holds the key), and all of them
+    /// are the same value (`Object.is`). Linear in the sites and the values passed at `key`.
+    pub fn constant(&self, id: FnId, key: &str) -> Option<Const> {
+        let component = self.seen(id)?;
+        let mut one: Option<&Const> = None;
+        for (site, given) in component.given(key) {
+            let value = match (site, given) {
+                (
+                    Site {
+                        hidden: None,
+                        spread: None,
+                        row: false,
+                    },
+                    given,
+                ) => match given {
+                    Some(passed) => passed.known.as_ref()?,
+                    None if OBJECT_PROTOTYPE.contains(&key) => return None,
+                    None => &Const::Undefined,
+                },
+                _ => return None,
+            };
+            match one {
+                Some(one) if one != value => return None,
+                _ => one = Some(value),
+            }
+        }
+        one.cloned()
     }
 
     /// Whether some render site of the component `id` passes the same binding at `a` and at
@@ -1435,6 +1499,7 @@ struct Tags<'w> {
     jsx: &'w JsxFacts,
     constant: &'w dyn Fn(&Expression<'_>) -> bool,
     reads: &'w dyn Fn(&Expression<'_>) -> bool,
+    values: &'w Values,
     tags: &'w FxHashMap<u32, FnId>,
     members: &'w FxHashSet<FnId>,
     components: &'w mut FxHashMap<FnId, Component>,
@@ -1511,8 +1576,24 @@ impl Tags<'_> {
             shape: self.shape(expression),
             this: this_of(expression, self.constant),
             frozen,
+            known: self.known(expression),
         }
         .reffed()
+    }
+
+    /// The primitive the module's constants know `expression` is ([`Values::of`]'s `Known`),
+    /// asked only of a literal, an untagged template, an operator's result or a binding's
+    /// identifier ([`Tags::shape`]); never an array (a new object wherever it is written), nor
+    /// an answer resting on built-ins a program may replace
+    /// ([`Values::relies_on_builtins`]).
+    fn known(&self, expression: &Expression<'_>) -> Option<Const> {
+        if !matches!(self.shape(expression), Shape::Primitive | Shape::Binding(_)) {
+            return None;
+        }
+        known(
+            self.values.of(self.scoping, expression),
+            self.values.relies_on_builtins(expression),
+        )
     }
 
     /// What `expression` is, for aliasing: a binding's identifier, an expression that is always
@@ -1579,9 +1660,14 @@ impl Tags<'_> {
                         continue;
                     }
                     let found = match &attribute.value {
-                        None | Some(JSXAttributeValue::StringLiteral(_)) => {
-                            Found::primitive(key, span)
-                        }
+                        None => Found {
+                            known: Some(Const::Bool(true)),
+                            ..Found::primitive(key, span)
+                        },
+                        Some(value @ JSXAttributeValue::StringLiteral(_)) => Found {
+                            known: known(self.values.of_attribute(self.scoping, value), false),
+                            ..Found::primitive(key, span)
+                        },
                         Some(JSXAttributeValue::ExpressionContainer(container)) => {
                             match container.expression.as_expression() {
                                 Some(expression) => {
@@ -1741,6 +1827,7 @@ impl Tags<'_> {
                     shape: self.shape(&property.value),
                     this: this_of(&property.value, constant),
                     frozen: None,
+                    known: self.known(&property.value),
                 });
             }
         }
@@ -2069,6 +2156,17 @@ fn literal_paths(
                 )),
             }
         }
+    }
+}
+
+/// A value [`PropConstancy::constant`] can name: a primitive the constants know (`Known`), not
+/// an array (a new object wherever it is written in place), and not an answer resting on the
+/// realm's built-ins (`relies`).
+fn known(value: Value, relies: bool) -> Option<Const> {
+    match value {
+        Value::Known(Const::Array(_)) => None,
+        Value::Known(value) if !relies => Some(value),
+        _ => None,
     }
 }
 

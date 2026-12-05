@@ -158,33 +158,24 @@ impl State<'_, '_> {
             else {
                 continue;
             };
-            // Past a type sharing the name (an interface before it), a function's: the only
-            // value of a merged symbol whose liveness its reads say (a class or a `const` runs
-            // code), or a declarator's only written, which loses just its value. Only for a
-            // symbol removal reached, never for another binding of its name.
+            // Past a type sharing the name (an interface or a type alias before it, one merged
+            // symbol): the value's first declaration, which goes or stays as if the type were
+            // not there (#219). The type is erased and holds no read or write: its references
+            // are types', so the counts are the value's alone, and an annotation naming it is
+            // erased with whatever it annotates. A value with nothing to remove (an enum, a
+            // namespace) stays. Only for a symbol removal reached, never for another binding of
+            // its name.
             if self.facts.types.contains(&node) {
                 if !self.reached.contains(&symbol) {
                     continue;
                 }
-                match scoping
+                let Some(value) = scoping
                     .symbol_declarations(symbol)
                     .find(|node| !self.removed.contains(node) && !self.facts.types.contains(node))
-                {
-                    Some(function)
-                        if self.facts.declarations.get(&function) == Some(&Removal::Function) =>
-                    {
-                        node = function;
-                    }
-                    // A declarator only written loses just its value.
-                    Some(declarator)
-                        if self.writes[symbol.index()] > 0
-                            && self.facts.declarations.get(&declarator)
-                                == Some(&Removal::Declarator) =>
-                    {
-                        node = declarator;
-                    }
-                    _ => continue,
-                }
+                else {
+                    continue;
+                };
+                node = value;
             }
             // A surviving write needs the binding, not its value: a declarator goes without its
             // initializer, a pattern's binding gets a declarator of its own, and a bubbled
