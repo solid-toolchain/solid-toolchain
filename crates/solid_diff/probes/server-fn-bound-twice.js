@@ -1,6 +1,6 @@
 // A function declaration whose name a `var`, a parameter or another declaration of its
-// function also binds stays a declaration; a server function there becomes a `var` (the last
-// declaration of its name) or an expression bound to nothing (one a later declaration overrides).
+// function also binds stays a declaration; a server function there would move one declaration
+// of its name, so the pass bails (pass hygiene, #177).
 export function outer() {
   var f = 1;
   function f() {

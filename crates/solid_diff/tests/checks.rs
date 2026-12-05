@@ -371,9 +371,11 @@ fn no_invalid_server_capture_is_the_server_function_check() {
         let error = solidjs_compiler::rebuilt::transform_directives(&input.source, Some(&options))
             .err()
             .map(|error| error.reason.clone());
-        let capture = error
-            .as_deref()
-            .filter(|message| message.contains(": server functions cannot "));
+        // Pass hygiene's bail (`server functions cannot be compiled …`) is no capture.
+        let capture = error.as_deref().filter(|message| {
+            message.contains(": server functions cannot ")
+                && !message.contains(": server functions cannot be compiled ")
+        });
         match (capture, diagnostics.first()) {
             (Some(message), Some(first)) => {
                 rejected += 1;
@@ -388,8 +390,9 @@ fn no_invalid_server_capture_is_the_server_function_check() {
             (None, None) => accepted += 1,
             // The validator's own earlier error, a directive on a method (the rule leaves it to
             // `solid/valid-use-server`), stops the pass before the captures after it. Any other
-            // error comes after a clean capture check (a broadcast read; an export error is a
-            // module-level file's, which the rule never checks): a report there is a failure.
+            // error comes after a clean capture check (a broadcast read, a hygiene bail; an
+            // export error is a module-level file's, which the rule never checks): a report
+            // there is a failure.
             (None, Some(_))
                 if error
                     .as_deref()

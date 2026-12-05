@@ -238,7 +238,9 @@ fn directives_extract_functions_from_real_inputs() {
         assert!(!removed.contains(gone), "{gone} survived:\n{removed}");
     }
     assert_eq!(probe("server-fn-dce-self.ts").trim(), "");
-    assert!(probe("server-fn-eval.ts").contains("./server-only"));
+    // An optional `eval` call is indirect (a direct one makes the pass bail), but removal
+    // cannot tell, and skips.
+    assert!(probe("server-fn-eval-optional.ts").contains("./server-only"));
 }
 
 /// Every server-function output is a valid module of the input's dialect: it parses, and has
