@@ -1,0 +1,275 @@
+//! The effects oracle (`solid_semantic::effects`, research C5) against Node: every construct
+//! the oracle calls pure, run in a realm whose built-ins are hostile (`runner/effects.cjs`:
+//! every prototype key a construct could reach an accessor that records, every proxy trap
+//! recorded, `Promise` replaced, the global object's prototype a proxy), must record nothing
+//! and complete. Every construct it says runs code, and of which kind, is run too: a hook must
+//! fire (the kind is real), except where the answer is knowingly conservative.
+//!
+//! Needs Node, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::Statement;
+use solid_equiv::runner_dir;
+use solid_kernel::Document;
+use solid_semantic::effects::{Context, Effect, Kind, Oracle, Runs};
+use solid_semantic::modes::Run;
+
+/// What the runtime must show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Seen {
+    /// No hook fires, and the probe completes.
+    Nothing,
+    /// A hook fires.
+    Fires,
+    /// The oracle's answer is conservative here: nothing is required.
+    Conservative,
+}
+
+struct Probe {
+    setup: &'static str,
+    body: &'static str,
+    /// A classic script (`body` is the whole script), else the body of
+    /// `async function probe(a, b, o, p, f, g, arr, H, k)`.
+    script: bool,
+    /// The question counts a suspension (`Oracle::suspends`).
+    suspends: bool,
+    /// The oracle's answer: `None` for pure.
+    kind: Option<Kind>,
+    seen: Seen,
+}
+
+const fn pure(body: &'static str) -> Probe {
+    Probe {
+        setup: "",
+        body,
+        script: false,
+        suspends: false,
+        kind: None,
+        seen: Seen::Nothing,
+    }
+}
+
+const fn runs(body: &'static str, kind: Kind) -> Probe {
+    Probe {
+        setup: "",
+        body,
+        script: false,
+        suspends: false,
+        kind: Some(kind),
+        seen: Seen::Fires,
+    }
+}
+
+fn probes() -> Vec<Probe> {
+    let global = |name: &str| Kind::Global(name.into());
+    vec![
+        // The confident core.
+        pure("1; 'a'; null; true; 10n; /x/;"),
+        pure("a; b; let x = 1; x; const y = x, z = y; z;"),
+        pure("(function named() {}); (() => 1); function h() {} h;"),
+        pure("`a${1}b${'c'}${null}${true}${10n}`;"),
+        pure("typeof a; typeof o; void a; !a; !o; a === b; a !== o;"),
+        pure("a && b; a || b; a ?? b; a ? b : o; o && a; (a, o);"),
+        pure("[a, , o];"),
+        pure(
+            "({ a, b: o, [1]: a, ['k']: o, m() {}, get g() { return 1; }, set s(v) {}, __proto__: a });",
+        ),
+        pure("await 1; await 'x'; await null; await 10n;"),
+        Probe {
+            setup: "Object.setPrototypeOf(globalThis, trap('global', {}));",
+            ..pure("undefined; NaN; Infinity;")
+        },
+        pure("if (o) { a; } else { b; }"),
+        // What runs code, by kind.
+        runs("o.k;", Kind::Getter),
+        // An optional chain still reads.
+        runs("p?.k;", Kind::Getter),
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hooked', { get() { fire('global:hooked'); return 1; }, configurable: true });",
+            ..runs("typeof hooked;", Kind::Getter)
+        },
+        // A destructuring default's getter or call.
+        runs("const { x = g() } = {};", Kind::Getter),
+        runs("const { k: x } = o;", Kind::Getter),
+        // Class field initializers: static ones and computed keys run at definition; an
+        // instance field does not (conservative).
+        runs("(class { static x = fire('static') });", Kind::Class),
+        runs("(class { [k] = 1 });", Kind::Class),
+        Probe {
+            seen: Seen::Conservative,
+            ..runs("class A { x = fire('instance') }", Kind::Class)
+        },
+        // `import()` converts its specifier.
+        runs("import(o);", Kind::Import),
+        runs("delete p.k;", Kind::Delete),
+        // Built-ins a program can replace.
+        Probe {
+            setup: "Array.prototype.map = function () { fire('map'); };",
+            ..runs("[1].map(f);", Kind::Getter)
+        },
+        Probe {
+            setup: "Object.entries = function () { fire('entries'); };",
+            ..runs("Object.entries(o);", global("Object"))
+        },
+        Probe {
+            setup: "var realGlobal = globalThis; Object.defineProperty(realGlobal, 'globalThis', { get() { fire('global:globalThis'); return realGlobal; }, configurable: true });",
+            ..runs("globalThis.x;", global("globalThis"))
+        },
+        // Conversions.
+        runs("'' + o;", Kind::Conversion),
+        runs("o == 1;", Kind::Conversion),
+        runs("`${o}`;", Kind::Conversion),
+        runs("-o;", Kind::Conversion),
+        runs("'k' in p;", Kind::Conversion),
+        runs("a instanceof H;", Kind::Call),
+        // Iterators, spreads, thenables, setters.
+        runs("[...arr];", Kind::Iterator),
+        runs("const [x] = arr;", Kind::Iterator),
+        Probe {
+            setup: "o = {}; Object.defineProperty(o, 'k', { get() { fire('spread'); }, enumerable: true });",
+            ..runs("({ ...o });", Kind::Getter)
+        },
+        runs("await o;", Kind::Thenable),
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'undeclared', { set() { fire('global:set'); }, configurable: true });",
+            ..runs("undeclared = 1;", Kind::Write)
+        },
+        runs("o.k = 1;", Kind::Setter),
+        runs("with (p) { a; }", Kind::With),
+        // A classic script's top-level `var`: the global object's accessor.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'name', { get() { fire('global:name:get'); return 1; }, set() { fire('global:name:set'); }, configurable: true });",
+            script: true,
+            ..runs("var name = 1;", Kind::Setter)
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'name', { get() { fire('global:name:get'); return 1; }, set() { fire('global:name:set'); }, configurable: true });",
+            script: true,
+            ..runs(
+                "var name; function probe() { name; } probe();",
+                Kind::Getter,
+            )
+        },
+        // Other jobs run while an `await` waits.
+        Probe {
+            setup: "RealPromise.resolve().then(() => fire('job'));",
+            suspends: true,
+            ..runs("await 1;", Kind::Suspends)
+        },
+    ]
+}
+
+/// The oracle's answer for `probe` (every branch taken as run).
+fn oracle(probe: &Probe) -> Option<Kind> {
+    let source = if probe.script {
+        probe.body.to_owned()
+    } else {
+        format!(
+            "async function probe(a, b, o, p, f, g, arr, H, k) {{ {} }}\nexport {{}};",
+            probe.body
+        )
+    };
+    let allocator = Allocator::default();
+    let document = Document::new(&source, "probe.js");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = solid_semantic::build_scoping(&module);
+    let reach = |_| Run::Runs;
+    let ready = |_| false;
+    let oracle = Oracle {
+        scoping: &scoping,
+        context: Context::of(&module.program, &scoping),
+        reach: &reach,
+        ready: &ready,
+        suspends: probe.suspends,
+        allow: None,
+    };
+    let function = module
+        .program
+        .body
+        .iter()
+        .find_map(|statement| match statement {
+            Statement::FunctionDeclaration(function)
+                if function.id.as_ref().is_some_and(|id| id.name == "probe") =>
+            {
+                function.body.as_deref()
+            }
+            _ => None,
+        });
+    let effect = match function {
+        Some(body) => oracle.body(body),
+        None => oracle.statements(&module.program.body),
+    };
+    match effect {
+        Effect::Pure => None,
+        Effect::Runs(Runs { kind, .. }) => Some(kind),
+    }
+}
+
+fn run(cases: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("effects.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(cases).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str(stdout.lines().last().unwrap_or_default()).unwrap()
+}
+
+#[test]
+#[ignore = "needs Node"]
+fn the_oracle_agrees_with_node() {
+    let probes = probes();
+    let mut failures = Vec::new();
+    for probe in &probes {
+        let answer = oracle(probe);
+        if answer != probe.kind {
+            failures.push(format!(
+                "oracle: expected {:?}, got {answer:?}: {}",
+                probe.kind, probe.body
+            ));
+        }
+    }
+    let cases: Vec<_> = probes
+        .iter()
+        .map(|probe| {
+            serde_json::json!({
+                "setup": probe.setup, "body": probe.body, "script": probe.script
+            })
+        })
+        .collect();
+    let results = run(&cases);
+    assert_eq!(results.len(), probes.len());
+    for (probe, result) in probes.iter().zip(&results) {
+        let fired = result["fired"].as_array().unwrap();
+        let done = result["done"].as_bool().unwrap();
+        let ok = match probe.seen {
+            Seen::Nothing => fired.is_empty() && done,
+            Seen::Fires => !fired.is_empty(),
+            Seen::Conservative => true,
+        };
+        println!("{:?}\t{result}\t{}", probe.seen, probe.body);
+        if !ok {
+            failures.push(format!(
+                "runtime: {:?}: {result}: {}",
+                probe.seen, probe.body
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
