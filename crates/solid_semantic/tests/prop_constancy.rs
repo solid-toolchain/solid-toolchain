@@ -193,15 +193,19 @@ export const App = (p) => <Tree ctx={{ get: (i) => p.read(i) }} node={p.root} />
 }
 
 #[test]
-fn the_static_marker_is_not_honored() {
-    // Whether a build reads `/*@static*/` is an option (`staticMarker`): a marked member read
-    // may be a getter.
+fn the_static_marker_is_honored() {
+    // The compiler's own test (`Dynamic::is_dynamic(true, true)`, the analysis options'
+    // marker): a marked member read is written `text: p.x`, evaluated once (C1 review). A build
+    // reading another marker passes it as a getter: a report lost, never one added.
     let source = r#"
 function Label(props) { /*C*/ return <b>{props.text}</b>; }
 export const App = (p) => <Label text={/*@static*/ p.x} />;
 "#;
+    assert_eq!(prop(source, "text"), Constancy::Constant);
+    // Unmarked: a getter.
+    let source = source.replace("/*@static*/ ", "");
     assert!(matches!(
-        unknown(prop(source, "text")),
+        unknown(prop(&source, "text")),
         Some(Unproven::Changing(_))
     ));
 }
@@ -752,7 +756,7 @@ export const App = (p) => <><Box title="a">{p.x}</Box><Box title="b">"x"</Box></
     // The other keys stay constant.
     assert_eq!(prop(source, "title"), Constancy::Constant);
     // An element, a getter child, several children (a getter of an array: text around an
-    // expression, a comment container beside it): not constant.
+    // expression, two expressions): not constant.
     for child in [
         "<i />",
         "<>x</>",
@@ -760,8 +764,11 @@ export const App = (p) => <><Box title="a">{p.x}</Box><Box title="b">"x"</Box></
         "{f()}",
         " {x} ",
         "a{x}",
-        "{x}{/* c */}",
         "{x}{x}",
+        // Several text children once a comment or `{}` is dropped: `["A", "B"]`, a new array
+        // at each read (the C1 review's round 3).
+        "A{/* c */}B",
+        "A{}B",
     ] {
         let source = format!(
             "let x = 1;\nfunction Box(props) {{ /*C*/ return <div>{{props.children}}</div>; }}\nexport const App = (p) => <Box>{child}</Box>;\n"
@@ -769,8 +776,11 @@ export const App = (p) => <><Box title="a">{p.x}</Box><Box title="b">"x"</Box></
         assert!(unknown(prop(&source, "children")).is_some(), "{child}");
     }
     // One expression the compiler passes plain (`children: value`): a function, a literal, an
-    // identifier.
+    // identifier; beside a comment container or a line break the transform drops
+    // (`jsx::component_child_kept`, Babel's `filterChildren`).
     for child in [
+        "{x}{/* c */}",
+        "\n  {x}\n",
         "{() => <i />}",
         "{(row) => row.name}",
         "{\"x\"}",
