@@ -610,3 +610,67 @@ fn prose_that_mentions_a_pragma_changes_nothing() {
         );
     }
 }
+
+/// Whether TypeScript 6.0.3 and 7.0.2 (`tsc -p`, `allowJs` without `checkJs`) check a
+/// JavaScript file starting with each header, recorded from their output (#188, research T3:
+/// placement, line and block comments, JSDoc, `#!`, BOM, case, spaces). The type layer's text
+/// reader (`solid_types`, `Pragma::of`) is held to the same table.
+const TSC_6_AND_7: &[(&str, bool, bool)] = &[
+    ("// @ts-check\n", true, true),
+    ("/* @ts-check */\n", false, false),
+    ("/** @ts-check */\n", false, false),
+    ("/**\n * @ts-check\n */\n", false, false),
+    ("/// @ts-check\n", true, true),
+    ("// @TS-CHECK\n", true, true),
+    ("// @Ts-Check\n", true, true),
+    ("#!/usr/bin/env node\n// @ts-check\n", true, true),
+    ("\u{feff}// @ts-check\n", true, true),
+    ("\u{feff}#!/usr/bin/env node\n// @ts-check\n", true, true),
+    ("/* license */\n// @ts-check\n", true, true),
+    ("/** @file x */\n// @ts-check\n", true, true),
+    ("\"use client\";\n// @ts-check\n", false, false),
+    ("let a = 1;\n// @ts-check\n", false, false),
+    ("// @ts-check: on\n", true, true),
+    ("// @ts-check because\n", true, true),
+    ("// @ts-check2\n", false, true),
+    ("//\u{a0}@ts-check\n", true, false),
+    ("\u{a0}// @ts-check\n", true, true),
+    ("//@ts-check\n", true, true),
+    ("//\t@ts-check\n", true, true),
+    ("// see @ts-check\n", false, false),
+    ("// @ts-check\n// @ts-nocheck\n", false, false),
+    ("// @ts-nocheck\n// @ts-check\n", true, true),
+    ("// @ts-check\n// see ts-check below\n", true, true),
+    ("// @ts-check\r\n", true, true),
+    ("// @ts-check*\n", false, true),
+    ("//// @ts-check\n", false, false),
+    ("\n\n\n// @ts-check\n", true, true),
+    ("// @ts-check\u{2028}", true, true),
+    ("\u{c}// @ts-check\n", true, true),
+    ("\u{b}// @ts-check\n", true, true),
+    ("// x\n\u{feff}// @ts-check\n", true, true),
+    ("// @ts-check\u{2003}more\n", true, true),
+    ("// @ts-chec\u{212a}\n", true, false),
+];
+
+/// The coverage fact against [`TSC_6_AND_7`], for a JavaScript file no checking program holds:
+/// checked (or unknown) where both versions check it, never checked where neither does,
+/// unknown where they disagree.
+#[test]
+fn coverage_from_the_file_agrees_with_tsc_6_and_7() {
+    for &(header, six, seven) in TSC_6_AND_7 {
+        let source = format!("{header}/** @type {{number}} */\nexport const y = \"s\";\n");
+        let allocator = Allocator::default();
+        let document = Document::new(&source, "a.js");
+        // A file the parser refuses (a `#!` after a BOM) runs no rule.
+        let Ok(module) = solid_syntax::parse(&allocator, &document) else {
+            continue;
+        };
+        let scope = TypeScope::of(&module.program, TypeScope::Unchecked);
+        match (six, seven) {
+            (true, true) => assert_ne!(scope, TypeScope::Unchecked, "{header:?}"),
+            (false, false) => assert_ne!(scope, TypeScope::Checked, "{header:?}"),
+            _ => assert_eq!(scope, TypeScope::Unknown, "{header:?}"),
+        }
+    }
+}

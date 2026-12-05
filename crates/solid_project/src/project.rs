@@ -1885,6 +1885,15 @@ impl<R: Resolver> Project<R> {
         // What it was counts as much as what it is: a script that becomes a module takes its
         // globals away from every other file.
         let was_script = known && state.script;
+        // An edit of what `Ask::Declared` reads beyond the signature (its leading comments, a
+        // `declare`; an old text not read may have differed).
+        let coverage = known
+            && match (state.text.read(), &text) {
+                (Some(old), Text::Read(new)) => {
+                    type_layer::coverage_token(old) != type_layer::coverage_token(new)
+                }
+                _ => true,
+            };
         state.text = text;
         state.pending = Pending::Parsed(parsed.summary);
         state.checks = parsed.checks;
@@ -1909,6 +1918,9 @@ impl<R: Resolver> Project<R> {
         }
         if was_script {
             self.types.were_scripts.insert(file);
+        }
+        if coverage {
+            self.types.coverage_edited.insert(file);
         }
         self.types.candidates.insert(file);
         if known && let Some(path) = self.graph.path(file) {
@@ -2638,11 +2650,16 @@ impl<R: Resolver> Project<R> {
                 .collect();
             // Answers missing for some question, or not the oracle's own: the file asks
             // whatever its edit history.
+            // Or answers that read what an edit changed of a file beyond its signature.
+            let coverage_edited = because_ids
+                .iter()
+                .any(|id| self.types.coverage_edited.contains(id));
             let missing = !state.types.live
                 || state.types.provisional
-                || questions
-                    .iter()
-                    .any(|question| !state.types.answers.contains_key(question));
+                || questions.iter().any(|question| {
+                    !state.types.answers.contains_key(question)
+                        || (coverage_edited && type_layer::reads_texts(question.ask))
+                });
             let checked = type_layer::asks_checked(&questions).then_some(self.types.checked_epoch);
             let verify = if self.types.untyped_fixes {
                 Vec::new()

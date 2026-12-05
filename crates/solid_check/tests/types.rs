@@ -72,7 +72,10 @@ fn prefer_for_reports_only_in_a_checked_module() {
     let tsx = "export function List(props: { items: string[] }) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
     let (found, pending) = check_typed(PREFER_FOR, tsx, yes);
     assert_eq!(shown(&found), [0]);
-    assert_eq!(asked(&pending), [[Ask::ArrayMap, Ask::Checked]]);
+    assert_eq!(
+        asked(&pending),
+        [[Ask::ArrayMap, Ask::Checked, Ask::Declared, Ask::Declared]]
+    );
     // `Ask::Checked` not yes (`noCheck`, a project that does not hold it): nothing.
     for checked in [Answer::No, Answer::Unknown] {
         let answer = |ask: Ask, _: &str| {
@@ -94,7 +97,10 @@ fn prefer_for_reports_only_in_a_checked_module() {
     let jsx = "import { For } from \"solid-js\";\n/** @param {{ items: string[] }} props */\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
     let (found, pending) = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), yes);
     assert_eq!(shown(&found), [0]);
-    assert_eq!(asked(&pending), [[Ask::ArrayMap, Ask::Checked]]);
+    assert_eq!(
+        asked(&pending),
+        [[Ask::ArrayMap, Ask::Checked, Ask::Declared, Ask::Declared]]
+    );
     let unchecked = |ask: Ask, _: &str| {
         if ask == Ask::Checked {
             Answer::No
