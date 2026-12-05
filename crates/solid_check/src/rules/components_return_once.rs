@@ -1019,10 +1019,10 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         if !snapshot.candidates.is_empty() {
             return false;
         }
-        if let Some(computed) = snapshot.pending
+        if !snapshot.pending.is_empty()
             && !cx
                 .timing()
-                .is_some_and(|timing| timing.changes(cx.settled(), computed))
+                .is_some_and(|timing| timing.holds(cx.settled(), snapshot))
         {
             return false;
         }

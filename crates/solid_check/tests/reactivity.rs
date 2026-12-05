@@ -1906,3 +1906,33 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
 }
+
+/// #166 B2: a snapshot waits on every source its read may change through, not the first one:
+/// `a() + m()`, where `a` never changes, holds the changing memo `m` whatever the operand
+/// order (runtime: `solid_equiv` `signal_writes`, `snap-*`). Behind a test on a signal that
+/// never changes and holds a known literal, the branch it skips reads nothing.
+#[test]
+fn a_snapshot_waits_on_every_source_it_reads() {
+    let guards = [
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+        "const [a] = createSignal(0);",
+    ];
+    for guard in guards {
+        for read in [
+            "a() + m()",
+            "m() + a()",
+            "`${a()}${m()}`",
+            "a() ? 1 : m()",
+            "a() || m()",
+        ] {
+            let source = format!(
+                "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
+            );
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+    // `a()` holds `0`: `a() ? m() : 1` never reads `m`.
+    let source = "import { createSignal, createMemo } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0);\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nconst x = a() ? m() : 1;\nreturn <p>{x}</p>;\n}";
+    assert_none(RULE, source);
+}

@@ -20,9 +20,11 @@
 //! - **`Yes`**: a call of a binding [`Calls::tracked`] proves an accessor or a memo
 //!   (`const [x] = createSignal(…)`, `const m = createMemo(…)`; proven primitives under the host,
 //!   the standard tuple) and [`Calls::changes`] shows can change (a signal or a store whose
-//!   setter is used; a memo whose function, written in place, calls such a source whenever it
-//!   runs: a memo over constants, over `untrack`, or a signal nothing writes subscribes the
-//!   expression and never notifies it, [`Undecided::Unchanging`]), or the first member read of
+//!   setter has a use that can run and may write another value; a memo whose function, written
+//!   in place, calls such a source: a memo over constants, over `untrack`, or a signal nothing
+//!   writes subscribes the expression and never notifies it, [`Undecided::Unchanging`]), and
+//!   no test on a signal that never changes skips the read ([`Calls::skipped`]), or the first
+//!   member read of
 //!   a proven store ([`Data::Open`], changing the same way) at a key
 //!   that is known (a static name, or a computed key the constants fold) and names nothing the
 //!   store's target inherits (the proxy hands out `toString`, an array's `map`, `constructor`
@@ -142,6 +144,11 @@ impl Reruns {
         matches!(self, Reruns::Yes(_))
     }
 
+    /// `Yes` whose read runs whenever the expression does ([`Evidence::certain`]).
+    pub fn certain(self) -> bool {
+        matches!(self, Reruns::Yes(evidence) if evidence.certain)
+    }
+
     pub fn is_no(self) -> bool {
         matches!(self, Reruns::No(_))
     }
@@ -171,6 +178,11 @@ pub struct Evidence {
     pub kind: Tracked,
     /// The binding read through.
     pub symbol: SymbolId,
+    /// The read runs whenever the expression does. `false` when it runs on a branch decided by
+    /// a value that never changes but is not known (`a() || m()`, `a` a signal nothing writes):
+    /// it runs on every evaluation or on none (#166 B2). A rule that needs the re-run proven
+    /// asks [`Reruns::certain`]; one that must not miss a change takes either.
+    pub certain: bool,
 }
 
 /// How settled a [`Reruns::No`] value is: over time, not at compile time (see the module
@@ -222,7 +234,9 @@ pub enum Undecided {
     /// argument after a `?.` of its optional chain): it may never run.
     Conditional,
     /// A proven tracked read of a source the module does not show can change
-    /// ([`Calls::changes`]): a signal or a store whose setter is not bound or never used, a
+    /// ([`Calls::changes`]): a signal or a store whose setter is not bound, never used, used
+    /// only where it cannot run (a function nothing runs, dead code) or only to write the
+    /// literal the signal was created with, a
     /// memo whose function has no proven read of a changing accessor that runs whenever it
     /// does (`createMemo(() => true)`, `createMemo(() => untrack(on))`), a deferred value, a
     /// projection. The expression subscribes, and nothing is seen to notify it.
@@ -257,6 +271,9 @@ struct Part {
     /// A fresh array: an array literal, or `.filter(Boolean)` of one (what `.join` prints with
     /// the built-in conversion only).
     array: bool,
+    /// Its value is the same whenever it is evaluated, though not known: every leaf `No` (but
+    /// a snapshot) or a source the module does not show can change ([`Undecided::Unchanging`]).
+    fixed: bool,
 }
 
 impl Part {
@@ -265,7 +282,22 @@ impl Part {
             answer,
             short: false,
             array: false,
+            fixed: fixed(answer),
         }
+    }
+}
+
+/// A read of a source the module does not show can change ([`Undecided::Unchanging`]).
+fn unchanging(answer: Reruns) -> bool {
+    matches!(answer, Reruns::Unknown(why) if why.kind == Undecided::Unchanging)
+}
+
+/// An answer whose value is the same whenever it is evaluated ([`Part::fixed`]).
+fn fixed(answer: Reruns) -> bool {
+    match answer {
+        Reruns::No(settled) => settled != Settled::Snapshot,
+        Reruns::Unknown(why) => why.kind == Undecided::Unchanging,
+        Reruns::Yes(_) => false,
     }
 }
 
@@ -330,21 +362,26 @@ fn conditional(answer: Reruns) -> Reruns {
     }
 }
 
-/// The combination of answers in evaluation order: the first `Yes`; else the first `Unknown`;
-/// else `No`, as settled as the least settled.
+/// The combination of answers in evaluation order: the first `Yes` whose read is certain
+/// ([`Evidence::certain`]), else the first `Yes`; else the first `Unknown`; else `No`, as
+/// settled as the least settled.
 fn combine(answers: impl IntoIterator<Item = Reruns>) -> Reruns {
     let mut unknown = None;
+    let mut uncertain = None;
     let mut settled = Settled::Invariant;
     for answer in answers {
         match answer {
-            Reruns::Yes(_) => return answer,
+            Reruns::Yes(evidence) if evidence.certain => return answer,
+            Reruns::Yes(_) => {
+                uncertain.get_or_insert(answer);
+            }
             Reruns::Unknown(_) => {
                 unknown.get_or_insert(answer);
             }
             Reruns::No(how) => settled = settled.min(how),
         }
     }
-    unknown.unwrap_or(Reruns::No(settled))
+    uncertain.or(unknown).unwrap_or(Reruns::No(settled))
 }
 
 fn unknown(span: Span, kind: Undecided) -> Reruns {
@@ -668,17 +705,36 @@ impl Walk<'_, '_> {
                             }
                         }
                     }
+                    // What decides the branch holds the same value whenever it is evaluated, and
+                    // reads a source the module does not show can change (`a() || m()`, `a() ? 1
+                    // : m()`): the branch runs every time or never, and which is not known, so
+                    // what it reads may change the value (#166 B2). Constants alone keep the
+                    // branch conditional (what the constants could not fold).
+                    let decided = from > 0
+                        && from < parts.len()
+                        && parts[..from].iter().all(|part| part.fixed)
+                        && parts[..from].iter().any(|part| unchanging(part.answer));
                     let answers = parts.iter().enumerate().map(|(index, part)| {
-                        if index >= from {
-                            conditional(part.answer)
-                        } else {
+                        if index < from {
                             part.answer
+                        } else if decided {
+                            match part.answer {
+                                Reruns::Yes(evidence) => Reruns::Yes(Evidence {
+                                    certain: false,
+                                    ..evidence
+                                }),
+                                answer => answer,
+                            }
+                        } else {
+                            conditional(part.answer)
                         }
                     });
+                    let answer = combine(answers.chain(own));
                     let part = Part {
-                        answer: combine(answers.chain(own)),
+                        answer,
                         short,
                         array,
+                        fixed: parts.iter().all(|part| part.fixed) && own.is_none_or(fixed),
                     };
                     done.truncate(at);
                     self.answers.insert(outer, part);
@@ -1200,8 +1256,13 @@ impl Walk<'_, '_> {
                 }),
                 Data::Open(kind @ Tracked::Store) if self.own_key(&link) => {
                     let span = Span::new(identifier.span.start, span.end);
-                    if inputs.calls.changes(symbol) {
-                        Reruns::Yes(Evidence { span, kind, symbol })
+                    if inputs.calls.changes(symbol) && !inputs.calls.skipped(span) {
+                        Reruns::Yes(Evidence {
+                            span,
+                            kind,
+                            symbol,
+                            certain: true,
+                        })
                     } else {
                         unknown(span, Undecided::Unchanging)
                     }
@@ -1323,10 +1384,17 @@ impl Walk<'_, '_> {
                     self.inputs.calls.tracked(symbol)
                 {
                     // Subscribed, but run again only if the source can change.
-                    if !self.inputs.calls.changes(symbol) {
+                    // A read a test on a signal that never changes skips is no read
+                    // (`Calls::skipped`).
+                    if !self.inputs.calls.changes(symbol) || self.inputs.calls.skipped(span) {
                         return Some(unknown(span, Undecided::Unchanging));
                     }
-                    return Some(Reruns::Yes(Evidence { span, kind, symbol }));
+                    return Some(Reruns::Yes(Evidence {
+                        span,
+                        kind,
+                        symbol,
+                        certain: true,
+                    }));
                 }
                 if self
                     .inputs

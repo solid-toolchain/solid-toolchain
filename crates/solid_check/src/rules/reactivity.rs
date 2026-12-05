@@ -385,16 +385,16 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let needs_timing = uses.iter().any(|&(.., top, _)| !top)
         || captures
             .iter()
-            .any(|(_, snapshot)| snapshot.pending.is_some());
+            .any(|(_, snapshot)| !snapshot.pending.is_empty());
     let timing = if needs_timing { cx.timing() } else { None };
     let settled = timing.map(|_| cx.settled());
     let calls = timing.map(|_| cx.calls());
-    let holds = |snapshot: &Snapshot| match snapshot.pending {
-        None => true,
-        Some(computed) => match (timing, settled) {
-            (Some(timing), Some(settled)) => timing.changes(settled, computed),
-            _ => false,
-        },
+    let holds = |snapshot: &Snapshot| {
+        snapshot.pending.is_empty()
+            || match (timing, settled) {
+                (Some(timing), Some(settled)) => timing.holds(settled, snapshot),
+                _ => false,
+            }
     };
     let stale = |at: Span| -> Option<Stale> {
         let (timing, settled, calls) = (timing?, settled?, calls?);

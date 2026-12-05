@@ -1037,3 +1037,120 @@ fn a_memo_that_reruns_to_the_same_value_decides_nothing() {
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
 }
+
+/// #160, #162: a source changes only by a write that can run (`Calls::changes`): a setter used
+/// only in a function nothing runs, or only ever given the literal the signal was created with,
+/// writes nothing new (`solid_equiv`'s `signal_writes` probes: no difference under Solid
+/// 2.0.4). A write that may run, of another value or through code the facts do not follow,
+/// keeps the report; so does one only a branch the constants never take holds (not asked).
+#[test]
+fn sources_no_write_can_change_not_reported() {
+    let page = "\nexport function Page() { if (s()) return <i>yes</i>; return <b>no</b>; }";
+    let store = "\nexport function Page() { if (st.on) return <i>yes</i>; return <b>no</b>; }";
+    let silent = [
+        // A setter nothing names (#160).
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);",
+        // Used only in a function nothing runs, directly or through another one.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction never() { setS(true); }",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction write() { setS(true); }\nfunction caller() { write(); }",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction later() { setTimeout(() => setS(true)); }",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nconst never = () => { setS(true); };",
+        // Only ever the initial literal (#162).
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(false));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const reset = () => setS(false);",
+    ];
+    for declarations in silent {
+        assert_none(RULE, &format!("{declarations}{page}"));
+    }
+    // A store whose setter is used only in a function nothing runs.
+    assert_none(
+        RULE,
+        &format!(
+            "import {{ createStore }} from 'solid-js';\nconst [st, setSt] = createStore({{ on: false }});\nfunction never() {{ setSt((d) => {{ d.on = true; }}); }}{store}"
+        ),
+    );
+    let reported = [
+        // A write of another value that runs.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(true));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction write() { setS(true); }\nfunction caller() { write(); }\nsetTimeout(caller);",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nif (Math.random() >= 0) setTimeout(() => setS(true));",
+        "import { createSignal } from 'solid-js';\nimport { isServer } from '@solidjs/web';\nconst [s, setS] = createSignal(false);\nif (!isServer) setTimeout(() => setS(true));",
+        // Before mount, in the component's body: Solid 2.0 defers it, the body read the old value.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport function Other() { setS(true); return null; }",
+        // The initial literal, then another; a literal of other text; not a literal.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => { setS(false); setS(true); });",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetTimeout(() => setS(0.0));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(() => false));",
+        // Options (`equals: false` notifies on every write), an optimistic signal.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false, { equals: false });\nsetTimeout(() => setS(false));",
+        "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nsetTimeout(() => setS(false));",
+        // Only in a branch the constants never take: not ruled out (the mode reachability is
+        // not asked; a conservative report, no difference at runtime).
+        "import { createSignal } from 'solid-js';\nconst DEBUG = false;\nconst [s, setS] = createSignal(false);\nif (DEBUG) setS(true);",
+        // A use the facts do not follow: passed on, exported, aliased, `new`, a tagged template.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nregister(setS);",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport { setS };",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nconst set = setS;\nsetTimeout(() => set(false));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => new setS(false));",
+        // A function the facts cannot follow may run: exported, passed by name, a handler.
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport function write() { setS(true); }",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction write() { setS(true); }\nregister(write);",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const B = () => <button onClick={() => setS(true)} />;",
+    ];
+    for declarations in reported {
+        let source = format!("{declarations}{page}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #166 B1, B2: a source no write changes never hides a changing read beside it. A memo that
+/// subscribes on every run changes by any read behind its guard (`a() ? b() : 0`); a condition
+/// whose deciding operand never changes may read a changing one (`a() || m()`). Each is stale
+/// at runtime (`solid_equiv` `signal_writes`: `memo-*`, `cro-*`), and reported on `main` when
+/// the guard's setter had any use.
+#[test]
+fn an_unchanging_source_hides_no_changing_read() {
+    let guards = |init: &str| {
+        [
+            format!("const [a, setA] = createSignal({init});\nfunction never() {{ setA(0); }}"),
+            format!("const [a, setA] = createSignal({init});\nsetTimeout(() => setA({init}));"),
+            format!("const [a] = createSignal({init});"),
+        ]
+    };
+    for guard in guards("true") {
+        for memo in [
+            "() => a() ? b() : 0",
+            "() => { if (!a()) return 0; return b(); }",
+            "() => a() && b()",
+        ] {
+            let source = format!(
+                "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({memo});\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+            );
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+    for guard in guards("false") {
+        let memo = "() => a() || b()";
+        let source = format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({memo});\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        );
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        for test in ["a() || m()", "a() ? 1 : m()", "!a() && m()"] {
+            let source = format!(
+                "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+            );
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+    // The guard never changes and its literal skips the read: the value never changes.
+    for (init, test) in [
+        ("true", "a() || m()"),
+        ("0", "a() ? m() : 1"),
+        ("false", "a() && m()"),
+    ] {
+        let source = format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\nconst [a] = createSignal({init});\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        );
+        assert_none(RULE, &source);
+    }
+}

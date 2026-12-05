@@ -191,7 +191,7 @@ const c15 = createMemo(() => idle());
 const p1 = createProjection((draft) => { draft.on = read(); }, { on: 0 });
 const p2 = createProjection((draft) => { draft.on = 1; }, { on: 0 });
 ";
-    let asked = "const q1 = read();\nconst q2 = passed();\nconst q3 = kept.on;\nconst q4 = m1();\nconst q5 = m2();\nconst q6 = m3();\nconst q7 = m5();\nconst q9 = bare() + read();\n";
+    let asked = "const q1 = read();\nconst q2 = passed();\nconst q3 = kept.on;\nconst q4 = m1();\nconst q5 = m2();\nconst q6 = m3();\nconst q7 = m5();\nconst q9 = bare() + read();\nconst q10 = m4();\n";
     let a = answers(&format!("{sources}{asked}"));
     for (name, kind) in [
         ("q1", Tracked::Accessor),
@@ -203,6 +203,9 @@ const p2 = createProjection((draft) => { draft.on = 1; }, { on: 0 });
         ("q7", Tracked::Memo),
         // The first read that can change is the evidence, after one that cannot.
         ("q9", Tracked::Accessor),
+        // Behind `bare()`, which never changes and holds `0`: `read()` runs on every run (#166
+        // B1; `c7` reads it only when `bare()` is truthy, so never).
+        ("q10", Tracked::Memo),
     ] {
         assert_eq!(yes(a.get(name)), Some(kind), "{name}");
     }
@@ -211,7 +214,6 @@ const p2 = createProjection((draft) => { draft.on = 1; }, { on: 0 });
         "idle()",
         "fixed.on",
         "hopeful()",
-        "m4()",
         "c1()",
         "c2()",
         "c3()",

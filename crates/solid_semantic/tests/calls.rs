@@ -3724,3 +3724,204 @@ fn function_uses_are_linear() {
         );
     }
 }
+
+// ---- What can change (#160, #162, #166) --------------------------------------------------------
+
+#[test]
+fn a_source_changes_only_by_a_write_that_can_run() {
+    let changes = |source: &str| {
+        let f = facts(&format!(
+            "import {{ createSignal, createStore, createOptimistic }} from 'solid-js';\n{source}"
+        ));
+        f.calls.changes(f.symbol("s"))
+    };
+    for source in [
+        // No setter, a setter nothing names.
+        "const [s] = createSignal(false);",
+        "const [s, set] = createSignal(false);",
+        // Used only in a function nothing runs: a declaration, an arrow in a `const`, a chain
+        // of them, a timer or a handler set up only there, a function written in one.
+        "const [s, set] = createSignal(false);\nfunction never() { set(true); }",
+        "const [s, set] = createSignal(false);\nconst never = () => set(true);",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\nfunction b() { a(); }",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\nfunction b() { a(); }\nfunction c() { b(); c(); }",
+        "const [s, set] = createSignal(false);\nfunction never() { setTimeout(() => set(true)); }",
+        "const [s, set] = createSignal(false);\nfunction never() { function inner() { set(true); } inner(); }",
+        "const [s, set] = createStore({ on: false });\nfunction never() { set((d) => { d.on = true; }); }",
+        "function A() { const [s, set] = createSignal(false); function w() { set(true); } }",
+        // Only ever the initial literal, by a direct call.
+        "const [s, set] = createSignal(false);\nset(false);\nsetTimeout(() => set(false));",
+        "const [s, set] = createSignal('a');\nexport const reset = () => set('a');",
+        "const [s, set] = createSignal(1);\nset(1);",
+        "const [s, set] = createSignal(null);\nset(null);",
+        // Both at once.
+        "const [s, set] = createSignal(false);\nfunction never() { set(true); }\nset(false);",
+    ] {
+        assert!(!changes(source), "{source}");
+    }
+    for source in [
+        // A write of another value that runs: at the top level, in a timer, in a function
+        // a timer or a run function calls, in a handler, in a component.
+        "const [s, set] = createSignal(false);\nset(true);",
+        "const [s, set] = createSignal(false);\nsetTimeout(() => set(true));",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\nfunction b() { a(); }\nsetTimeout(() => b());",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\na();",
+        "const [s, set] = createSignal(false);\nexport const B = () => <button onClick={() => set(true)} />;",
+        "const [s, set] = createSignal(false);\nfunction C() { set(true); return null; }\nexport const App = () => <C />;",
+        "const [s, set] = createStore({ on: false });\nsetTimeout(() => set((d) => { d.on = true; }));",
+        // Created in a function nothing runs: asked of a source that exists, so that function
+        // ran, and what it runs may write.
+        "function A() { const [s, set] = createSignal(false); return <i onClick={() => set(true)} />; }",
+        "function A() { const [s, set] = createSignal(false); function w() { set(true); } w(); }",
+        // A branch the constants never take is not ruled out (the mode reachability is not
+        // asked: its cost bought no corpus answer, #166 S1).
+        "const DEBUG = false;\nconst [s, set] = createSignal(false);\nif (DEBUG) set(true);",
+        // A function something may run: exported, passed on, a method, async.
+        "const [s, set] = createSignal(false);\nexport function w() { set(true); }",
+        "const [s, set] = createSignal(false);\nfunction w() { set(true); }\nregister(w);",
+        "const [s, set] = createSignal(false);\nexport const o = { m() { set(true); } };",
+        "const [s, set] = createSignal(false);\nasync function w() { set(true); }",
+        // The setter itself passed on, exported, aliased, stored: not followed.
+        "const [s, set] = createSignal(false);\nregister(set);",
+        "const [s, set] = createSignal(false);\nexport { set };",
+        "const [s, set] = createSignal(false);\nconst alias = set;",
+        "const [s, set] = createSignal(false);\nexport const o = { set };",
+        // Not the initial literal: another, other text, no argument, a function, a spread, a
+        // second argument, `new`, a tagged template.
+        "const [s, set] = createSignal(false);\nset(false);\nset(true);",
+        "const [s, set] = createSignal(1);\nset(1.0);",
+        "const [s, set] = createSignal(false);\nset();",
+        "const [s, set] = createSignal(false);\nset(() => false);",
+        "const [s, set] = createSignal(false);\nset(...[false]);",
+        "const [s, set] = createSignal(false);\nset(false, 1);",
+        "const [s, set] = createSignal(false);\nnew set(false);",
+        "const [s, set] = createSignal(false);\nset`false`;",
+        // The initial value is no lone literal, or the signal is not plain.
+        "const [s, set] = createSignal(false, { equals: false });\nset(false);",
+        "const [s, set] = createSignal(!0);\nset(true);",
+        "const [s, set] = createOptimistic(false);\nset(false);",
+        "const [s, set] = createStore({ on: false });\nset({ on: false });",
+    ] {
+        assert!(changes(source), "{source}");
+    }
+}
+
+/// #166 B1: a memo that subscribes on every run (a certain read of an accessor or a memo) and
+/// may read a changing source changes, whether its guard changes or not: the guard's value
+/// stays what it was, so the read behind it runs on every run or on none (runtime:
+/// `solid_equiv` `signal_writes`, `memo-*`). A memo with no read on every run keeps the old
+/// answer (`false && s()`, a constant's guard, a prop's).
+#[test]
+fn a_memo_changes_by_any_read_behind_a_guard_it_subscribes_to() {
+    let memo = |guard: &str, body: &str| {
+        let f = facts(&format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({body});"
+        ));
+        f.calls.changes(f.symbol("n"))
+    };
+    // The guard's value lets the read run: `true` for these, `false` for `||`; or it is not
+    // known (another literal's truthiness, no literal), or it changes.
+    for (init, bodies) in [
+        (
+            "true",
+            &[
+                "() => a() ? b() : 0",
+                "() => { if (!a()) return 0; return b(); }",
+                "() => a() && b()",
+                "() => a() + b()",
+            ][..],
+        ),
+        ("false", &["() => a() || b()", "() => !a() && b()"][..]),
+        ("1n", &["() => a() || b()", "() => a() ? b() : 0"][..]),
+        ("{ on: true }", &["() => a().on ? b() : 0"][..]),
+    ] {
+        for guard in [
+            format!("const [a, setA] = createSignal({init});\nfunction never() {{ setA(0); }}"),
+            format!("const [a, setA] = createSignal({init});\nsetTimeout(() => setA({init}));"),
+            format!("const [a] = createSignal({init});"),
+            format!(
+                "const [a, setA] = createSignal({init});\nsetTimeout(() => setA(Math.random()));"
+            ),
+        ] {
+            for body in bodies {
+                assert!(memo(&guard, body), "{guard} {body}");
+            }
+        }
+    }
+    // The guard never changes and its literal skips the read: never read, never changes.
+    for (guard, body) in [
+        ("const [a] = createSignal(true);", "() => a() || b()"),
+        ("const [a] = createSignal(0);", "() => a() ? b() : 0"),
+        ("const [a] = createSignal('');", "() => a() && b()"),
+        (
+            "const [a] = createSignal(null);",
+            "() => { if (!a()) return 0; return b(); }",
+        ),
+        (
+            "const [a, setA] = createSignal(false);\nfunction never() { setA(true); }",
+            "() => !a() || b()",
+        ),
+    ] {
+        assert!(!memo(guard, body), "{guard} {body}");
+    }
+    let guard = "const FLAG = false;\nconst [a] = createSignal(true);";
+    for body in [
+        "() => false && b()",
+        "() => FLAG && b()",
+        "(p) => p ? b() : 0",
+        "() => untrack(b)",
+        "() => true",
+    ] {
+        assert!(!memo(guard, body), "{body}");
+    }
+}
+
+/// What can change is found once per module, when first asked: many setters, each used only
+/// in its own function, a chain of functions run from the module, and memos over them, are
+/// linear. Counted work (`solid_kernel::work`), never timed.
+#[test]
+fn what_can_change_is_linear() {
+    scaling::assert_linear(
+        "Calls::changes, many setters in functions and memos",
+        1_000,
+        |count| {
+            let mut source = String::from("import { createSignal, createMemo } from 'solid-js';\n");
+            for index in 0..count {
+                source.push_str(&format!(
+                    "const [s{index}, set{index}] = createSignal(false);\nfunction w{index}() {{ set{index}(true); w{}(); }}\nconst m{index} = createMemo(() => s{index}() ? m{}() : 0);\n",
+                    index + 1,
+                    index + 1
+                ));
+            }
+            source.push_str(&format!(
+                "function w{count}() {{}}\nconst m{count} = createMemo(() => 0);\nw0();\n"
+            ));
+            source
+        },
+        |source| {
+            let f = facts(source);
+            assert!(f.calls.changes(f.symbol("s0")));
+            assert!(f.calls.changes(f.symbol("m0")));
+        },
+    );
+}
+
+/// The compiler's facts never ask what can change: building them does not find it.
+#[test]
+fn what_can_change_is_found_only_when_asked() {
+    let source = |count: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..count {
+            source.push_str(&format!(
+                "const [s{index}, set{index}] = createSignal(false);\nfunction w{index}() {{ set{index}(true); }}\n"
+            ));
+        }
+        source
+    };
+    let f = facts(&source(200));
+    // The work is done at the first question, and only then.
+    let (first, _) = solid_kernel::work::counted(|| f.calls.changes(f.symbol("s0")));
+    let (again, _) = solid_kernel::work::counted(|| f.calls.changes(f.symbol("s1")));
+    assert!(first > 200, "{first}");
+    assert!(again < 10, "{again}");
+}
