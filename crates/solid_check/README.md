@@ -415,7 +415,7 @@ code for where they report):
 - `no-store-mutation-outside-setter`: the call graph (`Calls::tracked`, `primitive_calls`, `enclosing`, `sites`, `runs`, `get`), the host's resolver and build, the unresolved timer and global-object references, the coverage fact and `Ask::Rejected` (`report_where_accepted`), server code.
 - `no-unused-signal`: the call graph (`calls`), imports, origins (holds), scoping, all through `signal_tuples`; the file's pragmas and the host's `checkJs` (`AnalysisOptions::checks_js`).
 - `no-write-in-pure-computation`: the call graph (`calls`), imports, scoping, server code.
-- `prefer-for`: the JSX facts (dynamic, JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's references), shadowing, the effects oracle and `Sources::written` (the callback's own code runs nothing and reads one value per binding, for the fix); types for a receiver the origins do not prove an array (reported only when it is one).
+- `prefer-for`: the JSX facts (dynamic, JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's references), shadowing; types for a receiver the origins do not prove an array (reported only when it is one).
 - `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
 - `reactivity`: components, imports, origins (primitives, accessors), scoping, the JSX facts; summaries and types for an unknown callee.
 - `require-async-server-function`: the pass's sites (`server_functions`), scoping, the host (`solid_host`).
