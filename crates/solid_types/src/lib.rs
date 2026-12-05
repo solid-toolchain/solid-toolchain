@@ -75,6 +75,15 @@
 //! - [`Ask::Reported`] (research T2): [`Ask::Rejected`] with no code filter, answered the same
 //!   way from the same diagnostics.
 //!
+//! - [`Ask::Declared`] (research T3's declaration form, #171): the symbol at the token
+//!   (`getSymbolsAtPositions`, through `getAliasedSymbol` for an alias) has declarations,
+//!   each named by its node handle's file: TypeScript's bundled library (yes), a declaration
+//!   file (no), or a file [`Ask::Checked`] answers for, read from the same membership index
+//!   (no: no), whose text (the batch's, an editor's overlay first, else the disk) holds no
+//!   `declare` (an ambient declaration, the keyword in any spelling, else unknown). Every
+//!   declaration yes: yes; any no: no; anything else unknown. One verdict per declaring file
+//!   per memo.
+//!
 //! - [`Ask::Verify`] (research 2.3, T1): answered last, and only where one of the cases gating a
 //!   suggestion on it reports that suggestion under the file's other answers
 //!   (`TypeRequest::verify`, `Pending::offers`), at most [`MAX_VERIFIED`] per file; unknown
@@ -226,6 +235,9 @@ pub struct TsrsOracle {
     /// When the session was created: the earliest any input may have been read
     /// ([`TypeReply::read_since`]).
     since: Option<std::time::SystemTime>,
+    /// The texts the last batch carried (its editor overlays and its requests' files), by
+    /// [`config_key`]: what the snapshot reads of them, for [`TsrsOracle::declaring`].
+    texts: FxHashMap<String, std::sync::Arc<str>>,
     pub stats: Stats,
 }
 
@@ -269,6 +281,7 @@ impl TsrsOracle {
             memo: Memo::default(),
             consulted: FxHashSet::default(),
             since: None,
+            texts: FxHashMap::default(),
             stats: Stats::default(),
         }
     }
@@ -822,7 +835,13 @@ impl TsrsOracle {
             holders,
             &mut answers,
         );
-        for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction, Ask::Any] {
+        for ask in [
+            Ask::Accessor,
+            Ask::ArrayMap,
+            Ask::AcceptsFunction,
+            Ask::Any,
+            Ask::Declared,
+        ] {
             solid_kernel::work::tick();
             let indices: Vec<usize> = (0..questions.len())
                 .filter(|&index| questions[index].ask == ask && positions[index].is_some())
@@ -835,7 +854,7 @@ impl TsrsOracle {
                 .filter_map(|&index| positions[index])
                 .collect();
             let method = match ask {
-                Ask::ArrayMap | Ask::AcceptsFunction => "getSymbolsAtPositions",
+                Ask::ArrayMap | Ask::AcceptsFunction | Ask::Declared => "getSymbolsAtPositions",
                 _ => "getTypesAtPositions",
             };
             let Ok(Value::Array(found)) = self.call(
@@ -854,6 +873,10 @@ impl TsrsOracle {
                         self.accepts_function(snapshot, &project, name, found)
                     }
                     Ask::Any => any(found),
+                    Ask::Declared => match membership {
+                        Some(index) => self.declared(snapshot, &project, found, programs, index),
+                        None => Answer::Unknown,
+                    },
                     _ => self.accessor(snapshot, &project, found),
                 };
             }
@@ -1636,6 +1659,141 @@ impl TsrsOracle {
         }
     }
 
+    /// [`Ask::Declared`] for the symbol at a token (`symbol`, as `getSymbolsAtPositions` gave
+    /// it; see the crate documentation): through its aliases (`getAliasedSymbol`), each of
+    /// its declarations is in TypeScript's own library or in a file whose verdict
+    /// ([`TsrsOracle::declaring`]) is yes. Any no: no. No symbol, no declaration, a failed
+    /// request, any unknown verdict: unknown.
+    fn declared(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        symbol: &Value,
+        programs: Option<&solid_project::ProgramConfigs>,
+        index: &Membership,
+    ) -> Answer {
+        // `SymbolFlags::Alias`: an import, an `export … from`, an `import * as`.
+        const ALIAS: u64 = 1 << 21;
+        let alias = |symbol: &Value| {
+            symbol
+                .get("flags")
+                .and_then(Value::as_u64)
+                .is_none_or(|flags| flags & ALIAS != 0)
+        };
+        if symbol.is_null() {
+            return Answer::Unknown;
+        }
+        let resolved;
+        let symbol = if alias(symbol) {
+            let Some(reference) = symbol.get("reference") else {
+                return Answer::Unknown;
+            };
+            match self.call(
+                "getAliasedSymbol",
+                json!({ "snapshot": snapshot, "project": project, "symbol": reference }),
+            ) {
+                Ok(target) if !target.is_null() && !alias(&target) => {
+                    resolved = target;
+                    &resolved
+                }
+                _ => return Answer::Unknown,
+            }
+        } else {
+            symbol
+        };
+        let Some(declarations) = symbol
+            .get("declarations")
+            .and_then(Value::as_array)
+            .filter(|declarations| !declarations.is_empty())
+        else {
+            return Answer::Unknown;
+        };
+        let mut answer = Answer::Yes;
+        for declaration in declarations {
+            solid_kernel::work::tick();
+            // A node handle: `{index}.{kind}.{path}`.
+            let Some(path) = declaration
+                .as_str()
+                .and_then(|handle| handle.splitn(3, '.').nth(2))
+            else {
+                return Answer::Unknown;
+            };
+            match self.declaring(snapshot, path, programs, index) {
+                Answer::No => return Answer::No,
+                Answer::Unknown => answer = Answer::Unknown,
+                Answer::Yes => {}
+            }
+        }
+        answer
+    }
+
+    /// [`Ask::Declared`]'s verdict on a file holding a declaration (`path`, as tsrs spells it),
+    /// once per file while the memo stands. Yes: TypeScript's bundled library (the built-ins,
+    /// as the standard describes them), or a file [`Ask::Checked`] answers yes for, that is
+    /// no declaration file and holds no `declare` (`solid_project::types::mentions_declare`: an ambient
+    /// declaration states what nothing runs). No: a declaration file (`.d.ts`, `.d.mts`,
+    /// `.d.cts`, `.d.{ext}.ts`), or a file [`Ask::Checked`] proves unchecked. Unknown
+    /// otherwise: a `declare`, its text unread, a doubt about its programs. A `.tsrx` file is
+    /// read as [`Ask::Checked`] reads it, and its mapper's virtual TSX must hold no `declare`
+    /// nor pragma doubt either (Unknown in a build without the mapper).
+    fn declaring(
+        &mut self,
+        snapshot: u64,
+        path: &str,
+        programs: Option<&solid_project::ProgramConfigs>,
+        index: &Membership,
+    ) -> Answer {
+        if path.starts_with("bundled:///") {
+            return Answer::Yes;
+        }
+        if let Some(answer) = self.memo.declaring.get(path) {
+            return *answer;
+        }
+        let answer = if declaration_file(path) {
+            Answer::No
+        } else {
+            let key = config_key(path);
+            let text = match self.texts.get(&key) {
+                Some(text) => Some(std::sync::Arc::clone(text)),
+                None => std::fs::read_to_string(path)
+                    .ok()
+                    .map(std::sync::Arc::<str>::from),
+            };
+            match text {
+                None => Answer::Unknown,
+                Some(text) => {
+                    let checked = match self.memo.checked.get(path) {
+                        Some(answer) => *answer,
+                        None => {
+                            let answer = self.checked(snapshot, path, &text, programs, index);
+                            self.memo.checked.insert(path.to_owned(), answer);
+                            answer
+                        }
+                    };
+                    // What the program holds of a `.tsrx` file: its mapper's virtual TSX,
+                    // which must hold no `declare` nor pragma doubt either (none without it).
+                    let generated = is_mapped(path).then(|| mapped(path, &text, &[]));
+                    let doubt = match &generated {
+                        None => false,
+                        Some(None) => true,
+                        Some(Some((virtual_text, _))) => {
+                            solid_project::types::mentions_declare(virtual_text)
+                                || Pragma::of(virtual_text) == Pragma::Doubt
+                        }
+                    };
+                    match checked {
+                        Answer::Yes if doubt || solid_project::types::mentions_declare(&text) => {
+                            Answer::Unknown
+                        }
+                        answer => answer,
+                    }
+                }
+            }
+        };
+        self.memo.declaring.insert(path.to_owned(), answer);
+        answer
+    }
+
     /// Opens the session and its first snapshot with `overlays` (an editor's open documents,
     /// by path, with their texts) before anything is asked, so the programs they belong to
     /// are built while the host prepares the first batch. Does nothing once a snapshot
@@ -1705,14 +1863,27 @@ impl TsrsOracle {
             .tracked
             .as_ref()
             .map(|files| files.iter().map(|path| config_key(path)).collect());
-        // The membership index, once for the batch, when a file asks it.
+        // What the snapshot reads of the files the batch carries ([`Ask::Declared`]).
+        self.texts.clear();
+        for (path, text) in batch
+            .requests
+            .iter()
+            .map(|request| (&request.path, &request.text))
+            .chain(batch.overlays.iter().map(|(path, text)| (path, text)))
+        {
+            solid_kernel::work::tick();
+            self.texts
+                .insert(config_key(path), std::sync::Arc::clone(text));
+        }
+        // The membership index, once for the batch, when a file asks it (or asks
+        // [`Ask::Declared`], which reads the declaring files' membership).
         let membership = match self.snapshot {
             Some(snapshot)
                 if batch.requests.iter().any(|request| {
                     request
                         .questions
                         .iter()
-                        .any(|question| question.ask == Ask::Checked)
+                        .any(|question| reads_membership(question.ask))
                 }) =>
             {
                 if self.memo.membership.is_none() {
@@ -1779,7 +1950,7 @@ impl TsrsOracle {
             // Read through a program holding an untracked file, or one the cache's key does not
             // hold: not kept across runs.
             let volatile = request.questions.iter().any(|question| {
-                (question.ask == Ask::Checked
+                (reads_membership(question.ask)
                     && membership
                         .as_ref()
                         .is_some_and(|index| index.untracked || index.unkeyed))
@@ -1873,6 +2044,9 @@ struct Memo {
     /// Each configured project's source files, by id ([`TsrsOracle::source_files`]).
     listings: FxHashMap<String, std::sync::Arc<Listing>>,
     checked: FxHashMap<String, Answer>,
+    /// [`Ask::Declared`]'s verdict on each declaring file, by its path as tsrs spells it
+    /// ([`TsrsOracle::declaring`]).
+    declaring: FxHashMap<String, Answer>,
     /// By (file, configured project id): each code's diagnostics' starts, sorted.
     diagnostics: FxHashMap<(String, String), Reported>,
 }
@@ -2291,6 +2465,23 @@ impl Unkeyed {
     }
 }
 
+/// Whether an answer to `ask` reads the batch's membership index ([`Ask::Checked`], and
+/// [`Ask::Declared`] for the declaring files).
+fn reads_membership(ask: Ask) -> bool {
+    matches!(ask, Ask::Checked | Ask::Declared)
+}
+
+/// Whether TypeScript reads `path` as a declaration file (`isDeclarationFileName`): a
+/// `.d.ts`, `.d.mts` or `.d.cts`, or a `.ts` whose name holds `.d.` (an arbitrary extension's
+/// declarations, `styles.d.css.ts`). Read loosely (any of the three endings with `.d.` in the
+/// name, ASCII case aside): one more file taken for a declaration file only silences.
+fn declaration_file(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let lower = name.to_ascii_lowercase();
+    (lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts"))
+        && lower.contains(".d.")
+}
+
 /// Whether a request of `batch` asks a question the file's semantic diagnostics answer
 /// ([`Ask::reads_diagnostics`]: [`Ask::Rejected`], [`Ask::Reported`], [`Ask::Verify`]).
 fn asks_rejected(batch: &TypeBatch) -> bool {
@@ -2345,7 +2536,13 @@ impl Pragma {
                 };
                 rest = &body[end + 2..];
             } else {
-                doubt |= trimmed.starts_with(|c: char| !c.is_ascii() && c.is_whitespace());
+                // TypeScript skips the vertical tab and U+FEFF as spaces between comments
+                // (`isWhiteSpaceLike`), which `is_ascii_whitespace` and `char::is_whitespace`
+                // do not hold: read as a doubt (never proven unchecked), not as a pragma
+                // (this change only withdraws answers).
+                doubt |= trimmed.starts_with(|c: char| {
+                    (!c.is_ascii() && c.is_whitespace()) || c == '\u{b}' || c == '\u{feff}'
+                });
                 break;
             }
         }
@@ -2665,6 +2862,100 @@ mod tests {
         assert_eq!(Pragma::of("\"use client\";\n// @ts-check\n"), Pragma::None);
         assert_eq!(Pragma::of("/// @ts-check\nlet a;"), Pragma::Check);
         assert_eq!(Pragma::of("/* open\n// @ts-check\n"), Pragma::None);
+    }
+
+    /// Whether TypeScript 6.0.3 and 7.0.2 (`tsc -p`, `allowJs` without `checkJs`, a JSDoc
+    /// `@type {number}` given a string after the header: checked when tsc reports TS2322)
+    /// check a JavaScript file starting with each header, recorded from their output (#188:
+    /// placement, `//` and block comments, JSDoc, `#!`, BOM, case, spaces).
+    const TSC_PRAGMAS: &[(&str, bool, bool)] = &[
+        ("// @ts-check\n", true, true),
+        ("/* @ts-check */\n", false, false),
+        ("/** @ts-check */\n", false, false),
+        ("/**\n * @ts-check\n */\n", false, false),
+        ("/// @ts-check\n", true, true),
+        ("// @TS-CHECK\n", true, true),
+        ("// @Ts-Check\n", true, true),
+        ("#!/usr/bin/env node\n// @ts-check\n", true, true),
+        ("\u{feff}// @ts-check\n", true, true),
+        ("\u{feff}#!/usr/bin/env node\n// @ts-check\n", true, true),
+        ("/* license */\n// @ts-check\n", true, true),
+        ("/** @file x */\n// @ts-check\n", true, true),
+        ("\"use client\";\n// @ts-check\n", false, false),
+        ("let a = 1;\n// @ts-check\n", false, false),
+        ("// @ts-check: on\n", true, true),
+        ("// @ts-check because\n", true, true),
+        ("// @ts-check2\n", false, true),
+        ("//\u{a0}@ts-check\n", true, false),
+        ("\u{a0}// @ts-check\n", true, true),
+        ("//@ts-check\n", true, true),
+        ("//\t@ts-check\n", true, true),
+        ("// see @ts-check\n", false, false),
+        ("// @ts-check\n// @ts-nocheck\n", false, false),
+        ("// @ts-nocheck\n// @ts-check\n", true, true),
+        ("// @ts-check\n// see ts-check below\n", true, true),
+        ("// @ts-check\r\n", true, true),
+        ("// @ts-check*\n", false, true),
+        ("//// @ts-check\n", false, false),
+        ("\n\n\n// @ts-check\n", true, true),
+        ("// @ts-check\u{2028}", true, true),
+        ("\u{c}// @ts-check\n", true, true),
+        ("\u{b}// @ts-check\n", true, true),
+        ("// x\n\u{feff}// @ts-check\n", true, true),
+        ("// @ts-check\u{2003}more\n", true, true),
+        ("// @ts-chec\u{212a}\n", true, false),
+    ];
+
+    /// [`Pragma::of`] against [`TSC_PRAGMAS`]: never no pragma where both versions check by
+    /// one (the oracle would prove the file unchecked), never a check where neither does, a
+    /// doubt where they disagree.
+    #[test]
+    fn pragmas_agree_with_tsc_6_and_7() {
+        for &(header, six, seven) in TSC_PRAGMAS {
+            let text = format!("{header}/** @type {{number}} */\nexport const y = \"s\";\n");
+            let pragma = Pragma::of(&text);
+            match (six, seven) {
+                (true, true) => assert_ne!(pragma, Pragma::None, "{header:?}"),
+                (false, false) => assert_ne!(pragma, Pragma::Check, "{header:?}"),
+                _ => assert_eq!(pragma, Pragma::Doubt, "{header:?}"),
+            }
+        }
+        // A vertical tab or U+FEFF before the pragma: a doubt, never no pragma.
+        assert_eq!(Pragma::of("\u{b}// @ts-check\n"), Pragma::Doubt);
+        assert_eq!(Pragma::of("// x\n\u{feff}// @ts-check\n"), Pragma::Doubt);
+        // The plain spellings both read alike are read, not doubted.
+        for header in [
+            "// @ts-check\n",
+            "#!/usr/bin/env node\n// @ts-check\n",
+            "\u{feff}// @ts-check\n",
+        ] {
+            assert_eq!(Pragma::of(header), Pragma::Check, "{header:?}");
+        }
+    }
+
+    /// [`declaration_file`]: TypeScript's declaration file names.
+    #[test]
+    fn declaration_files_by_name() {
+        for path in [
+            "/a/b.d.ts",
+            "/a/b.d.mts",
+            "/a/b.d.cts",
+            "/a/styles.d.css.ts",
+            "/A/B.D.TS",
+            "bundled:///libs/lib.dom.d.ts",
+        ] {
+            assert!(declaration_file(path), "{path}");
+        }
+        for path in [
+            "/a/b.ts",
+            "/a/b.tsx",
+            "/a/b.d.tsx",
+            "/a.d/b.ts",
+            "/a/b.js",
+            "/a/d.ts",
+        ] {
+            assert!(!declaration_file(path), "{path}");
+        }
     }
 
     /// [`lossy_emit`]: a `private` member, whatever it is, but not an ECMAScript `#private`
