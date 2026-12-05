@@ -14,7 +14,10 @@
 //! TypeScript erases from a module-level directive file (registered, they threw at load), a
 //! type-only specifier of a value among them. And the pre-PR review's: a discriminant that
 //! reads a hoisted name through a direct `eval`, and a case that assigns a case's server
-//! function (a `const` above the `switch` threw).
+//! function (a `const` above the `switch` threw). And the second review's: an `eval` that could
+//! read the discriminant's generated binding (in the discriminant, direct or indirect, or in a
+//! case beside a discriminant naming a hoisted function), where the `switch` is now bubbled as
+//! the reference transform does.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -60,6 +63,27 @@ const CASES: &[Case] = &[
         typescript: false,
         behavior: "async (m) => [m.run(0), await m.run(1)()]",
         ids: "async (m) => [m.run(1).id]",
+    },
+    Case {
+        key: "discriminant-eval-binding",
+        source: "export function run() {\n  switch (eval(\"typeof discriminant_1\")) {\n    case \"undefined\": return \"outer\";\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+        typescript: false,
+        behavior: "async (m) => [m.run()]",
+        ids: "async (m) => [Object.keys(m)]",
+    },
+    Case {
+        key: "indirect-eval-discriminant",
+        source: "export function run() {\n  switch ((0, eval)(\"0\")) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+        typescript: false,
+        behavior: "async (m) => [m.run()]",
+        ids: "async (m) => [Object.keys(m)]",
+    },
+    Case {
+        key: "case-eval-binding",
+        source: "const save = 0;\nexport function run() {\n  switch (save) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+        typescript: false,
+        behavior: "async (m) => [m.run()]",
+        ids: "async (m) => [Object.keys(m)]",
     },
     Case {
         key: "case-assign",

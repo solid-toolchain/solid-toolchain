@@ -21,8 +21,8 @@ use oxc_syntax::{node::NodeId, reference::ReferenceId, scope::ScopeFlags, symbol
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::server::{
-    BodyPlans, Hoist, List, ServerFacts, bubbled, dropped_signature, hoist, overload_signature,
-    plan,
+    BodyPlans, Cases, Hoist, List, ServerFacts, bubbled, case_plan, cases, dropped_signature,
+    hoist, overload_signature, plan,
 };
 
 pub struct DceFacts {
@@ -67,6 +67,9 @@ pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerF
         erased: false,
         own_names: Vec::new(),
         plans: BodyPlans::default(),
+        cases: Cases::Kept {
+            bind_discriminant: false,
+        },
         facts: DceFacts {
             orphans: FxHashSet::default(),
             reads: vec![0; scoping.symbols_len()],
@@ -134,6 +137,8 @@ struct Walker<'s> {
     /// The symbols of the bubbled declarations being walked.
     own_names: Vec<SymbolId>,
     plans: BodyPlans,
+    /// How bubbling treats the cases of the `switch` being walked.
+    cases: Cases,
     facts: DceFacts,
 }
 
@@ -258,11 +263,18 @@ impl<'a> Visit<'a> for Walker<'_> {
         self.list(&block.body, plan.as_deref());
     }
 
+    fn visit_switch_statement(&mut self, switch: &SwitchStatement<'a>) {
+        let cases = cases(switch, self.is_site());
+        let outer = std::mem::replace(&mut self.cases, cases);
+        walk::walk_switch_statement(self, switch);
+        self.cases = outer;
+    }
+
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
         if let Some(test) = &case.test {
             self.visit_expression(test);
         }
-        let plan = plan(&case.consequent, List::Case, None, self.is_site());
+        let plan = case_plan(&case.consequent, self.cases, self.is_site());
         self.list(&case.consequent, plan.as_deref());
     }
 

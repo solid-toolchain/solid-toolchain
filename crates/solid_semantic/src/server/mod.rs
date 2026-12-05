@@ -25,7 +25,7 @@ mod exports;
 mod only;
 
 pub use broadcast::BroadcastError;
-pub use bubbling::{Hoist, List, hoist, plan};
+pub use bubbling::{Cases, Hoist, List, case_plan, cases, hoist, plan};
 pub use captures::{CaptureError, Implicit, method_message};
 pub use exports::{
     Binding, ExportedBinding, ModuleExports, UnsupportedExport, UnsupportedReason,
@@ -248,6 +248,9 @@ pub fn extracted(module: &Module<'_>, directive: &str) -> Vec<NodeId> {
         sites: Vec::new(),
         seen: FxHashMap::default(),
         plans: BodyPlans::default(),
+        cases: Cases::Kept {
+            bind_discriminant: false,
+        },
     };
     finder.visit_program(program);
     let mut sites: Vec<NodeId> = finder.sites.into_iter().map(|site| site.function).collect();
@@ -284,6 +287,9 @@ pub(crate) fn analyze(
             sites: Vec::new(),
             seen: FxHashMap::default(),
             plans: BodyPlans::default(),
+            cases: Cases::Kept {
+                bind_discriminant: false,
+            },
         };
         finder.visit_program(program);
         (None, finder.sites, error)
@@ -490,6 +496,8 @@ struct Sites<'d> {
     sites: Vec<Site>,
     seen: FxHashMap<String, u32>,
     plans: BodyPlans,
+    /// How bubbling treats the cases of the `switch` being walked.
+    cases: Cases,
 }
 
 impl<'d> Sites<'d> {
@@ -613,29 +621,34 @@ impl<'a> Visit<'a> for Sites<'_> {
         self.list(&block.body, plan.as_deref());
     }
 
-    /// The server functions declared in the cases come first: the pass hoists them into a
-    /// block around the `switch`, in source order.
+    /// Where the cases are kept, the server functions declared in them come first: the pass
+    /// hoists them into a block around the `switch`, in source order.
     fn visit_switch_statement(&mut self, switch: &SwitchStatement<'a>) {
-        for case in &switch.cases {
-            let Some(plan) = plan(&case.consequent, List::Case, None, self.is_site()) else {
-                continue;
-            };
-            for (statement, hoist) in case.consequent.iter().zip(plan) {
-                if hoist == Hoist::AboveSwitch
-                    && let Some(function) = bubbled(statement)
-                {
-                    self.visit_hoisted(function);
+        let cases = cases(switch, self.is_site());
+        if cases != Cases::Bubbled {
+            for case in &switch.cases {
+                let Some(plan) = plan(&case.consequent, List::Case, None, self.is_site()) else {
+                    continue;
+                };
+                for (statement, hoist) in case.consequent.iter().zip(plan) {
+                    if hoist == Hoist::AboveSwitch
+                        && let Some(function) = bubbled(statement)
+                    {
+                        self.visit_hoisted(function);
+                    }
                 }
             }
         }
+        let outer = std::mem::replace(&mut self.cases, cases);
         walk::walk_switch_statement(self, switch);
+        self.cases = outer;
     }
 
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
         if let Some(test) = &case.test {
             self.visit_expression(test);
         }
-        let plan = plan(&case.consequent, List::Case, None, self.is_site());
+        let plan = case_plan(&case.consequent, self.cases, self.is_site());
         self.list(&case.consequent, plan.as_deref());
     }
 

@@ -37,8 +37,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   parse of the same source, so a cached analysis lines up with it without analyzing again.
 - Fact families: `bindings` (`BindingFacts`, `StaticValues`, `Visible`), `jsx` (`JsxFacts`,
   `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`; `server::plan`: where
-  the server-function pass's bubbling puts each function declaration of a statement list, one
-  decision for the pass, the site order and client dead-code removal),
+  the server-function pass's bubbling puts each function declaration of a statement list, and
+  `server::cases`, whether a `switch`'s cases are kept or bubbled as a block's; one decision for
+  the pass, the site order and client dead-code removal),
   `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`, and
   `shadowing_at`: the same rule asked in a scope where no tag is written yet), `show`
   (`ShowFacts`; `ShowFacts::as_if_lowered`: the same analysis with a given runtime module,

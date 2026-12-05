@@ -169,20 +169,78 @@ fn a_case_binding_hoisted_above_the_switch_stays_writable() {
     }
 }
 
-/// A discriminant that reads the scope through a direct `eval` may read a hoisted name by a
-/// string: it is evaluated first, outside the block that declares the hoisted one.
+/// A discriminant that refers to `eval` (direct, or indirect: `(0, eval)`) may read the scope
+/// around the `switch` by a name no identifier spells: a `let` hoisted above the `switch`
+/// (`eval("save")`), or a binding generated for the discriminant (`eval("typeof
+/// discriminant_1")`, `"undefined"` as written; a TDZ error, or `"number"` from a case, with
+/// one). The `switch` is bubbled as the reference transform does: no binding, the server
+/// function a `const` at the top of its own case.
 #[test]
-fn a_discriminant_with_a_direct_eval_keeps_reading_the_outer_binding() {
-    let source = "const save = 0;\nexport function run() {\n  switch (eval(\"save\")) {\n    case 0: return \"outer\";\n    default: async function save() { \"use server\"; } return \"inner\";\n  }\n}\n";
+fn a_discriminant_that_refers_to_eval_is_left_to_plain_bubbling() {
+    let sources = [
+        "const save = 0;\nexport function run() {\n  switch (eval(\"save\")) {\n    case 0: return \"outer\";\n    default: async function save() { \"use server\"; } return \"inner\";\n  }\n}\n",
+        "export function run() {\n  switch (eval(\"typeof discriminant_1\")) {\n    case \"undefined\": return \"outer\";\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+        "export function run() {\n  switch ((0, eval)(\"0\")) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+    ];
+    for source in sources {
+        for code in both_builds(source) {
+            assert!(!code.contains("discriminant_1 ="), "{code}");
+            assert!(!code.contains("let save"), "{code}");
+            let case = code.find("default:").expect(&code);
+            let reference = code
+                .find("const save = createServerReference_1(")
+                .expect(&code);
+            assert!(case < reference, "{code}");
+            assert!(
+                code.contains("const save = createServerReference_1("),
+                "{code}"
+            );
+        }
+    }
+}
+
+/// A discriminant that names a hoisted function is evaluated into a generated binding, which a
+/// direct `eval` in a case could read (`"undefined"` as written): with one there, the `switch`
+/// is bubbled as the reference transform does.
+#[test]
+fn a_discriminant_naming_a_hoisted_function_beside_an_eval_is_left_to_plain_bubbling() {
+    let source = "const save = 0;\nexport function run() {\n  switch (save) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n";
     for code in both_builds(source) {
-        let discriminant = code
-            .find("const discriminant_1 = eval(\"save\");")
-            .expect(&code);
-        let reference = code
-            .find("let save = createServerReference_1(")
-            .expect(&code);
-        assert!(discriminant < reference, "{code}");
-        assert!(code.contains("switch (discriminant_1)"), "{code}");
+        assert!(!code.contains("discriminant_1 ="), "{code}");
+        assert!(code.contains("switch (save)"), "{code}");
+        assert!(
+            code.contains("default: const save = createServerReference_1("),
+            "{code}"
+        );
+    }
+}
+
+/// Sloppy code may declare a name twice in a `switch` block; the last declaration is its
+/// binding, and one left in a case would shadow a `let` hoisted above the `switch` (the call
+/// dispatched to the other function). Where a server function's name is declared twice in the
+/// cases, the `switch` is bubbled as the reference transform does: each declaration a `const`
+/// at the top of its case, which fails at load (duplicate `const`) instead of dispatching
+/// wrong. Keeping the source's behavior there is #177.
+#[test]
+fn a_server_function_named_twice_in_the_cases_is_left_to_plain_bubbling() {
+    let source = "function run() {\n  switch (0) {\n    case 0: return save();\n    case 1: function save() { return 1; }\n    case 2: function save() { \"use server\"; return 2; }\n  }\n}\n";
+    for client in [false, true] {
+        let options = DirectivesOptions {
+            filename: Some("/project/src/module.js"),
+            ..options(client, false)
+        };
+        let code = transform_directives(source, &options)
+            .unwrap_or_else(|error| panic!("{}: {source}", error.message))
+            .code;
+        assert!(!code.contains("let save"), "{code}");
+        assert!(
+            code.contains("case 1: const save = function save()"),
+            "{code}"
+        );
+        assert!(
+            code.contains("case 2: const save = createServerReference_1("),
+            "{code}"
+        );
     }
 }
 

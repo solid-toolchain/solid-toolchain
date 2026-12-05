@@ -12,7 +12,9 @@
 //!   zone there. The declaration stays where it is ([`Hoist::Kept`]), and a server function
 //!   (whose body moves out, leaving a reference that reads only module bindings) is hoisted into
 //!   a block around the `switch` as a `let` ([`Hoist::AboveSwitch`]), its discriminant evaluated
-//!   first, outside that block, when it may read the name.
+//!   first, outside that block, when it names a hoisted function. Where that cannot be done
+//!   without a binding some code may observe, or a server function's name is declared twice in
+//!   the cases, the `switch`'s cases are bubbled as any block's ([`cases`], [`Cases::Bubbled`]).
 //! - **A name another declaration of its var scope binds.** In a function body (or a script's
 //!   top level), a function declaration may share its name with a parameter, a `var` or
 //!   another function declaration; a `const` would declare it twice, a syntax error. The
@@ -23,6 +25,7 @@
 //!   function declaration is lexical: there, any such pair is already an early error.)
 
 use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bubbled;
@@ -160,6 +163,122 @@ pub fn plan<'a>(
                     .collect(),
             )
         }
+    }
+}
+
+/// How bubbling treats a `switch`'s cases ([`cases`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cases {
+    /// Each case's list under its [`List::Case`] plan: its declarations stay, its server
+    /// functions go above the `switch` ([`Hoist::AboveSwitch`]). `bind_discriminant`: the
+    /// discriminant names one of them, so it is evaluated first, into a generated binding
+    /// outside the block that holds them.
+    Kept { bind_discriminant: bool },
+    /// Each case's list as a block's (the reference transform's output, `const f = function f()
+    /// {}` at the top of its case), where hoisting is not proven to keep the source's behavior:
+    /// - the discriminant refers to `eval` (direct or not, or an alias of it): a direct `eval`
+    ///   there reads the scope around the `switch`, where a `let` above it or a generated binding
+    ///   is visible by a name no identifier spells;
+    /// - it names a hoisted function and a case refers to `eval`: a direct `eval` in the cases
+    ///   could read the discriminant's generated binding;
+    /// - a server function's name is declared by more than one function declaration of the
+    ///   cases (sloppy code: the last one is the `switch` block's binding, and a declaration left
+    ///   in a case would shadow the hoisted one).
+    Bubbled,
+}
+
+/// How bubbling treats `switch`'s cases. `is_site` says whether a function declaration is one
+/// the pass extracts. The discriminant is read whenever a case declares a server function; the
+/// cases are read again only when the discriminant names one.
+pub fn cases<'a>(switch: &SwitchStatement<'a>, is_site: impl Fn(&Function<'a>) -> bool) -> Cases {
+    // The function declarations of the cases, by name: how many, and whether one is a site.
+    let mut declared: FxHashMap<&str, (u32, bool)> = FxHashMap::default();
+    for statement in switch.cases.iter().flat_map(|case| &case.consequent) {
+        solid_kernel::work::tick();
+        if let Some(function) = bubbled(statement) {
+            let name = function.id.as_ref().map_or("", |id| id.name.as_str());
+            let entry = declared.entry(name).or_insert((0, false));
+            entry.0 += 1;
+            entry.1 |= is_site(function);
+        }
+    }
+    let mut sites = Vec::new();
+    for (name, (count, site)) in &declared {
+        if *site {
+            if *count > 1 {
+                return Cases::Bubbled;
+            }
+            sites.push(*name);
+        }
+    }
+    if sites.is_empty() {
+        return Cases::Kept {
+            bind_discriminant: false,
+        };
+    }
+    let mut reads = Reads {
+        names: &sites,
+        name: false,
+        eval: false,
+    };
+    reads.visit_expression(&switch.discriminant);
+    if reads.eval {
+        return Cases::Bubbled;
+    }
+    if !reads.name {
+        return Cases::Kept {
+            bind_discriminant: false,
+        };
+    }
+    let mut eval = Reads {
+        names: &[],
+        name: false,
+        eval: false,
+    };
+    for case in &switch.cases {
+        eval.visit_switch_case(case);
+        if eval.eval {
+            return Cases::Bubbled;
+        }
+    }
+    Cases::Kept {
+        bind_discriminant: true,
+    }
+}
+
+/// Whether an expression refers to one of `names` (a nested binding of the same name counts
+/// too, which only costs a binding for the discriminant), or to `eval` (any reference: a direct
+/// call reads the scope it is called in, and an alias may be called directly later).
+struct Reads<'n> {
+    names: &'n [&'n str],
+    name: bool,
+    eval: bool,
+}
+
+impl<'a> Visit<'a> for Reads<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if it.name == "eval" {
+            self.eval = true;
+        } else if self.names.contains(&it.name.as_str()) {
+            self.name = true;
+        }
+        walk::walk_identifier_reference(self, it);
+    }
+}
+
+/// The plan of a case's list in a `switch` whose cases bubbling treats as `cases`.
+pub fn case_plan<'a>(
+    statements: &[Statement<'a>],
+    cases: Cases,
+    is_site: impl Fn(&Function<'a>) -> bool,
+) -> Option<Vec<Hoist>> {
+    match cases {
+        Cases::Kept { .. } => plan(statements, List::Case, None, is_site),
+        Cases::Bubbled => None,
     }
 }
 

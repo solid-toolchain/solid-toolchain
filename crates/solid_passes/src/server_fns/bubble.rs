@@ -10,7 +10,10 @@
 //! whose name another declaration of its var scope binds, stays where it is; a server function
 //! there is hoisted above the `switch` (`{ let f = function f() {}; switch (…) {…} }`: a `let`,
 //! writable as the declaration's binding was), or as `var f = function f() {}` (an expression
-//! bound to nothing when a later declaration of its name overrides it).
+//! bound to nothing when a later declaration of its name overrides it). A `switch` whose cases
+//! the plan does not prove can be kept ([`Cases::Bubbled`]: an `eval` that could observe the
+//! hoisting, a server function's name declared twice) is bubbled as the reference transform
+//! does, each case's declarations as `const`s at the top of the case.
 //!
 //! Ambient `declare function f(): T;` stays where it is: it has no body to hoist. An
 //! implementation's overload signatures go with it (the `const` has no types, and a signature
@@ -18,12 +21,13 @@
 
 use oxc_allocator::{TakeIn, Vec as ArenaVec};
 use oxc_ast::{ast::*, builder::AstBuilder};
-use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
+use oxc_ast_visit::{VisitMut, walk_mut};
 use oxc_span::SPAN;
 use oxc_syntax::{node::NodeId, scope::ScopeFlags};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::server::{
-    Hoist, List, dropped_signature, hoist as planned, overload_signature, plan, top_level_plan,
+    Cases, Hoist, List, case_plan, cases, dropped_signature, hoist as planned, overload_signature,
+    plan, top_level_plan,
 };
 
 use super::{
@@ -79,6 +83,9 @@ pub(super) fn bubble_declarations<'a>(
         extracted,
         names,
         plans: FxHashMap::default(),
+        cases: Cases::Kept {
+            bind_discriminant: false,
+        },
     }
     .visit_program(program);
 }
@@ -90,6 +97,8 @@ struct Bubbler<'b, 'n, 'f, 'a> {
     /// The plans of the function bodies being entered, by the body's id (only those that are
     /// not the default).
     plans: FxHashMap<NodeId, Vec<Hoist>>,
+    /// How bubbling treats the cases of the `switch` being walked.
+    cases: Cases,
 }
 
 impl<'a> Bubbler<'_, '_, '_, 'a> {
@@ -184,22 +193,20 @@ impl<'a> Bubbler<'_, '_, '_, 'a> {
 
     /// `{ let f = function f() {}; switch (…) {…} }` for each server function declared in a
     /// case: any case may call it (or assign it: a case's function binding is writable), and
-    /// its reference reads module bindings only. A discriminant that may read one of the names
-    /// (by name, or through a direct `eval`) is evaluated first, outside the block.
-    fn above_switch(&mut self, statement: &mut Statement<'a>, moved: Vec<Box<'a>>) {
+    /// its reference reads module bindings only. `bind_discriminant`: the discriminant names
+    /// one of them, and is evaluated first, outside the block (no `eval` in the `switch` can
+    /// read the generated binding: [`cases`] proves there is none).
+    fn above_switch(
+        &mut self,
+        statement: &mut Statement<'a>,
+        moved: Vec<Box<'a>>,
+        bind_discriminant: bool,
+    ) {
         let ast = self.ast;
         let Statement::SwitchStatement(switch) = statement else {
             unreachable!("only a switch has cases");
         };
-        let mut reads = Reads {
-            names: moved
-                .iter()
-                .filter_map(|function| function.id.as_ref().map(|id| id.name.as_str()))
-                .collect(),
-            found: false,
-        };
-        reads.visit_expression(&switch.discriminant);
-        let discriminant = reads.found.then(|| {
+        let discriminant = bind_discriminant.then(|| {
             let name = self.names.fresh("discriminant", ast);
             let value = std::mem::replace(
                 &mut switch.discriminant,
@@ -228,28 +235,6 @@ impl<'a> Bubbler<'_, '_, '_, 'a> {
             block = Statement::new_block_statement(SPAN, outer, ast);
         }
         *statement = block;
-    }
-}
-
-/// Whether an expression may read one of `names`: by name (a nested binding of the same name
-/// counts too, which only costs a binding for the discriminant), or through `eval` (a direct
-/// `eval` reads the scope it is called in by a name no identifier spells; any reference to
-/// `eval` counts, which also only costs a binding).
-struct Reads<'n> {
-    names: Vec<&'n str>,
-    found: bool,
-}
-
-impl<'a> Visit<'a> for Reads<'_> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-        solid_kernel::work::tick();
-    }
-
-    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if it.name == "eval" || self.names.contains(&it.name.as_str()) {
-            self.found = true;
-        }
-        walk::walk_identifier_reference(self, it);
     }
 }
 
@@ -297,25 +282,34 @@ impl<'a> VisitMut<'a> for Bubbler<'_, '_, '_, 'a> {
         self.list(statements, None, false);
     }
 
-    /// A case's declarations stay; its server functions were taken out by the `switch`.
+    /// A case's declarations stay, its server functions taken out by the `switch`; or, where
+    /// the `switch`'s cases are bubbled, they are `const`s at the top of the case.
     fn visit_switch_case(&mut self, case: &mut SwitchCase<'a>) {
         if let Some(test) = &mut case.test {
             self.visit_expression(test);
         }
-        let plan = plan(&case.consequent, List::Case, None, self.is_site());
+        let plan = case_plan(&case.consequent, self.cases, self.is_site());
         self.list(&mut case.consequent, plan, false);
     }
 
     fn visit_statement(&mut self, statement: &mut Statement<'a>) {
-        if let Statement::SwitchStatement(switch) = statement {
-            let moved = self.take_case_sites(switch);
-            if !moved.is_empty() {
-                walk_mut::walk_statement(self, statement);
-                self.above_switch(statement, moved);
-                return;
-            }
-        }
+        let Statement::SwitchStatement(switch) = statement else {
+            walk_mut::walk_statement(self, statement);
+            return;
+        };
+        let cases = cases(switch, self.is_site());
+        let moved = match cases {
+            Cases::Kept { .. } => self.take_case_sites(switch),
+            Cases::Bubbled => Vec::new(),
+        };
+        let outer = std::mem::replace(&mut self.cases, cases);
         walk_mut::walk_statement(self, statement);
+        self.cases = outer;
+        if let Cases::Kept { bind_discriminant } = cases
+            && !moved.is_empty()
+        {
+            self.above_switch(statement, moved, bind_discriminant);
+        }
     }
 }
 
