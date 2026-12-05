@@ -2000,10 +2000,10 @@ fn only_a_proof_silences_a_lone_snapshot_and_not_shown_silences_no_sibling() {
 
 /// #166 B2: a snapshot beside a narrowed signal keeps `main`'s answer: `a() + m()`, where `a`
 /// never changes, is reported, the changing memo `m` held (runtime: `solid_equiv`
-/// `signal_writes`, `snap-*`, stale). A setterless `a` keeps `main`'s answer too, which looks
-/// at the first computed source only (`m() + a()` is reported, `a() + m()` is not: a
-/// follow-up). Behind a test on a setterless signal holding a known literal, the branch it
-/// skips is conditional, as on `main`.
+/// `signal_writes`, `snap-*`, stale). Beside a setterless `a`, the first computed source
+/// decides, as on `main` (`m() + a()` reported, `a() + m()` silent). A setterless signal holding a known literal decides the branch
+/// it guards (`Calls::held`, #198) only for a prop there (the props premise): a memo there
+/// grants nothing (`held-snap-cond`: silent, stale, a follow-up).
 #[test]
 fn a_snapshot_beside_a_narrowed_signal_keeps_main_s_answer() {
     let module = |guard: &str, read: &str| {
@@ -2029,7 +2029,18 @@ fn a_snapshot_beside_a_narrowed_signal_keeps_main_s_answer() {
     let setterless = "const [a] = createSignal(0);";
     let source = module(setterless, "m() + a()");
     assert_eq!(check(RULE, &source).len(), 1, "{source}");
-    for read in ["a() + m()", "a() ? m() : 1", "a() ? 1 : m()"] {
+    // `main`'s policy, kept: the first computed source decides (`a() + m()` silent, stale: lost
+    // recall; that `m` changes proves nothing of a value arithmetic may absorb).
+    assert_none(RULE, &module(setterless, "a() + m()"));
+    // A memo on the branch a held signal selects grants nothing (its change is `main`'s: a
+    // write shown, which may run before the read): silent, stale (a follow-up).
+    for read in [
+        "a() ? m() : 1",
+        "a() && m()",
+        "a() ?? m()",
+        "a() ? 1 : m()",
+        "a() || m()",
+    ] {
         assert_none(RULE, &module(setterless, read));
     }
 }
@@ -2053,8 +2064,9 @@ fn a_snapshot_branch_keeps_its_live_sibling_read() {
 
 /// #166 round 3, 4 and 5: no report beyond `main`'s. A memo that subscribes to a narrowed
 /// signal and holds a dead branch never changes (runtime: `signal_writes`
-/// `memo-dead-branch-snap-*`, equal); a snapshot over a memo that never changes and one that
-/// does is silent, as on `main` (`memos-unchanging-and-changing`, stale: a follow-up).
+/// `memo-dead-branch-snap-*`, equal). A snapshot over a memo that never changes and one that
+/// does keeps `main`'s first-pending answer: `m() + n()` silent (stale: lost recall), `n() +
+/// m()` reported; and so `m() * n()` with `m` always `0` stays silent (equal).
 #[test]
 fn no_snapshot_report_beyond_main() {
     for guard in [
@@ -2068,6 +2080,81 @@ fn no_snapshot_report_beyond_main() {
     }
     let source = "import { createSignal, createMemo } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst m = createMemo(() => 0);\nconst n = createMemo(() => b());\nconst x = m() + n();\nreturn <p>{x}</p>;\n}";
     assert_none(RULE, source);
+    let reversed = source.replace("m() + n()", "n() + m()");
+    assert_eq!(check(RULE, &reversed).len(), 1, "{reversed}");
+    let source = "import { createSignal, createMemo } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst m = createMemo(() => { b(); return 0; });\nconst n = createMemo(() => b());\nconst x = m() * n();\nreturn <p>{x}</p>;\n}";
+    assert_none(RULE, source);
+    assert_none(
+        RULE,
+        &source.replace("m() * n()", "m() + (n() > 5 ? 1 : 0)"),
+    );
+}
+
+/// Research 2.9 (#198): a snapshot only because a held signal selects a branch
+/// (`Snapshot::folded`, or the granted sources beside `main`'s) rests on a props member alone
+/// (the props premise: `signal_writes` `held-snap-*`, stale). A signal's read is no source
+/// there, whatever writes it (a timer's write may be cleared, reset, of the same value, or land
+/// before the read: opus-29 rounds 2 and 3), and a call the type layer would be asked about
+/// declines it (`rm-snap-*`, equal).
+#[test]
+fn a_snapshot_a_held_signal_folds_rests_on_a_changing_source() {
+    let page = |local: &str, read: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nconst api = {{ f: () => 0 }};\nexport function App(props) {{\n{local}\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
+        )
+    };
+    for (local, read) in [
+        ("const [a] = createSignal(1);", "a() && props.on"),
+        ("const [a] = createSignal(false);", "a() || props.on"),
+        ("const [a] = createSignal(true);", "a() ? props.on : 0"),
+    ] {
+        let source = page(local, read);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    for (local, read) in [
+        // A timer's write: no proof the value read goes stale.
+        (
+            "const [a] = createSignal(1);\nconst [b, setB] = createSignal(2);\nsetTimeout(() => setB(3));",
+            "a() && b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(0.0));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(\"s\");\nconst [b, setB] = createSignal(\"s\");\nsetTimeout(() => setB('s'));",
+            "a() && b()",
+        ),
+        (
+            "const [b] = createSignal(2);\nconst [a, setA] = createSignal(1);\nfunction never() { setA(2); }",
+            "b() && a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nfunction never() { setA(2); }",
+            "a() && api.f()",
+        ),
+        ("const [a] = createSignal(1);", "a() && api.f()"),
+        // A timer cleared, a callback that writes the first value back.
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nconst t = setTimeout(() => setB(1));\nclearTimeout(t);",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => { setB(1); setB(0); });",
+            "a() || b()",
+        ),
+        // A write before the read, or in an IIFE: the value read is the last one.
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetB(1);",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\n(() => setB(1))();",
+            "a() || b()",
+        ),
+    ] {
+        assert_none(RULE, &page(local, read));
+    }
 }
 
 /// #166 round 2, 1: a hoisted declaration after `if (ready()) return …` runs from the

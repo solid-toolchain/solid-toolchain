@@ -35,10 +35,36 @@
 //!   (`const on = a(); if (on)`), or compared otherwise than strictly with a literal (`s() >
 //!   0`); a store's setter used only in a function nothing runs; a snapshot of a derived
 //!   signal's read.
-//! - **Silent and stale, as on `main`** (follow-ups): a branch a known literal always takes
-//!   (`createSignal(true)`'s `a() ? b() : 0`), a memo's early return (`if (!a()) return 0;
-//!   return b();`), the sum of a memo that never changes and one that does (`m() + n()`), a
-//!   source with no write shown holding `false` before `||` (`a() || b()`: `b` always runs).
+//! - **Grants of research 2.9** (reported, stale; silent on `main`): a plain signal proven
+//!   never to change (`Calls::held`: setterless, or every write its literal) decides the branch
+//!   it guards by the primitive literal it holds, in a condition or a snapshot (`a() ||
+//!   props.n`, `!a() && props.n`, `a() ? 1 : props.n`, `a() ?? props.n` holding `null`, nested:
+//!   #198), and the branch it skips stays unread (`a() && props.n`: silent, equal). The only
+//!   evidence on the opened branch is a prop under the props premise (`held-child-*`), and only
+//!   in a component the module does not render alone (exported: a caller it does not see may
+//!   pass a getter). Rendered alone, the per-prop constancy decides, and none of its gaps grants
+//!   (`rm-prop-*`: a constant at every site, a literal function, a frozen object's method, a
+//!   `merge` default, `omit`, a prop never passed, a `<Show keyed>` parent: silent, equal).
+//!   A signal's read there is no evidence, whatever writes it (`rm-timer-*`, `rm-flip-*`: the
+//!   timer grant of rounds 1 to 3 is dropped; a timer cleared, reset, writing the same value
+//!   spelled otherwise, after an `await`, before a late-mounted reader: silent), nor a memo,
+//!   a derived signal, a store or a candidate call. A snapshot of several memos keeps
+//!   `main`'s first-pending answer (`m() + n()`: silent, stale; `m() * n()`, `m` always `0`:
+//!   silent, equal).
+//! - **Reported, not stale, by the rule's premises** (`premise-*`): the lifetime premise, a
+//!   component its parent unmounts before its prop changes (`premise-prop-disposed-child`;
+//!   `main`'s bare `if (props.n)` alike, `main-fp-prop-disposed-child`, and `if (b())`,
+//!   `main-fp-disposed-child`); the props premise, an exported component this module renders
+//!   with a constant (`premise-exported-constant-site`; `main-fp-exported-constant-site`).
+//!   Documented in `docs/rules/listing/components-return-once.md` and `reactivity.md`.
+//! - **`main`'s reports that are not stale** (`main-fp-*`, unchanged here, to file): a test
+//!   whose changing read never flips its truthiness (`a() && b()`, `a` written `1` to `2`), and
+//!   a signal that never changes (inert) read beside a setterless one, in a test or a snapshot.
+//! - **Silent and stale, as on `main`** (follow-ups): a memo's body (`createSignal(true)`'s
+//!   `a() ? b() : 0`, `a() || b()`, an early return `if (!a()) return 0; return b();`: a memo's
+//!   reads are decided by the call graph's walk, before any proof), a source with no write
+//!   shown (an optimistic or a derived signal) holding `false` before `||` (only a proof
+//!   folds), a derived signal's read beside a held one.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -65,6 +91,20 @@ enum Shape {
     /// there (#166 round 2, 1).
     HoistedReturn,
     HoistedSnapshot,
+    /// [`Shape::Return`] and [`Shape::Snapshot`] in an exported component `Child(props)`
+    /// (`local` its own code) that `App` renders with a prop that changes: `n` (`0`, then `1`)
+    /// and `f` (an accessor of it). The props premise at run time (exported: a caller the module
+    /// does not see may render it, so the props grant applies).
+    ChildReturn,
+    ChildSnapshot,
+    /// [`Shape::ChildReturn`] with no props, in a `<Show>` that `App` closes from a timer it
+    /// registers before `Child` runs: `Child` is disposed before its own timers fire.
+    ChildDisposed,
+    /// [`Shape::ChildReturn`] and [`Shape::ChildSnapshot`] with this module code after `Child`
+    /// (an `App` rendering it, and what it imports), `Child` exported or not (rendered alone
+    /// by this module: no props grant): the props grant's attacks.
+    ChildIn(&'static str, bool),
+    ChildSnapshotIn(&'static str, bool),
 }
 
 /// A probe: its name, the module's declarations, `App`'s own, the expression `App` uses and
@@ -80,9 +120,26 @@ struct Probe {
     stale: bool,
 }
 
-const IMPORTS: &str = r#"import { createSignal, createStore, createMemo, createOptimistic } from "solid-js";
+const IMPORTS: &str = r#"import { createSignal, createStore, createMemo, createOptimistic, merge, omit } from "solid-js";
 import { isServer } from "@solidjs/web";
 "#;
+
+/// `App`s for [`Shape::ChildIn`]: `Child` mounted from a later timer (after the module's own
+/// timers fired).
+const LATE: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  const [show, setShow] = createSignal(false);\n  setTimeout(() => setShow(true));\n  return <div><Show when={show()}><Child /></Show></div>;\n}\n";
+/// Every render site passes a constant.
+const CONSTANT_SITES: &str =
+    "export function App() {\n  return <div><Child n={0} /><Child n={0} /></div>;\n}\n";
+/// A literal function.
+const LITERAL_FUNCTION: &str = "export function App() {\n  return <Child f={() => 0} />;\n}\n";
+/// A method of a frozen object.
+const FROZEN_METHOD: &str = "const o = Object.freeze({ m() { return 0; } });\nexport function App() {\n  return <Child f={o.m} />;\n}\n";
+/// The prop never passed.
+const NOT_PASSED: &str = "export function App() {\n  return <Child />;\n}\n";
+/// A `<Show keyed>` parent: a new `Child` for every value, each given it as plain data.
+const SHOW_KEYED: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  return <div><Show when={n() + 1} keyed>{v => <Child n={v - 1} />}</Show></div>;\n}\n";
+/// `Child` in a `<Show>` closed by a timer registered before the one that writes its prop.
+const DISPOSED_BEFORE_PROP: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  const [n, setN] = createSignal(0);\n  const [show, setShow] = createSignal(true);\n  setTimeout(() => setShow(false));\n  setTimeout(() => setN(1));\n  return <div><Show when={show()}><Child n={n()} /></Show></div>;\n}\n";
 
 const PROBES: &[Probe] = &[
     // Never changes.
@@ -939,8 +996,9 @@ const m = createMemo(() => { a(); return false ? b() : 0; });"#,
         reported: false,
         stale: false,
     },
-    // 5: no report beyond `main`'s: a snapshot over a memo that never changes and one that
-    // does is silent, as on `main` (stale: a follow-up).
+    // 5: a snapshot over a memo that never changes and one that does keeps `main`'s
+    // first-pending answer: silent, stale (lost recall; opus-29: that another memo changes
+    // proves nothing of a value arithmetic may absorb).
     Probe {
         name: "memos-unchanging-and-changing",
         declarations: r#""#,
@@ -954,10 +1012,10 @@ const n = createMemo(() => b());"#,
         reported: false,
         stale: true,
     },
-    // Research 2.2: a source with no write shown (`Changes::Never` here, `Changes::NotShown`
-    // for an optimistic or a derived one) holding `false` decides `a() || b()`: `b` runs on
-    // every evaluation, but a read behind `||` is no evidence, so the early return is silent,
-    // as on `main` (stale: a follow-up of the first-witness summary, research C1, 2.9).
+    // Research 2.2 and 2.9 (#198): a source with no write holding `false` decides `a() ||
+    // b()`: `b` runs on every evaluation, but a signal's read there is no evidence (the timer
+    // grant is dropped: only a prop is), so the early return is silent, as on `main` (stale:
+    // lost recall); behind `Changes::NotShown` (an optimistic signal) the same.
     Probe {
         name: "cro-setterless-false-or",
         declarations: "",
@@ -981,6 +1039,1098 @@ setTimeout(() => setB(1));"#,
         rule: CRO,
         reported: false,
         stale: true,
+    },
+    // Research 2.9 (#198): a plain signal proven never to change (`Calls::held`) decides the
+    // branch it guards by its literal; only that branch moves (checklist K).
+    Probe {
+        name: "rm-timer-sl-or",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-sl-not-and",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"!a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-sl-cond",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() ? 1 : b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-sl-and-skip",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-sl-coalesce-skip",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() ?? b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-timer-sl-snap-or",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-in-or",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-in-not-and",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"!a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-in-cond",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() ? 1 : b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-in-and-skip",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "held-in-coalesce-skip",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() ?? b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "held-in-snap-or",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-null-coalesce",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(null);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() ?? b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-true-cond-skip",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(true);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"(a() ? 1 : b())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-b-first",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"b() || a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-beside-held",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [c] = createSignal(0);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || (c() || b())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-beside-setterless",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [c] = createSignal(0);"#,
+        condition: r#"a() || c()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-beside-unknown",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+function hold() { return 0; }"#,
+        condition: r#"a() || hold()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-beside-dead-memo",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { b(); return false ? b() : 0; });"#,
+        condition: r#"a() || m()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-beside-derived",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const [d] = createSignal(() => b() * 2);"#,
+        condition: r#"a() || d()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-dead-literal",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"false ? b() : a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-function-form",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(() => false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-in-memo",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const n = createMemo(() => a() || b());"#,
+        condition: r#"n()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-hoisted",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+if (!a()) return <Inner />;"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::HoistedReturn,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-hoisted-snap",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+if (!a()) return <Inner />;"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::HoistedSnapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-snap-cond",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => b() * 2);"#,
+        condition: r#"a() ? 1 : m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-snap-skip",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() ? b() : 1"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "memos-changing-and-unchanging",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => 0);
+const n = createMemo(() => b());"#,
+        condition: r#"n() + m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    // Research 2.9 (#198), the grant's proof: a branch a held signal opens is evidence only
+    // through a prop under the props premise. A signal's read there is none (`rm-timer-*`:
+    // the timer grant is dropped, silent; stale where a timer does write, lost recall).
+    Probe {
+        name: "rm-same-truthiness",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);
+const [b, setB] = createSignal(2);
+setTimeout(() => setB(3));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-same-truthiness-reachable",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+setTimeout(() => setA(2));"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-inert-behind-held",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+function never() { setA(2); }"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-memo-behind-held",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const n = createMemo(() => b() * 0);"#,
+        condition: r#"a() || n()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-function-write-behind-held",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(1);
+setTimeout(() => setB(v => v + 1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-inert-behind-held",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+function never() { setA(2); }"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-inert-decider-candidate",
+        declarations: r#"const api = { f: () => 0 };"#,
+        local: r#"const [a, setA] = createSignal(1);
+function never() { setA(2); }"#,
+        condition: r#"a() && api.f()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-timer-snap-same-truthiness",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);
+const [b, setB] = createSignal(2);
+setTimeout(() => setB(3));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-flip-same-start",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);
+const [b, setB] = createSignal(2);
+setTimeout(() => setB(0));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    // opus-29 rounds 2 and 3: a timer that may be cleared or whose handle escapes, a write of
+    // the first value back, a write guarded by a value that never holds: silent (no signal is
+    // evidence on an opened branch). The arithmetic a memo's change may vanish in: `main`'s
+    // first-pending policy, silent. A component disposed before its timer fires: silent here,
+    // reported by `main`'s bare `if (b())` (`main-fp-disposed-child`, the lifetime premise).
+    Probe {
+        name: "rm-flip-cleared",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+clearTimeout(t);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-flip-reset",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => { setB(1); setB(0); });"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-cleared",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+clearTimeout(t);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-flip-interval-cleared",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+const t = setInterval(() => setB(1));
+clearInterval(t);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-flip-raf-cancelled",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+const t = requestAnimationFrame(() => setB(1));
+cancelAnimationFrame(t);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-flip-handle-escapes",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+globalThis.t = setTimeout(() => setB(1));
+clearTimeout(globalThis.t);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-flip-guard-never-holds",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => { if (b() > 5) setB(1); });"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-product-zero",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { b(); return 0; });
+const n = createMemo(() => b());"#,
+        condition: r#"m() * n()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-memo-cmp",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const m = createMemo(() => { b(); return 0; });
+const n = createMemo(() => b());"#,
+        condition: r#"m() + (n() > 5 ? 1 : 0)"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-timer-flip-microtask",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+queueMicrotask(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-disposed-child",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::ChildDisposed,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "main-fp-disposed-child",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"b()"#,
+        shape: Shape::ChildDisposed,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    // Earlier self-reviews: a write behind a dead branch, a read outside the test's deciding
+    // position, a computed source on the opened branch: no grant. A write before the read is
+    // stale under Solid 2.0.4 (writes are batched: the read sees the old value): silent, lost
+    // recall.
+    Probe {
+        name: "rm-flip-dead-branch",
+        declarations: r#""#,
+        local: r#"const DEBUG = false;
+const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+if (DEBUG) setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-flip-before-read",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setB(1);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-comparison-position",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() || b() === 5"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-write-before",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setB(1);"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-snap-dead-branch",
+        declarations: r#""#,
+        local: r#"const DEBUG = false;
+const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+if (DEBUG) setTimeout(() => setB(1));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-memo-write-before",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+const m = createMemo(() => b());
+setB(1);"#,
+        condition: r#"a() || m()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    // The delta gate's rows that rest on the props premise, with a prop that changes.
+    Probe {
+        name: "held-child-prop-call",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);"#,
+        condition: r#"a() && props.f()"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-snap-derived",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);
+const [b] = createSignal(() => props.n * 2);"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::ChildSnapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-snap-memo",
+        declarations: r#""#,
+        local: r#"const a = createMemo(() => props.n + 1);
+const [b] = createSignal(2);"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::ChildSnapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "rm-timer-snap-reachable",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+setTimeout(() => setA(2));"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: true,
+    },
+    // Round 3: the timer grant is dropped; the grant rests on a prop under the props premise
+    // alone. `Child(props)` is rendered with `n` (`0`, then `1`) and `f` (its accessor).
+    Probe {
+        name: "held-child-or",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-not-and",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"!a() && props.n"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-cond",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"(a() ? 1 : props.n)"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-null-coalesce",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(null);"#,
+        condition: r#"a() ?? props.n"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-beside-held",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [c] = createSignal(0);"#,
+        condition: r#"a() || (c() || props.n)"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-inert-or",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(false);
+setTimeout(() => setA(false));"#,
+        condition: r#"a() || props.f()"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-and-skip",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() && props.n"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-child-snap-or",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildSnapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "held-child-snap-cond",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(true);"#,
+        condition: r#"a() ? props.n : 5"#,
+        shape: Shape::ChildSnapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    // opus-29 round 3's attacks on the timer grant, silent now: a write of the same value
+    // spelled otherwise, a write after an `await` that never resolves, a module signal read by
+    // a component mounted after the timer fired.
+    Probe {
+        name: "rm-snap-same-num-spelling",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(0.0));"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-same-str-spelling",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal("s");
+const [b, setB] = createSignal("s");
+setTimeout(() => setB('s'));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-await-never",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(async () => { await new Promise(() => {}); setB(1); });"#,
+        condition: r#"a() || b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-late-child-module-signal",
+        declarations: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        local: r#""#,
+        condition: r#"a() || b()"#,
+        shape: Shape::ChildIn(LATE, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-late-child-module-signal",
+        declarations: r#"const [a] = createSignal(false);
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        local: r#""#,
+        condition: r#"a() || b()"#,
+        shape: Shape::ChildSnapshotIn(LATE, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    // Round 3's self-review: the props grant against props that do not change. It asks the
+    // same question as `main`'s bare `if (props.n)` (`props_member`: the props premise, per-prop
+    // constancy at every render site), so each one is silent where that is.
+    Probe {
+        name: "rm-prop-constant-at-every-site",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildIn(CONSTANT_SITES, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-prop-literal-function",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.f()"#,
+        shape: Shape::ChildIn(LITERAL_FUNCTION, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-prop-frozen-method",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.f()"#,
+        shape: Shape::ChildIn(FROZEN_METHOD, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-prop-merge-default",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const p = merge({ n: 0 }, props);"#,
+        condition: r#"a() || p.n"#,
+        shape: Shape::ChildIn(NOT_PASSED, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-prop-omit-constant",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const p = omit(props, "x");"#,
+        condition: r#"a() || p.n"#,
+        shape: Shape::ChildIn(CONSTANT_SITES, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "held-prop-omit-changing",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);
+const p = omit(props, "x");"#,
+        condition: r#"a() || p.n"#,
+        shape: Shape::ChildReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "rm-prop-never-passed",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildIn(NOT_PASSED, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-prop-show-keyed",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildIn(SHOW_KEYED, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "rm-snap-prop-show-keyed",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildSnapshotIn(SHOW_KEYED, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    // The lifetime premise (docs/rules/listing/components-return-once.md): a component its
+    // parent unmounts before its prop changes is reported, by the premise every report rests on
+    // (`main`'s bare `if (props.n)` alike, `main-fp-prop-disposed-child`): reported, runtime
+    // equal.
+    Probe {
+        name: "premise-prop-disposed-child",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildIn(DISPOSED_BEFORE_PROP, true),
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    // The props premise itself: an exported component may be rendered by a caller the module
+    // does not see, which may pass a getter, so a prop this module only passes as a constant
+    // still counts (`main`'s bare `if (props.n)` alike: `main-fp-exported-*`). Reported by the
+    // premise, runtime equal in this module's own `App`.
+    Probe {
+        name: "premise-exported-constant-site",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(false);"#,
+        condition: r#"a() || props.n"#,
+        shape: Shape::ChildIn(CONSTANT_SITES, true),
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "main-fp-exported-constant-site",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(CONSTANT_SITES, true),
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "main-fp-prop-disposed-child",
+        declarations: r#""#,
+        local: r#""#,
+        condition: r#"props.n"#,
+        shape: Shape::ChildIn(DISPOSED_BEFORE_PROP, false),
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    // `main`'s reports that are not stale (to file; unchanged here): a write that never flips
+    // the test's truthiness, a signal that never changes read beside one that does not either.
+    Probe {
+        name: "main-fp-reachable-same-truthiness",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+setTimeout(() => setA(2));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "main-fp-changing-same-truthiness",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(1);
+const [b, setB] = createSignal(2);
+setTimeout(() => setB(3));"#,
+        condition: r#"b() && a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "main-fp-inert-beside-setterless",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+function never() { setA(2); }"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "main-fp-snap-inert-beside-setterless",
+        declarations: r#""#,
+        local: r#"const [b] = createSignal(2);
+const [a, setA] = createSignal(1);
+function never() { setA(2); }"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: false,
     },
 ];
 
@@ -1011,6 +2161,48 @@ fn sides(probe: &Probe) -> (String, String) {
                 "{head}  function Inner() {{\n    return <>{{{condition} ? <i>yes</i> : <b>no</b>}}</>;\n  }}\n  return null;\n}}\n"
             ),
         ),
+        Shape::ChildDisposed => {
+            let child = format!(
+                "{IMPORTS}import {{ Show }} from \"solid-js\";\n{declarations}\nfunction Child() {{\n{local}\n"
+            );
+            let app = "export function App() {\n  const [show, setShow] = createSignal(true);\n  setTimeout(() => setShow(false));\n  return <div><Show when={show()}><Child /></Show></div>;\n}\n";
+            (
+                format!(
+                    "{child}  if ({condition}) return <i>yes</i>;\n  return <b>no</b>;\n}}\n{app}"
+                ),
+                format!(
+                    "{child}  return <>{{{condition} ? <i>yes</i> : <b>no</b>}}</>;\n}}\n{app}"
+                ),
+            )
+        }
+        Shape::ChildReturn
+        | Shape::ChildSnapshot
+        | Shape::ChildIn(..)
+        | Shape::ChildSnapshotIn(..) => {
+            let (app, exported) = match shape {
+                Shape::ChildIn(app, exported) | Shape::ChildSnapshotIn(app, exported) => {
+                    (*app, *exported)
+                }
+                _ => (
+                    "export function App() {\n  const [n, setN] = createSignal(0);\n  setTimeout(() => setN(1));\n  return <Child n={n()} f={n} />;\n}\n",
+                    true,
+                ),
+            };
+            let export = if exported { "export " } else { "" };
+            let child =
+                format!("{IMPORTS}{declarations}\n{export}function Child(props) {{\n{local}\n");
+            let (a, b) = match shape {
+                Shape::ChildReturn | Shape::ChildIn(..) => (
+                    format!("  if ({condition}) return <i>yes</i>;\n  return <b>no</b>;\n}}\n"),
+                    format!("  return <>{{{condition} ? <i>yes</i> : <b>no</b>}}</>;\n}}\n"),
+                ),
+                _ => (
+                    format!("  const x = {condition};\n  return <p>{{x}}</p>;\n}}\n"),
+                    format!("  return <p>{{{condition}}}</p>;\n}}\n"),
+                ),
+            };
+            (format!("{child}{a}{app}"), format!("{child}{b}{app}"))
+        }
         Shape::HoistedSnapshot => (
             format!(
                 "{head}  function Inner() {{\n    const x = {condition};\n    return <p>{{x}}</p>;\n  }}\n  return null;\n}}\n"

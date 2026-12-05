@@ -84,6 +84,15 @@
   either build, `CheckCx::reach`), where TypeScript accepts the write. In Solid
   2.0.4 a prop passed as an expression is a getter without a setter (the write throws in strict
   code), a `merge`/`omit` result ignores it, and a write that lands notifies nothing. No fix.
+  A plain signal proven never to change (`Calls::held`) selects the branches of an initializer
+  it decides (`a() || props.x`, `a` holding `false`): when `main`'s walk, which keeps every
+  branch conditional, finds no snapshot, a stricter walk whose only source is a props member
+  does (`Snapshot::folded`), in a component the module does not render alone
+  (`CheckCx::renders_alone`). Where only memos are read, the first one decides whether the
+  snapshot waits on a change (`Snapshot::waits_on_a_change`), or that grant does.
+  The lifetime premise: every report assumes the component may still be mounted when the
+  source changes. A component its parent unmounts before the source changes is reported too;
+  a caller the module does not see may render it conditionally.
 
 ## lint-design-status
 

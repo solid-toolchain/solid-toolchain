@@ -553,6 +553,20 @@ every one tested reported and not reported, every fix applied and re-checked):
   non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three), nor
   functions only ever called directly at the top of a JSX child the compiler re-evaluates
   (`components::ReRendered`: their body runs again with every change it reads).
+  A plain signal proven never to change (`Calls::held`: setterless, or every write the
+  primitive literal it was given) decides the branches it selects: when nothing else is found,
+  a test whose deciding position (through `!`, and a logical or conditional such a signal
+  decides, into the branch it selects) is a member, or a member's call, of the props under the
+  props premise is reported (`const [a] = createSignal(false); if (a() || props.f()) return …`,
+  #198), in a component the module does not render alone (`CheckCx::renders_alone`: exported,
+  or handed on, so a caller it does not see may pass a getter; rendered alone, the per-prop
+  constancy decides and what it cannot prove constant is no grant). A signal's read there is
+  not evidence: nothing local proves it changes after the component read it.
+  The lifetime premise: every report assumes the component may still be mounted when the
+  source changes (Solid's contract: a component lives while its sources change). A component
+  its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
+  whether a caller the module does not see renders it conditionally is not decidable from the
+  module.
 - `solid/event-handlers` (rule: event-handlers): an attribute named like an event handler that
   Solid 2 does not bind as one or binds to an event no browser fires, from the compiler's own
   event rule (`solid_semantic::events`, `jsx::is_event_name`): a function written as
@@ -835,6 +849,15 @@ every one tested reported and not reported, every fix applied and re-checked):
   either build, `CheckCx::reach`), where TypeScript accepts the write. In Solid
   2.0.4 a prop passed as an expression is a getter without a setter (the write throws in strict
   code), a `merge`/`omit` result ignores it, and a write that lands notifies nothing. No fix.
+  A plain signal proven never to change (`Calls::held`) selects the branches of an initializer
+  it decides (`a() || props.x`, `a` holding `false`): when `main`'s walk, which keeps every
+  branch conditional, finds no snapshot, a stricter walk whose only source is a props member
+  does (`Snapshot::folded`), in a component the module does not render alone
+  (`CheckCx::renders_alone`). Where only memos are read, the first one decides whether the
+  snapshot waits on a change (`Snapshot::waits_on_a_change`), or that grant does.
+  The lifetime premise: every report assumes the component may still be mounted when the
+  source changes. A component its parent unmounts before the source changes is reported too;
+  a caller the module does not see may render it conditionally.
 - `solid/removed-api`: Solid 1.x APIs and forms that fail under Solid 2.0.4. An import of a 1.x
   name from `solid-js`/`@solidjs/web` that does not link (`Ask::MissingExport`, the runtime link
   fact), or from a 1.x subpath that loads nowhere (`Ask::MissingModule`, one report at the

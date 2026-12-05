@@ -1386,16 +1386,247 @@ fn only_a_proof_narrows_and_a_source_not_shown_silences_only_its_own_read() {
             assert_eq!(check(RULE, &source).len(), 1, "{source}");
         }
     }
-    // `main`'s answer, kept: behind a source with no write shown, a read that may not run
-    // (`a() || b()`: the constants do not know `a()`) is no evidence, so the test is silent,
-    // although `a()` is `false` here and `b()` runs on every evaluation. A shown `a` is the
-    // evidence instead (reported by `a()` alone). A false negative of the first-witness
-    // summary (research C1, 2.9), the same on `main`; no grant.
-    for declaration in [setterless].into_iter().chain(not_shown) {
+    // Behind a source not shown to change (`Changes::NotShown`), a read that may not run is no
+    // evidence: silent, `main`'s answer (stale: `signal_writes` `cro-optimistic-false-or`).
+    // Behind a proof (`Never`) of a signal holding `false`, `b()` runs on every evaluation,
+    // but the grant (#198) takes only a prop as evidence there, never a signal's read: silent
+    // (reported with a prop: `a_signal_that_never_changes_decides_only_its_own_branch`).
+    for declaration in not_shown.into_iter().chain([setterless]) {
         assert_none(RULE, &page(declaration, "a() || b()"));
     }
     for declaration in [shown, inert] {
         let source = page(declaration, "a() || b()");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #198 (research 2.9): a plain signal proven never to change (`Calls::held`: setterless, or
+/// every write the literal it holds) decides the branch it guards by its literal, and only
+/// that branch moves: a prop it selects is evidence (the props premise), the read it skips is
+/// none, and the guard's own read stays a read of a source that does not change (checklist K:
+/// both operand orders, beside each sibling class). A signal's read it selects is no evidence
+/// (nothing local proves it changes after the read): `main`'s answer. Runtime: `signal_writes`
+/// `held-*`, `rm-*`.
+#[test]
+fn a_signal_that_never_changes_decides_only_its_own_branch() {
+    let guards = |init: &str| {
+        [
+            format!("const [a] = createSignal({init});"),
+            format!("const [a, setA] = createSignal({init});\nsetTimeout(() => setA({init}));"),
+        ]
+    };
+    let page = |guard: &str, test: &str| {
+        format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App(props) {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [c] = createSignal(0);\nfunction hold() {{ return 0; }}\nconst m = createMemo(() => {{ b(); return false ? b() : 0; }});\nconst [d] = createSignal(() => false);\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        )
+    };
+    // The selected branch reads `props.on` whenever the test runs: reported. The same branch
+    // reading `b()` (a timer writes it) keeps `main`'s answer: silent beside the setterless
+    // guard, reported beside the inert one by its own read (a write shown).
+    for (init, test) in [
+        ("false", "a() || b()"),
+        ("false", "!a() && b()"),
+        ("false", "a() ? 1 : b()"),
+        ("false", "!a() ? b() : 1"),
+        ("0", "a() || b()"),
+        ("''", "a() || b()"),
+        ("null", "a() ?? b()"),
+        ("true", "a() && b()"),
+        ("true", "a() ? b() : 1"),
+        ("false", "a() || (c() || b())"),
+        ("false", "b() || a()"),
+    ] {
+        for guard in guards(init) {
+            let source = page(&guard, &test.replace("b()", "props.on"));
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+        let [setterless, inert] = guards(init);
+        if test != "b() || a()" {
+            assert_none(RULE, &page(&setterless, test));
+        }
+        let source = page(&inert, test);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // The branch it skips is never read; a sibling that does not change, an unknown call, a
+    // memo over a dead branch or a derived signal decides nothing new. The inert guard's read
+    // beside them keeps `main`'s conservative report (its setter's use is a write shown: only
+    // its lone read is narrowed); nothing it decides adds one.
+    for (init, test) in [
+        ("false", "a() && b()"),
+        ("false", "a() ? b() : 1"),
+        ("false", "a() ?? b()"),
+        ("true", "a() || b()"),
+        ("false", "false ? b() : a()"),
+        ("false", "a() || (false && b())"),
+        ("false", "a() || c()"),
+        ("false", "a() || hold()"),
+        // Not in the test's deciding position (an operator between): no grant.
+        ("false", "(a() || b()) && 1"),
+        ("false", "(a() || b()) === 5"),
+        ("false", "a() || b() === 5"),
+        ("false", "a() || b() + 1"),
+        ("false", "a() || m()"),
+        ("false", "a() || d()"),
+        ("false", "a()"),
+    ] {
+        let [setterless, inert] = guards(init);
+        assert_none(RULE, &page(&setterless, test));
+        let source = page(&inert, test);
+        assert_eq!(
+            check(RULE, &source).len(),
+            usize::from(test != "a()"),
+            "{source}"
+        );
+    }
+    // Not a proof: a function given, a value not written as a primitive literal.
+    for guard in [
+        "const [a] = createSignal(() => false);",
+        "const [a] = createSignal(-0);",
+        "const [a] = createSignal(undefined);",
+    ] {
+        assert_none(RULE, &page(guard, "a() || b()"));
+    }
+}
+
+/// #198's grant needs a proof that the branch a held signal opens can move the test: a prop
+/// under the props premise. A signal's read there is none, whatever writes it (a timer, a
+/// microtask: the write may come before the read, be cleared, reset, or write the same value;
+/// opus-29 rounds 2 and 3), nor a memo or a snapshot the fold alone made (runtime:
+/// `signal_writes` `rm-*`, equal). The other operand order keeps `main`'s answer.
+#[test]
+fn a_branch_a_held_signal_opens_needs_a_proof_the_test_moves() {
+    let page = |local: &str, test: &str| {
+        format!(
+            "import {{ createSignal, createMemo, createEffect, onCleanup }} from 'solid-js';\nexport function App(props) {{\n{local}\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        )
+    };
+    for (local, test) in [
+        (
+            "const [a] = createSignal(1);\nconst [b, setB] = createSignal(2);\nsetTimeout(() => setB(3));",
+            "a() && b()",
+        ),
+        (
+            "const [b] = createSignal(2);\nconst [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));",
+            "b() && a()",
+        ),
+        (
+            "const [b] = createSignal(2);\nconst [a, setA] = createSignal(1);\nfunction never() { setA(0); }",
+            "b() && a()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo(() => b());",
+            "a() || n()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst x = a() || b();",
+            "x",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(v => v + 1));",
+            "a() || b()",
+        ),
+        // A flip not deferred: before the read, in an IIFE, at disposal.
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetB(1);",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\n(() => setB(1))();",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nonCleanup(() => setB(1));",
+            "a() || b()",
+        ),
+        // A prop not in the deciding position.
+        ("const [a] = createSignal(false);", "a() || props.on === 1"),
+        // opus-29: a handle that may be cleared, a write of the first truthiness back, another
+        // timer resetting it, a write guarded by a value that never holds, an observer.
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nconst t = setTimeout(() => setB(1));\nclearTimeout(t);",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nconst t = setInterval(() => setB(1));\nclearInterval(t);",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nwindow.t = requestAnimationFrame(() => setB(1));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => { setB(1); setB(0); });",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nsetTimeout(() => setB(0));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => { if (b() > 5) setB(1); });",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nnew ResizeObserver(() => setB(1));",
+            "a() || b()",
+        ),
+        // A deferred flip only a branch the constants never take holds, or after a return.
+        (
+            "const DEBUG = false;\nconst [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nif (DEBUG) setTimeout(() => setB(1));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => { if (false) setB(1); });",
+            "a() || b()",
+        ),
+    ] {
+        assert_none(RULE, &page(local, test));
+    }
+    // A timer's or a microtask's flip: no proof (the timer grant is dropped), silent.
+    for (local, test) in [
+        (
+            "const [a] = createSignal(1);\nconst [b, setB] = createSignal(2);\nsetTimeout(() => setB(0));",
+            "a() && b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetInterval(() => setB(1));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nqueueMicrotask(() => setB(1));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => { setB(1); });",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(0.0));",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [b, setB] = createSignal(0);\nsetTimeout(async () => { await new Promise(() => {}); setB(1); });",
+            "a() || b()",
+        ),
+        (
+            "const [a] = createSignal(false);\nconst [c] = createSignal(0);\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));",
+            "a() || (c() || b())",
+        ),
+    ] {
+        assert_none(RULE, &page(local, test));
+    }
+    // A prop under the premise: reported.
+    for (local, test) in [
+        ("const [a] = createSignal(1);", "a() && props.on"),
+        ("const [a] = createSignal(1);", "a() && props.f()"),
+        ("const [a] = createSignal(1);", "!!a() && !props.on"),
+        ("const [a] = createSignal(true);", "a() ? props.on : 1"),
+        (
+            "const [a] = createSignal(false);\nconst [c] = createSignal(0);",
+            "a() || (c() || props.on)",
+        ),
+    ] {
+        let source = page(local, test);
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
 }
@@ -1423,4 +1654,33 @@ fn a_this_guard_on_props_proven_not_a_union_keeps_the_fragment() {
         !fixes.is_empty() && fixes.iter().all(|fix| !fix.contains("<Show>")),
         "{fixes:?}"
     );
+}
+
+/// Checklist M: a decider whose setter escapes (exported with its tuple, aliased, handed on,
+/// published) is no held signal: `a() || b()` keeps `main`'s answer, reported by `a()` itself
+/// (a write shown), and the same with nothing writing `b` (so not by the grant).
+#[test]
+fn an_escaping_setter_is_no_held_decider() {
+    for (module, local) in [
+        ("export const [a, setA] = createSignal(false);", ""),
+        (
+            "",
+            "const [a, setA] = createSignal(false);\nconst s = setA;\nsetTimeout(() => s(true));",
+        ),
+        (
+            "",
+            "const [a, setA] = createSignal(false);\nprops.take(setA);",
+        ),
+        (
+            "",
+            "const [a, setA] = createSignal(false);\nObject.assign(window, { setA });",
+        ),
+    ] {
+        for write in ["setTimeout(() => setB(1));", ""] {
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\n{module}\nexport function App(props) {{\n{local}\nconst [b, setB] = createSignal(0);\n{write}\nif (a() || b()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+            );
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
 }

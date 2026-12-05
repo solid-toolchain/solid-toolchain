@@ -144,7 +144,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-use crate::calls::{Calls, Changes, Data, SolidPrimitive, Tracked};
+use crate::calls::{Calls, Changes, Data, Held, SolidPrimitive, Tracked};
 use crate::imports::{ImportKind, Imports};
 use crate::origins::Origins;
 use crate::values::{Value, Values};
@@ -473,6 +473,54 @@ pub fn static_chain<'b, 'a>(
             _ => return None,
         }
     }
+}
+
+/// What `expression` holds whenever it is evaluated, when a plain signal proven never to change
+/// decides it ([`Calls::held`]): a call with no argument (not optional, no spread) of the
+/// signal's accessor, through `!` (a boolean: never nullish) and TypeScript's wrappers. The
+/// grant of [`Changes::Never`] (research 2.2): a reader may let a logical's left operand or a
+/// conditional's test decided so select which branch runs, and must then keep the read itself
+/// what it is (a read of a source that does not change), and hold what the branch it opens
+/// reads to its own grant-tier policy. This fact does not fold by it (its answers stay
+/// `main`'s). `None` for anything else. `calls` is asked only for such a call.
+pub fn held<'c>(
+    scoping: &Scoping,
+    calls: impl FnOnce() -> &'c Calls,
+    expression: &Expression<'_>,
+) -> Option<Held> {
+    let mut negated = None;
+    let mut node = strip(expression);
+    while let Expression::UnaryExpression(unary) = node
+        && unary.operator == UnaryOperator::LogicalNot
+    {
+        solid_kernel::work::tick();
+        negated = Some(!negated.unwrap_or(false));
+        node = strip(&unary.argument);
+    }
+    let Expression::CallExpression(call) = node else {
+        return None;
+    };
+    if call.optional || !call.arguments.is_empty() {
+        return None;
+    }
+    let Expression::Identifier(callee) = strip(&call.callee) else {
+        return None;
+    };
+    let symbol = scoping
+        .get_reference(callee.reference_id.get()?)
+        .symbol_id()?;
+    let calls = calls();
+    if calls.tracked(symbol) != Some(Tracked::Accessor) {
+        return None;
+    }
+    let held = calls.held(symbol)?;
+    Some(match negated {
+        None => held,
+        Some(odd) => Held {
+            truthy: held.truthy != odd,
+            nullish: false,
+        },
+    })
 }
 
 /// Whether `expression` is a member read (a link of a chain), an optional chain's included.

@@ -31,6 +31,18 @@
 //! always completes abruptly (a `return`, a `throw`, an `if`/`else` that always does: the
 //! final return when it is one).
 //!
+//! A plain signal proven never to change (`Calls::held`) decides the branches it selects: when
+//! nothing else is found, a prop in the test's deciding position on a branch only it opens is
+//! evidence (`a() || props.f()`, `a` holding `false`, #198: [`Evidence::opened_change`]) in a
+//! component the module does not render alone (`CheckCx::renders_alone`); a signal's read
+//! there is not.
+//!
+//! The lifetime premise: every report assumes the component may still be mounted when the
+//! source changes (Solid's contract: a component lives while its sources change). One its
+//! parent unmounts first (a `<Show>` closed before the write) is reported too: whether a caller
+//! the module does not see renders it conditionally is not decidable from the module
+//! (`docs/rules/listing/components-return-once.md`, `signal_writes` `*-disposed-child`).
+//!
 //! The fixes move the condition into JSX: always a fragment around it (`<>{cond ? a : b}</>`,
 //! same rendering, now reactive), and `<Show>` or `<Switch>`/`<Match>` when those names can
 //! render the runtime's built-ins there (`CheckCx::built_ins_for_fix`: the fix imports one the
@@ -574,7 +586,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// decides, of a computed source that does not change, or of props constant at every site,
     /// `CheckCx::snapshot_constant`), or a local the props parameter's pattern binds at a key
     /// not constant at every render site. The props premise does not hold of a function only
-    /// ever called directly with primitives. One walk of the expression.
+    /// ever called directly with primitives. One walk of the expression; when it finds
+    /// nothing, a branch only a signal that never changes opens may still read a prop under the
+    /// props premise ([`Evidence::opened_change`], #198).
     fn changes(&self, expression: &Expression<'_>) -> bool {
         self.changes_in(expression, None)
     }
@@ -729,7 +743,94 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 _ => {}
             }
         }
-        false
+        // `main`'s answer found nothing: a read in the test's deciding position on a branch
+        // only a held signal selects (the test itself, not an alias).
+        building.is_none() && self.opened_change(expression)
+    }
+
+    /// Whether the test `expression`'s truthiness is, through branches only a plain signal
+    /// proven never to change selects (`Calls::held`, the grant of `Never`: `createSignal(false)`'s
+    /// `a() || b()` is `b()` whenever it runs, #198), that of a read proven able to move it. The
+    /// grant tier of research 2.2 and 2.9: asked only when [`Evidence::changes_in`] found
+    /// nothing (`main`'s answer), of the test itself (not of an alias), and only in a deciding
+    /// position: the test, through `!`, a logical whose left operand a held signal decides to
+    /// evaluate the right (whose value the logical then is), and a conditional whose test a
+    /// held signal decides (its selected branch). Anything else (an operator, a comparison, a
+    /// logical the constants or nothing decide) is no evidence: `(a() || b()) === 5` never
+    /// moves with `b`. The read in that position is evidence of one kind alone: a member (or a
+    /// member's call) of one of the component's props objects under the props premise
+    /// ([`Evidence::props_member`]), in a component the module does not render alone. A signal's read is not (nothing local proves it changes
+    /// after the component read it: a write may come before the read, be cleared, reset, or
+    /// write the same value). The decider's own read stays a read of a source that does not
+    /// change.
+    fn opened_change(&self, expression: &Expression<'_>) -> bool {
+        let cx = self.cx;
+        // Only where the props premise decides: a component the module does not render alone
+        // (`CheckCx::renders_alone`), so a caller it does not see may pass a getter. Rendered
+        // alone, the per-prop constancy decides, and what it cannot prove constant (a function
+        // literal, a frozen object's member) is no grant.
+        if cx
+            .calls()
+            .function(self.component.node_id())
+            .is_none_or(|id| cx.renders_alone(id))
+        {
+            return false;
+        }
+        let held = |node: &Expression<'_>| {
+            solid_semantic::evaluation::held(&cx.facts.scoping, || cx.calls(), node)
+        };
+        let mut node = expression;
+        // Whether a held signal selected the branch `node` is.
+        let mut opened = false;
+        loop {
+            solid_kernel::work::tick();
+            node = super::unwrap_ts(node.without_parentheses());
+            match node {
+                Expression::UnaryExpression(unary)
+                    if unary.operator == UnaryOperator::LogicalNot =>
+                {
+                    node = &unary.argument;
+                }
+                Expression::LogicalExpression(logical) => {
+                    let Some(held) = held(&logical.left) else {
+                        return false;
+                    };
+                    let right = match logical.operator {
+                        LogicalOperator::And => held.truthy,
+                        LogicalOperator::Or => !held.truthy,
+                        LogicalOperator::Coalesce => held.nullish,
+                    };
+                    if !right {
+                        // The logical is the held read itself.
+                        return false;
+                    }
+                    opened = true;
+                    node = &logical.right;
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    let Some(held) = held(&conditional.test) else {
+                        return false;
+                    };
+                    opened = true;
+                    node = if held.truthy {
+                        &conditional.consequent
+                    } else {
+                        &conditional.alternate
+                    };
+                }
+                Expression::CallExpression(call) if opened => {
+                    return matches!(
+                        super::unwrap_ts(call.callee.without_parentheses()),
+                        callee @ match_member_expression!(Expression)
+                            if self.props_member(callee.to_member_expression())
+                    );
+                }
+                node @ match_member_expression!(Expression) if opened => {
+                    return self.props_member(node.to_member_expression());
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Whether a fix that moves `tests` into JSX would still read a value the component's run
@@ -1066,11 +1167,16 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         let Some(snapshot) = captures.snapshot(symbol) else {
             return false;
         };
-        if !snapshot.candidates.is_empty() {
+        // A snapshot only a signal that never changes made one (`Snapshot::folded`) is no
+        // evidence here: a test asks its truthiness, which nothing proves moves.
+        if !snapshot.candidates.is_empty() || snapshot.folded {
             return false;
         }
-        // Policy: the first computed source the snapshot waits on decides.
-        if let Some(computed) = snapshot.pending_first()
+        // Policy: the first computed source the snapshot waits on decides (`main`'s). A test
+        // asks its truthiness: that another memo beside it changes value proves no branch
+        // moves, so this reader takes no grant from the others (research 2.9: silent, never a
+        // report the slots alone would add).
+        if let Some(&computed) = snapshot.pending.first()
             && !cx
                 .timing()
                 .is_some_and(|timing| timing.changes(cx.settled(), computed))
