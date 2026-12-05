@@ -525,7 +525,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   #149), or a local the props parameter's pattern binds. Unknown conditions
   (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
   they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
-  `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149), nor a memo
+  `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149) or by
+  every value its signals can take (`Calls::range`: `a() && b()`, `a` only ever written `1` or
+  `2`, is always truthy, #207), nor a memo
   that re-runs to the same value (`Timing::changes`, #149), a branch the constants never take, a return a
   finalizer overrides, a function only ever called with primitives
   (`FunctionUse::primitive_calls_only`) or used only as the rows of a `const` list of constants
@@ -855,6 +857,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   does (`Snapshot::folded`), in a component the module does not render alone
   (`CheckCx::renders_alone`). Where only memos are read, the first one decides whether the
   snapshot waits on a change (`Snapshot::waits_on_a_change`), or that grant does.
+  A product that is `+0` whatever its sources hold reads no change (`Calls::range`: one factor
+  only ever `0`, the other only ever a finite literal at least `+0`; `0 * b()`, `n() * m()`
+  with `m` always `0`, #207); one that may be `NaN` or `-0` (`Infinity`, a negative or unknown
+  write) is a snapshot as before.
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes. A component its parent unmounts before the source changes is reported too;
   a caller the module does not see may render it conditionally.

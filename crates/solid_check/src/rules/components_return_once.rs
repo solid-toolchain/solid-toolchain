@@ -23,7 +23,9 @@
 //! `localStorage`, a module `let`, an imported context or flag, a global: it may hold the same
 //! value forever, and the branch taken is then the only one); a truthiness settled whatever
 //! the unknown parts hold ([`settled_at`]: `x && false`, `x || FORCE`, `[s()]`, `typeof x`;
-//! through a `const` of the component's too, `const ok = props.v || FORCE`, #149); a
+//! through a `const` of the component's too, `const ok = props.v || FORCE`, #149), or whatever
+//! values its signals take (`Calls::range`: `a() && b()`, `a` only ever written `1` or `2`, is
+//! always truthy, #207: [`Evidence::flips_never`]); a
 //! branch the constants never take; a return a finalizer that always completes abruptly
 //! overrides; a function only ever called directly with primitives, or (per-prop constancy,
 //! #159) used only as the rows of a `const` list of constants (`ROWS.map(Row)`, `<For
@@ -570,9 +572,10 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
 
     /// Whether `test`, an `if`'s or a final conditional's test, decides differently once
     /// the component ran: its truthiness is not settled ([`settled_at`]: `x && false`,
-    /// `x || FORCE`, `[s()]`, a folded `const`), and [`Evidence::changes`].
+    /// `x || FORCE`, `[s()]`, a folded `const`), [`Evidence::changes`], and some read in it
+    /// can flip its truthiness ([`Evidence::flips_never`] does not hold).
     fn decides(&self, test: &Expression<'_>) -> bool {
-        self.settled(test).is_none() && self.changes(test)
+        self.settled(test).is_none() && self.changes(test) && !self.flips_never(test)
     }
 
     /// Whether `expression`'s value is proven able to change: it reads, whenever it is
@@ -1086,7 +1089,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         self.truthiness.get_or_init(|| {
             let mut settled = FxHashMap::default();
             for &(symbol, init) in self.consts() {
-                if let Some(truthy) = settled_at(self.cx, init, SETTLED_DEPTH, Some(&settled)) {
+                if let Some(truthy) =
+                    settled_at(self.cx, init, SETTLED_DEPTH, Some(&settled), false)
+                {
                     settled.insert(symbol, truthy);
                 }
             }
@@ -1096,7 +1101,17 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
 
     /// [`settled_at`], through the component's `const`s ([`Evidence::truthiness`]).
     fn settled(&self, test: &Expression<'_>) -> Option<bool> {
-        settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()))
+        settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()), false)
+    }
+
+    /// Whether `test`'s truthiness is settled by what every value of the sources it reads
+    /// shares (`Calls::range`: `a() && b()`, `a` written `1` then `2`, `b` holding `2`, is
+    /// always truthy), as [`settled_at`] settles it. A read that changes among values of one
+    /// truthiness never decides differently. Silence only: asked of a test already proven to
+    /// change ([`Evidence::changes`]), never to choose which branch is walked or which read is
+    /// evidence (a branch it opens may hold a read that is no evidence otherwise).
+    fn flips_never(&self, test: &Expression<'_>) -> bool {
+        settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()), true).is_some()
     }
 
     fn aliases(&self) -> &FxHashMap<SymbolId, bool> {
@@ -1367,15 +1382,29 @@ const SETTLED_DEPTH: usize = 32;
 /// `bindings`: the truthiness of the component's `const`s ([`Evidence::truthiness`]), read
 /// where `test` is one of them as a whole (#149: `const ok = props.v || FORCE; if (ok)` is as
 /// settled as `if (props.v || FORCE)`).
+///
+/// `ranges`: a call of a signal's or a memo's accessor whose every value the module knows
+/// (`Calls::range`) has the truthiness they all share. A fact about values, not about which
+/// reads are evidence: only [`Evidence::flips_never`] asks it (a branch a range opens may read
+/// what is no evidence otherwise).
 fn settled_at(
     cx: &CheckCx<'_, '_>,
     test: &Expression<'_>,
     depth: usize,
     bindings: Option<&FxHashMap<SymbolId, bool>>,
+    ranges: bool,
 ) -> Option<bool> {
     solid_kernel::work::tick();
     let test = super::unwrap_ts(test.without_parentheses());
     if let Some(truthy) = cx.values().of(&cx.facts.scoping, test).truthy() {
+        return Some(truthy);
+    }
+    if ranges
+        && let Expression::CallExpression(_) = test
+        && let Some(truthy) =
+            solid_semantic::evaluation::range(&cx.facts.scoping, || cx.calls(), test)
+                .and_then(|range| range.truthy)
+    {
         return Some(truthy);
     }
     if let Expression::Identifier(identifier) = test {
@@ -1386,7 +1415,7 @@ fn settled_at(
             .and_then(|symbol| bindings?.get(&symbol).copied());
     }
     let depth = depth.checked_sub(1)?;
-    let at = |node: &Expression<'_>| settled_at(cx, node, depth, bindings);
+    let at = |node: &Expression<'_>| settled_at(cx, node, depth, bindings, ranges);
     match test {
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::LogicalNot => at(&unary.argument).map(|truthy| !truthy),
@@ -1575,12 +1604,15 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
         self.visit_expression(&statement.test);
         let truthy = self.evidence.settled(&statement.test);
-        // A narrowed test decides the same way on every run, so its branch runs as plain code,
-        // unless a return there is itself a conditional or logical choice that may change:
-        // only the early return's report covers that stale choice (review of #166, round 4).
+        // A narrowed test, or one whose truthiness never flips whatever values its sources
+        // take ([`Evidence::flips_never`]), decides the same way on every run, so its branch
+        // runs as plain code, unless a return there is itself a conditional or logical choice
+        // that may change: only the early return's report covers that stale choice (review of
+        // #166, round 4).
         let changes = truthy.is_none()
             && self.evidence.changes(&statement.test)
-            && !(self.evidence.narrowed_read(&statement.test)
+            && !((self.evidence.narrowed_read(&statement.test)
+                || self.evidence.flips_never(&statement.test))
                 && !self.changing_choice(&statement.consequent)
                 && !statement
                     .alternate

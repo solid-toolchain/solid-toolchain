@@ -679,7 +679,8 @@ fn a_truthiness_settled_whatever_the_rest_holds_not_reported() {
 /// times; a return after an `if`/`else` that always returns is dead.
 #[test]
 fn returns_the_condition_does_not_decide_not_reported() {
-    let signal = "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(1);\nexport const bump = () => set(2);\n";
+    // `set(0)` flips the truthiness: `set(2)` would not (`Calls::range`, #207).
+    let signal = "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(1);\nexport const bump = () => set(0);\n";
     for body in [
         "export function A(props) { try { if (props.on) return <i />; } finally { return <b>fin</b>; } }",
         "export function A(props) { do { return <i>yes</i>; } while (props.on); }",
@@ -1095,6 +1096,19 @@ fn sources_no_write_can_change_not_reported() {
             assert_none(RULE, &format!("{declarations}{}", page(test)));
         }
     }
+    // Writes of other values of the same truthiness, from a timer: the test never flips
+    // (`Calls::range`, #207; runtime: `signal_writes` `flip-never-*`).
+    for declarations in [
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetTimeout(() => setS(0.0));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetTimeout(() => setS(''));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(() => null));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false, { equals: false });\nsetTimeout(() => setS(false));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(1);\nsetTimeout(() => setS('x'));\nexport const more = () => setS(1e999);",
+    ] {
+        for test in ["s()", "!s()", "(s())", "!!s() && true"] {
+            assert_none(RULE, &format!("{declarations}{}", page(test)));
+        }
+    }
     let narrowed = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nfunction never() { setS(true); }";
     // The read not alone, through a `const`, compared loosely or with what is no literal:
     // `main`'s answer (a conservative report here: the test never changes).
@@ -1120,12 +1134,14 @@ fn sources_no_write_can_change_not_reported() {
         "import { createSignal } from 'solid-js';\nimport { isServer } from '@solidjs/web';\nconst [s, setS] = createSignal(false);\nif (!isServer) setTimeout(() => setS(true));",
         // Before mount, in the component's body: Solid 2.0 defers it, the body read the old value.
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport function Other() { setS(true); return null; }",
-        // The initial literal, then another; a literal of other text; not a literal.
+        // The initial literal, then another; a literal of other text, or not a literal, of
+        // the other truthiness (one of the same never flips the test: `Calls::range`, #207).
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => { setS(false); setS(true); });",
-        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetTimeout(() => setS(0.0));",
-        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(() => false));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetTimeout(() => setS(0.5));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS(() => true));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nsetTimeout(() => setS((v) => !v));",
         // Options (`equals: false` notifies on every write), an optimistic signal.
-        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false, { equals: false });\nsetTimeout(() => setS(false));",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false, { equals: false });\nsetTimeout(() => setS(true));",
         "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nsetTimeout(() => setS(false));",
         "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nfunction never() { setS(true); }",
         // Only in a branch the constants never take: not ruled out (#173; a conservative
@@ -1379,11 +1395,14 @@ fn only_a_proof_narrows_and_a_source_not_shown_silences_only_its_own_read() {
     for declaration in [inert, setterless].into_iter().chain(not_shown) {
         assert_none(RULE, &page(declaration, "!a()"));
     }
-    // Beside a read that changes whenever the test runs, in either order: no tier silences it.
+    // Beside a read that changes whenever the test runs, in either order: no tier silences it,
+    // unless every value the signals can take settles the test's truthiness (`Calls::range`,
+    // #207: `b() && a()`, `a` only ever `false`, is always falsy).
     for declaration in [shown, inert, setterless].into_iter().chain(not_shown) {
         for test in ["b() || a()", "a() + b()", "b() + a()", "b() && a()"] {
             let source = page(declaration, test);
-            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+            let reports = usize::from(!(declaration == setterless && test == "b() && a()"));
+            assert_eq!(check(RULE, &source).len(), reports, "{source}");
         }
     }
     // Behind a source not shown to change (`Changes::NotShown`), a read that may not run is no
@@ -1450,33 +1469,31 @@ fn a_signal_that_never_changes_decides_only_its_own_branch() {
     // The branch it skips is never read; a sibling that does not change, an unknown call, a
     // memo over a dead branch or a derived signal decides nothing new. The inert guard's read
     // beside them keeps `main`'s conservative report (its setter's use is a write shown: only
-    // its lone read is narrowed); nothing it decides adds one.
-    for (init, test) in [
-        ("false", "a() && b()"),
-        ("false", "a() ? b() : 1"),
-        ("false", "a() ?? b()"),
-        ("true", "a() || b()"),
-        ("false", "false ? b() : a()"),
-        ("false", "a() || (false && b())"),
-        ("false", "a() || c()"),
-        ("false", "a() || hold()"),
+    // its lone read is narrowed), unless the test's truthiness never flips whatever values its
+    // signals take (`Calls::range`, #207: `a() && b()`, `a` only ever `false`, is always falsy;
+    // `signal_writes` `flip-never-*`); nothing it decides adds one.
+    for (init, test, inert_reports) in [
+        ("false", "a() && b()", 0),
+        ("false", "a() ? b() : 1", 0),
+        ("false", "a() ?? b()", 1),
+        ("true", "a() || b()", 0),
+        ("false", "false ? b() : a()", 0),
+        ("false", "a() || (false && b())", 0),
+        ("false", "a() || c()", 0),
+        ("false", "a() || hold()", 1),
         // Not in the test's deciding position (an operator between): no grant.
-        ("false", "(a() || b()) && 1"),
-        ("false", "(a() || b()) === 5"),
-        ("false", "a() || b() === 5"),
-        ("false", "a() || b() + 1"),
-        ("false", "a() || m()"),
-        ("false", "a() || d()"),
-        ("false", "a()"),
+        ("false", "(a() || b()) && 1", 1),
+        ("false", "(a() || b()) === 5", 1),
+        ("false", "a() || b() === 5", 1),
+        ("false", "a() || b() + 1", 1),
+        ("false", "a() || m()", 1),
+        ("false", "a() || d()", 1),
+        ("false", "a()", 0),
     ] {
         let [setterless, inert] = guards(init);
         assert_none(RULE, &page(&setterless, test));
         let source = page(&inert, test);
-        assert_eq!(
-            check(RULE, &source).len(),
-            usize::from(test != "a()"),
-            "{source}"
-        );
+        assert_eq!(check(RULE, &source).len(), inert_reports, "{source}");
     }
     // Not a proof: a function given, a value not written as a primitive literal.
     for guard in [
@@ -1683,4 +1700,150 @@ fn an_escaping_setter_is_no_held_decider() {
             assert_eq!(check(RULE, &source).len(), 1, "{source}");
         }
     }
+}
+
+/// #207: a test whose truthiness every value its signals can take settles never decides
+/// differently (`Calls::range`): `a() && b()` with `a` written `1` then `2` and `b` holding `2`
+/// is always truthy, in either operand order. A write of the other truthiness, of a value the
+/// module does not know, or through a use it does not follow keeps the report. Runtime:
+/// `signal_writes` `main-fp-*-same-truthiness` (silent, equal), `keep-flip-*` (stale).
+#[test]
+fn a_test_whose_truthiness_never_flips_is_not_reported() {
+    let page = |declarations: &str, test: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App(props) {{\n{declarations}\nif ({test}) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        )
+    };
+    let reachable = "const [b] = createSignal(2);\nconst [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));";
+    let changing = "const [a] = createSignal(1);\nconst [b, setB] = createSignal(2);\nsetTimeout(() => setB(3));";
+    for (declarations, test) in [
+        (reachable, "a() && b()"),
+        (reachable, "b() && a()"),
+        (reachable, "!a() || !b()"),
+        (changing, "b() && a()"),
+        (changing, "a() ? b() : 0"),
+        (
+            "const [a, setA] = createSignal('x');\nsetTimeout(() => setA('y'));\nsetTimeout(() => setA((v) => 'z'));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(''));\nsetTimeout(() => setA(null));",
+            "a() || false",
+        ),
+    ] {
+        assert_none(RULE, &page(declarations, test));
+    }
+    // Always falsy, so the test is what it opens: a prop, which may change (the props premise).
+    let source = page(
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(''));\nsetTimeout(() => setA(null));",
+        "a() || props.on",
+    );
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    for (declarations, test) in [
+        // The other truthiness: `2` to `0`, `'x'` to `''`, `1` to `null`.
+        (
+            "const [b] = createSignal(2);\nconst [a, setA] = createSignal(2);\nsetTimeout(() => setA(0));",
+            "a() && b()",
+        ),
+        (
+            "const [a, setA] = createSignal('x');\nsetTimeout(() => setA(''));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(() => null));",
+            "a()",
+        ),
+        // A value the module does not know: a prop, a global, a computed value, an updater.
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(props.v));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(NaN));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(-0));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(0n));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA((v) => v - 1));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA({ valueOf: () => 0 }));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(async () => 1));",
+            "a()",
+        ),
+        // A use the facts do not follow: passed on, aliased, `.call`, a spread.
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));\nregister(setA);",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nconst set = setA;\nsetTimeout(() => set(0));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA.call(null, 0));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nconst v = [0];\nsetTimeout(() => setA(...v));",
+            "a()",
+        ),
+        // The closed world of the setter's uses (checklist M): exported, handed to the global
+        // object, called through `Reflect.apply` or a sequence, written through `eval` (an
+        // opaque module reports nothing: `main`'s answer, silent, so not listed).
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));\nexport { setA };",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));\nObject.assign(window, { setA });",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => Reflect.apply(setA, null, [0]));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => (0, setA)(0));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA((0)));",
+            "a()",
+        ),
+        // A derived signal, a nullish test.
+        (
+            "const [a, setA] = createSignal(() => 1);\nsetTimeout(() => setA(2));",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));",
+            "a() ?? props.on",
+        ),
+    ] {
+        let source = page(declarations, test);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // A test that never flips runs its branch as plain code, but a changing choice it returns
+    // keeps the early return's report (review of #166, round 4), as for a narrowed read.
+    let source = page(
+        "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));\nconst [c, setC] = createSignal(false);\nsetTimeout(() => setC(true));",
+        "a()",
+    )
+    .replace("return <i>yes</i>;", "return c() ? <i>x</i> : <b>y</b>;");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    // A final conditional return whose test never flips: silent.
+    let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));\nreturn a() ? <i>yes</i> : <b>no</b>;\n}";
+    assert_none(RULE, source);
 }

@@ -144,7 +144,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-use crate::calls::{Calls, Changes, Data, Held, SolidPrimitive, Tracked};
+use crate::calls::{Calls, Changes, Data, Held, Range, SolidPrimitive, Tracked};
 use crate::imports::{ImportKind, Imports};
 use crate::origins::Origins;
 use crate::values::{Value, Values};
@@ -521,6 +521,36 @@ pub fn held<'c>(
             nullish: false,
         },
     })
+}
+
+/// What every value `expression` can hold shares, when the module knows each one
+/// ([`Calls::range`]): a primitive literal written as such, or a call with no argument (not
+/// optional, no spread) of a plain signal's or a memo's accessor whose values the module knows,
+/// through parentheses and TypeScript's wrappers. A fact about values, not time: the read may
+/// change among them, and still subscribes. `None` for anything else. `calls` is asked only for
+/// such a call.
+pub fn range<'c>(
+    scoping: &Scoping,
+    calls: impl FnOnce() -> &'c Calls,
+    expression: &Expression<'_>,
+) -> Option<Range> {
+    let node = strip(expression);
+    if let Some(range) = Range::literal(node) {
+        return Some(range);
+    }
+    let Expression::CallExpression(call) = node else {
+        return None;
+    };
+    if call.optional || !call.arguments.is_empty() {
+        return None;
+    }
+    let Expression::Identifier(callee) = strip(&call.callee) else {
+        return None;
+    };
+    let symbol = scoping
+        .get_reference(callee.reference_id.get()?)
+        .symbol_id()?;
+    calls().range(symbol)
 }
 
 /// Whether `expression` is a member read (a link of a chain), an optional chain's included.
