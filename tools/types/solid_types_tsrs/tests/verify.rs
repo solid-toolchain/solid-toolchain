@@ -821,6 +821,14 @@ const INTERNAL: Probe = Probe {
     id: "probe/internal",
     edits: &[("n = 1;", "n = \"bad\";")],
 };
+/// opus-23 round 3, N2: the edit completes `@internal` across its boundary (an `@` before an
+/// existing `internal`), so neither the original text nor any replacement holds the tag. The
+/// edited text does, and is checked; under `stripInternal` the completed tag also drops the
+/// export from the emit, which changes the surface, so this row is withheld either way.
+const INTERNAL_SPLIT: Probe = Probe {
+    id: "probe/internal-split",
+    edits: &[("/** ", "/** @"), ("n = 1;", "n = \"bad\";")],
+};
 
 /// opus-23 round 2, B1: the declaration emit hides types an importer still reads. A `private`
 /// member is printed without its type (`private x;`), yet `new A()["x"]` is typed; an
@@ -832,7 +840,7 @@ const INTERNAL: Probe = Probe {
 fn a_fix_behind_what_the_emit_hides_is_withheld() {
     let importer = |use_: &str| format!("{IMPORTS_A}const k: number = {use_};\nexport {{ k }};\n");
     let strip = config_with("\"stripInternal\": true");
-    let rows: [(&Probe, String, &str, String); 4] = [
+    let rows: [(&Probe, String, &str, String); 5] = [
         (
             &PRIVATE_FIELD,
             TSCONFIG.to_owned(),
@@ -855,6 +863,12 @@ fn a_fix_behind_what_the_emit_hides_is_withheld() {
             &INTERNAL,
             strip,
             "/** @internal */\nexport const n = 1;\n",
+            "import { n } from \"./a\";\nconst k: number = n;\nexport { k };\n".to_owned(),
+        ),
+        (
+            &INTERNAL_SPLIT,
+            config_with("\"stripInternal\": true"),
+            "/** internal */\nexport const n = 1;\n",
             "import { n } from \"./a\";\nconst k: number = n;\nexport { k };\n".to_owned(),
         ),
     ];

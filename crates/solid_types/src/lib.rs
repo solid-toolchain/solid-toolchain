@@ -1272,13 +1272,12 @@ impl TsrsOracle {
         edits: &[solid_kernel::Edit],
     ) -> Verdict {
         let shifts = Shifts::new(text, edits);
-        // `@internal` (in the text or the edits): under `stripInternal` the emit leaves the
-        // declaration out on both sides while importers still read it, whatever the program's
-        // options say (opus-23 round 2).
+        // `@internal` (in the text or the edited text): under `stripInternal` the emit leaves
+        // the declaration out on both sides while importers still read it, whatever the
+        // program's options say (opus-23 round 2). The edited text, not the replacements: an
+        // edit can complete the tag across its boundary (`@` before an existing `internal`).
         let mut same = !text.contains("@internal")
-            && !edits
-                .iter()
-                .any(|edit| edit.replacement.contains("@internal"));
+            && edited(text, edits).is_some_and(|edited| !edited.contains("@internal"));
         for (project, before) in projects.iter().zip(before) {
             solid_kernel::work::tick();
             let mut entries = Vec::new();
