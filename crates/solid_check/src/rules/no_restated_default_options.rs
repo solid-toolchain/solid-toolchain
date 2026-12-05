@@ -22,9 +22,16 @@
 //! - **Value** (`defaults::literal`): the default boolean, written as a boolean literal, the
 //!   literal `as const`, or `!0`/`!1`, in any parentheses (a bare JSX attribute is `true`). Each
 //!   reads, calls and writes nothing, so removing it removes no effect, and TypeScript 7.0.2
-//!   accepts each where it restates the default. Nothing wider (an assertion to another type,
-//!   `satisfies`, a comparison, `??`, ...: TypeScript reports those itself, rev-facts-pr28 B2,
-//!   sol-facts-pr28 #1).
+//!   accepts each where it restates the default. Any other form (a name, an operator, a type
+//!   assertion: #71 item 5) only where two facts prove it the default: the constants fold it to
+//!   that boolean (`CheckCx::value`), and evaluating it runs no user code and completes in every
+//!   build, a suspension counted (`CheckCx::effects`, research C5). TypeScript reports many of
+//!   those forms itself (rev-facts-pr28 B2, sol-facts-pr28 #1), so they are reported only where
+//!   it is known to report nothing in the span (`CheckCx::report_where_unreported`: a file it
+//!   does not check, or the type layer's answer). A `const` read (`keyed={K}`) stays silent: the
+//!   oracle does not prove the `const` initialized where the value is read (a component
+//!   rendered before the module's `const K = true` throws on `K`; without the prop it would
+//!   not).
 //! - **Who else supplies it, and who can tell**: for a prop, the component's props
 //!   (`Render::component_props`: it is the one entry of its name, with no spread before or
 //!   after it, gate-pr28; a `__proto__` prop is an own prop since #55, and a module naming it
@@ -33,7 +40,10 @@
 //!   options argument itself, with no spread, no `__proto__`, every key's name known, the
 //!   option defined once as `name: value`, and no other property that could observe the
 //!   object (a getter, a setter, a method, a value that may be a function Solid calls on it:
-//!   sol-pr28-r2 P1). For both, the module names no prototype
+//!   sol-pr28-r2 P1). That last test asks what a value is, not what evaluating it runs, so the
+//!   effects oracle does not decide it (`solid_semantic::defaults`: `fallback: fb` runs nothing
+//!   and is a function the server's `mapArray` calls on the object). For both, the module names
+//!   no prototype
 //!   (`CheckCx::standard_prototypes`): a `keyed` defined on `Object.prototype` is what the
 //!   runtime reads once the own one is gone (sol-pr28-r2 P2). That another module leaves
 //!   `Object.prototype` alone is the premise every fact rests on.
@@ -55,26 +65,34 @@
 //!
 //! Not reported: `<Match>` (it returns its props, so whatever holds the value may see whether
 //! `keyed` is there, sol-pr28 P1), options read by presence (`loadingValue: undefined`),
-//! defaults of `undefined`, an options object reached through a name, a spread of either kind,
+//! defaults of `undefined`, a value the facts do not prove (a `const` read, a call, a member
+//! read, a conversion), a value not a literal form where TypeScript may report something in
+//! its span, an options object reached through a name, a spread of either kind,
 //! an options object with an accessor, a method or a value that is not a literal, a template
 //! or an arrow function, a module that names a prototype, another module's `For`/`Show`, an
 //! unbound built-in, a `<Show>` whose lowering is unknown.
 //!
 //! Cost: one pass over each element's attributes and each call's object-literal arguments for
-//! the trigger (a listed name with a literal value); only then are the facts asked: the call
-//! graph (once per module, the host's aliases read once with it), a hash lookup per candidate,
+//! the trigger (a listed name with a literal value, or a name or an operator); only then are the
+//! facts asked: the call graph (once per module, the host's aliases read once with it), a hash
+//! lookup per candidate,
 //! the object's keys and the options fact (one pass each), the prototype evidence (one search
-//! of the source per module), the `<Show>` lowering (once per module) and, last, for a prop, the render facts (the module
-//! planned once, on the first candidate that reaches it).
+//! of the source per module), for a value not a literal form the constants and the effects
+//! oracle (each built once per module; the value folded and walked once), the `<Show>` lowering
+//! (once per module) and, last, for a prop, the render facts (the module planned once, on the
+//! first candidate that reaches it).
 
 use oxc_ast::ast::{
-    Argument, CallExpression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXElement,
-    ObjectExpression, ObjectPropertyKind,
+    Argument, CallExpression, Expression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue,
+    JSXElement, ObjectExpression, ObjectPropertyKind,
 };
-use solid_kernel::Suggestion;
+use oxc_span::Span;
+use solid_kernel::{Diagnostic, Suggestion};
 use solid_plan::effective::Sole;
 use solid_semantic::Needs;
-use solid_semantic::defaults::{self, Restates};
+use solid_semantic::defaults::{self, Restates, Written};
+use solid_semantic::effects::{Ask, Builds};
+use solid_semantic::values::{Const, Value};
 
 use crate::fix::{self, PlainComments};
 use crate::{Check, CheckCx, Visits};
@@ -101,7 +119,7 @@ impl Check for NoRestatedDefaultOptions {
 
     fn needs(&self) -> Needs {
         // `CheckCx::render` plans the module on first use, for a candidate prop only.
-        Needs::JSX | Needs::TYPES
+        Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
     fn visits(&self) -> Visits {
@@ -114,7 +132,8 @@ impl Check for NoRestatedDefaultOptions {
 
     fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
         let opening = &element.opening_element;
-        // Cheap first: an attribute with a listed name and a literal value.
+        // Cheap first: an attribute with a listed name and a literal value, or one that may fold
+        // to a boolean.
         let mut candidates = opening
             .attributes
             .iter()
@@ -130,9 +149,14 @@ impl Check for NoRestatedDefaultOptions {
                     return None;
                 }
                 let stated = match &attribute.value {
-                    None => true,
+                    None => Stated::Literal(true),
                     Some(JSXAttributeValue::ExpressionContainer(container)) => {
-                        defaults::literal(container.expression.as_expression()?)?
+                        let value = container.expression.as_expression()?;
+                        match defaults::literal(value) {
+                            Some(stated) => Stated::Literal(stated),
+                            None if may_fold(value) => Stated::Other(value),
+                            None => return None,
+                        }
                     }
                     Some(_) => return None,
                 };
@@ -153,9 +177,11 @@ impl Check for NoRestatedDefaultOptions {
             let Some(default) = component.default_of(name) else {
                 continue;
             };
-            if stated != default.value {
-                continue;
-            }
+            let written = match stated {
+                Stated::Literal(stated) if stated == default.value => Written::Literal,
+                Stated::Other(value) if folds(cx, value, default.value) => Written::Folded,
+                _ => continue,
+            };
             if default.restates == Restates::UnlessLowered {
                 let Ok(lowering) = cx.show_lowering() else {
                     return;
@@ -184,13 +210,14 @@ impl Check for NoRestatedDefaultOptions {
                 ),
                 fix.into_iter().collect(),
             );
-            cx.report_unless_rejected(&REJECTED, attribute.span, diagnostic);
+            report(cx, written, attribute.span, diagnostic);
         }
     }
 
     fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
-        // Cheap first: an object literal argument with a listed name and a literal value
-        // (any argument: which one holds the options is the primitive's).
+        // Cheap first: an object literal argument with a listed name and a literal value, or
+        // one that may fold to a boolean (any argument: which one holds the options is the
+        // primitive's).
         let triggered = call.arguments.iter().any(
             |argument| matches!(argument, Argument::ObjectExpression(object) if may_restate(object)),
         );
@@ -220,7 +247,9 @@ impl Check for NoRestatedDefaultOptions {
             return;
         }
         let keys = cx.keys(object);
-        let Ok(restated) = defaults::restated(object, options, &keys) else {
+        let Ok(restated) = defaults::restated(object, options, &keys, |value, default| {
+            may_fold(value) && folds(cx, value, default)
+        }) else {
             return;
         };
         let alone = object.properties.len() == 1 && argument + 1 == call.arguments.len();
@@ -253,13 +282,69 @@ impl Check for NoRestatedDefaultOptions {
                 ),
                 fix.into_iter().collect(),
             );
-            cx.report_unless_rejected(&REJECTED, property.span, diagnostic);
+            report(cx, restated.written, property.span, diagnostic);
         }
     }
 }
 
+/// How an attribute's value is written, before the component is known.
+#[derive(Clone, Copy)]
+enum Stated<'e, 'a> {
+    /// One of [`defaults::literal`]'s forms (a bare attribute is `true`).
+    Literal(bool),
+    /// A form the constants may fold to a boolean ([`may_fold`]): decided by [`folds`].
+    Other(&'e Expression<'a>),
+}
+
+/// What [`folds`] asks of the effects oracle: every build, and a suspension counts (an `await`
+/// lets other jobs run where it is written; removing it would not).
+const EVALUATED: Ask = Ask {
+    builds: Builds::Every,
+    suspends: true,
+};
+
+/// Whether `value`, written in a form that is not one of [`defaults::literal`]'s, restates the
+/// boolean `default`: the constants fold it to that boolean (`CheckCx::value`), and evaluating
+/// it runs no user code and completes normally in every build (`CheckCx::effects`), so removing
+/// it removes nothing that runs (#71 item 5). A `const` read (`keyed={K}`) is not pure to the
+/// oracle where it is not proven initialized (a component may render before the module's
+/// `const` is: the read throws, and the removal would not).
+fn folds(cx: &CheckCx<'_, '_>, value: &Expression<'_>, default: bool) -> bool {
+    matches!(cx.value(value), Value::Known(Const::Bool(stated)) if stated == default)
+        && cx.effects().expression(EVALUATED, value).is_pure()
+}
+
+/// Whether `value` is written in a form the constants may fold to a boolean: a boolean
+/// literal under type syntax other than `as const`, a name, or an operator. A cheap test,
+/// before any fact is asked: never a function, an object, a call, a member read or JSX.
+fn may_fold(value: &Expression<'_>) -> bool {
+    matches!(
+        value.get_inner_expression(),
+        Expression::BooleanLiteral(_)
+            | Expression::Identifier(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::LogicalExpression(_)
+            | Expression::ConditionalExpression(_)
+            | Expression::SequenceExpression(_)
+    )
+}
+
+/// Reports `diagnostic` at `span` as TypeScript allows: a literal form is accepted wherever it
+/// restates the default, so it is reported unless TypeScript rejects the prop or property
+/// (`CheckCx::report_unless_rejected`); any other form only where TypeScript is known to report
+/// nothing in its span (`CheckCx::report_where_unreported`: a file it does not check, or the
+/// type layer's answer), since TypeScript has diagnostics of its own on many of them.
+fn report(cx: &mut CheckCx<'_, '_>, written: Written, span: Span, diagnostic: Diagnostic) {
+    match written {
+        Written::Literal => cx.report_unless_rejected(&REJECTED, span, diagnostic),
+        Written::Folded => cx.report_where_unreported(span, diagnostic),
+    }
+}
+
 /// Whether `object` has a property of a listed name ([`defaults::NAMES`]) whose value is a
-/// literal boolean ([`defaults::literal`]): the trigger, before any fact is asked.
+/// literal boolean ([`defaults::literal`]) or may fold to one ([`may_fold`]): the trigger,
+/// before any fact is asked.
 fn may_restate(object: &ObjectExpression<'_>) -> bool {
     object.properties.iter().any(|property| {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
@@ -269,6 +354,6 @@ fn may_restate(object: &ObjectExpression<'_>) -> bool {
             .key
             .static_name()
             .is_some_and(|name| defaults::NAMES.iter().any(|listed| name == *listed))
-            && defaults::literal(&property.value).is_some()
+            && (defaults::literal(&property.value).is_some() || may_fold(&property.value))
     })
 }

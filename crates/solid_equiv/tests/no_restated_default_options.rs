@@ -212,6 +212,47 @@ export const App = () => {
 "#,
         Fixed(1),
     ),
+    // #71 item 5 (research C5): values written in another form than a literal, which the
+    // constants fold to the default and whose evaluation the effects oracle proves runs no user
+    // code, in a file TypeScript does not check (elsewhere they wait for its answer).
+    (
+        "folded-values",
+        r#"// @ts-nocheck
+import { For, Show, createEffect, createMemo, createSignal, mapArray } from "solid-js";
+import { log } from "solid-equiv";
+const [rows, setRows] = createSignal([1, 2, 3]);
+const [user, setUser] = createSignal({ name: "ada" });
+function A(props) {
+  return <section>{props.children}</section>;
+}
+export const App = () => {
+  const count = createMemo(() => { log("count " + rows().length); return rows().length * 2; }, { lazy: (0, false) });
+  createEffect(() => rows().length, (v) => { log("effect " + v); }, { defer: !!0, name: "e" });
+  const mapped = mapArray(rows, (row) => { log("map " + row); return <i>{row}</i>; }, { keyed: 1 === 1 });
+  return (
+    <div>
+      <button onClick={() => setRows((r) => [r[2], r[0], 9])}>shuffle</button>
+      <button onClick={() => setUser(user() ? null : { name: "bob" })}>toggle</button>
+      <ul>
+        <For each={rows()} keyed={(0, true)}>
+          {(row, i) => { log("row " + row); return <li>{row}:{i()}</li>; }}
+        </For>
+        <For each={rows()} keyed={!!1}>{(row) => <li>{row}</li>}</For>
+      </ul>
+      <A>
+        <Show when={user()} keyed={(0, false)} fallback={<i>none</i>}>
+          {(u) => <b>{u().name}</b>}
+        </Show>
+        <hr />
+      </A>
+      <p>{count()}</p>
+      {mapped()}
+    </div>
+  );
+};
+"#,
+        Fixed(6),
+    ),
     // ---- Not reported: the removal changes something -------------------------------------------
     // sol-pr28 P1: `Match` returns its props; a holder sees whether `keyed` is there.
     (
@@ -387,6 +428,69 @@ export const App = () => {
 };
 "#,
         differs("keyed: true, ", ""),
+    ),
+    // The same with a folded value: the other properties' test asks what a value is, which
+    // the effects oracle does not answer (reading `fallback` runs nothing).
+    (
+        "maparray-fallback-by-name-folded",
+        r#"// @ts-nocheck
+import { mapArray } from "solid-js";
+function fallback() {
+  return "keyed" in this ? "explicit" : "missing";
+}
+export const App = () => {
+  const rows = mapArray(() => [], (x) => x, { keyed: !!1, fallback });
+  return <b>{rows()}</b>;
+};
+"#,
+        differs("keyed: !!1, ", ""),
+    ),
+    // #71 item 5 left out: a `const` read the oracle does not prove initialized. Evaluated
+    // before the module's `const`, the read throws; without the prop nothing does.
+    (
+        "for-keyed-const-before-init",
+        r#"// @ts-nocheck
+import { For } from "solid-js";
+import { log } from "solid-equiv";
+let early = null;
+try {
+  early = <For each={[1, 2]} keyed={K}>{(x) => <b>{x}</b>}</For>;
+} catch (e) {
+  log("threw " + e.name);
+}
+const K = true;
+export const App = () => <div>{early}</div>;
+"#,
+        differs(" keyed={K}", ""),
+    ),
+    // A value whose evaluation runs code (a getter): the constants do not know it, and removing
+    // it would remove the run.
+    (
+        "for-keyed-getter-read",
+        r#"// @ts-nocheck
+import { For } from "solid-js";
+import { log } from "solid-equiv";
+const flags = { get keyed() { log("read keyed"); return true; } };
+export const App = () => <ul><For each={[1, 2]} keyed={flags.keyed}>{(x) => <li>{x}</li>}</For></ul>;
+"#,
+        differs(" keyed={flags.keyed}", ""),
+    ),
+    // A `let` written after its declaration: not the constants' value.
+    (
+        "for-keyed-let-written",
+        r#"// @ts-nocheck
+import { For, createSignal } from "solid-js";
+import { log } from "solid-equiv";
+let K = true;
+K = false;
+const [rows, setRows] = createSignal([{ id: 1 }, { id: 2 }]);
+export const App = () => (
+  <ul onClick={() => setRows((r) => [{ id: r[1].id }, { id: r[0].id }])}>
+    <For each={rows()} keyed={K}>{(row) => { const id = typeof row === "function" ? row().id : row.id; log("row " + id); return <li>{id}</li>; }}</For>
+  </ul>
+);
+"#,
+        differs(" keyed={K}", ""),
     ),
     // P1: `createEffect` spreads its options, which runs a sibling getter on the object.
     (
@@ -740,6 +844,20 @@ export const App = () => {
 export const after = () => { setN(1); };
 "#,
         Fixed(7),
+    ),
+    // #71 item 5: folded values, in a file TypeScript does not check.
+    (
+        "dev-folded-values",
+        r#"// @ts-nocheck
+import { createMemo, createSignal } from "solid-js";
+const [n, setN] = createSignal(0, { ownedWrite: (0, false) });
+export const App = () => {
+  createMemo(() => { __t("memo " + n()); __w("n"); setN(1); __ok("n"); return n(); }, { lazy: !!0 });
+  return null;
+};
+export const after = () => { __w("after"); setN(2); __ok("after"); __t("after " + n()); };
+"#,
+        Fixed(2),
     ),
     // sol-pr28-r2 P1: the development build reads `name` on creation: a sibling getter sees
     // whether the option is there.
