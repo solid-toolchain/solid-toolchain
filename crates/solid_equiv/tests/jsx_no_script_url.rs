@@ -507,12 +507,14 @@ fn source(probe: &Probe) -> String {
     format!("// @ts-nocheck\n{}\n{HARNESS}", probe.source)
 }
 
-/// The rule on `source`, a `.tsx` TypeScript does not check (its pragma), compiled for the DOM.
+/// The rule on `source`, a `.tsx` TypeScript does not check (its pragma), compiled for the DOM,
+/// in a project that also renders on the server: the harness's hydrating run does.
 fn rule(source: &str) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
+        server_render: Known::Known(true),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
