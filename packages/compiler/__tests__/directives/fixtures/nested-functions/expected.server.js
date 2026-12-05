@@ -3,10 +3,10 @@ import { registerServerReference as registerServerReference_1 } from "@solidjs/w
 const serverFunction_1 = registerServerReference_1("helper.inner-cb5f8b97", () => {
   return 1;
 });
-const helper = function helper() {
+function helper() {
   const inner = createServerReference_1(serverFunction_1);
   return inner;
-};
+}
 const serverFunction_2 = registerServerReference_1("run-cb5f8b97", async () => {
   return helper();
 });

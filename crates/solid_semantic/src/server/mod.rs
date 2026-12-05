@@ -257,6 +257,7 @@ pub fn extracted(module: &Module<'_>, directive: &str) -> Vec<NodeId> {
         },
         hygiene: None,
         unobservable: None,
+        first: None,
     };
     finder.visit_program(program);
     let mut sites: Vec<NodeId> = finder.sites.into_iter().map(|site| site.function).collect();
@@ -279,10 +280,14 @@ pub(crate) fn analyze(
         let (exports, unsupported) = exports::analyze(program);
         // Its rewrite moves top-level declarations only (one whose name another declaration
         // binds stays), and adds top-level bindings: the module's scope is the chain of both.
-        // The module's scopes are not built for a module-level directive file.
+        // The module's scopes are not built for a module-level directive file. A classic script
+        // exports nothing, so its rewrite registers nothing and imports no runtime: it stays a
+        // script.
         let generated = || {
+            let at = Span::empty(0);
             hygiene::Hygiene::new(program, None)
-                .observable(&hygiene::Change::Binding)
+                .observable(&hygiene::Change::Binding { at })
+                .filter(|found| found.reason != hygiene::Reason::Script)
                 .map(ServerError::Unobservable)
         };
         let error = broadcast()
@@ -309,16 +314,19 @@ pub(crate) fn analyze(
             },
             hygiene: hygiene.as_ref(),
             unobservable: None,
+            first: None,
         };
         finder.visit_program(program);
         // Nothing is rewritten without a site, so nothing can be observed. Every rewrite adds
-        // the runtime imports at the top of the module.
+        // the runtime imports at the top of the module. A declaration the pass cannot extract
+        // (an `if` body, a labelled one: a classic script's alone) is asked too: its body would
+        // stay, in both builds.
         let unobservable = || {
-            let hygiene = hygiene.as_ref().filter(|_| !finder.sites.is_empty())?;
+            let hygiene = hygiene.as_ref()?;
+            let at = finder.first?;
             hygiene
-                .observable(&hygiene::Change::Binding)
+                .observable(&hygiene::Change::Binding { at })
                 .or_else(|| finder.unobservable.clone())
-                .or_else(|| hygiene.first_in_block(program))
                 .map(ServerError::Unobservable)
         };
         let error = capture.or_else(broadcast).or_else(unobservable);
@@ -530,9 +538,13 @@ struct Sites<'d> {
     cases: Cases,
     /// Where the pass asks whether a move it plans is observable
     /// ([`hygiene::Hygiene::observable`]); `None` where only the sites are asked for.
-    hygiene: Option<&'d hygiene::Hygiene<'d>>,
+    hygiene: Option<&'d hygiene::Hygiene>,
     /// The first planned move that is.
     unobservable: Option<hygiene::Unobservable>,
+    /// Where the first function with the directive is: a site, or a function declaration the
+    /// pass cannot extract (an `if` body or a labelled statement, in a classic script: no
+    /// statement list holds it, so bubbling leaves it a declaration).
+    first: Option<Span>,
 }
 
 impl<'d> Sites<'d> {
@@ -564,7 +576,6 @@ impl<'d> Sites<'d> {
         }
         let change = hygiene::Change::Move {
             function,
-            in_block: false,
             redeclared: true,
         };
         self.unobservable = hygiene.observable(&change);
@@ -634,7 +645,8 @@ impl<'d> Sites<'d> {
         (self.path.last() != Some(&segment)).then_some(segment)
     }
 
-    fn record(&mut self, function: NodeId, own_segment: Option<String>) {
+    fn record(&mut self, function: NodeId, span: Span, own_segment: Option<String>) {
+        self.first.get_or_insert(span);
         let mut segments: Vec<&str> = self.path.iter().map(String::as_str).collect();
         segments.extend(own_segment.as_deref());
         let name = if segments.is_empty() {
@@ -666,7 +678,7 @@ impl<'d> Sites<'d> {
         self.with_segment(name.and_then(identifier_segment), |sites| {
             if sites.has_directive(function.body.as_deref()) {
                 let own = sites.own_name_segment(name);
-                sites.record(function.node_id(), own);
+                sites.record(function.node_id(), function.span, own);
             } else {
                 sites.visit_function(function, ScopeFlags::Function);
             }
@@ -755,6 +767,13 @@ impl<'a> Visit<'a> for Sites<'_> {
 
     /// Reached by functions that are not extracted: their name names what is inside them.
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        // A named declaration with the directive reaches here only outside a statement list.
+        if function.is_declaration()
+            && function.id.is_some()
+            && self.has_directive(function.body.as_deref())
+        {
+            self.first.get_or_insert(function.span);
+        }
         let segment = self.own_name_segment(function.id.as_ref().map(|id| id.name.as_str()));
         let is_site = self.is_site();
         self.plans.enter_function(function, is_site);
@@ -795,13 +814,13 @@ impl<'a> Visit<'a> for Sites<'_> {
             Expression::ArrowFunctionExpression(arrow)
                 if !arrow.is_expression() && self.has_directive(arrow.get_function_body()) =>
             {
-                self.record(arrow.node_id(), None);
+                self.record(arrow.node_id(), arrow.span, None);
             }
             Expression::FunctionExpression(function)
                 if self.has_directive(function.body.as_deref()) =>
             {
                 let own = self.own_name_segment(function.id.as_ref().map(|id| id.name.as_str()));
-                self.record(function.node_id(), own);
+                self.record(function.node_id(), function.span, own);
             }
             _ => walk::walk_expression(self, expression),
         }

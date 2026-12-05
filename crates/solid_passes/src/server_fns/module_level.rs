@@ -8,7 +8,7 @@ use oxc_ast::ast::*;
 use oxc_span::SPAN;
 use oxc_str::{Ident, Str};
 use oxc_syntax::node::NodeId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::server::{Binding, ModuleExports};
 
 use super::{Rewrite, ServerFunction, bubble};
@@ -65,7 +65,15 @@ pub(super) fn server<'a>(
     let default_name = exports
         .synthesizes_default
         .then(|| rewrite.names.fresh("defaultExport", ast));
-    let top = bubble::bubble_top_level(program, ast, default_name);
+    let functions: FxHashSet<NodeId> = exports
+        .bindings
+        .iter()
+        .filter_map(|binding| match binding.binding {
+            Binding::Function(function) => Some(function),
+            _ => None,
+        })
+        .collect();
+    let top = bubble::bubble_top_level(program, ast, default_name, &functions);
     let mut declarators: FxHashMap<NodeId, (usize, usize)> = FxHashMap::default();
     for (index, statement) in program.body.iter_mut().enumerate() {
         if let Some(declaration) = variable_declaration(statement) {

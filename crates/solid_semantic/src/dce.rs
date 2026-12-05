@@ -8,9 +8,9 @@
 //!
 //! The counts here describe the tree as the server-function pass leaves it, not the original:
 //! the replaced bodies are gone, and so are the type parameters and return types of bubbled
-//! function declarations and the overload signatures bubbling drops, and a bubbled `const f =
-//! function f() {}` reads `f` inside its own body as the function expression's name, not the
-//! `const`. What bubbling does with each declaration is its list's [`crate::server::plan`]: a
+//! function declarations and the overload signatures bubbling drops, and a bubbled function
+//! reads `f` inside its own body as itself (the function expression's name, once extracted),
+//! a read that never keeps it. What bubbling does with each declaration is its list's [`crate::server::plan`]: a
 //! declaration it leaves in place (in a `switch` case, or a name bound twice) is counted as
 //! written.
 
@@ -35,8 +35,8 @@ pub struct DceFacts {
     pub declarations: FxHashMap<NodeId, Removal>,
     /// Names the module exports; a top-level binding with one of them stays.
     pub exported: FxHashSet<String>,
-    /// References inside a bubbled function to its own name: once bubbled they read the
-    /// function expression's name, so removing them reads nothing less from the `const`.
+    /// References inside a bubbled function to its own name: reads from inside the code that
+    /// goes with it (or, extracted, of the function expression's name), never counted.
     pub self_references: FxHashSet<ReferenceId>,
     /// A direct `eval` outside the replaced functions can read any binding: nothing is removed.
     pub direct_eval: bool,
@@ -52,8 +52,9 @@ pub enum Removal {
     LoopBinding,
     /// An import specifier goes, and its declaration with its last value specifier.
     Import,
-    /// A function declaration, bubbled into `const f = function f() {}` (or `const f =
-    /// <reference>` once extracted): that declarator, which binds the same symbol, goes.
+    /// A function declaration, bubbled to the top of its list as itself (its statement goes),
+    /// or into `const f = <reference>` once extracted (that declarator, which binds the same
+    /// symbol, goes).
     Function,
     /// A class declaration statement goes.
     Class,

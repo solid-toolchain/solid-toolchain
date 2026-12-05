@@ -497,35 +497,75 @@ describe('"use server" pass hygiene', () => {
     }
   });
 
-  it("rejects #177: a sloppy switch declaring a server function's name twice", () => {
-    const code = [
-      "function run() {",
-      "  switch (0) {",
-      "    case 0: return save();",
-      "    case 1: function save() { return 1; }",
-      '    case 2: function save() { "use server"; return 2; }',
-      "  }",
-      "}"
-    ].join("\n");
-    for (const mode of modes) {
-      expect(() => compile(code, { mode, filename: `${ROOT}/src/module.js` })).toThrow(
-        /module\.js:5:22: server functions cannot be compiled where their name is declared more than once in one scope: `save`/
-      );
+  // #197: a file with no import or export is a classic script, and the output imports the
+  // runtime, so it is a module: strict, with a scope of its own. #177's sloppy switch, a
+  // function declared in a block (Annex B), one declared as an `if` body or labelled (a
+  // syntax error in a module, and a server function there the pass cannot extract).
+  it("rejects a classic script with a server function (#197)", () => {
+    const cases = [
+      [
+        [
+          "function run() {",
+          "  switch (0) {",
+          "    case 0: return save();",
+          "    case 1: function save() { return 1; }",
+          '    case 2: function save() { "use server"; return 2; }',
+          "  }",
+          "}"
+        ],
+        "5:13"
+      ],
+      [
+        [
+          "function run(n) {",
+          "  if (n) { function helper() { return 1; } }",
+          "  return typeof helper;",
+          "}",
+          'async function save() { "use server"; }'
+        ],
+        "5:1"
+      ],
+      [['if (x) function save() { "use server"; return "secret"; }'], "1:8"],
+      [['lbl: function save() { "use server"; return "secret"; }'], "1:6"],
+      [
+        [
+          'function who() { return this === undefined ? "strict" : "sloppy"; }',
+          'async function save() { "use server"; return who(); }'
+        ],
+        "2:1"
+      ]
+    ];
+    for (const [lines, at] of cases) {
+      for (const mode of modes) {
+        expect(() =>
+          compile(lines.join("\n"), { mode, filename: `${ROOT}/src/module.js` })
+        ).toThrow(
+          new RegExp(
+            `module\\.js:${at}: server functions cannot be compiled in a classic script: this file has no \`import\` or \`export\``
+          )
+        );
+      }
     }
   });
 
-  it("rejects a sloppy function declared in a block", () => {
+  // #193: a function declaration the pass does not extract stays a declaration (a `const` was
+  // uninitialized for a module of an import cycle, and rejected a write), and a server
+  // function's binding is a `let` where the module writes its name.
+  it("keeps function declarations hoisted and writable (#193)", () => {
     const code = [
-      "function run(n) {",
-      "  if (n) { function helper() { return 1; } }",
-      "  return typeof helper;",
-      "}",
-      'async function save() { "use server"; }'
+      'import { fromB } from "./b.js";',
+      'export function helper() { return "helper"; }',
+      'export default function named() { return "default"; }',
+      'export async function save() { "use server"; return 1; }',
+      "export function swap() { save = null; }",
+      "export const seen = fromB;"
     ].join("\n");
     for (const mode of modes) {
-      expect(() => compile(code, { mode, filename: `${ROOT}/src/module.js` })).toThrow(
-        /sloppy-mode code that declares a function in a block: outside strict mode `helper` may also be bound/
-      );
+      const out = compile(code, { mode }).code;
+      expect(out).toContain("export function helper() {");
+      expect(out).toContain("export default function named() {");
+      expect(out).toMatch(/\blet save = createServerReference_1\(/);
+      expect(out).not.toMatch(/const (helper|named) =/);
     }
   });
 });

@@ -39,7 +39,8 @@ struct State<'n, 'f> {
 struct Removals {
     /// Declarators, import specifiers and class declarations.
     nodes: FxHashSet<NodeId>,
-    /// Bubbled function declarations: their symbol, and the declaring function.
+    /// Bubbled function declarations: their symbol, and the declaring function (a server
+    /// function's `const`, or the declaration itself).
     bubbled: FxHashMap<SymbolId, NodeId>,
     /// Bindings inside patterns, removed element by element.
     patterns: FxHashSet<SymbolId>,
@@ -376,6 +377,18 @@ impl<'a: 'n, 'n> VisitMut<'a> for Remover<'_, 'n, '_, 'a> {
                     statement @ (Statement::VariableDeclaration(_)
                     | Statement::LabeledStatement(_)) => !self.statement_fully_removed(statement),
                     Statement::ImportDeclaration(import) => self.prune_import(import),
+                    // A bubbled declaration the pass left a declaration.
+                    Statement::FunctionDeclaration(function)
+                        if function.id.as_ref().is_some_and(|id| {
+                            id.symbol_id.get().is_some_and(|symbol| {
+                                self.removals.bubbled.get(&symbol) == Some(&function.node_id())
+                            })
+                        }) =>
+                    {
+                        self.account()
+                            .visit_function(function, ScopeFlags::Function);
+                        false
+                    }
                     _ => true,
                 };
             if keep {

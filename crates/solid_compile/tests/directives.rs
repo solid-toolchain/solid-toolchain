@@ -146,43 +146,75 @@ fn a_with_statement_bails() {
     assert!(message.starts_with("/project/src/module.js:2:1: server functions cannot be compiled in a module that uses `with`"), "{message}");
 }
 
-/// Annex B: in sloppy code a function declared in a block (or a `switch` case) may also be
-/// bound in its function, a binding the rewrite does not make (`typeof helper` after the block
-/// was `"function"` as written, `"undefined"` once bubbled). The pass bails, wherever the block
-/// is (inside a server function too).
+/// A classic script (no `import`, no `export`) with a server function bails (#197): the output
+/// imports the runtime, so it is a module, strict, with a scope of its own. As written, a
+/// function declared in a block may also be bound in its function (Annex B), one declared as
+/// an `if` body or labelled (a syntax error in a module, and a server function there the pass
+/// cannot extract), a sloppy function's `this`, a strict script's global `var`.
 #[test]
-fn a_sloppy_function_in_a_block_bails() {
-    for (source, name) in [
+fn a_classic_script_bails() {
+    for (source, at) in [
         (
             "function run(n) {\n  if (n) { function helper() { return 1; } }\n  return typeof helper;\n}\nasync function save() { \"use server\"; }\n",
-            "helper",
+            "5:1",
         ),
         (
             "function pick(n) {\n  switch (n) {\n    case 1: async function save() { \"use server\"; return 1; }\n  }\n  return typeof save;\n}\n",
-            "save",
+            "3:13",
         ),
         (
             "async function save(n) {\n  \"use server\";\n  { function inner() {} }\n  return typeof inner;\n}\n",
-            "inner",
+            "1:1",
+        ),
+        (
+            "if (true) function helper() { return 1; }\nvar save = async function () { \"use server\"; return helper(); };\n",
+            "2:12",
+        ),
+        ("lbl: function save() { \"use server\"; }\n", "1:6"),
+        ("if (x) function save() { \"use server\"; }\n", "1:8"),
+        (
+            "function who() { return this; }\nasync function save() { \"use server\"; return who(); }\n",
+            "2:1",
+        ),
+        (
+            "\"use strict\";\nvar g = 1;\nasync function save() { \"use server\"; return globalThis.g; }\n",
+            "3:1",
         ),
     ] {
         let message = bails(source, "/project/src/module.js");
         assert!(
-            message.contains(&format!("server functions cannot be compiled in sloppy-mode code that declares a function in a block: outside strict mode `{name}` may also be bound")),
+            message.starts_with(&format!("/project/src/module.js:{at}: server functions cannot be compiled in a classic script: this file has no `import` or `export`")),
             "{message}"
         );
     }
 }
 
-/// Strict code has no Annex B binding: a module, a `"use strict"` script, a strict function.
+/// A module is strict, and a function in a strict function has no Annex B binding either.
 #[test]
 fn a_strict_function_in_a_block_compiles() {
     for source in [
         "export function run(n) {\n  if (n) { function helper() { return 1; } }\n}\nexport async function save() { \"use server\"; }\n",
-        "\"use strict\";\nfunction run(n) {\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
-        "function run(n) {\n  \"use strict\";\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
+        "export {};\nfunction run(n) {\n  \"use strict\";\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
     ] {
         both_builds(source);
+    }
+}
+
+/// A classic script without a function the pass extracts is not rewritten: no error.
+#[test]
+fn a_classic_script_without_a_server_function_compiles() {
+    for source in [
+        "if (x) function helper() {}\nvar s = \"use server\";\n",
+        "\"use server\";\nasync function save() {}\n",
+    ] {
+        for client in [false, true] {
+            let options = DirectivesOptions {
+                filename: Some("/project/src/module.js"),
+                ..options(client, false)
+            };
+            transform_directives(source, &options)
+                .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        }
     }
 }
 
@@ -326,7 +358,8 @@ fn a_switch_beside_an_eval_bails() {
 /// shadowing it (the call dispatched to the other function), and bubbling each case as a block
 /// (a `const` at the top of each case) failed at load (a duplicate `const`). The pass bails:
 /// with the directive on the last declaration, the first, or both, and beside a direct `eval`
-/// or a `with` (the first answer is reported).
+/// or a `with` (the first answer is reported). Declaring a name twice in a `switch` is sloppy
+/// code, so a classic script's (#197): that answers first.
 #[test]
 fn a_server_function_named_twice_in_the_cases_bails() {
     let case = |first: &str, second: &str| {
@@ -336,16 +369,16 @@ fn a_server_function_named_twice_in_the_cases_bails() {
     };
     let directive = "\"use server\"; ";
     for (source, at) in [
-        (case("", directive), "5:22"),
-        (case(directive, ""), "4:22"),
-        (case(directive, directive), "4:22"),
+        (case("", directive), "5:13"),
+        (case(directive, ""), "4:13"),
+        (case(directive, directive), "4:13"),
     ] {
         let message = bails(&source, "/project/src/module.js");
-        assert_eq!(
-            message,
-            format!(
-                "/project/src/module.js:{at}: server functions cannot be compiled where their name is declared more than once in one scope: `save` is also bound there by a parameter, a `var` or another function declaration, and extracting it would move one declaration of the name. Rename one of them."
-            ),
+        assert!(
+            message.starts_with(&format!(
+                "/project/src/module.js:{at}: server functions cannot be compiled in a classic script"
+            )),
+            "{message}"
         );
     }
     let eval = case("", directive).replace("return save();", "return eval(\"save\")();");
@@ -550,26 +583,24 @@ fn switch_cases_and_names_bound_twice_are_linear() {
     }
 }
 
-/// A sloppy script is walked once for a function declared in a block (Annex B): n blocks
-/// beside n server functions compile in both builds linearly in n.
+/// The names a module writes are found in one walk: n server functions, each written, beside n
+/// helpers, compile in both builds linearly in n (each server function's binding a `let`, each
+/// helper a declaration).
 #[test]
-fn a_sloppy_script_is_walked_once_for_annex_b() {
+fn written_server_functions_are_found_once() {
     let build = |n: usize| {
-        let mut source = String::new();
+        let mut source = String::from("export {};\n");
         for i in 0..n {
             source.push_str(&format!(
-                "if (x) {{ var v{i} = {i}; {{ v{i}++; }} }}\nasync function s{i}() {{ \"use server\"; return v{i}; }}\n"
+                "function h{i}() {{ return {i}; }}\nasync function s{i}() {{ \"use server\"; return h{i}(); }}\nexport function w{i}() {{ s{i} = null; h{i} = null; }}\n"
             ));
         }
         source
     };
     for client in [false, true] {
-        scaling::assert_linear("transform_directives sloppy blocks", 200, build, |source| {
-            let options = DirectivesOptions {
-                filename: Some("/project/src/module.js"),
-                ..options(client, false)
-            };
-            let output = transform_directives(source, &options).unwrap();
+        scaling::assert_linear("transform_directives written names", 200, build, |source| {
+            let output = transform_directives(source, &options(client, false)).unwrap();
+            assert!(output.code.contains("let s0 ="), "{}", output.code);
             output.code.len()
         });
     }

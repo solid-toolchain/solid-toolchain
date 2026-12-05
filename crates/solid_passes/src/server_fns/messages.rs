@@ -29,6 +29,14 @@ pub(super) fn error(error: &ServerError, source: &str, filename: &str, directive
 fn unobservable_change(unobservable: &Unobservable, source: &str, filename: &str) -> String {
     let at = at(source, filename, unobservable.span.start);
     match &unobservable.reason {
+        Reason::Script => format!(
+            "{at}: server functions cannot be compiled in a classic script: this file has no \
+             `import` or `export`, so it is a script (sloppy, unless it says \"use strict\"), and \
+             the compiled file imports the server-function runtime, which makes it a module: \
+             strict, with a scope of its own, where a function declared as an `if` body or under \
+             a label is a syntax error. Add `export {{}};` to make the file a module, as a \
+             bundler such as Vite already reads it."
+        ),
         Reason::Eval => format!(
             "{at}: server functions cannot be compiled in a module that refers to `eval`: \
              extracting them adds bindings to the module and turns function declarations into \
@@ -41,18 +49,11 @@ fn unobservable_change(unobservable: &Unobservable, source: &str, filename: &str
              server functions adds bindings to the module and moves function declarations. \
              Remove the `with` statement."
         ),
-        Reason::AnnexB { name } => format!(
-            "{at}: server functions cannot be compiled in sloppy-mode code that declares a \
-             function in a block: outside strict mode `{name}` may also be bound in the enclosing \
-             function (Annex B), and extracting server functions moves function declarations \
-             into bindings of the block alone. Make the code strict (an ES module, or a \
-             \"use strict\" directive), or bind the function with `const {name} = function () {{}}`."
-        ),
         Reason::Redeclared { name } => format!(
             "{at}: server functions cannot be compiled where their name is declared more than \
-             once in one scope: `{name}` is also bound there by a parameter, a `var` or another \
-             function declaration, and extracting it would move one declaration of the name. \
-             Rename one of them."
+             once in one scope: `{name}` is also bound there by a parameter, a `var`, another \
+             function declaration or a TypeScript namespace, and extracting it would move one \
+             declaration of the name. Rename one of them."
         ),
     }
 }

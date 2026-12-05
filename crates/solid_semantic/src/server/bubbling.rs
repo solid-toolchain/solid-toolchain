@@ -18,7 +18,8 @@
 //!   that is no better, so the server facts report the module as an error there.
 //! - **A name another declaration of its var scope binds.** In a function body (or a script's
 //!   top level), a function declaration may share its name with a parameter, a `var` or
-//!   another function declaration; a `const` would declare it twice, a syntax error. The
+//!   another function declaration, and in a program or a namespace body with a TypeScript
+//!   namespace that emits code; a `const` would declare it twice, a syntax error. The
 //!   declaration stays where it is ([`Hoist::Kept`]). A server function cannot stay, so it is
 //!   hoisted as `var f = function f() {}` when it is the last declaration of its name (the one
 //!   the binding starts with: [`Hoist::Var`]), and as an expression statement bound to nothing
@@ -149,6 +150,7 @@ pub fn plan<'a>(
                 }
             }
             var_names(statements, &mut also_bound);
+            namespace_names(statements, &mut also_bound);
             if redeclared.is_empty() {
                 return None;
             }
@@ -319,6 +321,49 @@ pub fn hoist(plan: Option<&[Hoist]>, index: usize, statement: &Statement<'_>) ->
         Some(plan) => plan[index],
         None if bubbled(statement).is_some() => Hoist::Const,
         None => Hoist::Kept,
+    }
+}
+
+/// Calls `bound` with every name a TypeScript namespace of `statements` (a program's or a
+/// namespace body's list) binds at runtime: TypeScript merges `namespace f {}` into a function
+/// declaration `f` of the same list, and emits an assignment to `f` for it, which a `const`
+/// beside it rejects (a build error under esbuild). A `declare` namespace, and one whose body
+/// declares only types, emits nothing; any other body counts as emitting (a nested namespace
+/// included, unread).
+fn namespace_names<'s>(statements: &'s [Statement<'_>], bound: &mut impl FnMut(&'s str)) {
+    fn types_only(statement: &Statement<'_>) -> bool {
+        match statement {
+            Statement::TSInterfaceDeclaration(_) | Statement::TSTypeAliasDeclaration(_) => true,
+            Statement::ExportDeclaration(export) => matches!(
+                export.declaration,
+                Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_)
+            ),
+            _ => false,
+        }
+    }
+    for statement in statements {
+        solid_kernel::work::tick();
+        let namespace = match statement {
+            Statement::TSNamespaceDeclaration(namespace) => namespace,
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::TSNamespaceDeclaration(namespace) => namespace,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if namespace.declare {
+            continue;
+        }
+        let emits = match &namespace.body {
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => !block.body.iter().all(|it| {
+                solid_kernel::work::tick();
+                types_only(it)
+            }),
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(_) => true,
+        };
+        if emits {
+            bound(namespace.id.name.as_str());
+        }
     }
 }
 
