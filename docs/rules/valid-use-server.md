@@ -8,11 +8,22 @@ pass's own facts decide. Report only, never a fix.
 | Report | Decided by | Why it is wrong under Solid 2.0.4 |
 | --- | --- | --- |
 | An export of a module-level directive file whose value is never a function (a literal, template, array or object literal, unary, binary or update expression, TS wrappers looked through) | the pass's export trace (`ExportedBinding::not_a_function`); nothing where the pass rejects the file | `registerServerReference` throws when the server build loads the module |
-| A directive on a method, getter or setter | the pass's capture check (`CaptureError::Method`), its message | the pass rejects the file (`solid/server-function`); reported by the rule only in a check-only host (`solid-check`, the LSP): a compile leaves it to the pass |
+| A directive on a method, getter or setter | the pass's capture check (`CaptureError::Method`), its message | the pass rejects the file (`solid/server-function`); reported by the rule only in a check-only host (`solid-check`, the LSP): a compile leaves it to the pass; never on a `.tsrx` module (below) |
 | The directive's exact text as a statement past a module's or function body's prologue | `server::misplaced_directives` (the parser's prologue, the literal text, not parenthesized); not in server-only code | not a directive: the pass ignores it, the function or module stays where it is |
 
 Nothing where the host runs no server-function pass on the module (`serverDirective: false`, or
 unknown). The configured directive is read throughout.
+
+**Silent on `.tsrx` for method directives** (#169). Authored TSRX does not parse as JavaScript,
+so Vite's server-function step runs on a `.tsrx` module after Solid's compile, on each build's
+DOM or SSR output, while the rules read the lowered module before that compile. The output
+depends on the compile's options (an attribute whose value folds to `false` is dropped, an SSR
+build drops event handlers, `lowerShow` turns a `<Show>` into a conditional), so a method
+directive under `data-a={false && { async m() { "use server"; return 1; } }}` is in neither
+build and the pass accepts the module. The method check reads the pass's capture check
+(`CheckCx::server_captures`), which is empty on a `.tsrx` module, as
+[`solid/no-invalid-server-capture`](no-invalid-server-capture.md) is silent there. The export
+and misplaced-directive checks are unchanged.
 
 ## What it leaves alone (#89)
 

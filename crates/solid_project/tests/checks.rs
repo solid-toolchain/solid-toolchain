@@ -661,7 +661,9 @@ fn server_captures_match_the_pass_on_generated_modules() {
                     ));
                 }
             }
-            (None, None) => accepted[proven] += 1,
+            // Accepted only where the pass accepts the module: another error of the pass is a
+            // disagreement too, never a silent check's agreement.
+            (None, None) if error.is_none() => accepted[proven] += 1,
             (capture, first) => failures.push(format!(
                 "{path}: the pass {capture:?} ({error:?}), the rule {first:?}\n{text}"
             )),
