@@ -81,6 +81,34 @@
 //! the old one. Any member write withholds the fix, an unrelated object's too (`ref.current =
 //! el`): a cost in fixes for a rule with no alias tracking.
 //!
+//! The member fix is not offered where the component may hand on a value at a path strictly
+//! above one of the locals' (#181): the fix moves each read (`props.inbox.value`) from the
+//! destructuring to its use, and code given an object that read goes through may change what it
+//! sees (`Object.assign(props.inbox, { value: "after" })`: the local kept `"before"`;
+//! `solid_equiv/tests/no_destructure.rs`). Above every path: the props object itself, Solid's
+//! `merge`/`omit`/`splitProps` of it, a method of it called (`props.onPick()`: `this` is the
+//! props), a rest of it, and any value whose path a computed key or a literal hides past the
+//! keys it shows. Handed on: a call's or `new`'s argument (spread, `.call` and `.apply`
+//! included), a method call's receiver at any depth, a tagged template's part or receiver, a
+//! member tag's object (`<props.inbox.View />`: a method call on the server), an attribute,
+//! spread or child of a component tag (Solid's `<For>` and `<Show>` included) or a custom
+//! element, a `ref`, `use:` or `prop:` attribute, any event handler (an object's `handleEvent`
+//! runs with `this` the object), each member of a native element's spread, an array spread,
+//! `for…of` or array pattern (the iterator), an `await` (`then`), a `using` (the disposer), a
+//! conversion (a template literal's part, `+`, `<`, loose `==` and the other operators that
+//! convert, `instanceof`'s both sides, `++` of a binding, a computed key of a member, an object
+//! literal, a pattern or a class), a value returned,
+//! thrown, yielded, stored or bound anywhere but the body's own top-level declarations (a
+//! member written or deleted withholds every fix already, above). A direct `eval` is above
+//! every path. No call is proven to leave its arguments alone (`String(props.inbox)` counts). A
+//! hand-off of the local's own value, of a value below it or beside it (`mutate(value)`,
+//! `` `${value}` ``, `mutate(props.other)`) gives the code the object the moved read returns,
+//! and keeps the fix; so does the parameter form, whose only path above a local's is the props
+//! object, which it cannot name but through `arguments` (refused). Not covered: a parent whose
+//! getter builds a new object at each read (`inbox={{ value: v() }}`), where a mutation of the
+//! local's object is lost to the moved reads, and a value beside the local that the parent
+//! aliased to an object above it (see `docs/rules/no-destructure.md`). The report stays.
+//!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
 //! what destructuring props does.
@@ -129,6 +157,7 @@ impl Check for NoDestructure {
         Scan {
             cx: &*cx,
             found: &mut found,
+            handed: std::cell::OnceCell::new(),
         }
         .component(component);
         for (span, message, suggestion) in found {
@@ -140,16 +169,27 @@ impl Check for NoDestructure {
 struct Scan<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
     found: &'s mut Vec<(Span, String, Option<Suggestion>)>,
+    /// The paths below the props the component may hand to code that can mutate what is there
+    /// ([`HandOffs`]), found once per component: every member fix of it asks. Then the paths
+    /// whose every member may be handed on (a native element's spread).
+    handed: std::cell::OnceCell<(FxHashSet<KeyPath>, FxHashSet<KeyPath>)>,
 }
+
+/// A path below the props: the keys read, in order, from a props object (`props.inbox.value`
+/// is `["inbox", "value"]`; the props object itself, Solid's `merge`/`omit`/`splitProps` of it,
+/// is the empty path).
+type KeyPath = Vec<String>;
 
 /// A prop's value destructured in the body.
 struct Member<'b, 'a> {
     statement: &'b Statement<'a>,
     declaration: &'b VariableDeclaration<'a>,
     pattern: &'b BindingPattern<'a>,
-    /// The value as written (`props.inbox`), its root and the root's name.
+    /// The value as written (`props.inbox`), its path below the props, its root and the root's
+    /// name.
     init: &'b Expression<'a>,
     source: &'a str,
+    path: KeyPath,
     root: SymbolId,
     root_name: &'b str,
 }
@@ -355,6 +395,7 @@ impl<'a> Scan<'_, '_, 'a> {
                             pattern: &declarator.id,
                             init,
                             source: self.cx.text(init),
+                            path: chain_keys(member),
                             root: symbol,
                             root_name: root.name.as_str(),
                         });
@@ -457,6 +498,8 @@ impl<'a> Scan<'_, '_, 'a> {
         // What each local's access reads, as a reference TypeScript narrows (`props.inbox.a`).
         let mut replaced: FxHashMap<SymbolId, Path<'a>> = FxHashMap::default();
         let source = narrowing::path(self.cx, member.init);
+        // Each local's path below the props: the member's, then its key.
+        let mut paths: Vec<KeyPath> = Vec::new();
         match member.pattern {
             BindingPattern::ObjectPattern(pattern) => {
                 if pattern.rest.is_some() {
@@ -467,6 +510,9 @@ impl<'a> Scan<'_, '_, 'a> {
                         return None;
                     };
                     let key = static_key(&property.key)?;
+                    let mut path = member.path.clone();
+                    path.push(key.to_owned());
+                    paths.push(path);
                     let access = member_access(key);
                     let plain = access.starts_with('.');
                     let symbol = local.symbol_id.get()?;
@@ -496,6 +542,9 @@ impl<'a> Scan<'_, '_, 'a> {
         {
             return None;
         }
+        if self.hands_on_above(component, &paths) {
+            return None;
+        }
         let mut edits = uses.edits;
         edits.push(Edit::new(
             statement_removal(self.cx.source(), member.statement.span()),
@@ -520,6 +569,98 @@ impl<'a> Scan<'_, '_, 'a> {
     /// the fixes keep, is unknowable too, so no fix.
     fn coverage_unknowable(&self) -> bool {
         self.cx.file_type_scope() == Some(TypeScope::Unknown)
+    }
+
+    /// Whether the component may hand on a value at a path strictly above one of `locals`
+    /// (#181): the fix moves each read from the destructuring to its use, so code given an
+    /// object the read goes through (`Object.assign(props.inbox, …)` above `props.inbox.value`,
+    /// `mutate(props)` above every path, `props.onPick()` whose `this` is the props) may change
+    /// what the moved read sees. A hand-off of the local's own value, of something below it or
+    /// beside it, gives the code the object the moved read returns too. Found once per
+    /// component ([`HandOffs`]), after every other test of a fix passed; then a lookup of each
+    /// local's proper prefixes (and of the paths one key above them, whose members are handed).
+    fn hands_on_above(&self, component: ComponentFn<'_, 'a>, locals: &[KeyPath]) -> bool {
+        let (handed, members) = self.handed.get_or_init(|| self.handed_paths(component));
+        locals.iter().any(|local| {
+            (0..local.len()).any(|end| {
+                solid_kernel::work::tick();
+                handed.contains(&local[..end]) || (end > 0 && members.contains(&local[..end - 1]))
+            })
+        })
+    }
+
+    /// The paths below the props `component` may hand on ([`HandOffs`]). The props objects hold
+    /// the empty path; the bindings the body's own top-level declarations take from them hold
+    /// theirs, in order (`const { a } = props.inbox`: `a` at `inbox.a`). Then the paths whose
+    /// every member is handed on.
+    fn handed_paths(
+        &self,
+        component: ComponentFn<'_, 'a>,
+    ) -> (FxHashSet<KeyPath>, FxHashSet<KeyPath>) {
+        let props = props_objects(self.cx, component.params(), component.statements());
+        let mut walk = HandOffs {
+            scoping: &self.cx.facts.scoping,
+            roots: props
+                .iter()
+                .map(|&symbol| {
+                    let holds = Holds {
+                        path: KeyPath::new(),
+                        extends: true,
+                    };
+                    (symbol, vec![holds])
+                })
+                .collect(),
+            exempt: FxHashSet::default(),
+            explored: FxHashSet::default(),
+            functions: 0,
+            handed: FxHashSet::default(),
+            members: FxHashSet::default(),
+        };
+        for statement in component.statements() {
+            let Statement::VariableDeclaration(declaration) = statement else {
+                continue;
+            };
+            for declarator in &declaration.declarations {
+                solid_kernel::work::tick();
+                let Some(init) = &declarator.init else {
+                    continue;
+                };
+                // A props object Solid derives (`merge(d, props)`, `omit`, `splitProps`): Solid's
+                // own call, which reads the props and writes nothing; the result a root already.
+                // Asked of `props_objects`' own bindings, never of the roots: a `var` declared
+                // again (`var box = mutate(props.inbox)`) is no props object.
+                if let Expression::CallExpression(call) = unwrap_ts(init)
+                    && declarator
+                        .id
+                        .get_binding_identifiers()
+                        .iter()
+                        .filter_map(|id| id.symbol_id.get())
+                        .any(|symbol| props.contains(&symbol))
+                {
+                    walk.exempt.insert(call.span.start);
+                    walk.exempt.insert(declarator.span.start);
+                    continue;
+                }
+                let holds = walk.paths(init);
+                if !holds.is_empty() {
+                    // `using r = props.inbox`: its disposer runs with `this` the value.
+                    if matches!(
+                        declaration.kind,
+                        VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+                    ) {
+                        walk.handed
+                            .extend(holds.iter().map(|holds| holds.path.clone()));
+                    }
+                    // `const { a } = props.inbox`, `const box = props.inbox`: each local a root.
+                    walk.bind(&declarator.id, holds);
+                    walk.exempt.insert(declarator.span.start);
+                }
+            }
+        }
+        // A question above may have left containers half explored: the walk starts afresh.
+        walk.explored.clear();
+        component.visit(&mut walk);
+        (walk.handed, walk.members)
     }
 
     /// The parameter rewritten to `props` and every use of its locals to a property access.
@@ -571,6 +712,10 @@ impl<'a> Scan<'_, '_, 'a> {
         {
             return None;
         }
+        // No hand-off is asked about (#181): each local's path is one key (`props.inbox`), and
+        // only the props object itself is above it, which the component cannot name but through
+        // `arguments` (refused above). Handing on a local, or a member of it, gives the code the
+        // object `props.inbox` returns, which the moved read sees as the local did.
         let mut edits = uses.edits;
         edits.push(Edit::new(pattern.span, "props"));
         Some(Suggestion::new(
@@ -1120,5 +1265,649 @@ fn statement_call<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b CallExpr
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The keys of a static member chain from its root (`props.inbox.deep`: `inbox`, `deep`).
+fn chain_keys(member: &StaticMemberExpression<'_>) -> KeyPath {
+    let mut keys = vec![member.property.name.as_str().to_owned()];
+    let mut object = &member.object;
+    while let Expression::StaticMemberExpression(inner) = object {
+        solid_kernel::work::tick();
+        keys.push(inner.property.name.as_str().to_owned());
+        object = &inner.object;
+    }
+    keys.reverse();
+    keys
+}
+
+/// What a binding (or an expression) may hold: the value at `path` below the props, or (not
+/// `extends`) a value somewhere below it, whose own keys are not the props': one reached
+/// through an array or object literal, a computed key, a private field or an array pattern. A
+/// member read extends the path only where it `extends`; elsewhere the shorter path stands for
+/// it, which is above more paths.
+#[derive(Clone, Debug)]
+struct Holds {
+    path: KeyPath,
+    extends: bool,
+}
+
+/// The walk of [`Scan::handed_paths`]: the paths below the props of the values the component
+/// may hand to code that can mutate them (#181). A value's path ([`HandOffs::paths`]): a root
+/// binding's, extended by a member chain's static keys, through parentheses, type syntax, a
+/// conditional's branches, a logical operand, a sequence's last expression, `await`, and an
+/// array or object literal holding it (an assignment is a hand-off of its own). A hand-off:
+/// - an argument of a call or `new`, spread or not (`Object.assign(props.inbox, …)`,
+///   `mutate(props)`, `f.call(x, props.inbox)`, a store setter given `props.inbox`), the
+///   receiver of a method call at any depth (`props.inbox.push(x)`: `inbox`; `props.onPick()`:
+///   the props themselves), a tagged template's tag receiver or a part;
+/// - an array spread or a `for…of` (they call the value's iterator), `yield`, `throw`, a
+///   `return` (or an arrow's expression body) in a function of the component's own, a binding
+///   or assignment other than the body's own top-level declarations (which make roots), a
+///   default value, a class field;
+/// - `await` (`then`), an array pattern (the iterator), a `using` declaration (the disposer);
+/// - a conversion (`toString`, `valueOf`, `Symbol.toPrimitive`, `this` the value): a template
+///   literal's part, an operand of a converting operator (`+`, `<`, loose `==` but against
+///   `null`/`undefined`, …), `++`/`--` or a compound assignment of a binding, a computed key
+///   (a member's, an object literal's, a class member's, a pattern's), the left of `in`;
+///   both sides of `instanceof` (`C[Symbol.hasInstance](x)`);
+/// - in JSX: a member tag's object (`<props.inbox.View />`, a method call on the server), any
+///   attribute, spread or child of a component tag (Solid's own included: `<For>` hands each
+///   item to its callback, which nothing here follows), of a custom element (its properties are
+///   its code's), and a `ref`, a `use:` or `prop:` attribute or any event handler (an object's
+///   `handleEvent`; `[handler, data]` calls the handler with the data) on any element; each
+///   member of a native element's spread (it sets each as a handler, `ref` or attribute);
+/// - a direct `eval`: the props themselves.
+///
+/// A value handed on to a binding the walk does not follow (an inner `const`, an assignment, a
+/// function's return) is recorded where it goes: whatever later reaches it through that binding
+/// is at or below that path. No call is known to leave its arguments alone: `PURE_GLOBALS`
+/// (`solid_semantic::retained`) lists what bundlers drop, `Object.assign` among them. Reads that
+/// may run a getter the value defines (a member read, an object spread) are not counted: the
+/// destructuring reads the same members. A conversion counts like any hand-off: only above a
+/// local (`${props.inbox.value}` keeps the fix).
+struct HandOffs<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    /// Each root binding: what it may hold.
+    roots: FxHashMap<SymbolId, Vec<Holds>>,
+    /// The calls and declarators the body's own top-level declarations already accounted for
+    /// (by their start): a root bound, or Solid's `merge`/`omit`/`splitProps` of the props.
+    exempt: FxHashSet<u32>,
+    /// The array and object literals [`HandOffs::paths`] explored (by span), their paths
+    /// recorded: an array spread's argument is one within the array that holds the spread, each
+    /// is explored once.
+    explored: FxHashSet<(u32, u32)>,
+    /// The functions around the walk: the component's own is the first.
+    functions: u32,
+    /// The paths handed on; the empty path once the props themselves are.
+    handed: FxHashSet<KeyPath>,
+    /// The paths whose every member is handed on, not the value itself: a native element's
+    /// spread (`<button {...props.inbox} />` sets each member as a handler, a `ref` or an
+    /// attribute; an object handler's `handleEvent` runs with `this` the object, an attribute
+    /// converts it).
+    members: FxHashSet<KeyPath>,
+}
+
+impl HandOffs<'_> {
+    /// What `expression`'s value may hold, of the props (see the type's documentation). A
+    /// worklist (no recursion on the expression's nesting) of each part, the keys read from it
+    /// (outermost first) and whether a literal or a computed key came between.
+    fn paths(&mut self, expression: &Expression<'_>) -> Vec<Holds> {
+        let mut found = Vec::new();
+        let mut stack: Vec<(&Expression<'_>, Vec<&str>, bool)> =
+            vec![(expression, Vec::new(), false)];
+        while let Some((expression, mut keys, closed)) = stack.pop() {
+            solid_kernel::work::tick();
+            let expression = unwrap_ts(expression);
+            let (object, key) = match expression {
+                Expression::Identifier(identifier) => {
+                    self.holds_of(identifier, &keys, closed, &mut found);
+                    continue;
+                }
+                Expression::StaticMemberExpression(member) => {
+                    (&member.object, Some(member.property.name.as_str()))
+                }
+                Expression::ComputedMemberExpression(member) => (&member.object, None),
+                Expression::PrivateFieldExpression(member) => (&member.object, None),
+                Expression::ChainExpression(chain) => match &chain.expression {
+                    ChainElement::StaticMemberExpression(member) => {
+                        (&member.object, Some(member.property.name.as_str()))
+                    }
+                    ChainElement::ComputedMemberExpression(member) => (&member.object, None),
+                    ChainElement::PrivateFieldExpression(member) => (&member.object, None),
+                    ChainElement::TSNonNullExpression(inner) => {
+                        stack.push((&inner.expression, keys, closed));
+                        continue;
+                    }
+                    ChainElement::CallExpression(_) => continue,
+                },
+                Expression::ConditionalExpression(conditional) => {
+                    stack.push((&conditional.consequent, keys.clone(), closed));
+                    stack.push((&conditional.alternate, keys, closed));
+                    continue;
+                }
+                Expression::LogicalExpression(logical) => {
+                    stack.push((&logical.left, keys.clone(), closed));
+                    stack.push((&logical.right, keys, closed));
+                    continue;
+                }
+                Expression::SequenceExpression(sequence) => {
+                    if let Some(last) = sequence.expressions.last() {
+                        stack.push((last, keys, closed));
+                    }
+                    continue;
+                }
+                Expression::AwaitExpression(inner) => {
+                    stack.push((&inner.argument, keys, closed));
+                    continue;
+                }
+                // A literal holding the value: its own keys are not the props'.
+                Expression::ArrayExpression(array) => {
+                    if self.explored.insert((array.span.start, array.span.end)) {
+                        for element in &array.elements {
+                            match element {
+                                ArrayExpressionElement::SpreadElement(spread) => {
+                                    stack.push((&spread.argument, Vec::new(), true));
+                                }
+                                ArrayExpressionElement::Elision(_) => {}
+                                _ => stack.extend(
+                                    element
+                                        .as_expression()
+                                        .map(|element| (element, Vec::new(), true)),
+                                ),
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Expression::ObjectExpression(object) => {
+                    if self.explored.insert((object.span.start, object.span.end)) {
+                        for property in &object.properties {
+                            match property {
+                                ObjectPropertyKind::ObjectProperty(property) => {
+                                    stack.push((&property.value, Vec::new(), true));
+                                }
+                                ObjectPropertyKind::SpreadProperty(spread) => {
+                                    stack.push((&spread.argument, Vec::new(), true));
+                                }
+                                // A method's or accessor's return is a `return` of its own.
+                                ObjectPropertyKind::MethodProperty(_) => {}
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            // A member: its object, with this key read below it; a computed key or a private
+            // field drops the keys below (the value is somewhere below the object).
+            match key {
+                Some(key) => {
+                    keys.push(key);
+                    stack.push((object, keys, closed));
+                }
+                None => stack.push((object, Vec::new(), true)),
+            }
+        }
+        found
+    }
+
+    /// What `identifier` holds, with `keys` (outermost first) read below it (see [`Holds`]).
+    fn holds_of(
+        &self,
+        identifier: &IdentifierReference<'_>,
+        keys: &[&str],
+        closed: bool,
+        found: &mut Vec<Holds>,
+    ) {
+        let holds = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            .and_then(|symbol| self.roots.get(&symbol));
+        for holds in holds.into_iter().flatten() {
+            let mut path = holds.path.clone();
+            if holds.extends {
+                path.extend(keys.iter().rev().map(|key| (*key).to_owned()));
+            }
+            found.push(Holds {
+                path,
+                extends: holds.extends && !closed,
+            });
+        }
+    }
+
+    /// The value at `identifier` handed on (a compound assignment's binding, converted).
+    fn hand_identifier(&mut self, identifier: &IdentifierReference<'_>) {
+        let mut found = Vec::new();
+        self.holds_of(identifier, &[], false, &mut found);
+        self.handed
+            .extend(found.into_iter().map(|holds| holds.path));
+    }
+
+    /// A JSX member tag's object handed on: the server build calls `<props.inbox.View />` as a
+    /// method of `props.inbox`.
+    fn hand_tag_object(&mut self, object: &JSXMemberExpressionObject<'_>) {
+        let mut keys = Vec::new();
+        let mut object = object;
+        loop {
+            solid_kernel::work::tick();
+            match object {
+                JSXMemberExpressionObject::IdentifierReference(identifier) => {
+                    let mut found = Vec::new();
+                    self.holds_of(identifier, &keys, false, &mut found);
+                    self.handed
+                        .extend(found.into_iter().map(|holds| holds.path));
+                    return;
+                }
+                JSXMemberExpressionObject::MemberExpression(member) => {
+                    keys.push(member.property.name.as_str());
+                    object = &member.object;
+                }
+                JSXMemberExpressionObject::ThisExpression(_) => return,
+            }
+        }
+    }
+
+    /// `pattern`'s bindings as roots, each holding what `holds` does at its keys (a plain
+    /// property extends the path; a computed key or an array element does not). A worklist.
+    fn bind(&mut self, pattern: &BindingPattern<'_>, holds: Vec<Holds>) {
+        let close = |holds: &[Holds]| -> Vec<Holds> {
+            holds
+                .iter()
+                .map(|holds| Holds {
+                    path: holds.path.clone(),
+                    extends: false,
+                })
+                .collect()
+        };
+        let mut stack = vec![(pattern, holds)];
+        while let Some((pattern, holds)) = stack.pop() {
+            solid_kernel::work::tick();
+            match pattern {
+                BindingPattern::BindingIdentifier(identifier) => {
+                    if let Some(symbol) = identifier.symbol_id.get() {
+                        self.roots.entry(symbol).or_default().extend(holds);
+                    }
+                }
+                BindingPattern::ObjectPattern(object) => {
+                    for property in &object.properties {
+                        let child = match static_key(&property.key) {
+                            Some(key) => holds
+                                .iter()
+                                .map(|holds| {
+                                    let mut path = holds.path.clone();
+                                    if holds.extends {
+                                        path.push(key.to_owned());
+                                    }
+                                    Holds {
+                                        path,
+                                        extends: holds.extends,
+                                    }
+                                })
+                                .collect(),
+                            None => close(&holds),
+                        };
+                        stack.push((&property.value, child));
+                    }
+                    if let Some(rest) = &object.rest {
+                        // The rest holds the other members, each at its own key below.
+                        stack.push((&rest.argument, holds.clone()));
+                    }
+                }
+                BindingPattern::ArrayPattern(array) => {
+                    // It runs the value's iterator, `this` the value.
+                    self.handed
+                        .extend(holds.iter().map(|holds| holds.path.clone()));
+                    let closed = close(&holds);
+                    for element in array.elements.iter().flatten() {
+                        stack.push((element, closed.clone()));
+                    }
+                    if let Some(rest) = &array.rest {
+                        stack.push((&rest.argument, closed.clone()));
+                    }
+                }
+                BindingPattern::AssignmentPattern(assignment) => {
+                    stack.push((&assignment.left, holds));
+                }
+            }
+        }
+    }
+
+    /// `expression`'s value handed on: its paths recorded. Nothing more once the props
+    /// themselves are (the empty path, above every other).
+    fn hand(&mut self, expression: &Expression<'_>) {
+        if self.handed.contains(&KeyPath::new()) {
+            return;
+        }
+        for holds in self.paths(expression) {
+            self.handed.insert(holds.path);
+        }
+    }
+
+    /// A method call's receiver: the object of a member callee (through parentheses, which
+    /// keep `this`).
+    fn receiver(&mut self, callee: &Expression<'_>) {
+        match unwrap_ts(callee) {
+            Expression::StaticMemberExpression(member) => self.hand(&member.object),
+            Expression::ComputedMemberExpression(member) => self.hand(&member.object),
+            Expression::PrivateFieldExpression(member) => self.hand(&member.object),
+            _ => {}
+        }
+    }
+
+    fn arguments(&mut self, arguments: &[Argument<'_>]) {
+        for argument in arguments {
+            match argument {
+                Argument::SpreadElement(spread) => self.hand(&spread.argument),
+                _ => {
+                    if let Some(expression) = argument.as_expression() {
+                        self.hand(expression);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for HandOffs<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.functions += 1;
+        walk::walk_function(self, function, flags);
+        self.functions -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.functions += 1;
+        // An expression body is the arrow's return value.
+        if self.functions > 1
+            && let Some(body) = arrow.body.as_expression()
+        {
+            self.hand(body);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
+        self.functions -= 1;
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        // The component's own return value is what Solid renders.
+        if self.functions > 1
+            && let Some(argument) = &statement.argument
+        {
+            self.hand(argument);
+        }
+        walk::walk_return_statement(self, statement);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if !self.exempt.contains(&call.span.start) {
+            self.receiver(&call.callee);
+            self.arguments(&call.arguments);
+        }
+        // A direct `eval` may name anything in reach: the props above every path.
+        if let Expression::Identifier(callee) = unwrap_ts(&call.callee)
+            && callee.name == "eval"
+            && callee
+                .reference_id
+                .get()
+                .is_none_or(|reference| self.scoping.get_reference(reference).symbol_id().is_none())
+        {
+            self.handed.insert(KeyPath::new());
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_await_expression(&mut self, expression: &AwaitExpression<'a>) {
+        // `await` calls the value's `then`, `this` the value.
+        self.hand(&expression.argument);
+        walk::walk_await_expression(self, expression);
+    }
+
+    fn visit_template_literal(&mut self, literal: &TemplateLiteral<'a>) {
+        // Each part converted: the value's `toString` or `Symbol.toPrimitive`, `this` the value.
+        for expression in &literal.expressions {
+            self.hand(expression);
+        }
+        walk::walk_template_literal(self, literal);
+    }
+
+    fn visit_binary_expression(&mut self, expression: &BinaryExpression<'a>) {
+        let nullish = |side: &Expression<'_>| match unwrap_ts(side) {
+            Expression::NullLiteral(_) => true,
+            Expression::Identifier(identifier) => identifier.name == "undefined",
+            _ => false,
+        };
+        match expression.operator {
+            // Converted to a primitive (`==` unless against `null` or `undefined`).
+            BinaryOperator::Equality | BinaryOperator::Inequality
+                if nullish(&expression.left) || nullish(&expression.right) => {}
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {}
+            // `key in object` converts the key.
+            BinaryOperator::In => self.hand(&expression.left),
+            // Both operands converted; `x instanceof C` calls `C[Symbol.hasInstance](x)`, `this`
+            // `C`, given `x`.
+            _ => {
+                self.hand(&expression.left);
+                self.hand(&expression.right);
+            }
+        }
+        walk::walk_binary_expression(self, expression);
+    }
+
+    fn visit_unary_expression(&mut self, expression: &UnaryExpression<'a>) {
+        match expression.operator {
+            UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot => {
+                self.hand(&expression.argument)
+            }
+            _ => {}
+        }
+        walk::walk_unary_expression(self, expression);
+    }
+
+    fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        // A computed key converted to a property key: an object literal's, a class member's, a
+        // pattern's (`{ [props.inbox]: 1 }`). A key written as a name is no expression.
+        if let Some(expression) = key.as_expression() {
+            self.hand(expression);
+        }
+        walk::walk_property_key(self, key);
+    }
+
+    fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
+        // `box++` converts the binding's value (a member target is a write, which withholds
+        // every fix: `Uses`).
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = &update.argument {
+            self.hand_identifier(identifier);
+        }
+        walk::walk_update_expression(self, update);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        // The key converted to a property key.
+        self.hand(&member.expression);
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.arguments(&new.arguments);
+        walk::walk_new_expression(self, new);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.receiver(&tagged.tag);
+        for expression in &tagged.quasi.expressions {
+            self.hand(expression);
+        }
+        walk::walk_tagged_template_expression(self, tagged);
+    }
+
+    fn visit_array_expression(&mut self, array: &ArrayExpression<'a>) {
+        // A spread runs the value's iterator (a call's spread is an argument above; an object's
+        // copies its members, a read).
+        for element in &array.elements {
+            if let ArrayExpressionElement::SpreadElement(spread) = element {
+                self.hand(&spread.argument);
+            }
+        }
+        walk::walk_array_expression(self, array);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.hand(&statement.right);
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    fn visit_yield_expression(&mut self, expression: &YieldExpression<'a>) {
+        if let Some(argument) = &expression.argument {
+            self.hand(argument);
+        }
+        walk::walk_yield_expression(self, expression);
+    }
+
+    fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
+        self.hand(&statement.argument);
+        walk::walk_throw_statement(self, statement);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if !self.exempt.contains(&declarator.span.start)
+            && let Some(init) = &declarator.init
+        {
+            self.hand(init);
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if matches!(
+            assignment.operator,
+            AssignmentOperator::Assign
+                | AssignmentOperator::LogicalOr
+                | AssignmentOperator::LogicalAnd
+                | AssignmentOperator::LogicalNullish
+        ) {
+            self.hand(&assignment.right);
+        } else {
+            // `x += box`: both sides converted (a member target is a write, which withholds
+            // every fix: `Uses`).
+            self.hand(&assignment.right);
+            if let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &assignment.left {
+                self.hand_identifier(identifier);
+            }
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_assignment_pattern(&mut self, pattern: &AssignmentPattern<'a>) {
+        self.hand(&pattern.right);
+        walk::walk_assignment_pattern(self, pattern);
+    }
+
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        if let Some(initializer) = &parameter.initializer {
+            self.hand(initializer);
+        }
+        walk::walk_formal_parameter(self, parameter);
+    }
+
+    fn visit_assignment_target_with_default(&mut self, target: &AssignmentTargetWithDefault<'a>) {
+        self.hand(&target.init);
+        walk::walk_assignment_target_with_default(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        if let Some(init) = &property.init {
+            self.hand(init);
+        }
+        walk::walk_assignment_target_property_identifier(self, property);
+    }
+
+    fn visit_property_definition(&mut self, definition: &PropertyDefinition<'a>) {
+        if let Some(value) = &definition.value {
+            self.hand(value);
+        }
+        walk::walk_property_definition(self, definition);
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        let opening = &element.opening_element;
+        if let JSXElementName::MemberExpression(tag) = &opening.name {
+            self.hand_tag_object(&tag.object);
+        }
+        let component = solid_semantic::jsx::is_component_tag(&opening.name);
+        // A custom element's attributes are set as its properties, which its code may keep.
+        let custom = !component
+            && (matches!(&opening.name, JSXElementName::Identifier(name) if name.name.contains('-'))
+                || opening.attributes.iter().any(|attribute| {
+                    matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                        if attribute.is_identifier("is"))
+                }));
+        for attribute in &opening.attributes {
+            match attribute {
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    if component || custom {
+                        self.hand(&spread.argument);
+                    } else {
+                        // A native element's: each member set as a handler, a `ref` or an
+                        // attribute. A value whose path stops short (a literal, a computed key)
+                        // may be the member itself.
+                        for holds in self.paths(&spread.argument) {
+                            if holds.extends {
+                                self.members.insert(holds.path);
+                            } else {
+                                self.handed.insert(holds.path);
+                            }
+                        }
+                    }
+                }
+                JSXAttributeItem::Attribute(attribute) => {
+                    let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                    else {
+                        continue;
+                    };
+                    let Some(value) = container.expression.as_expression() else {
+                        continue;
+                    };
+                    let handed = component
+                        || custom
+                        || match &attribute.name {
+                            // An event handler may be an object: its `handleEvent` runs with
+                            // `this` the object.
+                            JSXAttributeName::Identifier(name) => {
+                                name.name == "ref" || name.name.starts_with("on")
+                            }
+                            JSXAttributeName::NamespacedName(name) => matches!(
+                                name.namespace.name.as_str(),
+                                "use" | "prop" | "ref" | "on" | "oncapture"
+                            ),
+                        };
+                    if handed {
+                        self.hand(value);
+                    }
+                }
+            }
+        }
+        // A component's children are one of its props.
+        if component {
+            for child in &element.children {
+                match child {
+                    JSXChild::ExpressionContainer(container) => {
+                        if let Some(expression) = container.expression.as_expression() {
+                            self.hand(expression);
+                        }
+                    }
+                    JSXChild::Spread(spread) => self.hand(&spread.expression),
+                    _ => {}
+                }
+            }
+        }
+        walk::walk_jsx_element(self, element);
     }
 }
