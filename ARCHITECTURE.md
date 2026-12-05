@@ -616,7 +616,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   written (an assignment of any kind, `++`/`--`, a destructuring assignment's or a
   `for…in`/`for…of` head's target), a `delete`, a props object's binding or a replaced local
   written; nor where TypeScript's narrowing of a local would be lost, or whether TypeScript
-  checks the file is unknowable (a pragma its versions read apart) (#170). It owns destructuring props; `solid/reactivity` the reads bound whole
+  checks the file is unknowable (a pragma its versions read apart) (#170). No member fix where the component may hand on a value at a path strictly above a local's (`props.inbox` above `inbox.value`; the props themselves, a method of them called, above every path) to code that can mutate it: a call's or `new`'s argument, a method call's receiver, a tagged template, a member tag's object (`<props.inbox.View />`), a component's prop, spread or child, a `ref`, `use:` or `prop:` attribute or event handler, an iterator, `await`, `using` or conversion, or a value bound, returned or stored anywhere but the body's own top-level declarations; nor where it calls `eval`. The moved read could see what that code wrote (#181). Handing on the local's own value, or one below or beside it, keeps the fix. It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
 - `solid/no-innerhtml` (security): on a native element a web renderer lays out, `innerHTML`
   (or `prop:innerHTML`) whose value is not proven to be text the program writes (the text
