@@ -1306,6 +1306,32 @@ fn values_the_facts_do_not_prove_are_silent() {
             "{NOCHECK}{FOR}function App() {{ const K = true; return <For each={{items()}} keyed={{K}}>{{(item) => <div />}}</For>; }}"
         ),
     );
+    // A value the build decides: not the same in every build, or not proven so.
+    for value in [
+        "!isServer",
+        "isServer || true",
+        "isServer",
+        "import.meta.env.SSR",
+        "typeof window === \"undefined\"",
+    ] {
+        for source in [
+            format!(
+                "{NOCHECK}{FOR}import {{ isServer }} from \"@solidjs/web\";\nlet el = <For each={{items()}} keyed={{{value}}}>{{(item) => <div />}}</For>;"
+            ),
+            format!(
+                "{NOCHECK}{MEMO}import {{ isServer }} from \"@solidjs/web\";\ncreateMemo(() => a(), {{ lazy: {value} }});"
+            ),
+        ] {
+            assert_none(RULE, &source);
+        }
+    }
+    // `undefined` shadowed: a binding the constants do not follow.
+    assert_none(
+        RULE,
+        &format!(
+            "{NOCHECK}{MEMO}function f(undefined) {{ createMemo(() => a(), {{ lazy: undefined === null }}); }}"
+        ),
+    );
     // An `await` lets other jobs run where it is written.
     assert_none(
         RULE,
