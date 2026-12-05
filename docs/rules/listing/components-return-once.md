@@ -60,6 +60,20 @@
   non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three), nor
   functions only ever called directly at the top of a JSX child the compiler re-evaluates
   (`components::ReRendered`: their body runs again with every change it reads).
+  A plain signal proven never to change (`Calls::held`: setterless, or every write the
+  primitive literal it was given) decides the branches it selects: when nothing else is found,
+  a test whose deciding position (through `!`, and a logical or conditional such a signal
+  decides, into the branch it selects) is a member, or a member's call, of the props under the
+  props premise is reported (`const [a] = createSignal(false); if (a() || props.f()) return …`,
+  #198), in a component the module does not render alone (`CheckCx::renders_alone`: exported,
+  or handed on, so a caller it does not see may pass a getter; rendered alone, the per-prop
+  constancy decides and what it cannot prove constant is no grant). A signal's read there is
+  not evidence: nothing local proves it changes after the component read it.
+  The lifetime premise: every report assumes the component may still be mounted when the
+  source changes (Solid's contract: a component lives while its sources change). A component
+  its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
+  whether a caller the module does not see renders it conditionally is not decidable from the
+  module.
 
 ## lint-design-status
 

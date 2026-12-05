@@ -1437,6 +1437,14 @@ pub enum Never {
     Inert,
 }
 
+/// What every call of a plain signal's accessor returns ([`Calls::held`]): the primitive literal
+/// it was given, by its truthiness and whether it is nullish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub truthy: bool,
+    pub nullish: bool,
+}
+
 /// Whether a member read of a binding is a plain data read ([`Calls::data`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Data {
@@ -1521,6 +1529,8 @@ pub struct Calls {
     plain_signals: Vec<SymbolId>,
     /// The setter uses that write the value their signal holds ([`Never::Inert`]), by start.
     unchanged: FxHashSet<u32>,
+    /// The plain signals given a primitive literal first, and what it holds ([`Calls::held`]).
+    held: FxHashMap<SymbolId, Held>,
     /// The plain signals [`Never::Inert`] holds of, found when first asked: a module no reader
     /// asks (the compiler's) never pays for them.
     inert: std::sync::OnceLock<FxHashSet<SymbolId>>,
@@ -1866,6 +1876,20 @@ impl Calls {
             }
             Changes::Shown(_) | Changes::NotShown(_) => None,
         }
+    }
+
+    /// What every call of the accessor `getter` returns, when the module proves it: a plain
+    /// signal proven never to change ([`Calls::never`]: [`Never::Setterless`] or
+    /// [`Never::Inert`]) whose first argument is a primitive literal written as such
+    /// (`createSignal(false)`, `createSignal(0, { name })`: a boolean, a number, a string,
+    /// `null`). Nothing writes it another value, so every read returns that literal. The
+    /// grant tier of the proof (research 2.2: only `Never` may fold): a reader may decide a
+    /// branch by it, and then must keep the read itself as what it is (a read of a source that
+    /// does not change), so that only the branch it decides moves. Constant time after
+    /// [`Calls::never`].
+    pub fn held(&self, getter: SymbolId) -> Option<Held> {
+        let held = self.held.get(&getter).copied()?;
+        self.never(getter).map(|_| held)
     }
 
     /// The plain signals [`Never::Inert`] holds of ([`Calls::never`]).
@@ -2318,6 +2342,9 @@ struct CallRecord {
     /// number, a string, `null`, a big integer; no parentheses): what an equal-value write
     /// compares by its text ([`Never::Inert`]).
     literal: Option<Span>,
+    /// What its first argument holds, when that is a primitive literal written as such
+    /// ([`Calls::held`]).
+    first: Option<Held>,
 }
 
 struct RawUse {
@@ -2640,6 +2667,21 @@ fn primitive_literal(argument: &Argument<'_>) -> Option<Span> {
         Argument::BigIntLiteral(literal) => Some(literal.span),
         _ => None,
     }
+}
+
+/// What `argument` holds when it is a primitive literal written as such (a boolean, a number, a
+/// string, `null`; no parentheses): its truthiness, and whether it is nullish.
+fn held_literal(argument: &Argument<'_>) -> Option<Held> {
+    let (truthy, nullish) = match argument {
+        Argument::BooleanLiteral(literal) => (literal.value, false),
+        Argument::NumericLiteral(literal) => {
+            (literal.value != 0.0 && !literal.value.is_nan(), false)
+        }
+        Argument::StringLiteral(literal) => (!literal.value.is_empty(), false),
+        Argument::NullLiteral(_) => (false, true),
+        _ => return None,
+    };
+    Some(Held { truthy, nullish })
 }
 
 /// Whether `expression`'s value is provably not a function: a literal, a template, an object or
@@ -3614,6 +3656,7 @@ impl Walk<'_> {
                 [argument] => primitive_literal(argument),
                 _ => None,
             },
+            first: arguments.first().and_then(held_literal),
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -4687,8 +4730,10 @@ impl Walk<'_> {
             primitive_of.push(primitive);
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
-        // A `createSignal`'s only argument, when a primitive literal ([`Never::Inert`]).
+        // A `createSignal`'s only argument, when a primitive literal ([`Never::Inert`]); its
+        // first, when one ([`Calls::held`]).
         let mut initials: FxHashMap<NodeId, Span> = FxHashMap::default();
+        let mut firsts: FxHashMap<NodeId, Held> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
             solid_kernel::work::tick();
             if let Some((primitive, package, proven)) = primitive_of[index] {
@@ -4696,6 +4741,11 @@ impl Walk<'_> {
                     && let Some(literal) = record.literal
                 {
                     initials.insert(record.node, literal);
+                }
+                if primitive == SolidPrimitive::CreateSignal
+                    && let Some(first) = record.first
+                {
+                    firsts.insert(record.node, first);
                 }
                 primitives.insert(
                     record.node,
@@ -5312,6 +5362,8 @@ impl Walk<'_> {
         // primitive literal and no options, each setter's text of it.
         let mut plain_signals: Vec<SymbolId> = Vec::new();
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
+        // The plain signals given a primitive literal first ([`Calls::held`]).
+        let mut held: FxHashMap<SymbolId, Held> = FxHashMap::default();
         if !opaque {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
@@ -5329,9 +5381,13 @@ impl Walk<'_> {
                         if call.primitive == CreateSignal
                             && call.value_first
                             && let Some(getter) = call.getter
-                            && call.setter.is_none_or(|setter| uses_of(setter).is_empty())
                         {
-                            setterless.insert(getter);
+                            if call.setter.is_none_or(|setter| uses_of(setter).is_empty()) {
+                                setterless.insert(getter);
+                            }
+                            if let Some(&first) = firsts.get(node) {
+                                held.insert(getter, first);
+                            }
                         }
                         if let (Some(getter), Some(setter)) = (call.getter, call.setter) {
                             setters.insert(getter, setter);
@@ -5537,6 +5593,7 @@ impl Walk<'_> {
             setterless,
             plain_signals,
             unchanged,
+            held,
             inert: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,

@@ -106,6 +106,11 @@
 //! outlive it (a `createRoot` callback, and every helper it calls).
 //! eslint-plugin-solid reports most of those as untracked reads.
 //!
+//! The lifetime premise: every report assumes the component may still be mounted when the
+//! source changes. One its parent unmounts first (a `<Show>` closed before the write) is
+//! reported too: a caller the module does not see may render it conditionally
+//! (`docs/rules/listing/reactivity.md`, `signal_writes` `*-disposed-child`).
+//!
 //! # After `await`
 //!
 //! A third kind (`after_await`): a source read after an `await` in an async computation's own
@@ -389,13 +394,28 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let timing = if needs_timing { cx.timing() } else { None };
     let settled = timing.map(|_| cx.settled());
     let calls = timing.map(|_| cx.calls());
-    // Policy: the first computed source the snapshot waits on decides.
-    let holds = |snapshot: &Snapshot| match snapshot.pending_first() {
-        None => true,
-        Some(computed) => match (timing, settled) {
-            (Some(timing), Some(settled)) => timing.changes(settled, computed),
-            _ => false,
-        },
+    // The grant of research 2.9 (a snapshot only a held signal's branch makes,
+    // `Snapshot::folded`, or the stricter walk's sources beside `main`'s, `Snapshot::granted`)
+    // rests on a props member alone: only where the props premise decides, a component the
+    // module does not render alone (`CheckCx::renders_alone`: a caller it does not see may pass
+    // a getter). Rendered alone, the per-prop constancy decides, and what it cannot prove
+    // constant (a function literal, a frozen object's member, a `<Show keyed>` value computed)
+    // is no grant.
+    let grants = !cx
+        .calls()
+        .function(component.node_id())
+        .is_some_and(|id| cx.renders_alone(id));
+    // Policy: the first computed source the snapshot waits on decides (`main`'s: that another
+    // changes proves nothing of the value read, `m() * n()` with `m` always `0`), or the
+    // stricter walk's grant.
+    let holds = |snapshot: &Snapshot| {
+        (grants || !snapshot.folded)
+            && match (timing, settled) {
+                (Some(timing), Some(settled)) => {
+                    snapshot.waits_on_a_change(grants, |computed| timing.changes(settled, computed))
+                }
+                _ => snapshot.pending.is_empty(),
+            }
     };
     let stale = |at: Span| -> Option<Stale> {
         let (timing, settled, calls) = (timing?, settled?, calls?);

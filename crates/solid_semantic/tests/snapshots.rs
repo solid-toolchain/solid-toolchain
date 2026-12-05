@@ -175,14 +175,14 @@ impl Facts {
     /// that waits on a computed source only if that changes).
     fn source(&self, name: &str) -> Option<Source> {
         let snapshot = self.snapshot(name)?;
-        if let Some(computed) = snapshot.pending_first() {
-            let changes = self
-                .timing
-                .as_ref()
-                .is_some_and(|timing| timing.changes(&self.settled, computed));
-            if !changes {
-                return None;
+        let changes = match &self.timing {
+            Some(timing) => {
+                snapshot.waits_on_a_change(true, |computed| timing.changes(&self.settled, computed))
             }
+            None => snapshot.pending.is_empty(),
+        };
+        if !changes {
+            return None;
         }
         Some(snapshot.source)
     }

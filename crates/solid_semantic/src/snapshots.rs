@@ -441,12 +441,26 @@ pub struct Snapshot {
     /// source once: every one read whenever the initializer is, in evaluation order (each leaf
     /// in its own slot, research 2.9: not only the first). Empty when a proven source is read
     /// once ([`Snapshot::source`]). A snapshot only if [`Timing::changes`] says one of them
-    /// changes: each reader states which it asks ([`Snapshot::pending_first`]). Shared, as
-    /// [`Snapshot::candidates`].
+    /// changes: a reader states which it asks ([`Snapshot::waits_on_a_change`]: the first,
+    /// `main`'s). Shared, as [`Snapshot::candidates`].
     pub pending: Arc<[SymbolId]>,
     /// The read is a call of this derived function (see the module documentation): `read` is
     /// the call (`full()`), `roots` its callee, and the other fields are its body's.
     pub through: Option<SymbolId>,
+    /// A snapshot only because a plain signal proven never to change selects a branch of its
+    /// initializer (`crate::evaluation::held`, the grant of `Never`: `a() || b()`, `a` holding
+    /// `false`): `main`'s walk, which keeps every such branch conditional, finds none. Built by
+    /// a stricter walk: its only source is a props member (the props premise); a signal, a
+    /// memo, a derived signal or a store decides nothing there, and a call the type layer
+    /// would be asked about declines it. What it holds changes value; a reader that asks more
+    /// (a test's truthiness) declines it.
+    pub folded: bool,
+    /// When `main`'s walk found a snapshot of computed sources alone ([`Snapshot::pending`])
+    /// and a held signal selects a branch of the initializer: whether the stricter walk of
+    /// [`Snapshot::folded`] found a source read once. The grant beside `main`'s answer, which
+    /// the other fields keep: [`Snapshot::waits_on_a_change`] holds then, a reader of the
+    /// first pending source alone does not ask it.
+    pub granted: bool,
     /// When every read the initializer makes (on a branch that may not run too) is a member of
     /// one of the component's props objects ([`Source::Props`]): each one, the object and the
     /// key (inline: no allocation for a key of up to 24 bytes). `None` when anything else is read (a signal,
@@ -457,10 +471,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The first computed source the read waits on ([`Snapshot::pending`]), in evaluation
-    /// order: the policy of a reader that asks one of them only.
-    pub fn pending_first(&self) -> Option<SymbolId> {
-        self.pending.first().copied()
+    /// Whether the read waits on no computed source, or on a first one `changes` says changes
+    /// (`main`'s policy: [`Snapshot::pending`] lists them all, but that another memo changes
+    /// proves nothing of the value read, which arithmetic, a comparison or a conversion may
+    /// absorb: `m() * n()` with `m` always `0`); or, when the reader `grants` (the props
+    /// premise decides: the component may be rendered by a caller the module does not see),
+    /// the stricter walk found a source read once ([`Snapshot::granted`]).
+    pub fn waits_on_a_change(&self, grants: bool, changes: impl FnOnce(SymbolId) -> bool) -> bool {
+        self.pending
+            .first()
+            .is_none_or(|&computed| changes(computed))
+            || (grants && self.granted)
     }
 }
 
@@ -483,6 +504,8 @@ impl Clone for Snapshot {
             intended: self.intended,
             pending: Arc::clone(&self.pending),
             through: self.through,
+            folded: self.folded,
+            granted: self.granted,
             props: self.props.clone(),
         }
     }
@@ -1724,6 +1747,8 @@ impl Walk<'_> {
                 intended,
                 pending: Arc::clone(&snapshot.pending),
                 through: Some(function),
+                folded: snapshot.folded,
+                granted: snapshot.granted,
                 props: snapshot.props.clone(),
             },
         ));
@@ -1877,6 +1902,8 @@ impl Walk<'_> {
                         intended: intended_name(key) || intended_name(&local.name),
                         pending: Arc::default(),
                         through: None,
+                        folded: false,
+                        granted: false,
                         props: None,
                     },
                 )),
@@ -2119,9 +2146,58 @@ impl Walk<'_> {
         }
     }
 
+    /// What `test` (a logical's left operand, a conditional's test) holds whenever it runs,
+    /// when a plain signal proven never to change decides it (`crate::evaluation::held`, the
+    /// grant of `Never`): asked of the call graph only for a call, in a module that imports
+    /// one of Solid's sources.
+    fn held(&self, test: &Expression<'_>) -> Option<crate::calls::Held> {
+        if !self.sources.solid().sources {
+            return None;
+        }
+        crate::evaluation::held(self.scoping(), || self.sources.calls(), test)
+    }
+
     /// An initializer computed from reads made once (see the module documentation), as a
-    /// snapshot, and the memos it waits on.
+    /// snapshot, and the memos it waits on. `main`'s walk first, where every branch is one that
+    /// may not run; when it finds none and a plain signal that never changes selects a branch
+    /// it met ([`Walk::held`]), the stricter walk of [`Snapshot::folded`].
     fn whole(&self, init: &Expression<'_>) -> Option<Snapshot> {
+        let foldable = std::cell::Cell::new(false);
+        let found = self.whole_with(init, false, &foldable);
+        if !foldable.get() {
+            return found;
+        }
+        match found {
+            // A proven source read once: nothing to grant.
+            Some(snapshot) if snapshot.pending.is_empty() => Some(snapshot),
+            Some(snapshot) => {
+                let why = self.why.take();
+                let granted = self.whole_with(init, true, &foldable).is_some();
+                self.why.set(why);
+                Some(Snapshot {
+                    granted,
+                    ..snapshot
+                })
+            }
+            None => {
+                let why = self.why.take();
+                let folded = self.whole_with(init, true, &foldable);
+                if folded.is_none() {
+                    self.why.set(why);
+                }
+                folded
+            }
+        }
+    }
+
+    /// [`Walk::whole`]'s walk: `folded`, the stricter one of [`Snapshot::folded`]; `foldable`
+    /// set when a held signal decides a branch it meets.
+    fn whole_with(
+        &self,
+        init: &Expression<'_>,
+        folded: bool,
+        foldable: &std::cell::Cell<bool>,
+    ) -> Option<Snapshot> {
         let mut roots = Vec::new();
         let mut candidates = Vec::new();
         let mut source: Option<Source> = None;
@@ -2156,12 +2232,28 @@ impl Walk<'_> {
                     stack.push((&binary.left, conditional));
                 }
                 Expression::LogicalExpression(logical) => {
-                    stack.push((&logical.right, true));
+                    // The right operand runs whenever the left does when a plain signal that
+                    // never changes decides it so ([`Walk::held`]): in the stricter walk only.
+                    let runs =
+                        self.held(&logical.left)
+                            .is_some_and(|held| match logical.operator {
+                                LogicalOperator::And => held.truthy,
+                                LogicalOperator::Or => !held.truthy,
+                                LogicalOperator::Coalesce => held.nullish,
+                            });
+                    foldable.set(foldable.get() || runs);
+                    stack.push((&logical.right, conditional || !(folded && runs)));
                     stack.push((&logical.left, conditional));
                 }
                 Expression::ConditionalExpression(choice) => {
-                    stack.push((&choice.alternate, true));
-                    stack.push((&choice.consequent, true));
+                    // The branch a plain signal that never changes selects runs whenever the
+                    // test does, in the stricter walk; the other stays a branch that may not
+                    // run (it never does).
+                    let held = self.held(&choice.test).map(|held| held.truthy);
+                    foldable.set(foldable.get() || held.is_some());
+                    let held = held.filter(|_| folded);
+                    stack.push((&choice.alternate, conditional || held != Some(false)));
+                    stack.push((&choice.consequent, conditional || held != Some(true)));
                     stack.push((&choice.test, conditional));
                 }
                 Expression::Identifier(identifier) => {
@@ -2189,6 +2281,19 @@ impl Walk<'_> {
                         return None;
                     };
                     intended |= chosen;
+                    // The stricter walk: a call the type layer would be asked about declines
+                    // it; its only source is a props member (the props premise). A signal, a
+                    // computed source or a store decides nothing there: their changes are
+                    // `main`'s (a write shown, which may run before the read, or never).
+                    let leaf = match leaf {
+                        Leaf::Candidate(_) if folded => return None,
+                        Leaf::Source(Source::Props) => leaf,
+                        Leaf::Source(_) | Leaf::Pending(..) if folded => {
+                            props = None;
+                            continue;
+                        }
+                        leaf => leaf,
+                    };
                     match (&leaf, expression, props.as_mut()) {
                         (Leaf::Neutral, ..) | (_, _, None) => {}
                         (
@@ -2271,6 +2376,8 @@ impl Walk<'_> {
             intended,
             pending: memos,
             through: None,
+            folded,
+            granted: false,
             props: props.map(Arc::from),
         })
     }
