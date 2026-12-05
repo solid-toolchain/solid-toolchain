@@ -45,8 +45,9 @@ What the gate promises on every pull request that touches code, and what it does
   pinned case past its pin, by instruction counts;
 - the corpus gate's total (64 real files compiled and checked under the 7 workloads; "The
   corpus gate", below) rises more than 1% over the same sample's total on the pull request's
-  base, measured in the same job, by counters (`scaling` job) or by instructions
-  (`scaling-cover` job), or a file of the sample is missing or changed.
+  base, or one workload's sum more than 2% over its own, measured in the same job, by counters
+  (`scaling` job) or by instructions (`scaling-cover` job), or a file of the sample is missing
+  or changed.
 
 **Not promised:**
 
@@ -57,10 +58,11 @@ What the gate promises on every pull request that touches code, and what it does
 - a crash in a nesting shape the pull request's rotation did not pick: each pull request runs
   one context per construct (41 of the 193 nesting shapes), every shape is picked across pull requests,
   and the weekly run (`scaling-instructions.yml`, `SOLID_CRASH_PARITY=full`) runs them all;
-- a constant-factor slowdown under 1% of the corpus sample's total in one pull request (slowdowns
-  that add up over many pull requests: each is judged against its own base), or one in code the
-  sample does not reach (a mode or an option the workloads do not set, a construct no sampled file
-  writes);
+- a constant-factor slowdown under 1% of the corpus sample's total and under 2% of each
+  workload's sum in one pull request (slowdowns that add up over many pull requests: each is
+  judged against its own base), one confined to a few files of the sample (a file's own move is
+  reported, never judged), or one in code the sample does not reach (a mode or an option the
+  workloads do not set, a construct no sampled file writes);
 - loops inside the standard library (`slice::contains`, `str::find`, memcpy) outside the cover:
   the counters do not see them, and the cover holds 192 of 809 shapes. The weekly full
   instruction run (`scaling-instructions.yml`) is the backstop.
@@ -113,7 +115,8 @@ instructions are the backstop for what the first two cannot see.
 | `unbounded-indentation` | the printer indenting every tree whatever its depth (`solid_kernel::MAX_INDENTED_DEPTH` off), as before #143: output quadratic in the nesting, written by `std` fills | **output only** (the 24 compiles of `nesting/classes@`; Q = 1,572,864 against a bound of 42,149) |
 | `reference-contains` | `slice::contains` over a growing list of distinct names per reference, the one searched for last | **instructions only** (the cover: 48 of the 175 `references/` cases) |
 | `reference-raw-copy` | a growing text, a 256-byte line per reference, cloned per reference (memcpy) | **instructions only** (the cover: 36 of the 175 `references/` cases) |
-| `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate (+1.22% on main at c2244a70) |
+| `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate's total (+1.22% on main at c2244a70) |
+| `corpus-ssr-slowdown` (`tests/corpus.rs`) | 72 units per node of the SSR emitter's roots (`take_sources`): linear everywhere, a constant factor in the SSR workloads alone | the corpus gate's SSR workloads (+2.86% and +2.83% at 34ddaab7, the total +0.81%: under its own limit) |
 
 `reference-contains` and `reference-raw-copy` pass the exact gate by design; the test asserts
 it, so this table stays true. Their cover counts are measured by hand (`SOLID_SCALING_MUTANT=<name>
@@ -312,18 +315,47 @@ compiles and checks a fixed sample of real files under the 7 workloads and sums 
   on a clean tree: `crates/solid_scaling/scripts/corpus-gate.sh counters "$(git merge-base HEAD
   origin/main)"`; or by hand, `corpus --tsv base.tsv` on one commit and `corpus --against
   base.tsv` on another.
-- **The verdict:** each meter's total over the file-workload pairs both sides measured; it fails
-  when the head's rises more than 1% over the base's (`RISE_PERCENT`: instruction totals move by
-  up to about 0.4% with code layout alone). A fall never fails. A pair only one side measured (a
-  re-picked sample, a new workload) is listed and not compared. A file of the sample that is
-  missing or changed fails (exit 2: `SOLID_SCALING_REQUIRE_CORPUS` in the `scaling` job's tests,
-  and the head's run). The report (`--report`, in the job's summary) breaks the change down by
-  workload and lists the 20 largest moves by file.
+- **The verdict:** each meter's total, and each workload's sum, over the file-workload pairs
+  both sides measured; it fails when the head's total rises more than 1% over the base's
+  (`RISE_PERCENT`), or one workload's sum more than 2% over its own (`WORKLOAD_RISE_PERCENT`). A
+  slowdown in one workload is a small share of seven: a planted SSR slowdown, +2.8% in both SSR
+  workloads, moved the total +0.82% and passed while only the total was judged (#51). Both limits
+  stand above the instruction counts' noise on the runner ("The noise", below). A sum that falls
+  past its limit is reported ("fell past the threshold") and passes: the base is measured with
+  each pull request, so the next one is judged against the lower count and nothing is left to
+  re-record, but a large fall can also be work a change skips by mistake, so the report asks the
+  pull request to name it. A pair only one side measured (a re-picked sample, a new workload) is
+  listed and not compared. A file of the sample that is missing or changed fails (exit 2:
+  `SOLID_SCALING_REQUIRE_CORPUS` in the `scaling` job's tests, and the head's run). The report
+  (`--report`, in the job's summary) gives each workload's change and verdict and the 20 largest
+  moves by file. A file's move is never judged: a file's own noise
+  is small (at most 1.25% below), but a change that means to do more work on some construct
+  moves the few files that write it by far more than any limit the gate could hold.
 - **The self-test:** `tests/corpus.rs`, in the `scaling` job: today's code measured, then judged
-  against that measurement (the counters are exact: +0.000%), and with `corpus-slowdown`
-  planted (+1.22% on main at c2244a70: fails; its share falls as the checker grows, so raise its units per node when it nears 1%).
+  against that measurement (the counters are exact: +0.000%), with `corpus-slowdown`
+  planted (+1.22% on main at c2244a70: fails; its share falls as the checker grows, so raise its units per node when it nears 1%),
+  and with `corpus-ssr-slowdown` planted (the SSR workloads +2.86% and +2.83% at 34ddaab7: fail;
+  the total +0.81%, which the test requires under 1%: lower its units if the SSR workloads' share
+  of the total grows, raise them if their own rise nears 2%).
 - **By hand on the runner:** `gh workflow run scaling-report.yml --ref <branch> -f
   engine=corpus` runs both meters against the branch's merge base with main.
+- **The noise:** `gh workflow run scaling-report.yml --ref <branch> -f engine=corpus-noise [-f
+  commits=16]` measures the sample by both meters on each of the branch's last first-parent
+  commits, each with its own binary (`scripts/corpus-noise.sh`), and `solid-scaling
+  corpus-noise` reports each consecutive pair's change by workload and meter (the measurements
+  are the `corpus-noise` artifact). The counters are exact: where a workload's counters did not
+  move, its instructions' change is noise. Measured on `ubuntu-24.04-arm` for #51, over the 15
+  pairs from d7ebcb2b to 34ddaab7 and this change: 9 of the 15 pairs moved no workload's
+  instructions at all (an unchanged compiler path compiles to the same instructions); the three
+  that touched `solid_semantic`, which every workload runs, moved every workload together, by
+  -0.25%, +0.30% and -0.66% (the largest single workload: universal -0.671%; check -0.453%),
+  the total by -0.62% at most. Per file, where the counters stood still: 6,159 moves, 99th
+  percentile 0.79%, largest 1.25%, none past 2%. So 2% per workload is three times the
+  largest workload move seen, and 1% for the total stays above the total's. The moves are
+  common-mode (one layout shift in shared code moves every workload alike), so a per-workload
+  limit no tighter than the total's would not lose margin to seven workloads each moving on its
+  own. Measure again (and the limits with it) when a run shows a workload move past 1% that the
+  counters do not explain.
 
 ## The report
 
@@ -458,7 +490,7 @@ mutants), `tests/pins.rs` (the pins' validation, the verdicts, the recorder's ro
 `tests/baseline.rs` (the committed baseline holds every case, one canonical file per construct;
 stale and misplaced files and lines are errors; its tolerance and record, which leaves
 unchanged files untouched, `--filter`'s new shape and new construct), `tests/corpus.rs` (the sample is well formed, the judge's
-threshold over the base, the corpus gate holds against itself and catches `corpus-slowdown`), `tests/cover.rs` (the
+thresholds over the base, the total's and each workload's, and the falls it reports; the noise report; the corpus gate holds against itself and catches `corpus-slowdown` by its total and `corpus-ssr-slowdown` by its SSR workloads), `tests/cover.rs` (the
 generated cover covers what it says; no cover file is committed), `tests/shapes.rs` (every shape
 compiles, and the check workload runs, at every measured size), `tests/crash_parity.rs` (every
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and

@@ -23,6 +23,10 @@
 //!     the corpus gate's sample (src/corpus.rs) by the counters (the counter meter's build) or by
 //!     instructions: --tsv writes the measurement, --against judges it against another (the
 //!     base's; scripts/corpus-gate.sh measures both sides).
+//! solid-scaling corpus-noise <measurement>... [--report <md>]
+//!     the corpus measurements of consecutive commits (oldest first, each holding both meters'
+//!     lines), each pair's change by workload and meter: the instruction counts' noise where the
+//!     counters did not move (scripts/corpus-noise.sh measures them).
 //! solid-scaling run <workload> <shape> <size>
 //!     one case at one size, once (for a profiler).
 //! ```
@@ -255,6 +259,7 @@ fn main() {
             }
         }
         Some("corpus") => corpus_gate(&args, jobs),
+        Some("corpus-noise") => corpus_noise(&args),
         Some("corpus-pick") => print!(
             "{}",
             solid_scaling::corpus::pick(&solid_scaling::corpus::cache())
@@ -425,10 +430,42 @@ fn corpus_gate(args: &[String], jobs: usize) {
     if judgement.failed {
         eprint!("{}", judgement.report);
         eprintln!(
-            "the corpus gate fails: this change makes the sample's total costlier than its base's by more than {}% (the largest moves by file above)",
-            corpus::RISE_PERCENT
+            "the corpus gate fails: this change makes the sample costlier than its base past a limit ({}; the total's is +{}%, each workload's +{}%; the largest moves by file above)",
+            judgement.rose.join(", "),
+            corpus::RISE_PERCENT,
+            corpus::WORKLOAD_RISE_PERCENT
         );
         std::process::exit(1);
+    }
+}
+
+/// The noise report of consecutive measurements (`corpus::noise`): every argument that is not
+/// `--report <md>` is a measurement, oldest first, labelled by its file's stem.
+fn corpus_noise(args: &[String]) {
+    let mut series = Vec::new();
+    let mut report = None;
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--report" {
+            report = rest.next();
+            continue;
+        }
+        let path = Path::new(arg);
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let label = path
+            .file_stem()
+            .map_or_else(|| arg.clone(), |stem| stem.to_string_lossy().into_owned());
+        series.push((label, solid_scaling::corpus::parse_counts(&text)));
+    }
+    if series.len() < 2 {
+        eprintln!("solid-scaling corpus-noise <measurement> <measurement>... [--report <md>]");
+        std::process::exit(2);
+    }
+    let text = solid_scaling::corpus::noise(&series);
+    print!("{text}");
+    if let Some(path) = report {
+        std::fs::write(path, &text).expect("the report");
     }
 }
 

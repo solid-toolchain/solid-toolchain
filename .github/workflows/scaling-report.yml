@@ -9,6 +9,7 @@ name: scaling (report)
 #   gh workflow run scaling-report.yml --ref <branch>                         # counters, allocations
 #   gh workflow run scaling-report.yml --ref <branch> -f engine=instructions  # callgrind, arm64
 #   gh workflow run scaling-report.yml --ref <branch> -f engine=corpus        # the corpus gate
+#   gh workflow run scaling-report.yml --ref <branch> -f engine=corpus-noise  # its noise
 #
 # Record mode (`-f record=true`, optionally `-f filter=<text>`): `--record` on the runner itself,
 # the platform the pins and the baseline are CI's on. The `scaling-record-<engine>` artifact holds
@@ -22,14 +23,20 @@ name: scaling (report)
 # branch against its merge base with main (crates/solid_scaling/scripts/corpus-gate.sh), as a
 # pull request's jobs run it against their base. Nothing to record: the gate has no committed
 # baseline.
+#
+# engine=corpus-noise: the corpus gate's noise (README "The corpus gate"): the sample by both
+# meters on each of the branch's last `commits` first-parent commits, each pair's change by
+# workload (crates/solid_scaling/scripts/corpus-noise.sh); the measurements are the
+# `corpus-noise` artifact. Where the exact counters did not move, the instructions' change is
+# what the workload limits must stand above. About a minute and a half per commit.
 
 on:
   workflow_dispatch:
     inputs:
       engine:
-        description: "work: the exact meters, counters and allocations (about a minute); instructions: callgrind (minutes); corpus: the corpus gate, both meters. All on ubuntu-24.04-arm, where the pins are recorded"
+        description: "work: the exact meters, counters and allocations (about a minute); instructions: callgrind (minutes); corpus: the corpus gate, both meters; corpus-noise: both meters on the last commits. All on ubuntu-24.04-arm, where the pins are recorded"
         type: choice
-        options: [work, instructions, corpus]
+        options: [work, instructions, corpus, corpus-noise]
         default: work
       record:
         description: "record: --record on this runner (CI's platform); the files it writes are the scaling-record-<engine> artifact (work, instructions)"
@@ -39,6 +46,10 @@ on:
         description: "--filter <text> (record only these cases; the others keep their pins and baseline entries)"
         type: string
         default: ""
+      commits:
+        description: "corpus-noise: how many of the branch's last first-parent commits to measure"
+        type: string
+        default: "16"
 
 permissions:
   contents: read
@@ -59,12 +70,12 @@ jobs:
   report:
     name: scaling report (${{ inputs.engine }})
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.engine == 'corpus-noise' && 120 || 60 }}
     steps:
       - uses: actions/checkout@v7
         with:
           # corpus: the merge base with main.
-          fetch-depth: ${{ inputs.engine == 'corpus' && '0' || '1' }}
+          fetch-depth: ${{ startsWith(inputs.engine, 'corpus') && '0' || '1' }}
       # The arm64 runner image may come without rustup.
       - name: Install rustup when missing
         run: |
@@ -96,16 +107,16 @@ jobs:
         run: echo "$HOME/valgrind/bin" >> "$GITHUB_PATH"
       # The corpus gate's sample: files of the real-world corpus, fetched (never committed).
       - uses: actions/setup-node@v7
-        if: ${{ inputs.engine == 'corpus' }}
+        if: ${{ startsWith(inputs.engine, 'corpus') }}
         with:
           node-version-file: .nvmrc
       - uses: actions/cache@v6
-        if: ${{ inputs.engine == 'corpus' }}
+        if: ${{ startsWith(inputs.engine, 'corpus') }}
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
       - name: Fetch the corpus
-        if: ${{ inputs.engine == 'corpus' }}
+        if: ${{ startsWith(inputs.engine, 'corpus') }}
         run: node packages/compiler/scripts/corpus.mjs fetch
       - name: The corpus gate, both meters, against the merge base with main
         if: ${{ inputs.engine == 'corpus' }}
@@ -120,16 +131,33 @@ jobs:
             cat corpus-counters.md corpus-instructions.md 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
           echo "gate exit status: $status (not the job's)"
+      - name: The corpus gate's noise, both meters, on the last commits
+        if: ${{ inputs.engine == 'corpus-noise' }}
+        env:
+          COMMITS: ${{ inputs.commits }}
+        run: |
+          crates/solid_scaling/scripts/corpus-noise.sh "$COMMITS" corpus-noise.md
+          {
+            echo "# Corpus noise (the last $COMMITS commits to ${GITHUB_SHA::8})"
+            echo
+            cat corpus-noise.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && inputs.engine == 'corpus-noise' }}
+        with:
+          name: corpus-noise
+          path: target/corpus-noise/
+          if-no-files-found: warn
       # work: the counter meter's build (crates/solid_scaling/coverage/cargo); instructions: the
       # plain release build.
       - name: Build
-        if: ${{ inputs.engine != 'corpus' }}
+        if: ${{ !startsWith(inputs.engine, 'corpus') }}
         run: |
           if [ "${{ inputs.engine }}" = work ]; then cargo=crates/solid_scaling/coverage/cargo; else cargo=cargo; fi
           echo "CARGO_FOR_SCALING=$cargo" >> "$GITHUB_ENV"
           $cargo build -p solid_scaling --release
       - name: Measure (${{ inputs.engine }})
-        if: ${{ inputs.engine != 'corpus' }}
+        if: ${{ !startsWith(inputs.engine, 'corpus') }}
         id: measure
         # The gate's exit status is the report's verdict, not the job's: kept for the summary.
         env:
@@ -146,7 +174,7 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           test -s report.md
       - name: Report
-        if: ${{ always() && inputs.engine != 'corpus' }}
+        if: ${{ always() && !startsWith(inputs.engine, 'corpus') }}
         run: |
           if [ -s report.md ]; then
             {
@@ -164,13 +192,13 @@ jobs:
             echo "No report: the measure failed before the gate (see its log)." >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@v7
-        if: ${{ always() && inputs.engine != 'corpus' }}
+        if: ${{ always() && !startsWith(inputs.engine, 'corpus') }}
         with:
           name: scaling-report-${{ inputs.engine }}
           path: scaling-${{ inputs.engine }}.tsv
           if-no-files-found: warn
       - name: Collect what --record wrote
-        if: ${{ always() && inputs.record && inputs.engine != 'corpus' }}
+        if: ${{ always() && inputs.record && !startsWith(inputs.engine, 'corpus') }}
         run: |
           mkdir -p record
           if [ "${{ inputs.engine }}" = work ]; then
@@ -180,7 +208,7 @@ jobs:
             grep -P '^[a-z-]+\t' record-stdout.txt > record/instructions-pin-lines.tsv || true
           fi
       - uses: actions/upload-artifact@v7
-        if: ${{ always() && inputs.record && inputs.engine != 'corpus' }}
+        if: ${{ always() && inputs.record && !startsWith(inputs.engine, 'corpus') }}
         with:
           name: scaling-record-${{ inputs.engine }}
           path: record/

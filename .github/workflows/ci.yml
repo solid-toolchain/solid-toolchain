@@ -402,7 +402,7 @@ jobs:
           SOLID_SCALING_REQUIRE_CORPUS: "1"
       # The corpus gate by counters: the sample measured on the base (the checkout's first
       # parent: the pull request's base branch) and on this checkout, in this job; fails past +1%
-      # of the base's total (crates/solid_scaling/scripts/corpus-gate.sh).
+      # of the base's total or +2% of a workload's sum (crates/solid_scaling/scripts/corpus-gate.sh).
       - name: The corpus gate (counters, against the base)
         if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
         run: crates/solid_scaling/scripts/corpus-gate.sh counters "" corpus-counters.md
@@ -490,7 +490,8 @@ jobs:
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
       # The corpus gate by instructions: the sample under every workload on the base (the
       # checkout's first parent) and on this checkout, on this runner; fails past +1% of the
-      # base's total (per-file breakdown; crates/solid_scaling/scripts/corpus-gate.sh).
+      # base's total or +2% of a workload's sum (per-file breakdown;
+      # crates/solid_scaling/scripts/corpus-gate.sh).
       - name: Callgrind on the corpus sample (against the base)
         if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
         run: crates/solid_scaling/scripts/corpus-gate.sh instructions "" corpus-instructions.md
