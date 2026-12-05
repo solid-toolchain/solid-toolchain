@@ -139,6 +139,8 @@ fn erased_exports_are_not_registered() {
         "\"use server\";\nexport declare let flags: number[];\nexport async function f() {}",
         "\"use server\";\ninterface Shape { n: number }\nexport { Shape };\nexport async function f() {}",
         "\"use server\";\nexport default interface Props {}\nexport async function f() {}",
+        // A type-only specifier of a value: erased, whatever the name binds.
+        "\"use server\";\nconst n = 1;\nexport { type n };\nexport async function f() {}",
     ] {
         assert_none(RULE, source);
     }
@@ -166,17 +168,17 @@ fn methods_are_the_pass_error() {
     }
 }
 
-/// #89: a compile reports the method error too. The JSX compile never runs the server-function
-/// pass, so its own refusals never hold the error (a bare `transform` with checks and no
-/// `transformDirectives` reported nothing); the Vite plugin's pass rejects the module before
-/// the JSX compile sees it. Every other report is the same in both hosts.
+/// sol-pr13 P2: one owner. A compile leaves the method error to the server-function pass; the
+/// other reports stay (no compile reports them). No compile host attests that the pass runs: a
+/// bare `transform` defaults its directive without running `transformDirectives`, where the
+/// directive does nothing, and the Vite plugin's pass rejects the module before the JSX compile.
 #[test]
-fn a_compile_reports_the_method_error_too() {
+fn a_compile_leaves_the_method_error_to_the_pass() {
     let render = dom_render();
     let method =
         "const api = {\n  async getUser(id) {\n    \"use server\";\n    return 1;\n  },\n};";
     assert_eq!(check_host(method, &render, "use server", false).len(), 1);
-    assert_eq!(check_host(method, &render, "use server", true).len(), 1);
+    assert!(check_host(method, &render, "use server", true).is_empty());
     let export = "\"use server\";\nexport const LIMIT = 10;";
     assert_eq!(check_host(export, &render, "use server", true).len(), 1);
     let misplaced = "function f() {\n  g();\n  \"use server\";\n}";

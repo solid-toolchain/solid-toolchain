@@ -153,8 +153,8 @@ impl Walker<'_> {
     fn list<'a>(&mut self, statements: &[Statement<'a>], plan: Option<&[Hoist]>) {
         for (index, statement) in statements.iter().enumerate() {
             match (hoist(plan, index, statement), bubbled(statement)) {
-                // A `const` or `var` that binds the declaration's symbol (above the `switch`
-                // for a case's).
+                // A `const`, `var` or `let` that binds the declaration's symbol (a `let`
+                // above the `switch` for a case's).
                 (Hoist::Const | Hoist::Var | Hoist::AboveSwitch, Some(function)) => {
                     self.visit_bubbled(function);
                 }

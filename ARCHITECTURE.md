@@ -874,9 +874,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   value is never a function (a literal, template, array or object literal, unary, binary or
   update expression: `ExportedBinding::not_a_function`), which Solid 2.0.4's
   `registerServerReference` throws on at load; nothing where the pass rejects the file. A
-  directive on a method, getter or setter: the pass's own error and message, in every host
-  (no compile runs the pass with the checks; the Vite plugin's pass rejects the module before
-  the JSX compile, so one report per run). The directive's
+  directive on a method, getter or setter: the pass's own error and message, in a check-only
+  host only (`Host::compiles`: a compile leaves it to the pass, one owner). The directive's
   exact text as a string statement past a module's or function body's prologue
   (`server::misplaced_directives`), not in server-only code. Only where the host's pass runs
   (`serverDirective`). No fix (moving a directive moves code between client and server), no

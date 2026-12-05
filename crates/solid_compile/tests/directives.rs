@@ -147,11 +147,42 @@ fn a_server_function_declared_in_a_case_is_hoisted_above_the_switch() {
     let source = "export function pick(n) {\n  switch (n) {\n    case 0: return save;\n    case 1: async function save() { \"use server\"; return 1; }\n    default: return save;\n  }\n}\n";
     for code in both_builds(source) {
         let reference = code
-            .find("const save = createServerReference_1(")
+            .find("let save = createServerReference_1(")
             .expect(&code);
         let switch = code.find("switch (n)").expect(&code);
         assert!(reference < switch, "{code}");
         assert!(!code.contains("\"use server\""), "{code}");
+    }
+}
+
+/// A case's function binding is writable: the server function's reference is hoisted as a
+/// `let`, so a case that assigns the name before its declaration's case runs keeps working.
+#[test]
+fn a_case_binding_hoisted_above_the_switch_stays_writable() {
+    let source = "export function run(n) {\n  switch (n) {\n    case 0: save = () => 2; return save();\n    case 1: async function save() { \"use server\"; return 1; }\n    default: return save;\n  }\n}\n";
+    for code in both_builds(source) {
+        assert!(
+            code.contains("let save = createServerReference_1("),
+            "{code}"
+        );
+        assert!(!code.contains("const save"), "{code}");
+    }
+}
+
+/// A discriminant that reads the scope through a direct `eval` may read a hoisted name by a
+/// string: it is evaluated first, outside the block that declares the hoisted one.
+#[test]
+fn a_discriminant_with_a_direct_eval_keeps_reading_the_outer_binding() {
+    let source = "const save = 0;\nexport function run() {\n  switch (eval(\"save\")) {\n    case 0: return \"outer\";\n    default: async function save() { \"use server\"; } return \"inner\";\n  }\n}\n";
+    for code in both_builds(source) {
+        let discriminant = code
+            .find("const discriminant_1 = eval(\"save\");")
+            .expect(&code);
+        let reference = code
+            .find("let save = createServerReference_1(")
+            .expect(&code);
+        assert!(discriminant < reference, "{code}");
+        assert!(code.contains("switch (discriminant_1)"), "{code}");
     }
 }
 
@@ -163,7 +194,7 @@ fn a_discriminant_keeps_reading_the_outer_binding() {
     for code in both_builds(source) {
         let discriminant = code.find("const discriminant_1 = save + n;").expect(&code);
         let reference = code
-            .find("const save = createServerReference_1(")
+            .find("let save = createServerReference_1(")
             .expect(&code);
         assert!(discriminant < reference, "{code}");
         assert!(code.contains("switch (discriminant_1)"), "{code}");
@@ -207,15 +238,45 @@ fn erased_exports_are_not_registered() {
     // A merged class and interface export the class: still an error, as a class export is.
     let class = "\"use server\";\ninterface C { n: number }\nclass C {}\nexport { C };\n";
     assert!(transform_directives(class, &options(false, false)).is_err());
+    // A type-only specifier is erased even where the name is a value: nothing registers it.
+    let specifier = "\"use server\";\nconst n = 1;\nexport { type n };\nexport async function real() { return 1; }\n";
+    for client in [false, true] {
+        let output = transform_directives(specifier, &options(client, false))
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(!output.code.contains("\"n-"), "{}", output.code);
+        assert!(output.code.contains("\"real-"), "{}", output.code);
+    }
     // An ambient value exported by name is a value TypeScript keeps: no binding to register.
     let ambient = "\"use server\";\ndeclare const y: () => void;\nexport { y };\n";
     assert!(transform_directives(ambient, &options(false, false)).is_err());
 }
 
-/// #89: a JSX compile with the checks reports a method's directive (no compile runs the
-/// server-function pass, so no compile error holds it).
+/// A type merged with a module-scoped `var` declared in a nested statement exports the `var`
+/// (TypeScript keeps the export), which the trace cannot reach: still the unsupported-binding
+/// error, never an export dropped from the client build.
 #[test]
-fn a_transform_with_checks_reports_a_method_directive() {
+fn a_type_merged_with_a_nested_var_is_still_an_error() {
+    for merged in [
+        "\"use server\";\ntype run = number;\nif (true) { var run = async () => 7; }\nexport { run };\n",
+        "\"use server\";\ninterface run { n: number }\nfor (var run of [async () => 7]) {}\nexport { run };\n",
+        "\"use server\";\nimport type { run } from \"./types\";\ntry { var run = async () => 7; } finally {}\nexport { run };\n",
+    ] {
+        for client in [false, true] {
+            let error = transform_directives(merged, &options(client, false))
+                .err()
+                .unwrap_or_else(|| panic!("accepted: {merged}"));
+            assert!(error.message.contains("run"), "{}", error.message);
+        }
+    }
+}
+
+/// sol-pr13 P2, kept for #89: a JSX compile with the checks leaves a method's directive to the
+/// server-function pass. A compile host attests nothing about that pass: a bare `transform`
+/// defaults `serverDirective` without running `transformDirectives` (the directive does
+/// nothing there, and the module runs as written), and where the pass runs (the Vite plugin)
+/// it rejects the module before the JSX compile sees it.
+#[test]
+fn a_transform_with_checks_leaves_a_method_directive_to_the_pass() {
     use solid_compile::{DomOptions, Generate, TransformOptions, check::RuleSetting};
     let built_ins = solid_compile::default_built_ins();
     let options = TransformOptions {
@@ -258,7 +319,7 @@ fn a_transform_with_checks_reports_a_method_directive() {
         "export const api = {\n  async read() {\n    \"use server\";\n    return 42;\n  },\n};\n";
     let output = solid_compile::transform_with_checks(source, &options, None, &rules).unwrap();
     let codes: Vec<_> = output.diagnostics.iter().map(|d| d.code).collect();
-    assert_eq!(codes, ["solid/valid-use-server"]);
+    assert!(codes.is_empty(), "{codes:?}");
 }
 
 /// n functions declared in `switch` cases (half of them server functions, hoisted above the

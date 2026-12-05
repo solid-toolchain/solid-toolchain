@@ -10,7 +10,9 @@
 //!
 //! What TypeScript erases is no export: an ambient declaration (`export declare const x = 1`)
 //! and a type (`export interface I {}`, `export default interface I {}`, `export { T }` of a
-//! local type or of a type-only import).
+//! local type or of a type-only import), and a type-only specifier (`export { type n }`, of a
+//! value too). A name a type and a value both bind (a `var` in a nested statement included) is
+//! the value's export.
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
@@ -321,6 +323,16 @@ impl<'s, 'a> Tracer<'s, 'a> {
     }
 }
 
+/// `export { type n }`, or `export { T }` of a name only a type binds: TypeScript erases the
+/// specifier, whatever else the name binds, so nothing registers it.
+fn erased_specifier(specifier: &ExportSpecifier<'_>, tracer: &Tracer<'_, '_>) -> bool {
+    specifier.export_kind == ImportOrExportKind::Type
+        || specifier
+            .local
+            .identifier_name()
+            .is_some_and(|local| tracer.is_type(&local))
+}
+
 /// `export default interface I {}`, or `export default T` of a name only a type binds.
 fn erased_default(declaration: &ExportDefaultDeclarationKind<'_>, tracer: &Tracer<'_, '_>) -> bool {
     match declaration {
@@ -332,10 +344,14 @@ fn erased_default(declaration: &ExportDefaultDeclarationKind<'_>, tracer: &Trace
 }
 
 /// The top-level names only a type binds: an interface, a type alias or a type-only import,
-/// and no value (a merged `class C {}` and `interface C {}` export the class).
+/// and no value (a merged `class C {}` and `interface C {}` export the class, and so does a
+/// merged type and `var`, the `var` in a nested statement included: it is module-scoped).
 fn type_names<'s>(program: &'s Program<'_>) -> FxHashSet<&'s str> {
     let mut types = FxHashSet::default();
     let mut values = FxHashSet::default();
+    super::bubbling::var_names(&program.body, &mut |name| {
+        values.insert(name);
+    });
     for statement in &program.body {
         solid_kernel::work::tick();
         match statement {
@@ -482,6 +498,9 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
                     continue;
                 }
                 for specifier in &export.specifiers {
+                    if erased_specifier(specifier, &tracer) {
+                        continue;
+                    }
                     if let Some(local) = specifier.local.identifier_name() {
                         tracer.push_traced(export_specifier_name(specifier), local.as_str());
                     }
@@ -619,12 +638,7 @@ fn check_supported_exports(
                     continue;
                 }
                 for specifier in &export.specifiers {
-                    if specifier.export_kind == ImportOrExportKind::Type
-                        || specifier
-                            .local
-                            .identifier_name()
-                            .is_some_and(|local| tracer.is_type(&local))
-                    {
+                    if erased_specifier(specifier, tracer) {
                         continue;
                     }
                     let name = export_specifier_name(specifier);

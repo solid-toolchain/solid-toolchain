@@ -8,9 +8,9 @@
 //! Where a `const` would not behave as the declaration did, the list's plan
 //! ([`solid_semantic::server::plan`]) says otherwise: a declaration in a `switch` case, or one
 //! whose name another declaration of its var scope binds, stays where it is; a server function
-//! there is hoisted above the `switch` (`{ const f = function f() {}; switch (…) {…} }`), or as
-//! `var f = function f() {}` (an expression bound to nothing when a later declaration of its
-//! name overrides it).
+//! there is hoisted above the `switch` (`{ let f = function f() {}; switch (…) {…} }`: a `let`,
+//! writable as the declaration's binding was), or as `var f = function f() {}` (an expression
+//! bound to nothing when a later declaration of its name overrides it).
 //!
 //! Ambient `declare function f(): T;` stays where it is: it has no body to hoist. An
 //! implementation's overload signatures go with it (the `const` has no types, and a signature
@@ -182,9 +182,10 @@ impl<'a> Bubbler<'_, '_, '_, 'a> {
         moved
     }
 
-    /// `{ const f = function f() {}; switch (…) {…} }` for each server function declared in a
-    /// case: any case may call it, and its reference reads module bindings only. A
-    /// discriminant that reads one of the names is evaluated first, outside the block.
+    /// `{ let f = function f() {}; switch (…) {…} }` for each server function declared in a
+    /// case: any case may call it (or assign it: a case's function binding is writable), and
+    /// its reference reads module bindings only. A discriminant that may read one of the names
+    /// (by name, or through a direct `eval`) is evaluated first, outside the block.
     fn above_switch(&mut self, statement: &mut Statement<'a>, moved: Vec<Box<'a>>) {
         let ast = self.ast;
         let Statement::SwitchStatement(switch) = statement else {
@@ -209,7 +210,11 @@ impl<'a> Bubbler<'_, '_, '_, 'a> {
         let mut block = ArenaVec::with_capacity_in(moved.len() + 1, ast);
         for mut function in moved {
             self.visit_function(&mut function, ScopeFlags::Function);
-            block.push(function_to_const(function, ast));
+            block.push(function_to_declaration(
+                function,
+                VariableDeclarationKind::Let,
+                ast,
+            ));
         }
         block.push(std::mem::replace(
             statement,
@@ -226,8 +231,10 @@ impl<'a> Bubbler<'_, '_, '_, 'a> {
     }
 }
 
-/// Whether an expression reads one of `names` (by name: a nested binding of the same name
-/// counts too, which only costs a binding for the discriminant).
+/// Whether an expression may read one of `names`: by name (a nested binding of the same name
+/// counts too, which only costs a binding for the discriminant), or through `eval` (a direct
+/// `eval` reads the scope it is called in by a name no identifier spells; any reference to
+/// `eval` counts, which also only costs a binding).
 struct Reads<'n> {
     names: Vec<&'n str>,
     found: bool,
@@ -239,7 +246,7 @@ impl<'a> Visit<'a> for Reads<'_> {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if self.names.contains(&it.name.as_str()) {
+        if it.name == "eval" || self.names.contains(&it.name.as_str()) {
             self.found = true;
         }
         walk::walk_identifier_reference(self, it);

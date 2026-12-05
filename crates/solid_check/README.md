@@ -384,7 +384,7 @@ code for where they report):
 - `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
 - `reactivity`: components, imports, origins (primitives, accessors), scoping, the JSX facts; summaries and types for an unknown callee.
 - `require-async-server-function`: the pass's sites (`server_functions`), scoping, the host (`solid_host`).
-- `valid-use-server`: the server-function pass's facts on a module-level directive file (`server_module`), its capture check (`server_captures`), the misplaced directive statements (`misplaced_directives`), the host's directive, server code.
+- `valid-use-server`: the server-function pass's facts on a module-level directive file (`server_module`), its capture check (`server_captures`), the misplaced directive statements (`misplaced_directives`), the host's directive and whether it compiles (`host_compiles`), server code.
 - `validate-jsx-nesting`: the JSX facts' pre-filter (`JsxFacts::may_restructure`), the template verdicts (`invalid_templates`, the render facts' plans laid out once per mode), the host's modes and `compiles`; for a refused template only, the call graph's `solid_jsx` and the mode facts (`reach`).
 <!-- rule-list:check-facts end -->
 

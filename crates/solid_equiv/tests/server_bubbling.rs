@@ -11,7 +11,10 @@
 //! of its own case was uninitialized for a call from another case), a server function there, a
 //! discriminant reading a hoisted name, function declarations whose name a `var`, a parameter
 //! or another declaration also binds (a `const` beside them is a syntax error), and the exports
-//! TypeScript erases from a module-level directive file (registered, they threw at load).
+//! TypeScript erases from a module-level directive file (registered, they threw at load), a
+//! type-only specifier of a value among them. And the pre-PR review's: a discriminant that
+//! reads a hoisted name through a direct `eval`, and a case that assigns a case's server
+//! function (a `const` above the `switch` threw).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -52,6 +55,20 @@ const CASES: &[Case] = &[
         ids: "async (m) => [m.pick(1).id]",
     },
     Case {
+        key: "discriminant-eval",
+        source: "const save = 0;\nexport function run(n) {\n  switch (eval(\"save\") + n) {\n    case 0: return \"outer\";\n    default: async function save() { \"use server\"; return 1; }\n    return save;\n  }\n}\n",
+        typescript: false,
+        behavior: "async (m) => [m.run(0), await m.run(1)()]",
+        ids: "async (m) => [m.run(1).id]",
+    },
+    Case {
+        key: "case-assign",
+        source: "export function run(n) {\n  switch (n) {\n    case 0: save = () => 2; return save();\n    case 1: async function save() { \"use server\"; return 1; }\n    default: return save;\n  }\n}\n",
+        typescript: false,
+        behavior: "async (m) => [m.run(0), await m.run(2)()]",
+        ids: "async (m) => [m.run(2).id]",
+    },
+    Case {
         key: "bound-twice",
         source: "export function outer() { var f = 1; function f() { return 2; } return f; }\nexport function param(save) { async function save() { \"use server\"; return 1; } return save; }\nexport function last() { function act() { return 2; } async function act() { \"use server\"; return 3; } return act; }\nexport function overridden() { async function act() { \"use server\"; return 1; } function act() { return 2; } return act; }\nexport function late() { var g = typeof h; async function h() { \"use server\"; return 4; } var h = 5; return [g, h]; }\n",
         typescript: false,
@@ -64,6 +81,13 @@ const CASES: &[Case] = &[
         typescript: true,
         behavior: "async (m) => [Object.keys(m).sort(), await m.area({ n: 2 })]",
         ids: "async (m) => [Object.keys(m).sort(), m.area.id]",
+    },
+    Case {
+        key: "type-only-specifier",
+        source: "\"use server\";\nconst n = 1;\nexport { type n };\nexport async function f() { return n; }\n",
+        typescript: true,
+        behavior: "async (m) => [Object.keys(m).sort(), await m.f()]",
+        ids: "async (m) => [Object.keys(m).sort(), m.f.id]",
     },
 ];
 

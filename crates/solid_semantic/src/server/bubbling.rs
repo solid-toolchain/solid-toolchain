@@ -11,7 +11,8 @@
 //!   may call it, and a `const` at the top of its own case would still be in its temporal dead
 //!   zone there. The declaration stays where it is ([`Hoist::Kept`]), and a server function
 //!   (whose body moves out, leaving a reference that reads only module bindings) is hoisted into
-//!   a block around the `switch` ([`Hoist::AboveSwitch`]).
+//!   a block around the `switch` as a `let` ([`Hoist::AboveSwitch`]), its discriminant evaluated
+//!   first, outside that block, when it may read the name.
 //! - **A name another declaration of its var scope binds.** In a function body (or a script's
 //!   top level), a function declaration may share its name with a parameter, a `var` or
 //!   another function declaration; a `const` would declare it twice, a syntax error. The
@@ -39,8 +40,8 @@ pub enum Hoist {
     /// `(function f() {});`, at the top of the list: a server function whose name a later
     /// function declaration of its scope binds. Extracted, but its binding is the later one's.
     Unbound,
-    /// A server function declared in a `switch` case: `const f = function f() {}` in a block
-    /// that holds the `switch`.
+    /// A server function declared in a `switch` case: `let f = function f() {}` in a block
+    /// that holds the `switch` (a `let`: a case's function binding is writable).
     AboveSwitch,
 }
 
@@ -174,16 +175,16 @@ pub fn hoist(plan: Option<&[Hoist]>, index: usize, statement: &Statement<'_>) ->
 /// Calls `bound` with every name a `var` declares in `statements` (a var scope's list), nested
 /// statements included and nested functions, classes and namespaces left out. A worklist, not
 /// recursion: the nesting is the input's.
-fn var_names<'s>(statements: &'s [Statement<'_>], bound: &mut impl FnMut(&str)) {
-    let declaration = |declaration: &VariableDeclaration<'_>, bound: &mut dyn FnMut(&str)| {
+pub(super) fn var_names<'s>(statements: &'s [Statement<'_>], bound: &mut impl FnMut(&'s str)) {
+    fn declaration<'s>(declaration: &'s VariableDeclaration<'_>, bound: &mut dyn FnMut(&'s str)) {
         if declaration.kind == VariableDeclarationKind::Var && !declaration.declare {
             for declarator in &declaration.declarations {
                 for id in declarator.id.get_binding_identifiers() {
-                    bound(&id.name);
+                    bound(id.name.as_str());
                 }
             }
         }
-    };
+    }
     let mut pending: Vec<&'s Statement<'_>> = statements.iter().collect();
     while let Some(statement) = pending.pop() {
         solid_kernel::work::tick();
