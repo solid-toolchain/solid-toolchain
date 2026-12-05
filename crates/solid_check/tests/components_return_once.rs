@@ -1969,3 +1969,238 @@ fn every_never_changing_signal_a_test_reads_counts_however_many() {
         }
     }
 }
+
+/// Research C6 (#189): a narrowed `if` at the top of the body runs the branch it always takes
+/// as plain code; a return there of a choice made once, proven to render otherwise later, is
+/// still stale, though not returned directly: a binding holding a snapshot of the choice (JSX
+/// branches included), a call of a derived function whose body is one, a sequence ending in
+/// one. The proof is narrow (review of the first version): the test a signal of the component
+/// (`s()`, `!s()`) every write of which flips its truthiness, each in a timer registered at the
+/// top of the body before the `if`; branches of different native tags, or an element beside
+/// text or nothing. Only that return is reported, with no fix. `solid_equiv` `snapshot_choice`:
+/// each stale under Solid 2.0.4.
+#[test]
+fn a_narrowed_branch_returning_a_choice_made_once_is_reported() {
+    let declarations = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }";
+    let signal = "const [b, setB] = createSignal(false); setTimeout(() => setB(true));";
+    let choice = "const r = b() ? <i>x</i> : <b>y</b>;";
+    for (body, returned) in [
+        (
+            format!("{signal} {choice} if (!a()) return r; return <u>no</u>;"),
+            "return r;",
+        ),
+        (
+            format!("{signal} {choice} if (!a()) {{ log(); return r; }} return <u>no</u>;"),
+            "return r;",
+        ),
+        (
+            format!("{signal} {choice} if (a()) return <u>no</u>; else return r;"),
+            "return r;",
+        ),
+        (
+            format!("{signal} {choice} if (!a()) return (r); return <u>no</u>;"),
+            "return (r);",
+        ),
+        (
+            format!(
+                "const [b, setB] = createSignal(false); setTimeout(function () {{ setB(1); }}, 10); {choice} if (!a()) return r; return <u>no</u>;"
+            ),
+            "return r;",
+        ),
+        (
+            format!("{signal} const r = b() ? 'x' : 'y'; if (!a()) return r; return <u>no</u>;"),
+            "return r;",
+        ),
+        (
+            format!(
+                "{signal} const r = b() ? <i>x</i> : null; if (!a()) return r; return <u>no</u>;"
+            ),
+            "return r;",
+        ),
+        (
+            format!("{signal} const r = !b() && <i>x</i>; if (!a()) return r; return <u>no</u>;"),
+            "return r;",
+        ),
+        (
+            format!("{signal} const r = b() || <i>x</i>; if (!a()) return r; return <u>no</u>;"),
+            "return r;",
+        ),
+        (
+            format!(
+                "{signal} if (!a()) return (log(), b() ? <i>x</i> : <b>y</b>); return <u>no</u>;"
+            ),
+            "return (log(), b() ? <i>x</i> : <b>y</b>);",
+        ),
+        (
+            format!(
+                "{signal} const pick = () => b() ? <i>x</i> : <b>y</b>; if (!a()) return pick(); return <u>no</u>;"
+            ),
+            "return pick();",
+        ),
+    ] {
+        let source = format!("{declarations}\nexport function App() {{ {body} }}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(spans(&source, &diagnostics), [returned], "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // The initial-literal form of the narrowing too.
+    let source = format!(
+        "import {{ createSignal }} from 'solid-js';\nconst [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));\nexport function App() {{ {signal} {choice} if (!a()) return r; return <u>no</u>; }}"
+    );
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+}
+
+/// Research C6's adversarial cases, the review of its first version's fourteen false reports
+/// among them (`sol-c6`): none is proven a choice made once that the component returns and
+/// that renders otherwise later, so each is silent (as on `main`).
+#[test]
+fn a_narrowed_branch_returning_no_stale_choice_is_silent() {
+    let declarations = "import { createSignal, createEffect, Show } from 'solid-js';\nimport { isServer } from '@solidjs/web';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nfunction keep(_on) { return true; }";
+    let signal = "const [b, setB] = createSignal(false); setTimeout(() => setB(true));";
+    let choice = "const r = b() ? <i>x</i> : <b>y</b>;";
+    let bodies = [
+        // A decision that never flips: a comparison, a read compared with itself, a call, two
+        // writes netting to the initial value in one batch, a write of the same truthiness.
+        "const [n, setN] = createSignal(1); setTimeout(() => setN(2)); const r = n() > 0 ? <i>x</i> : <b>y</b>; if (!a()) return r; return <u>no</u>;".to_owned(),
+        format!(
+            "{signal} const r = b() === b() ? <i>x</i> : <b>y</b>; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "{signal} if (!a()) return (void 0, keep(b()) ? <i>x</i> : <b>y</b>); return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); setTimeout(() => {{ setB(true); setB(false); }}); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); setTimeout(() => setB(0)); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        // Branches that may render the same: a nested choice, one tag spelled two ways, both
+        // nothing, a logical's right operand no element, only a child's text apart, components.
+        format!(
+            "{signal} const r = b() ? <i>x</i> : b() ? <b>y</b> : <i>x</i>; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "{signal} const r = b() ? <i title=\"x\" /> : <i title={{\"x\"}} />; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!("{signal} const r = b() ? false : null; if (!a()) return r; return <u>no</u>;"),
+        format!("{signal} const r = b() && true; if (!a()) return r; return <u>no</u>;"),
+        format!(
+            "{signal} const r = b() ? <i>x</i> : <i>y</i>; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!("{signal} const r = b() ? <A /> : <B />; if (!a()) return r; return <u>no</u>;"),
+        format!("{signal} const r = b() ?? <i>x</i>; if (!a()) return r; return <u>no</u>;"),
+        // A return that may never run: after an earlier guard always taken, in a dead
+        // enclosing `if`, in a dead `else if`, in the branch never taken, nested.
+        format!(
+            "{signal} {choice} if (!a()) return <u>skip</u>; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!("{signal} {choice} if (a()) {{ if (!a()) return r; }} return <u>no</u>;"),
+        format!(
+            "{signal} {choice} if (!a()) return <u>skip</u>; else if (!a()) return r; return <u>no</u>;"
+        ),
+        format!("{signal} {choice} if (a()) return r; return <u>no</u>;"),
+        format!("{signal} {choice} if (!a()) return <u>no</u>; else return r;"),
+        format!("{signal} {choice} {{ if (!a()) return r; }} return <u>no</u>;"),
+        // Server-only paths: an ancestor, the choice's test, the only writer.
+        format!("{signal} {choice} if (isServer) {{ if (!a()) return r; }} return <u>no</u>;"),
+        format!(
+            "{signal} const r = b() && isServer ? <i>x</i> : <b>y</b>; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); if (isServer) setTimeout(() => setB(true)); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); isServer && setTimeout(() => setB(true)); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); setTimeout(() => {{ if (!isServer) return; setB(true); }}); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        // Writers that may not run, or run before the read: never attached, attached only in
+        // JSX that never renders, an effect, by name, under a condition, cleared, after the
+        // return, in the body.
+        format!(
+            "const [b, setB] = createSignal(false); const flip = () => setB(true); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); {choice} if (!a()) return r; return <button onClick={{() => setB(true)}}>no</button>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); createEffect(() => 0, () => setB(true)); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); createEffect(() => b(), () => setB(false)); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); const flip = () => setB(true); setTimeout(flip); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); setTimeout(() => {{ if (cond) setB(true); }}); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); const id = setTimeout(() => setB(true)); clearTimeout(id); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); {choice} if (!a()) return r; setTimeout(() => setB(true)); return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false); setTimeout(() => setB(true)); setB(true); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "const [b, setB] = createSignal(false, {{ equals: () => true }}); setTimeout(() => setB(true)); {choice} if (!a()) return r; return <u>no</u>;"
+        ),
+        // Read in a tracked slot, not returned as a whole; a statement before may skip it.
+        format!("{signal} {choice} if (!a()) return <div>{{r}}</div>; return <u>no</u>;"),
+        format!(
+            "{signal} {choice} if (!a()) {{ if (cond) return null; return r; }} return <u>no</u>;"
+        ),
+        // Declared after the return, written, in a block, not called alone.
+        format!(
+            "{signal} if (!a()) return r; const r = b() ? <i>x</i> : <b>y</b>; return <u>no</u>;"
+        ),
+        format!(
+            "{signal} let r = b() ? <i>x</i> : <b>y</b>; r = <u />; if (!a()) return r; return <u>no</u>;"
+        ),
+        format!(
+            "{signal} if (!a()) {{ const r = b() ? <i>x</i> : <b>y</b>; return r; }} return <u>no</u>;"
+        ),
+        format!(
+            "{signal} const pick = () => b() ? <i>x</i> : <b>y</b>; if (!a()) return pick(1); return <u>no</u>;"
+        ),
+        format!("{signal} if (!a()) return (b(), <i>x</i>); return <u>no</u>;"),
+        // In a `<Show>` child function: no component's return.
+        format!(
+            "{signal} return <Show when={{b()}}>{{() => {{ const r = b() ? <i>x</i> : <b>y</b>; if (!a()) return r; return null; }}}}</Show>;"
+        ),
+    ];
+    for body in bodies {
+        assert_none(
+            RULE,
+            &format!("{declarations}\nexport function App() {{ {body} }}"),
+        );
+    }
+    // A signal of the module (a later mount reads the value an earlier one's timer wrote), a
+    // prop (fact C1 or not): not followed.
+    assert_none(
+        RULE,
+        &format!(
+            "{declarations}\nconst [b, setB] = createSignal(false);\nexport function App() {{ setTimeout(() => setB(true)); {choice} if (!a()) return r; return <u>no</u>; }}"
+        ),
+    );
+    assert_none(
+        RULE,
+        &format!(
+            "{declarations}\nexport function Child(props) {{ const r = props.on ? <i>x</i> : <b>y</b>; if (!a()) return r; return <u>no</u>; }}"
+        ),
+    );
+    // A host compiling for the server alone: no client build runs the component.
+    let source = format!(
+        "{declarations}\nexport function App() {{ {signal} {choice} if (!a()) return r; return <u>no</u>; }}"
+    );
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    let ssr = solid_semantic::host::RenderConfig {
+        generate: solid_semantic::host::Known::Known(solid_semantic::host::OutputMode::Ssr),
+        ..dom_render()
+    };
+    let found = check_under(RULE, &source, false, solid_kernel::SourceType::tsx(), &ssr);
+    assert!(found.is_empty(), "{found:#?}");
+}

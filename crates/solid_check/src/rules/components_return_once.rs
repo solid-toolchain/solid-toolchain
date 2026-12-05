@@ -39,6 +39,25 @@
 //! component the module does not render alone (`CheckCx::renders_alone`); a signal's read
 //! there is not.
 //!
+//! A test that decides the same way on every run (narrowed: a plain signal proven never to
+//! change, `Calls::never`; or one whose truthiness never flips) runs the branch it takes as plain
+//! code, so its returns are reported only for a choice that may change returned there: directly
+//! (`return b() ? x : y`, `main`'s answer, review of #166 round 4), or (research C6, #189) in
+//! the branch the test is proven always to take ([`Evidence::taken`]) of the component's first
+//! top-level `if` (nothing before it but declarations and expression statements: no earlier
+//! guard), as the branch's own return: a top-level `const` holding a snapshot of a choice, JSX
+//! branches included (`const r = b() ? <i /> : <b />; if (!a()) return r;`:
+//! `Captures::snapshot`, `Snapshot::rendered`), a call of a derived function whose body is one
+//! (`return pick()`: `Captures::derived`), or a sequence ending in one. Each piece of evidence is
+//! narrow ([`Evidence::stale_choice`], `sol-c6`): the choice's test is a direct read of the
+//! component's own `createSignal` (or its `!`), written after mount with the other truthiness
+//! (`Calls::flips`) by every use of its setter, each in a timer callback the component registers
+//! at its top level before the `if`, running in the client build; its branches render
+//! differently (native elements of different tags, or one and a non-empty text; `false`, `null`,
+//! `undefined`, `""` render nothing); the `if` runs in the client build (`CheckCx::reach`), under
+//! a host that is not SSR-only. Only that return is reported (the other branch never runs), with
+//! no fix: moved into JSX, the narrowed test leaves the choice the one made once.
+//!
 //! The lifetime premise: every report assumes the component may still be mounted when the
 //! source changes (Solid's contract: a component lives while its sources change). One its
 //! parent unmounts first (a `<Show>` closed before the write) is reported too: whether a caller
@@ -78,8 +97,10 @@ use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
-use solid_semantic::snapshots::Captures;
+use solid_semantic::calls::{Changes, Scheduled, SolidPrimitive, Tracked, UseKind};
+use solid_semantic::host::{Known, OutputMode};
+use solid_semantic::modes::Run;
+use solid_semantic::snapshots::{Captures, Snapshot};
 
 use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
@@ -169,6 +190,9 @@ impl<'a> Scan<'_, '_, 'a> {
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
+            guards: guards(live),
+            chosen: 0,
+            unfixable: Vec::new(),
             evidence: &evidence,
         };
         for statement in live {
@@ -185,7 +209,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 continue;
             }
             if last.is_none_or(|last| last.span != span) {
-                let suggestions = if early == 1 {
+                let suggestions = if early == 1 && !returns.unfixable.contains(&span) {
                     self.props(component);
                     self.guard(statements, last, span, scope, &evidence)
                 } else {
@@ -1138,16 +1162,18 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
 
     /// `symbol` is a snapshot of the component whose source is proven to change.
     fn snapshot(&self, symbol: SymbolId) -> bool {
-        let cx = self.cx;
-        let captures = self.captures();
-        let Some(snapshot) = captures.snapshot(symbol) else {
+        let Some(snapshot) = self.captures().snapshot(symbol) else {
             return false;
         };
         // A rendered choice (`Snapshot::rendered`) is an alias here ([`Evidence::aliases`]),
         // as before research C6 made it a snapshot.
-        if snapshot.rendered {
-            return false;
-        }
+        !snapshot.rendered && self.proven(snapshot)
+    }
+
+    /// `snapshot`, one of the component's, holds a value whose source is proven to change.
+    fn proven(&self, snapshot: &Snapshot) -> bool {
+        let cx = self.cx;
+        let captures = self.captures();
         // A snapshot only a signal that never changes made one (`Snapshot::folded`) is no
         // evidence here: a test asks its truthiness, which nothing proves moves.
         if !snapshot.candidates.is_empty() || snapshot.folded {
@@ -1167,6 +1193,284 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         // Made of props reads only: the props premise (and not constant at every site).
         snapshot.props.is_none()
             || (self.premise() && !cx.snapshot_constant(self.component, captures, snapshot))
+    }
+
+    /// The truthiness `test`, an `if`'s that decides the same way on every run, always has:
+    /// the literal a plain signal proven never to change holds, read directly or through `!`
+    /// (`evaluation::held`, the grant of `Calls::never`: a write it proves never runs is no
+    /// value the signal takes); or else settled by what every value of the sources it reads
+    /// shares ([`settled_at`] with `Calls::range`, as [`Evidence::flips_never`] asks). `None`
+    /// when neither is proven: which branch runs is then not known.
+    fn taken(&self, test: &Expression<'_>) -> Option<bool> {
+        let cx = self.cx;
+        solid_semantic::evaluation::held(&cx.facts.scoping, || cx.calls(), test)
+            .map(|held| held.truthy)
+            .or_else(|| settled_at(cx, test, SETTLED_DEPTH, Some(self.truthiness()), true))
+    }
+
+    /// Research C6 (#189): whether `returned`, the return of the branch a top-level `if`
+    /// starting at `guard` always takes ([`Returns::stale_choice`]), returns a choice made once
+    /// that is proven to render otherwise once the component ran. Conservative throughout (the
+    /// review of the first version found decisions that never flip, branches that render the
+    /// same, unreachable returns and server-only paths): its value, through parentheses and
+    /// TypeScript's wrappers, is
+    ///
+    /// - a binding holding a snapshot of a choice (`const r = b() ? <i /> : <b />`, JSX
+    ///   branches included: `Snapshot::rendered`), a `const` at the top of the body before the
+    ///   return;
+    /// - a call with no argument of a derived function whose body is a choice
+    ///   (`Captures::derived`), a `const` at the top of the body before the return;
+    /// - a sequence whose last expression is a choice (`(foo(), b() ? x : y)`);
+    ///
+    /// the choice a conditional, `&&` or `||` (not `??`: nullishness) whose test (a logical's
+    /// left operand) is proven to flip ([`Evidence::flips`]), its branches proven to render
+    /// differently ([`renders_differently`]; for a logical, its right operand a native element,
+    /// which no primitive the left one holds renders as). The `if` (its span `guard`) runs in
+    /// the client build (`CheckCx::reach`), and the host does not compile for the server
+    /// alone.
+    fn stale_choice(&self, returned: &ReturnStatement<'_>, guard: Span) -> bool {
+        let cx = self.cx;
+        let Some(argument) = &returned.argument else {
+            return false;
+        };
+        if cx.render_config().generate == Known::Known(OutputMode::Ssr) {
+            return false;
+        }
+        let at = returned.span.start;
+        let symbol = |identifier: &IdentifierReference<'_>| {
+            identifier
+                .reference_id
+                .get()
+                .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+        };
+        let choice = match super::unwrap_ts(argument.without_parentheses()) {
+            Expression::SequenceExpression(sequence) => match sequence.expressions.last() {
+                Some(last) => super::unwrap_ts(last.without_parentheses()),
+                None => return false,
+            },
+            Expression::Identifier(identifier) => {
+                let Some(symbol) = symbol(identifier) else {
+                    return false;
+                };
+                let Some(snapshot) = self.captures().snapshot(symbol) else {
+                    return false;
+                };
+                if snapshot.member.is_some() || !self.proven(snapshot) {
+                    return false;
+                }
+                let Some(init) = self.top_const(symbol, at) else {
+                    return false;
+                };
+                init
+            }
+            Expression::CallExpression(call) if call.arguments.is_empty() && !call.optional => {
+                let Expression::Identifier(callee) =
+                    super::unwrap_ts(call.callee.without_parentheses())
+                else {
+                    return false;
+                };
+                let Some(symbol) = symbol(callee) else {
+                    return false;
+                };
+                let Some(snapshot) = self.captures().derived(symbol) else {
+                    return false;
+                };
+                if !self.proven(snapshot) {
+                    return false;
+                }
+                let Some(Expression::ArrowFunctionExpression(arrow)) = self.top_const(symbol, at)
+                else {
+                    return false;
+                };
+                let Some(body) = arrow.get_expression() else {
+                    return false;
+                };
+                super::unwrap_ts(body.without_parentheses())
+            }
+            _ => return false,
+        };
+        let decided = match choice {
+            Expression::ConditionalExpression(conditional) => {
+                renders_differently(&conditional.consequent, &conditional.alternate)
+                    && self.decides(&conditional.test)
+                    && self.flips(&conditional.test, guard.start)
+            }
+            // `??` chooses by nullishness, which a truthiness that flips does not move.
+            Expression::LogicalExpression(logical)
+                if logical.operator != LogicalOperator::Coalesce =>
+            {
+                matches!(shown(&logical.right), Some(Shown::Element(_)))
+                    && self.decides(&logical.left)
+                    && self.flips(&logical.left, guard.start)
+            }
+            _ => false,
+        };
+        // The `if` runs in the client build (every condition on the way to it folds in its
+        // favour); its own test is the narrowed one, which the mode facts do not fold.
+        decided && cx.reach(guard).client == Run::Runs
+    }
+
+    /// The initializer of a `const` declared at the top of the component's body, binding
+    /// `symbol` alone, ending before `at`; through parentheses and TypeScript's wrappers.
+    fn top_const(&self, symbol: SymbolId, at: u32) -> Option<&'f Expression<'a>> {
+        self.component.statements().iter().find_map(|statement| {
+            solid_kernel::work::tick();
+            let Statement::VariableDeclaration(declaration) = statement else {
+                return None;
+            };
+            if declaration.kind != VariableDeclarationKind::Const || declaration.span.end > at {
+                return None;
+            }
+            declaration.declarations.iter().find_map(|declarator| {
+                match (&declarator.id, &declarator.init) {
+                    (BindingPattern::BindingIdentifier(id), Some(init))
+                        if id.symbol_id.get() == Some(symbol) =>
+                    {
+                        Some(super::unwrap_ts(init.without_parentheses()))
+                    }
+                    _ => None,
+                }
+            })
+        })
+    }
+
+    /// Research C6: whether `test`'s truthiness is proven to flip once the component ran, in
+    /// the client build, before anything else can read it otherwise. Only a direct read of a
+    /// signal (`s()`, through `!` and TypeScript's wrappers):
+    ///
+    /// - created at the top of the component's body (`const [s, setS] = createSignal(x)`, a
+    ///   proven `createSignal` given one argument, no options: an `equals` may drop every
+    ///   write), so each mount reads its own initial value;
+    /// - whose every write has the other truthiness than that initial literal
+    ///   (`Calls::flips`): no run of writes, batched or not, brings it back;
+    /// - every write of which is a direct call of the setter in the function a timer runs
+    ///   (`Timing::after`'s `Timer`, anchored at the component), written in place as the first
+    ///   argument of a call that is a statement at the top of the component's body before the
+    ///   `if` at `guard` (it is registered before the return, and its handle is dropped: never
+    ///   cleared), and runs in the client build (`CheckCx::reach`: every condition on the way
+    ///   folds in its favour). So no write runs before the component read the signal, and one
+    ///   runs after it did.
+    ///
+    /// A comparison, a call, a prop, a memo or anything else is not followed.
+    fn flips(&self, test: &Expression<'_>, guard: u32) -> bool {
+        let cx = self.cx;
+        let mut node = super::unwrap_ts(test.without_parentheses());
+        while let Expression::UnaryExpression(unary) = node
+            && unary.operator == UnaryOperator::LogicalNot
+        {
+            solid_kernel::work::tick();
+            node = super::unwrap_ts(unary.argument.without_parentheses());
+        }
+        let Expression::CallExpression(call) = node else {
+            return false;
+        };
+        if !call.arguments.is_empty() || call.optional {
+            return false;
+        }
+        let Expression::Identifier(callee) = super::unwrap_ts(call.callee.without_parentheses())
+        else {
+            return false;
+        };
+        let Some(getter) = callee
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+        else {
+            return false;
+        };
+        let calls = cx.calls();
+        if calls.tracked(getter) != Some(Tracked::Accessor) || !calls.flips(getter) {
+            return false;
+        }
+        let Some(setter) = calls.setter(getter) else {
+            return false;
+        };
+        let Some(own) = calls.function(self.component.node_id()) else {
+            return false;
+        };
+        if !self.local_signal(getter, setter) {
+            return false;
+        }
+        let Some(timing) = cx.timing() else {
+            return false;
+        };
+        let uses = calls.uses(setter);
+        !uses.is_empty()
+            && uses.iter().all(|(_, used)| {
+                solid_kernel::work::tick();
+                matches!(used.kind, UseKind::Call { .. })
+                    && timing
+                        .after(used.from)
+                        .is_some_and(|after| after.role == Scheduled::Timer && after.anchor == own)
+                    && self.registered_before(calls.get(used.from).span, guard)
+                    && cx.reach(used.span).client == Run::Runs
+            })
+    }
+
+    /// `getter` and `setter` are the tuple of a `const` at the top of the component's body
+    /// initialized with a proven `createSignal` given exactly one argument, no spread.
+    fn local_signal(&self, getter: SymbolId, setter: SymbolId) -> bool {
+        let calls = self.cx.calls();
+        self.component.statements().iter().any(|statement| {
+            solid_kernel::work::tick();
+            let Statement::VariableDeclaration(declaration) = statement else {
+                return false;
+            };
+            declaration.kind == VariableDeclarationKind::Const
+                && declaration.declarations.iter().any(|declarator| {
+                    let BindingPattern::ArrayPattern(pattern) = &declarator.id else {
+                        return false;
+                    };
+                    let bound = |at: usize| match pattern.elements.get(at) {
+                        Some(Some(BindingPattern::BindingIdentifier(id))) => id.symbol_id.get(),
+                        _ => None,
+                    };
+                    let Some(Expression::CallExpression(call)) = declarator
+                        .init
+                        .as_ref()
+                        .map(|init| super::unwrap_ts(init.without_parentheses()))
+                    else {
+                        return false;
+                    };
+                    bound(0) == Some(getter)
+                        && bound(1) == Some(setter)
+                        && calls.primitive(call.node_id()).is_some_and(|primitive| {
+                            primitive.proven
+                                && primitive.primitive == SolidPrimitive::CreateSignal
+                                && primitive.arguments == 1
+                                && !primitive.spread
+                        })
+                })
+        })
+    }
+
+    /// The function at `function` is written in place as the first argument of a call that is
+    /// a statement at the top of the component's body, ending before `guard`.
+    fn registered_before(&self, function: Span, guard: u32) -> bool {
+        self.component.statements().iter().any(|statement| {
+            solid_kernel::work::tick();
+            let Statement::ExpressionStatement(statement) = statement else {
+                return false;
+            };
+            if statement.span.end > guard {
+                return false;
+            }
+            let Expression::CallExpression(call) =
+                super::unwrap_ts(statement.expression.without_parentheses())
+            else {
+                return false;
+            };
+            call.arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(|argument| super::unwrap_ts(argument.without_parentheses()))
+                .is_some_and(|argument| {
+                    matches!(
+                        argument,
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    ) && argument.span() == function
+                })
+        })
     }
 
     /// `symbol` is bound by an object pattern of a prop, at a key not constant at every render
@@ -1292,6 +1596,27 @@ fn pattern_locals<'f>(
 /// Whether `statement` always completes abruptly: a `return` or a `throw`, a block holding
 /// one at its top level, an `if` with an `else` whose branches both do. Followed
 /// [`SETTLED_DEPTH`] deep (past it: not known to).
+/// The starts of the `if`s among `statements` (a component body's top) that every statement
+/// before is a declaration, an expression statement or empty ([`Returns::guards`]).
+fn guards(statements: &[Statement<'_>]) -> Vec<u32> {
+    let mut found = Vec::new();
+    for statement in statements {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::IfStatement(statement) => {
+                found.push(statement.span.start);
+                break;
+            }
+            Statement::VariableDeclaration(_)
+            | Statement::ExpressionStatement(_)
+            | Statement::FunctionDeclaration(_)
+            | Statement::EmptyStatement(_) => {}
+            _ => break,
+        }
+    }
+    found
+}
+
 fn always_abrupt(statement: &Statement<'_>) -> bool {
     always_abrupt_at(statement, SETTLED_DEPTH)
 }
@@ -1464,6 +1789,46 @@ fn expression_link<'b, 'a>(node: &'b Expression<'a>) -> Option<(bool, &'b Expres
     }
 }
 
+/// What a choice's branch renders, when it is one of a few forms proven apart
+/// ([`renders_differently`]).
+enum Shown<'b> {
+    /// A native element (a lowercase tag name): its tag.
+    Element(&'b str),
+    /// A non-empty string literal: a text node.
+    Text(&'b str),
+    /// Nothing: `null`, `false`, `true`, `''`.
+    Empty,
+}
+
+fn shown<'b>(node: &'b Expression<'_>) -> Option<Shown<'b>> {
+    match super::unwrap_ts(node.without_parentheses()) {
+        Expression::JSXElement(element) => match &element.opening_element.name {
+            JSXElementName::Identifier(name) => Some(Shown::Element(name.name.as_str())),
+            _ => None,
+        },
+        Expression::StringLiteral(literal) if literal.value.is_empty() => Some(Shown::Empty),
+        Expression::StringLiteral(literal) => literal.value.as_str().map(Shown::Text),
+        Expression::NullLiteral(_) | Expression::BooleanLiteral(_) => Some(Shown::Empty),
+        _ => None,
+    }
+}
+
+/// Research C6: whether two branches of a choice are proven to render differently: native
+/// elements of different tags, a native element beside text or nothing, or different texts, or
+/// text beside nothing. Anything else (a component, a fragment, a nested choice, the same tag
+/// however its attributes or children are spelled) is not proven apart.
+fn renders_differently(a: &Expression<'_>, b: &Expression<'_>) -> bool {
+    match (shown(a), shown(b)) {
+        (Some(Shown::Element(a)), Some(Shown::Element(b))) => a != b,
+        (Some(Shown::Element(_)), Some(_)) | (Some(_), Some(Shown::Element(_))) => true,
+        (Some(Shown::Text(a)), Some(Shown::Text(b))) => a != b,
+        (Some(Shown::Text(_)), Some(Shown::Empty)) | (Some(Shown::Empty), Some(Shown::Text(_))) => {
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Whether `node`'s value is never a function: JSX, a literal, an array or object literal, an
 /// operator's primitive result, or a conditional of these. A function as `<Show>`'s or
 /// `<Match>`'s child is a render callback, called with the condition's accessor, where the
@@ -1511,6 +1876,16 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     /// For each enclosing statement that decides whether the return runs: whether what decides
     /// it is proven able to change.
     conditions: Vec<bool>,
+    /// The starts of the `if`s at the top of the component's body that nothing before them can
+    /// return before: every statement before is a declaration or an expression statement
+    /// (research C6: the only `if`s [`Returns::stale_choice`] asks about).
+    guards: Vec<u32>,
+    /// How many enclosing branches are reported only for the stale choice they return
+    /// ([`Returns::stale_choice`]): a return there has no fix.
+    chosen: usize,
+    /// The returns found under such a branch: the guard's fix would move only the narrowed
+    /// test into JSX, where the choice returned stays the one made once (#149 B3).
+    unfixable: Vec<Span>,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
 }
 
@@ -1549,6 +1924,53 @@ impl Returns<'_, '_, '_, '_, '_> {
         choices.found
     }
 
+    /// Research C6 (#189): which branch of `statement`, whose test decides the same way on
+    /// every run (narrowed, or never flipping), returns a choice made once proven to render
+    /// otherwise later. Asked only where [`Returns::changing_choice`] found none, and only of
+    /// an `if` at the top of the component's body that nothing before it can return before
+    /// ([`Returns::guards`]): of the branch the test always takes ([`Evidence::taken`]); the
+    /// other branch never runs, and nothing in it is reported. The return is the branch
+    /// itself, or the first statement of its block that is not a declaration or an expression
+    /// statement (nothing before it can skip it), and it returns a stale choice
+    /// ([`Evidence::stale_choice`]). `Some(true)`: the consequent; `Some(false)`: the
+    /// alternate.
+    fn stale_choice(&self, statement: &IfStatement<'_>) -> Option<bool> {
+        if !self.guards.contains(&statement.span.start) {
+            return None;
+        }
+        let truthy = self.evidence.taken(&statement.test)?;
+        let branch = if truthy {
+            &statement.consequent
+        } else {
+            statement.alternate.as_ref()?
+        };
+        let returned = match branch {
+            Statement::ReturnStatement(returned) => returned,
+            Statement::BlockStatement(block) => {
+                let mut first = None;
+                for statement in &block.body {
+                    solid_kernel::work::tick();
+                    match statement {
+                        Statement::VariableDeclaration(_)
+                        | Statement::ExpressionStatement(_)
+                        | Statement::FunctionDeclaration(_)
+                        | Statement::EmptyStatement(_) => {}
+                        Statement::ReturnStatement(returned) => {
+                            first = Some(returned);
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+                first?
+            }
+            _ => return None,
+        };
+        self.evidence
+            .stale_choice(returned, statement.span)
+            .then_some(truthy)
+    }
+
     fn condition(&mut self, changes: bool, walk: impl FnOnce(&mut Self)) {
         self.conditions.push(changes);
         walk(self);
@@ -1564,6 +1986,9 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         let changes = self.conditions.iter().any(|changes| *changes);
         self.found.push((statement.span, changes));
+        if self.chosen > 0 {
+            self.unfixable.push(statement.span);
+        }
         walk::walk_return_statement(self, statement);
     }
 
@@ -1575,6 +2000,10 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         // runs as plain code, unless a return there is itself a conditional or logical choice
         // that may change: only the early return's report covers that stale choice (review of
         // #166, round 4).
+        // A test that decides the same way on every run, with no changing choice returned
+        // directly: the branch it always takes may still return a choice made once (research
+        // C6, #189: [`Returns::stale_choice`]), whose return alone is reported.
+        let mut chosen = None;
         let changes = truthy.is_none()
             && self.evidence.changes(&statement.test)
             && !((self.evidence.narrowed_read(&statement.test)
@@ -1583,17 +2012,27 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
                 && !statement
                     .alternate
                     .as_ref()
-                    .is_some_and(|alternate| self.changing_choice(alternate)));
-        self.condition(changes, |this| {
-            if truthy != Some(false) {
-                this.visit_statement(&statement.consequent);
-            }
-            if let Some(alternate) = &statement.alternate
-                && truthy != Some(true)
-            {
-                this.visit_statement(alternate);
-            }
-        });
+                    .is_some_and(|alternate| self.changing_choice(alternate))
+                && {
+                    chosen = self.stale_choice(statement);
+                    chosen.is_none()
+                });
+        let branch = |this: &mut Self, statement: &Statement<'a>, taken: bool| {
+            let granted = chosen == Some(taken);
+            this.chosen += usize::from(granted);
+            this.condition(changes && (chosen.is_none() || granted), |this| {
+                this.visit_statement(statement);
+            });
+            this.chosen -= usize::from(granted);
+        };
+        if truthy != Some(false) {
+            branch(self, &statement.consequent, true);
+        }
+        if let Some(alternate) = &statement.alternate
+            && truthy != Some(true)
+        {
+            branch(self, alternate, false);
+        }
     }
 
     fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
