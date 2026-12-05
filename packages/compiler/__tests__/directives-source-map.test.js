@@ -61,11 +61,13 @@ ${component}`,
       expect(result.code.includes("secondOnly")).toBe(mode === "server");
     });
 
-    it(`${mode}: preserves mappings when direct eval prevents DCE`, () => {
+    // An optional `eval` call is indirect (a direct one makes the pass bail), but removal cannot
+    // tell and skips.
+    it(`${mode}: preserves mappings when an eval call prevents DCE`, () => {
       check(
         `import { secret } from "./server-only";
 const tone = "blue";
-eval("secret");
+eval?.("secret");
 export async function load() { "use server"; return secret; }
 ${component}`,
         mode,

@@ -22,10 +22,11 @@ mod broadcast;
 mod bubbling;
 mod captures;
 mod exports;
+pub mod hygiene;
 mod only;
 
 pub use broadcast::BroadcastError;
-pub use bubbling::{Cases, Hoist, List, case_plan, cases, hoist, plan};
+pub use bubbling::{Cases, Hoist, List, Unproven, case_plan, cases, hoist, plan};
 pub use captures::{CaptureError, Implicit, method_message};
 pub use exports::{
     Binding, ExportedBinding, ModuleExports, UnsupportedExport, UnsupportedReason,
@@ -85,6 +86,9 @@ pub enum ServerError {
     Capture(CaptureError),
     Broadcast(BroadcastError),
     Export(UnsupportedExport),
+    /// A binding the pass would introduce or a declaration it would move is observable
+    /// ([`hygiene::Hygiene::observable`]): the pass keeps the module as written.
+    Unobservable(hygiene::Unobservable),
 }
 
 impl ServerFacts {
@@ -251,6 +255,8 @@ pub fn extracted(module: &Module<'_>, directive: &str) -> Vec<NodeId> {
         cases: Cases::Kept {
             bind_discriminant: false,
         },
+        hygiene: None,
+        unobservable: None,
     };
     finder.visit_program(program);
     let mut sites: Vec<NodeId> = finder.sites.into_iter().map(|site| site.function).collect();
@@ -271,16 +277,27 @@ pub(crate) fn analyze(
     };
     let (module_exports, sites, error) = if is_module_level(program, options.directive) {
         let (exports, unsupported) = exports::analyze(program);
-        let error = broadcast().or(unsupported.map(ServerError::Export));
+        // Its rewrite moves top-level declarations only (one whose name another declaration
+        // binds stays), and adds top-level bindings: the module's scope is the chain of both.
+        // The module's scopes are not built for a module-level directive file.
+        let generated = || {
+            hygiene::Hygiene::new(program, None)
+                .observable(&hygiene::Change::Binding)
+                .map(ServerError::Unobservable)
+        };
+        let error = broadcast()
+            .or(unsupported.map(ServerError::Export))
+            .or_else(generated);
         (Some(exports), Vec::new(), error)
     } else {
-        // Without the directive's text there is no marked function to validate.
-        let capture = source
-            .contains(options.directive)
+        // Without the directive's text there is no marked function to validate, no site, and
+        // no scope built ([`reads_scopes`]).
+        let marked = source.contains(options.directive);
+        let capture = marked
             .then(|| captures::validate(program, scoping, options.directive))
             .flatten()
             .map(ServerError::Capture);
-        let error = capture.or_else(broadcast);
+        let hygiene = marked.then(|| hygiene::Hygiene::new(program, Some(scoping)));
         let mut finder = Sites {
             directive: options.directive,
             path: Vec::new(),
@@ -290,8 +307,21 @@ pub(crate) fn analyze(
             cases: Cases::Kept {
                 bind_discriminant: false,
             },
+            hygiene: hygiene.as_ref(),
+            unobservable: None,
         };
         finder.visit_program(program);
+        // Nothing is rewritten without a site, so nothing can be observed. Every rewrite adds
+        // the runtime imports at the top of the module.
+        let unobservable = || {
+            let hygiene = hygiene.as_ref().filter(|_| !finder.sites.is_empty())?;
+            hygiene
+                .observable(&hygiene::Change::Binding)
+                .or_else(|| finder.unobservable.clone())
+                .or_else(|| hygiene.first_in_block(program))
+                .map(ServerError::Unobservable)
+        };
+        let error = capture.or_else(broadcast).or_else(unobservable);
         (None, finder.sites, error)
     };
     let generates = module_exports.is_some() || !sites.is_empty();
@@ -498,6 +528,11 @@ struct Sites<'d> {
     plans: BodyPlans,
     /// How bubbling treats the cases of the `switch` being walked.
     cases: Cases,
+    /// Where the pass asks whether a move it plans is observable
+    /// ([`hygiene::Hygiene::observable`]); `None` where only the sites are asked for.
+    hygiene: Option<&'d hygiene::Hygiene<'d>>,
+    /// The first planned move that is.
+    unobservable: Option<hygiene::Unobservable>,
 }
 
 impl<'d> Sites<'d> {
@@ -517,8 +552,62 @@ impl<'d> Sites<'d> {
         }
     }
 
+    /// Records `function`'s move if it is observable: a server function whose name another
+    /// declaration of its scope binds ([`Hoist::Var`], [`Hoist::Unbound`], or declared twice in
+    /// a `switch`'s cases).
+    fn redeclared(&mut self, function: &Function<'_>) {
+        let Some(hygiene) = self.hygiene else {
+            return;
+        };
+        if self.unobservable.is_some() {
+            return;
+        }
+        let change = hygiene::Change::Move {
+            function,
+            in_block: false,
+            redeclared: true,
+        };
+        self.unobservable = hygiene.observable(&change);
+    }
+
+    /// Records a `switch` whose cases bubbling leaves to the reference transform: no move of
+    /// it is proven unobservable ([`Cases::Bubbled`]).
+    fn bubbled_cases(&mut self, switch: &SwitchStatement<'_>, unproven: Unproven) {
+        if self.hygiene.is_none() || self.unobservable.is_some() {
+            return;
+        }
+        match unproven {
+            Unproven::Eval(span) => {
+                self.unobservable = Some(hygiene::Unobservable {
+                    reason: hygiene::Reason::Eval,
+                    span,
+                });
+            }
+            Unproven::Redeclared(span) => {
+                let function = switch
+                    .cases
+                    .iter()
+                    .flat_map(|case| &case.consequent)
+                    .filter_map(bubbled)
+                    .find(|function| function.id.as_ref().is_some_and(|id| id.span == span));
+                if let Some(function) = function {
+                    self.redeclared(function);
+                }
+            }
+        }
+    }
+
     /// A statement list in the pass's order, under its plan.
     fn list<'a>(&mut self, statements: &[Statement<'a>], plan: Option<&[Hoist]>) {
+        if let Some(plan) = plan {
+            for (statement, hoist) in statements.iter().zip(plan) {
+                if matches!(hoist, Hoist::Var | Hoist::Unbound)
+                    && let Some(function) = bubbled(statement)
+                {
+                    self.redeclared(function);
+                }
+            }
+        }
         for statement in bubbled_order(statements, plan) {
             match statement {
                 Bubbled::Hoisted(function) => self.visit_hoisted(function),
@@ -625,7 +714,9 @@ impl<'a> Visit<'a> for Sites<'_> {
     /// hoists them into a block around the `switch`, in source order.
     fn visit_switch_statement(&mut self, switch: &SwitchStatement<'a>) {
         let cases = cases(switch, self.is_site());
-        if cases != Cases::Bubbled {
+        if let Cases::Bubbled(unproven) = cases {
+            self.bubbled_cases(switch, unproven);
+        } else {
             for case in &switch.cases {
                 let Some(plan) = plan(&case.consequent, List::Case, None, self.is_site()) else {
                     continue;

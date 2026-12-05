@@ -18,15 +18,17 @@ fn options(client: bool, dev: bool) -> DirectivesOptions<'static> {
     }
 }
 
+/// An optional call of `eval` is never a direct one (it reads the global scope alone), so the
+/// pass compiles the module; client removal cannot tell, and skips.
 const EVAL: &str = r#"
 import { secret } from "./server-only";
 export const run = async () => { "use server"; return secret; };
-export const evaluate = (code: string) => eval(code);
+export const evaluate = (code: string) => eval?.(code);
 "#;
 
 /// The legacy pass printed this line with `eprintln!`; the host prints the warning the same way.
 #[test]
-fn a_direct_eval_skips_removal_with_a_warning_in_development() {
+fn an_optional_eval_call_skips_removal_with_a_warning_in_development() {
     let output = transform_directives(EVAL, &options(true, true)).unwrap();
     let warnings: Vec<_> = output
         .diagnostics
@@ -51,12 +53,137 @@ fn production_and_server_builds_do_not_warn() {
     }
 }
 
-/// Removal needs orphans: a function that referenced nothing frees nothing, so no warning.
+/// The error of every build of `source` (named `filename`), which the pass rejects.
+fn bails(source: &str, filename: &str) -> String {
+    let mut messages = [false, true].map(|client| {
+        let options = DirectivesOptions {
+            filename: Some(filename),
+            ..options(client, false)
+        };
+        match transform_directives(source, &options) {
+            Ok(output) => panic!("compiled: {source}\n{}", output.code),
+            Err(error) => error.message,
+        }
+    });
+    assert_eq!(messages[0], messages[1], "{source}");
+    std::mem::take(&mut messages[0])
+}
+
+/// Pass hygiene: a direct `eval` anywhere in a module with a server function could read the
+/// bindings the pass adds or assign a declaration it turns into a `const`. The pass bails, in
+/// both builds, at the first `eval` call.
 #[test]
-fn nothing_to_remove_means_no_warning() {
-    let source = r#"export const ping = async () => { "use server"; }; eval("1");"#;
-    let output = transform_directives(source, &options(true, true)).unwrap();
-    assert!(output.diagnostics.is_empty());
+fn a_direct_eval_in_the_module_bails() {
+    for (source, at) in [
+        (
+            "import { secret } from \"./server-only\";\nexport const run = async () => { \"use server\"; return secret; };\nexport const evaluate = (code: string) => eval(code);\n",
+            "3:43",
+        ),
+        (
+            "export const ping = async () => { \"use server\"; };\neval(\"1\");\n",
+            "2:1",
+        ),
+        // Inside the server function itself, at module top level.
+        (
+            "const x = 41;\nexport const read = async () => { \"use server\"; return eval(\"x\"); };\n",
+            "2:56",
+        ),
+        // A local binding named `eval` still makes a direct call.
+        (
+            "export const ping = async () => { \"use server\"; };\nexport function f(eval: any) { return eval(\"1\"); }\n",
+            "2:39",
+        ),
+    ] {
+        let message = bails(source, "/project/src/eval.ts");
+        assert!(
+            message.starts_with(&format!("/project/src/eval.ts:{at}: server functions cannot be compiled in a module that refers to `eval`")),
+            "{message}"
+        );
+    }
+}
+
+/// An indirect `eval` reads the global scope alone; a module without a server function is
+/// not rewritten at all.
+#[test]
+fn an_indirect_eval_or_no_server_function_compiles() {
+    for source in [
+        "export const run = async () => { \"use server\"; };\nexport const a = (0, eval)(\"1\") ?? globalThis.eval(\"1\");\n",
+        "export const evaluate = (code: string) => eval(code);\nexport const s = \"use server\";\n",
+        // Without the directive's text the module's scopes are not even built.
+        "export const evaluate = (code: string) => eval(code);\n",
+        "function run(n) {\n  if (n) { function helper() {} }\n  with (n) {}\n}\n",
+    ] {
+        for client in [false, true] {
+            transform_directives(source, &options(client, false))
+                .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        }
+    }
+}
+
+/// A module-level directive file adds top-level bindings and moves top-level declarations:
+/// a direct `eval` there bails too.
+#[test]
+fn a_direct_eval_in_a_module_level_file_bails() {
+    let source =
+        "\"use server\";\nexport async function run(code: string) { return eval(code); }\n";
+    let message = bails(source, "/project/src/eval.ts");
+    assert!(
+        message.contains(
+            "2:50: server functions cannot be compiled in a module that refers to `eval`"
+        ),
+        "{message}"
+    );
+    let indirect =
+        "\"use server\";\nexport async function run(code: string) { return (0, eval)(code); }\n";
+    transform_directives(indirect, &options(false, false)).unwrap();
+}
+
+/// A `with` statement (sloppy code only) can resolve a name to its object's property.
+#[test]
+fn a_with_statement_bails() {
+    let source = "var o = {};\nwith (o) { var x = 1; }\nasync function save() { \"use server\"; return x; }\n";
+    let message = bails(source, "/project/src/module.js");
+    assert!(message.starts_with("/project/src/module.js:2:1: server functions cannot be compiled in a module that uses `with`"), "{message}");
+}
+
+/// Annex B: in sloppy code a function declared in a block (or a `switch` case) may also be
+/// bound in its function, a binding the rewrite does not make (`typeof helper` after the block
+/// was `"function"` as written, `"undefined"` once bubbled). The pass bails, wherever the block
+/// is (inside a server function too).
+#[test]
+fn a_sloppy_function_in_a_block_bails() {
+    for (source, name) in [
+        (
+            "function run(n) {\n  if (n) { function helper() { return 1; } }\n  return typeof helper;\n}\nasync function save() { \"use server\"; }\n",
+            "helper",
+        ),
+        (
+            "function pick(n) {\n  switch (n) {\n    case 1: async function save() { \"use server\"; return 1; }\n  }\n  return typeof save;\n}\n",
+            "save",
+        ),
+        (
+            "async function save(n) {\n  \"use server\";\n  { function inner() {} }\n  return typeof inner;\n}\n",
+            "inner",
+        ),
+    ] {
+        let message = bails(source, "/project/src/module.js");
+        assert!(
+            message.contains(&format!("server functions cannot be compiled in sloppy-mode code that declares a function in a block: outside strict mode `{name}` may also be bound")),
+            "{message}"
+        );
+    }
+}
+
+/// Strict code has no Annex B binding: a module, a `"use strict"` script, a strict function.
+#[test]
+fn a_strict_function_in_a_block_compiles() {
+    for source in [
+        "export function run(n) {\n  if (n) { function helper() { return 1; } }\n}\nexport async function save() { \"use server\"; }\n",
+        "\"use strict\";\nfunction run(n) {\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
+        "function run(n) {\n  \"use strict\";\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
+    ] {
+        both_builds(source);
+    }
 }
 
 #[test]
@@ -169,79 +296,69 @@ fn a_case_binding_hoisted_above_the_switch_stays_writable() {
     }
 }
 
-/// A discriminant that refers to `eval` (direct, or indirect: `(0, eval)`) may read the scope
-/// around the `switch` by a name no identifier spells: a `let` hoisted above the `switch`
-/// (`eval("save")`), or a binding generated for the discriminant (`eval("typeof
-/// discriminant_1")`, `"undefined"` as written; a TDZ error, or `"number"` from a case, with
-/// one). The `switch` is bubbled as the reference transform does: no binding, the server
-/// function a `const` at the top of its own case.
+/// A discriminant that refers to `eval` may read the scope around the `switch` by a name no
+/// identifier spells: a `let` hoisted above the `switch` (`eval("save")`), or a binding
+/// generated for the discriminant (`eval("typeof discriminant_1")`, `"undefined"` as written; a
+/// TDZ error, or `"number"` from a case, with one); so may a direct `eval` in a case beside a
+/// discriminant that names a hoisted function. Plain bubbling (a `const` at the top of its own
+/// case) is no better: a sibling case meets it uninitialized. The pass bails.
 #[test]
-fn a_discriminant_that_refers_to_eval_is_left_to_plain_bubbling() {
-    let sources = [
+fn a_switch_beside_an_eval_bails() {
+    for source in [
         "const save = 0;\nexport function run() {\n  switch (eval(\"save\")) {\n    case 0: return \"outer\";\n    default: async function save() { \"use server\"; } return \"inner\";\n  }\n}\n",
         "export function run() {\n  switch (eval(\"typeof discriminant_1\")) {\n    case \"undefined\": return \"outer\";\n    default: async function save() { \"use server\"; }\n  }\n}\n",
         "export function run() {\n  switch ((0, eval)(\"0\")) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n",
-    ];
-    for source in sources {
-        for code in both_builds(source) {
-            assert!(!code.contains("discriminant_1 ="), "{code}");
-            assert!(!code.contains("let save"), "{code}");
-            let case = code.find("default:").expect(&code);
-            let reference = code
-                .find("const save = createServerReference_1(")
-                .expect(&code);
-            assert!(case < reference, "{code}");
-            assert!(
-                code.contains("const save = createServerReference_1("),
-                "{code}"
-            );
-        }
-    }
-}
-
-/// A discriminant that names a hoisted function is evaluated into a generated binding, which a
-/// direct `eval` in a case could read (`"undefined"` as written): with one there, the `switch`
-/// is bubbled as the reference transform does.
-#[test]
-fn a_discriminant_naming_a_hoisted_function_beside_an_eval_is_left_to_plain_bubbling() {
-    let source = "const save = 0;\nexport function run() {\n  switch (save) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n";
-    for code in both_builds(source) {
-        assert!(!code.contains("discriminant_1 ="), "{code}");
-        assert!(code.contains("switch (save)"), "{code}");
+        "const save = 0;\nexport function run() {\n  switch (save) {\n    case 0: return eval(\"typeof discriminant_1\");\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+        // No direct call: a reference to `eval` alone, which the `switch`'s plan does not prove.
+        "export function run(e) {\n  switch (e === eval) {\n    case true: return save;\n    default: async function save() { \"use server\"; }\n  }\n}\n",
+    ] {
+        let message = bails(source, "/project/src/module.js");
         assert!(
-            code.contains("default: const save = createServerReference_1("),
-            "{code}"
+            message
+                .contains("server functions cannot be compiled in a module that refers to `eval`"),
+            "{message}"
         );
     }
 }
 
-/// Sloppy code may declare a name twice in a `switch` block; the last declaration is its
-/// binding, and one left in a case would shadow a `let` hoisted above the `switch` (the call
-/// dispatched to the other function). Where a server function's name is declared twice in the
-/// cases, the `switch` is bubbled as the reference transform does: each declaration a `const`
-/// at the top of its case, which fails at load (duplicate `const`) instead of dispatching
-/// wrong. Keeping the source's behavior there is #177.
+/// #177: sloppy code may declare a name twice in a `switch` block; the last declaration is its
+/// binding. Hoisting a server function above the `switch` (a `let`) left the other declaration
+/// shadowing it (the call dispatched to the other function), and bubbling each case as a block
+/// (a `const` at the top of each case) failed at load (a duplicate `const`). The pass bails:
+/// with the directive on the last declaration, the first, or both, and beside a direct `eval`
+/// or a `with` (the first answer is reported).
 #[test]
-fn a_server_function_named_twice_in_the_cases_is_left_to_plain_bubbling() {
-    let source = "function run() {\n  switch (0) {\n    case 0: return save();\n    case 1: function save() { return 1; }\n    case 2: function save() { \"use server\"; return 2; }\n  }\n}\n";
-    for client in [false, true] {
-        let options = DirectivesOptions {
-            filename: Some("/project/src/module.js"),
-            ..options(client, false)
-        };
-        let code = transform_directives(source, &options)
-            .unwrap_or_else(|error| panic!("{}: {source}", error.message))
-            .code;
-        assert!(!code.contains("let save"), "{code}");
-        assert!(
-            code.contains("case 1: const save = function save()"),
-            "{code}"
-        );
-        assert!(
-            code.contains("case 2: const save = createServerReference_1("),
-            "{code}"
+fn a_server_function_named_twice_in_the_cases_bails() {
+    let case = |first: &str, second: &str| {
+        format!(
+            "function run() {{\n  switch (0) {{\n    case 0: return save();\n    case 1: function save() {{ {first}return 1; }}\n    case 2: function save() {{ {second}return 2; }}\n  }}\n}}\n"
+        )
+    };
+    let directive = "\"use server\"; ";
+    for (source, at) in [
+        (case("", directive), "5:22"),
+        (case(directive, ""), "4:22"),
+        (case(directive, directive), "4:22"),
+    ] {
+        let message = bails(&source, "/project/src/module.js");
+        assert_eq!(
+            message,
+            format!(
+                "/project/src/module.js:{at}: server functions cannot be compiled where their name is declared more than once in one scope: `save` is also bound there by a parameter, a `var` or another function declaration, and extracting it would move one declaration of the name. Rename one of them."
+            ),
         );
     }
+    let eval = case("", directive).replace("return save();", "return eval(\"save\")();");
+    assert!(
+        bails(&eval, "/project/src/module.js").contains(
+            "3:20: server functions cannot be compiled in a module that refers to `eval`"
+        )
+    );
+    let with = format!("with ({{}}) {{}}\n{}", case("", directive));
+    assert!(
+        bails(&with, "/project/src/module.js")
+            .contains("1:1: server functions cannot be compiled in a module that uses `with`")
+    );
 }
 
 /// A discriminant that reads a name hoisted above the `switch` reads the outer binding, as
@@ -260,25 +377,43 @@ fn a_discriminant_keeps_reading_the_outer_binding() {
 }
 
 /// #89 N3: a function declaration whose name a `var`, a parameter or another declaration of
-/// its function also binds stays a declaration (a `const` beside them is a syntax error); a
-/// server function there is extracted as a `var` (the last declaration of the name), or bound
-/// to nothing (one a later declaration overrides).
+/// its function also binds stays a declaration (a `const` beside them is a syntax error).
 #[test]
 fn a_name_bound_twice_keeps_its_declarations() {
-    let source = "export function outer() {\n  var f = 1;\n  function f() { return 2; }\n  return f;\n}\nexport function param(save) {\n  async function save() { \"use server\"; return 1; }\n  return save;\n}\nexport function last() {\n  function act() { return 2; }\n  async function act() { \"use server\"; return 3; }\n  return act;\n}\nexport function overridden() {\n  async function act() { \"use server\"; return 1; }\n  function act() { return 2; }\n  return act;\n}\n";
+    let source = "export function outer() {\n  var f = 1;\n  function f() { return 2; }\n  return f;\n}\nexport function last() {\n  function act() { return 2; }\n  function act() { return 3; }\n  return act;\n}\nexport const s = async () => { \"use server\"; };\n";
     for code in both_builds(source) {
         assert!(!code.contains("const f ="), "{code}");
         assert!(!code.contains("const act ="), "{code}");
+    }
+}
+
+/// A server function whose name a parameter, a `var` or another function declaration of its
+/// function binds: extracting it moves one declaration of the name, so the pass bails.
+#[test]
+fn a_server_function_bound_twice_bails() {
+    for (source, name) in [
+        (
+            "export function param(save) {\n  async function save() { \"use server\"; return 1; }\n  return save;\n}\n",
+            "save",
+        ),
+        (
+            "export function last() {\n  function act() { return 2; }\n  async function act() { \"use server\"; return 3; }\n  return act;\n}\n",
+            "act",
+        ),
+        (
+            "export function overridden() {\n  async function act() { \"use server\"; return 1; }\n  function act() { return 2; }\n  return act;\n}\n",
+            "act",
+        ),
+        (
+            "export function late() {\n  var g = typeof h;\n  async function h() { \"use server\"; return 4; }\n  { var h = 5; }\n  return [g, h];\n}\n",
+            "h",
+        ),
+    ] {
+        let message = bails(source, "/project/src/module.js");
         assert!(
-            code.contains("var save = createServerReference_1("),
-            "{code}"
+            message.contains(&format!("`{name}` is also bound there")),
+            "{message}"
         );
-        assert!(
-            code.contains("var act = createServerReference_1("),
-            "{code}"
-        );
-        // The overridden server function: extracted, its reference bound to nothing.
-        assert!(code.contains("\n\tcreateServerReference_1("), "{code}");
     }
 }
 
@@ -382,8 +517,8 @@ fn a_transform_with_checks_leaves_a_method_directive_to_the_pass() {
 
 /// n functions declared in `switch` cases (half of them server functions, hoisted above the
 /// `switch`) and n names bound twice in one function body (a `var` in a nested block and a
-/// declaration each, with server functions among them): each list is planned once and each
-/// var scope's statements read once, so both builds are linear in n.
+/// declaration each), beside n server functions: each list is planned once and each var
+/// scope's statements read once, so both builds are linear in n.
 #[test]
 fn switch_cases_and_names_bound_twice_are_linear() {
     let build = |n: usize| {
@@ -395,7 +530,7 @@ fn switch_cases_and_names_bound_twice_are_linear() {
                 "case {i}: async function c{i}() {{ {directive}return {i}; }}\n"
             ));
             body.push_str(&format!(
-                "if (n) {{ var b{i} = {i}; }}\nasync function b{i}() {{ {directive}return {i}; }}\n"
+                "if (n) {{ var b{i} = {i}; }}\nasync function b{i}() {{ return {i}; }}\nasync function s{i}() {{ {directive}return {i}; }}\n"
             ));
         }
         format!(
@@ -412,5 +547,30 @@ fn switch_cases_and_names_bound_twice_are_linear() {
                 output.code.len()
             },
         );
+    }
+}
+
+/// A sloppy script is walked once for a function declared in a block (Annex B): n blocks
+/// beside n server functions compile in both builds linearly in n.
+#[test]
+fn a_sloppy_script_is_walked_once_for_annex_b() {
+    let build = |n: usize| {
+        let mut source = String::new();
+        for i in 0..n {
+            source.push_str(&format!(
+                "if (x) {{ var v{i} = {i}; {{ v{i}++; }} }}\nasync function s{i}() {{ \"use server\"; return v{i}; }}\n"
+            ));
+        }
+        source
+    };
+    for client in [false, true] {
+        scaling::assert_linear("transform_directives sloppy blocks", 200, build, |source| {
+            let options = DirectivesOptions {
+                filename: Some("/project/src/module.js"),
+                ..options(client, false)
+            };
+            let output = transform_directives(source, &options).unwrap();
+            output.code.len()
+        });
     }
 }
