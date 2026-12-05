@@ -106,14 +106,29 @@ impl State<'_, '_> {
             {
                 continue;
             }
-            // The declaration a fresh analysis would see: the first one still in the tree, past
-            // a type that shares the name (an interface before a function).
-            let Some(node) = scoping.symbol_declarations(symbol).find(|node| {
-                !self.removed.contains(node)
-                    && self.facts.declarations.get(node) != Some(&Removal::Type)
-            }) else {
+            // The declaration a fresh analysis would see: the first one still in the tree.
+            let Some(mut node) = scoping
+                .symbol_declarations(symbol)
+                .find(|node| !self.removed.contains(node))
+            else {
                 continue;
             };
+            // Past a type sharing the name (an interface before it), a function's: the only
+            // value of a merged symbol whose liveness its reads say (a `let` may be written, a
+            // class or a `const` runs code).
+            if self.facts.types.contains(&node) {
+                match scoping
+                    .symbol_declarations(symbol)
+                    .find(|node| !self.removed.contains(node) && !self.facts.types.contains(node))
+                {
+                    Some(function)
+                        if self.facts.declarations.get(&function) == Some(&Removal::Function) =>
+                    {
+                        node = function;
+                    }
+                    _ => continue,
+                }
+            }
             match self.facts.declarations.get(&node) {
                 Some(Removal::Declarator | Removal::Import | Removal::Class) => {
                     removals.nodes.insert(node);
@@ -124,7 +139,7 @@ impl State<'_, '_> {
                 Some(Removal::Pattern) => {
                     removals.patterns.insert(symbol);
                 }
-                Some(Removal::LoopBinding | Removal::Type) | None => {}
+                Some(Removal::LoopBinding) | None => {}
             }
         }
         removals.generated_import =

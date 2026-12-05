@@ -33,6 +33,10 @@ pub struct DceFacts {
     /// How each removable declaration goes, keyed by the node `Scoping` records as declaring
     /// a symbol. A declaring node that is not here (a parameter, a catch binding) stays.
     pub declarations: FxHashMap<NodeId, Removal>,
+    /// Interfaces and type aliases: declaring nodes with nothing to remove. A function of the
+    /// same name (one merged symbol, whose first declaration a type may be) is still a
+    /// [`Removal::Function`]; any other value beside a type stays.
+    pub types: FxHashSet<NodeId>,
     /// Names the module exports; a top-level binding with one of them stays.
     pub exported: FxHashSet<String>,
     /// References inside a bubbled function to its own name: reads from inside the code that
@@ -58,10 +62,6 @@ pub enum Removal {
     Function,
     /// A class declaration statement goes.
     Class,
-    /// An interface or a type alias: no declaration to remove (TypeScript erases it). Beside a
-    /// value of its name (a merged symbol, whose first declaration it may be) the value's
-    /// declaration decides.
-    Type,
 }
 
 pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerFacts) -> DceFacts {
@@ -79,6 +79,7 @@ pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerF
             orphans: FxHashSet::default(),
             reads: vec![0; scoping.symbols_len()],
             declarations: FxHashMap::default(),
+            types: FxHashSet::default(),
             exported: exported_names(program),
             self_references: FxHashSet::default(),
             direct_eval: false,
@@ -361,12 +362,12 @@ impl<'a> Visit<'a> for Walker<'_> {
     }
 
     fn visit_ts_interface_declaration(&mut self, it: &TSInterfaceDeclaration<'a>) {
-        self.declare(it.node_id(), Removal::Type);
+        self.facts.types.insert(it.node_id());
         walk::walk_ts_interface_declaration(self, it);
     }
 
     fn visit_ts_type_alias_declaration(&mut self, it: &TSTypeAliasDeclaration<'a>) {
-        self.declare(it.node_id(), Removal::Type);
+        self.facts.types.insert(it.node_id());
         walk::walk_ts_type_alias_declaration(self, it);
     }
 

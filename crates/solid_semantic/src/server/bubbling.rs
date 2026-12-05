@@ -21,9 +21,10 @@
 //!   that is no better, so the server facts report the module as an error there.
 //! - **A name another declaration of its var scope binds.** In a function body (or a script's
 //!   top level), a function declaration may share its name with a parameter, a `var` or
-//!   another function declaration, and in a program or a namespace body with a TypeScript
-//!   namespace that emits code; a `const` would declare it twice, a syntax error. The
-//!   declaration stays where it is ([`Hoist::Kept`]). A server function cannot stay, so it is
+//!   another function declaration, and a server function in a program or a namespace body with
+//!   a TypeScript namespace that emits code (which merges into any other function, hoisted as
+//!   itself); a `const` would declare it twice, a syntax error. The declaration stays where it
+//!   is ([`Hoist::Kept`]). A server function cannot stay, so it is
 //!   hoisted as `var f = function f() {}` when it is the last declaration of its name (the one
 //!   the binding starts with: [`Hoist::Var`]), and as an expression statement bound to nothing
 //!   when a later declaration overrides it ([`Hoist::Unbound`]). Either moves one declaration of
@@ -119,6 +120,8 @@ pub fn plan<'a>(
         List::Scope => {
             // The function declarations of the list, by name: how many, and the last.
             let mut declared: FxHashMap<&str, (u32, usize)> = FxHashMap::default();
+            // The names of the list's server functions.
+            let mut sites: FxHashSet<&str> = FxHashSet::default();
             for (index, statement) in statements.iter().enumerate() {
                 solid_kernel::work::tick();
                 if let Some(function) = bubbled(statement) {
@@ -126,6 +129,9 @@ pub fn plan<'a>(
                     let entry = declared.entry(name).or_insert((0, index));
                     entry.0 += 1;
                     entry.1 = index;
+                    if is_site(function) {
+                        sites.insert(name);
+                    }
                 }
             }
             if declared.is_empty() {
@@ -154,7 +160,13 @@ pub fn plan<'a>(
                 }
             }
             var_names(statements, &mut also_bound);
-            namespace_names(statements, &mut also_bound);
+            // A namespace merges into a function hoisted as itself; only a server function's
+            // `const` would declare its name twice.
+            namespace_names(statements, &mut |name| {
+                if sites.contains(name) {
+                    also_bound(name);
+                }
+            });
             if redeclared.is_empty() {
                 return None;
             }

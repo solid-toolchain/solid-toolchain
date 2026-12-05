@@ -276,6 +276,82 @@ export async function list() { "use server"; return query("select *"); }
     );
 }
 
+/// Both builds of a TypeScript `source`, the server's first.
+fn both_typescript_builds(source: &str) -> [String; 2] {
+    [false, true].map(|client| {
+        let options = DirectivesOptions {
+            filename: Some("/project/src/module.ts"),
+            ..options(client, false)
+        };
+        transform_directives(source, &options)
+            .unwrap_or_else(|error| panic!("{}: {source}", error.message))
+            .code
+    })
+}
+
+/// A type skipped to find a function is no reason to remove any other value of its name: a
+/// `let` a client function writes (gone, the write throws a ReferenceError), a class whose
+/// static block runs, a `const` whose initializer does. Each stays in both builds.
+#[test]
+fn a_value_named_as_a_type_before_it_stays_in_the_client_build() {
+    for (source, kept) in [
+        (
+            r#"import { db } from "./db.server";
+type query = () => string;
+let query: query = () => db.run();
+export async function list() { "use server"; return query(); }
+export function reset() { query = () => "client"; }
+"#,
+            "let query",
+        ),
+        (
+            r#"interface Helper { value: string }
+class Helper {
+  value = "";
+  static { globalThis.dispatchEvent(new Event("ready")); }
+}
+export async function create() { "use server"; return new Helper(); }
+"#,
+            "class Helper",
+        ),
+        (
+            r#"type token = number;
+const token: token = globalThis.dispatchEvent(new Event("ready")) ? 1 : 0;
+export async function fetchToken() { "use server"; return token; }
+"#,
+            "const token",
+        ),
+    ] {
+        for code in both_typescript_builds(source) {
+            assert!(code.contains(kept), "{code}");
+        }
+    }
+}
+
+/// A function a namespace merges into is hoisted as itself (no `const` for the namespace to
+/// declare twice), so the client build still drops it when only a server function called it,
+/// and its server-only import; the namespace stays.
+#[test]
+fn a_helper_merged_with_a_namespace_leaves_the_client_build() {
+    let [server, client] = both_typescript_builds(
+        r#"import { db } from "./db.server";
+function query(sql: string) {
+  return db.run(sql);
+}
+namespace query {
+  export const label = "q";
+}
+export async function list() { "use server"; return query("s"); }
+"#,
+    );
+    assert!(server.contains("./db.server"), "{server}");
+    assert!(server.contains("function query("), "{server}");
+    assert!(server.contains("namespace query"), "{server}");
+    assert!(!client.contains("./db.server"), "{client}");
+    assert!(!client.contains("function query"), "{client}");
+    assert!(client.contains("namespace query"), "{client}");
+}
+
 #[test]
 fn a_filename_is_required() {
     let options = DirectivesOptions {
