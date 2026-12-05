@@ -25,9 +25,9 @@
   too, and `new.target`, `super` and an enclosing class's private names. The pass's
   eligibility, gate and literal directive, the directive the host's pass extracts
   (`serverDirective`: Vite's `serverFunctions.directive` where its filter admits the module,
-  `false` elsewhere; `solid-check.json`'s for the CLI and the LSP, `"use server"` by default),
-  nothing where no pass runs, nothing on a `.tsrx` module (Vite's pass runs on its compiled
-  output there). The method error stays `solid/valid-use-server`'s. The JSX
+  `false` elsewhere; `solid-check.json`'s for the CLI and the LSP, unknown where it names
+  none), nothing where no pass runs or none is known, nothing on a `.tsrx` module (Vite's pass
+  runs on its compiled output there). The method error stays `solid/valid-use-server`'s. The JSX
   transform never runs that pass and `transformDirectives` runs no rules; in Vite the pass
   rejects a capturing module before the JSX compile's rules see it: one report per channel. No
   fix.

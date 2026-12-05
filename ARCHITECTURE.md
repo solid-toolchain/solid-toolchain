@@ -587,10 +587,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   `Writers::of`), rendered by a build (`CheckCx::reach`), only where nothing hydrates
   (`hydratable` or `server_render` known `false`) and TypeScript accepts the value
   (`report_where_accepted`). No fix (`docs/rules/no-boolean-enumerated-attribute.md`).
-- `solid/no-browser-globals-in-server-function`: an unbound `document` read directly in a server
-  function the pass extracts (`server::extracted`, the slot `CheckCx::server_functions`), where M
-  proves it runs in the server build; only `document` (no server runtime defines it); only where
-  TypeScript accepts the token (the `Ask::Rejected` gate, in server code).
+- `solid/no-browser-globals-in-server-function`: an unbound `document` read in a server function
+  the pass extracts (`server::extracted`, the slot `CheckCx::server_functions`) that is the
+  body's first evaluation not proven to complete normally (`solid_semantic::completion`), where
+  M proves it runs in the server build; only `document` (no server runtime defines it); only
+  where the host attests the pass (`serverDirective`) and no DOM shim (`server_installs_dom`),
+  and TypeScript accepts the token (the `Ask::Rejected` gate, in server code).
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its
@@ -628,9 +630,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   too, and `new.target`, `super` and an enclosing class's private names. The pass's
   eligibility, gate and literal directive, the directive the host's pass extracts
   (`serverDirective`: Vite's `serverFunctions.directive` where its filter admits the module,
-  `false` elsewhere; `solid-check.json`'s for the CLI and the LSP, `"use server"` by default),
-  nothing where no pass runs, nothing on a `.tsrx` module (Vite's pass runs on its compiled
-  output there). The method error stays `solid/valid-use-server`'s. The JSX
+  `false` elsewhere; `solid-check.json`'s for the CLI and the LSP, unknown where it names
+  none), nothing where no pass runs or none is known, nothing on a `.tsrx` module (Vite's pass
+  runs on its compiled output there). The method error stays `solid/valid-use-server`'s. The JSX
   transform never runs that pass and `transformDirectives` runs no rules; in Vite the pass
   rejects a capturing module before the JSX compile's rules see it: one report per channel. No
   fix.

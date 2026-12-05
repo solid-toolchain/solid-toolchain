@@ -25,4 +25,20 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
             nest(n, "!false && (document.title, ", "document.body", ")")
         )
     ),
+    // #88: one server function whose `document` read follows n statements the normal-completion
+    // walk proves (`solid_semantic::completion`): declarations of plain identifiers, each
+    // reading the one before and a parameter, in literals. One walk from the body's start, one
+    // hash-set lookup per identifier.
+    construct!(
+        "server-function-proven-prefix",
+        Siblings,
+        Unchecked,
+        |n| format!(
+            "export async function f(x) {{ \"use server\";\nconst a0 = x;\n{}\nreturn document.title;\n}}",
+            items(n, "\n", |i| format!(
+                "const a{} = [a{i}, {{ k: x }}];",
+                i + 1
+            ))
+        )
+    ),
 ];

@@ -191,8 +191,10 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
     }
     config.overlay(over);
     // `render.generate` unset: the first root's Vite config may declare Solid's output mode.
+    // Whether the server may run with DOM globals installed: the first root's manifests.
     if let Some(root) = roots.first() {
         config.with_vite_output(Path::new(root));
+        config.with_server_installs(Path::new(root));
     }
     problems.append(&mut config.warnings);
     let resolve = match &settings.resolve {

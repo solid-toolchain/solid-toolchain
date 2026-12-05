@@ -1240,7 +1240,14 @@ fn a_watched_config_edit_asks_again() {
                 Box::new(move |strict| format!("{{ {} }}", options(strict))),
             ),
         };
-        let mut files = vec![("src/server.ts".to_owned(), SERVER.to_owned())];
+        let mut files = vec![
+            ("src/server.ts".to_owned(), SERVER.to_owned()),
+            // The project says its server-function pass runs: without it the rule is silent (#88).
+            (
+                "solid-check.json".to_owned(),
+                r#"{ "serverDirective": "use server" }"#.to_owned(),
+            ),
+        ];
         files.push((edited.to_owned(), write(true)));
         if let Some((_, extends)) = base {
             files.push((

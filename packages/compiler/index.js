@@ -730,6 +730,11 @@ function validateRender(value) {
         throw new TypeError("@solidjs/compiler `render.serverRender` must be boolean");
       }
       render.serverRender = field;
+    } else if (key === "serverInstallsDom") {
+      if (typeof field !== "boolean") {
+        throw new TypeError("@solidjs/compiler `render.serverInstallsDom` must be boolean");
+      }
+      render.serverInstallsDom = field;
     } else if (key === "serverRuntime") {
       if (typeof field !== "string" || !field) {
         throw new TypeError("@solidjs/compiler `render.serverRuntime` must be a non-empty string");

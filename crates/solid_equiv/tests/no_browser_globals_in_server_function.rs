@@ -6,7 +6,8 @@
 //!
 //! Every probe the rule reports must throw `ReferenceError: document is not defined` in every
 //! run; every probe it leaves alone that the review (sol-pr21 P1) found reported must run
-//! without that error. Probes are unchecked (`// @ts-nocheck`): TypeScript is the gate's
+//! without that error; every probe whose read follows a prefix that never completes (#88) must
+//! end another way (a rejection, the helper's error, a TDZ error). Probes are unchecked (`// @ts-nocheck`): TypeScript is the gate's
 //! (`solid_check`'s tests).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
@@ -32,8 +33,27 @@ export async function f() { "use server"; if (!isServer) return 1; return docume
     r#"export async function f() { "use server"; if (false) return 1; return document.title; }"#,
     r#"export async function f() { "use server"; return null ?? document.title; }"#,
     r#"export async function f(x) { "use server"; switch (x) { case document.title: return 1; } return 2; }"#,
-    r#"const OFF = false;
-export async function f() { "use server"; if (OFF) return 1; return document.title; }"#,
+    r#"export const f = async () => { "use server"; const OFF = false; if (OFF) return 1; return document.title; };"#,
+    // #88: an operand evaluated before anything that may stop the body.
+    r#"export async function f() { "use server"; if (document.title) return 1; return 2; }"#,
+    r#"export async function f(x) { "use server"; return x === document.title; }"#,
+    r#"export async function f() { "use server"; return `${document.title}`; }"#,
+    r#"export async function f() { "use server"; return { a: 1, b: document.title }; }"#,
+    r#"export async function f(x) { "use server"; const a = 1, b = [a, "x", x]; let c; var d = { k: b, m() {} }; void c; !d; function g() {} const h = () => g(); return document.title; }"#,
+    r#"export async function f() { "use server"; const log = (v) => v; return log(document.title); }"#,
+    r#"export async function f() { "use server"; const t = document.title; document.body; return document.cookie; }"#,
+];
+
+/// Probes the rule leaves alone whose `document` read never runs (#88: a prefix that never
+/// completes): each must end some other way than the read's error.
+const NEVER_READ: &[&str] = &[
+    r#"export async function f() { "use server"; await Promise.reject(1); return document.title; }"#,
+    r#"function fail() { throw new Error("helper"); }
+export async function f() { "use server"; fail(); return document.title; }"#,
+    r#"export async function f() { "use server"; throw 1; document.title; }"#,
+    r#"export async function f() { "use server"; [late, document.title]; let late = 1; }"#,
+    r#"export async function f() { "use server"; missing; return document.title; }"#,
+    r#"export async function f(o) { "use server"; o.a; return document.title; }"#,
 ];
 
 /// Probes the rule leaves alone that run without the error (the review's reproducers and the
@@ -81,6 +101,7 @@ fn reported(source: &str) -> bool {
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
         server_directive: Known::Known(Some("use server".to_owned())),
+        server_installs_dom: Known::Known(false),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
@@ -145,15 +166,16 @@ fn run(cases: &[serde_json::Value]) -> Vec<serde_json::Value> {
 fn the_rule_agrees_with_the_runtime() {
     let mut cases = Vec::new();
     let mut failures = Vec::new();
-    for (probes, reports) in [(REPORTED, true), (SILENT, false)] {
+    for (probes, outcome) in [(REPORTED, "throws"), (SILENT, "ok"), (NEVER_READ, "other")] {
         for probe in probes {
             let source = format!("// @ts-nocheck\n{probe}");
+            let reports = outcome == "throws";
             if reported(&source) != reports {
                 failures.push(format!("rule: expected reported={reports}: {probe}"));
             }
             for env in ["production", "development"] {
                 cases.push(serde_json::json!({
-                    "key": probe, "env": env, "reports": reports, "code": compile(&source, env)
+                    "key": probe, "env": env, "outcome": outcome, "code": compile(&source, env)
                 }));
             }
         }
@@ -170,11 +192,14 @@ fn the_rule_agrees_with_the_runtime() {
             .map(|outcome| outcome.as_str().unwrap())
             .collect();
         let throws = |outcome: &&str| *outcome == "ReferenceError: document is not defined";
-        let ok = if case["reports"].as_bool().unwrap() {
-            outcomes.len() == 2 && outcomes.iter().all(throws)
-        } else {
-            outcomes.len() == 2 && outcomes.iter().all(|outcome| *outcome == "ok")
-        };
+        let ok = outcomes.len() == 2
+            && match case["outcome"].as_str().unwrap() {
+                "throws" => outcomes.iter().all(throws),
+                "ok" => outcomes.iter().all(|outcome| *outcome == "ok"),
+                _ => outcomes
+                    .iter()
+                    .all(|outcome| !throws(outcome) && !outcome.starts_with("load:")),
+            };
         if !ok {
             failures.push(format!("{key} [{env}]: {outcomes:?}"));
         }

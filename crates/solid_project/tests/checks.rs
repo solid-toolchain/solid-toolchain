@@ -40,6 +40,26 @@ fn checked(files: &[(&str, &str)]) -> Project<NoChecking> {
     project
 }
 
+/// [`checked`] in a project whose configuration says its server-function pass runs with the
+/// default directive (`serverDirective: "use server"`): without it, whether a pass runs is not
+/// known, and the rules whose premise it is stay silent (#88).
+fn checked_serving(files: &[(&str, &str)]) -> Project<NoChecking> {
+    let mut project = Project::with_checks(NoChecking, serving());
+    project.update_many(files.iter().copied());
+    project
+}
+
+/// The default checks of a project that says `serverDirective: "use server"`.
+fn serving() -> Checks {
+    Checks {
+        render: solid_semantic::host::RenderConfig {
+            server_directive: solid_semantic::host::Known::Known(Some("use server".to_owned())),
+            ..Checks::default().render
+        },
+        ..Checks::default()
+    }
+}
+
 fn id(project: &Project<NoChecking>, path: &str) -> FileId {
     project
         .graph()
@@ -422,9 +442,12 @@ fn set_checks_recomputes_and_turns_rules_off() {
 #[test]
 fn the_server_directive_is_the_project_s() {
     let source = "export function make(a, b) {\n  return [async () => { \"use server\"; return a; }, async () => { \"use remote\"; return b; }];\n}\n";
-    let mut p = checked(&[("/src/api.ts", source)]);
+    let mut p = checked_serving(&[("/src/api.ts", source)]);
     let rule = "solid/no-invalid-server-capture";
     assert_eq!(local(&p, "/src/api.ts", rule), ["a"]);
+    // A project that does not say whether a pass runs (no `serverDirective`, #88): nothing.
+    let unsaid = checked(&[("/src/api.ts", source)]);
+    assert!(local(&unsaid, "/src/api.ts", rule).is_empty());
     let with = |directive: solid_semantic::host::Known<Option<String>>| Checks {
         render: solid_semantic::host::RenderConfig {
             server_directive: directive,
@@ -453,7 +476,7 @@ fn the_server_directive_is_the_project_s() {
 #[test]
 fn server_captures_are_the_pass_s_without_the_project_s_constants() {
     let rule = "solid/no-invalid-server-capture";
-    let p = checked(&[
+    let p = checked_serving(&[
         (
             "/src/c.js",
             "export const ON = true;\nexport const OFF = false;\n",
@@ -604,7 +627,8 @@ fn server_captures_match_the_pass_on_generated_modules() {
         let source = capture_module(&mut rng, index % 2 == 0);
         files.push((format!("/src/m{index}.jsx"), source));
     }
-    let checks = Checks::default();
+    // The project says its pass runs (#88), as the compile's view assumes.
+    let checks = serving();
     let mut p = Project::with_checks(NoChecking, checks.clone());
     p.update_many(
         files
@@ -712,6 +736,8 @@ fn one_parse_equals_the_separate_entry_points() {
         render: solid_semantic::host::RenderConfig {
             generate: solid_semantic::host::Known::Known(solid_semantic::host::OutputMode::Dom),
             hydratable: solid_semantic::host::Known::Known(false),
+            // And its server-function directive, which a compile always states.
+            server_directive: solid_semantic::host::Known::Known(Some("use server".to_owned())),
             ..Checks::default().render
         },
         ..Checks::default()

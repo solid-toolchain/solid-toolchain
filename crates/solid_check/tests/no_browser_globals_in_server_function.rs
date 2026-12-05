@@ -38,8 +38,92 @@ export async function f() { "use server"; if (!isServer) return 1; return docume
         r#"export async function f() { "use server"; return null ?? document.title; }"#,
         r#"export async function f(x) { "use server"; switch (x) { case document.title: return 1; } return 2; }"#,
         r#"export async function f() { "use server"; const d = document as any; return d; }"#,
+        // #88: an operand evaluated before anything that may stop the body.
+        r#"export async function f() { "use server"; if (document.title) return 1; return 2; }"#,
+        r#"export async function f(x) { "use server"; return x === document.title; }"#,
+        r#"export async function f() { "use server"; return `${document.title}`; }"#,
+        r#"export async function f() { "use server"; return { a: 1, b: document.title }; }"#,
+        r#"export async function f() { "use server"; return [1, "a", document.title]; }"#,
+        // A proven prefix: declarations, literals, closures, parameters, hoisted functions.
+        r#"export async function f(x, { y }) { "use server"; const a = 1, b = [a, "x", x, y]; let c; var d = { k: b, m() {} }; void c; !d; function g() {} const h = () => g(); return document.title; }"#,
+        r#"export async function f() { "use server"; const log = (v) => v; return log(document.title); }"#,
+        r#"export async function f() { "use server"; { const a = 1; } if (false) { const b = 2; } else { const c = 3; } return document.title; }"#,
     ] {
         assert_eq!(reported(source), ["document"], "{source}");
+    }
+    // The operand of `typeof` or `delete` is not judged, as before #88: reporting it is a
+    // separate change (it adds reports).
+    for source in [
+        r#"export async function f() { "use server"; return typeof document.title; }"#,
+        r#"export async function f() { "use server"; delete document.title; return 1; }"#,
+    ] {
+        assert_eq!(reported(source), Vec::<&str>::new(), "{source}");
+    }
+    // Only the first read of a body can run: it throws.
+    let source = r#"export async function f() { "use server"; const t = document.title; document.body; return document.cookie; }"#;
+    assert_eq!(reported(source), ["document"], "{source}");
+}
+
+/// #88: a prefix not proven to complete normally (the CLI reported the read after
+/// `await Promise.reject(1)`): nothing.
+#[test]
+fn reads_after_a_prefix_that_may_not_complete() {
+    for source in [
+        r#"export async function f() { "use server"; await Promise.reject(1); return document.title; }"#,
+        r#"export async function f() { "use server"; await new Promise(() => {}); return document.title; }"#,
+        r#"function fail() { throw new Error("x"); }
+export async function f() { "use server"; fail(); return document.title; }"#,
+        r#"export async function f() { "use server"; throw 1; document.title; }"#,
+        r#"export async function f(x) { "use server"; await x; return document.title; }"#,
+        r#"export async function f() { "use server"; await { then() {} }; return document.title; }"#,
+        r#"export async function f() { "use server"; console.log("x"); return document.title; }"#,
+        r#"export async function f(o) { "use server"; o.a; return document.title; }"#,
+        r#"export async function f(o) { "use server"; const { a } = o; return document.title; }"#,
+        r#"export async function f(o) { "use server"; const [a] = o; return document.title; }"#,
+        r#"export async function f(x) { "use server"; `${x}`; return document.title; }"#,
+        r#"export async function f(x) { "use server"; x + 1; return document.title; }"#,
+        r#"export async function f(x) { "use server"; x == 1; return document.title; }"#,
+        r#"export async function f(x) { "use server"; -x; return document.title; }"#,
+        r#"export async function f(x) { "use server"; ({ [x]: 1 }); return document.title; }"#,
+        r#"export async function f(x) { "use server"; [...x]; return document.title; }"#,
+        r#"export async function f(x) { "use server"; ({ ...x }); return document.title; }"#,
+        r#"export async function f(x) { "use server"; new Map(); return document.title; }"#,
+        r#"export async function f() { "use server"; [late, document.title]; let late = 1; }"#,
+        r#"const early = 1;
+export async function f() { "use server"; early; return document.title; }"#,
+        r#"declare var shim: any;
+export async function f() { "use server"; shim; return document.title; }"#,
+        r#"import { flag } from "./flags";
+export async function f() { "use server"; if (flag) return 1; return document.title; }"#,
+        r#"export async function f() { "use server"; missing; return document.title; }"#,
+        r#"export async function f() { "use server"; this; return document.title; }"#,
+        r#"export async function f() { "use server"; class A { static { throw 1; } } return document.title; }"#,
+        r#"export async function f(x) { "use server"; x = 1; return document.title; }"#,
+        r#"export async function f(x) { "use server"; x++; return document.title; }"#,
+        r#"export async function f(x) { "use server"; x?.(document.title); }"#,
+        r#"export async function f(x) { "use server"; x?.[document.title]; }"#,
+        r#"export async function f(x) { "use server"; (missing.p as any) = document.title; }"#,
+        r#"export async function f(x) { "use server"; for (;;) break; return document.title; }"#,
+        r#"export async function f(x) { "use server"; label: { break label; } return document.title; }"#,
+        r#"export async function f(x) { "use server"; switch (x) { case 1: return 1; } return document.title; }"#,
+        r#"export async function f(x) { "use server"; if (x) {} return document.title; }"#,
+        r#"export async function f(x) { "use server"; x && 1; return document.title; }"#,
+        r#"export async function f(x) { "use server"; x ? 1 : 2; return document.title; }"#,
+        r#"export async function f() { "use server"; typeof window; return document.title; }"#,
+        r#"declare function shim(): void;
+export async function f() { "use server"; shim; return document.title; }"#,
+        // A conditional part the mode facts do not decide: never followed.
+        r#"export async function f(x) { "use server"; return x && document.title; }"#,
+        r#"export async function f(x) { "use server"; return x || document.title; }"#,
+        r#"export async function f(x) { "use server"; return x ?? document.title; }"#,
+        r#"export async function f(x) { "use server"; return x ? document.title : 1; }"#,
+        r#"export async function f(x) { "use server"; return x ? 1 : document.title; }"#,
+        r#"export async function f(x) { "use server"; if (x) document.title; }"#,
+        r#"export async function f(x) { "use server"; if (x) {} else document.title; }"#,
+        r#"export async function f(x) { "use server"; if (x) { const a = 1; document.title; } }"#,
+        r#"export async function f(x) { "use server"; return (x && 1) && document.title; }"#,
+    ] {
+        assert_eq!(reported(source), Vec::<&str>::new(), "{source}");
     }
 }
 
@@ -67,7 +151,7 @@ export async function f() { "use server"; if (isServer) return 1; return documen
         r#"export async function f() { "use server"; return 1; document.title; }"#,
         // Not a throwing read.
         r#"export async function f() { "use server"; return typeof document; }"#,
-        r#"export async function f() { "use server"; return typeof document.title; }"#,
+        r#"export async function f() { "use server"; return typeof (document as any); }"#,
         r#"export async function f() { "use server"; document = 1; }"#,
         r#"export async function f() { "use server"; let x: typeof document; return x; }"#,
         // A binding, not the global.
@@ -199,7 +283,9 @@ fn not_in_a_test_runner_s_module() {
     assert_eq!(spans(source, &hosted(false)), ["document"]);
 }
 
-/// Where the host does not extract server functions, the function runs where it is written.
+/// Where the host does not extract server functions, the function runs where it is written;
+/// where the host does not say whether one is extracted (#88: a project with no
+/// `serverDirective`), it is not assumed to be.
 #[test]
 fn only_where_the_host_extracts() {
     let source =
@@ -230,7 +316,31 @@ fn only_where_the_host_extracts() {
     );
 }
 
-/// Linear in the number of server functions and in the reads of one (the work counter).
+/// #88: a DOM another module installs (`global-jsdom/register` in the server's entry, a
+/// preload): only where the host read the project's manifests and found none.
+#[test]
+fn only_where_the_host_rules_out_a_dom_shim() {
+    use solid_semantic::host::{Known, RenderConfig};
+    let source =
+        "// @ts-nocheck\nexport async function f() { \"use server\"; return document.title; }";
+    for installs in [Known::Unknown, Known::Known(true)] {
+        let render = RenderConfig {
+            server_installs_dom: installs,
+            ..dom_render()
+        };
+        assert!(check_under(RULE, source, false, SourceType::tsx(), &render).is_empty());
+    }
+    // The runtime a host names is a build target, not the deployment: it proves nothing.
+    let render = RenderConfig {
+        server_runtime: Known::Known("node".to_owned()),
+        server_installs_dom: Known::Unknown,
+        ..dom_render()
+    };
+    assert!(check_under(RULE, source, false, SourceType::tsx(), &render).is_empty());
+}
+
+/// Linear in the number of server functions, in the reads of one and in the length of a proven
+/// prefix (the work counter).
 #[test]
 fn linear() {
     use support::scaling::assert_linear;
@@ -252,14 +362,26 @@ fn linear() {
         source.push_str("}\n");
         source
     };
+    let prefix = |n: usize| {
+        let mut source = String::from(
+            "// @ts-nocheck\nexport async function f(x) { \"use server\";\nconst a0 = x;\n",
+        );
+        for i in 1..n {
+            source.push_str(&format!("const a{i} = [a{}, {{ k: a0 }}];\n", i - 1));
+        }
+        source.push_str("return document.title;\n}\n");
+        source
+    };
     for (name, shape) in [
         ("server functions", &functions as &dyn Fn(usize) -> String),
         ("reads in one server function", &reads),
+        ("a proven prefix", &prefix),
     ] {
         assert_linear(name, 200, shape, |source| check(RULE, source).len());
     }
     assert_eq!(check(RULE, &functions(3)).len(), 3);
-    assert_eq!(check(RULE, &reads(3)).len(), 3);
+    assert_eq!(check(RULE, &reads(3)).len(), 1);
+    assert_eq!(check(RULE, &prefix(3)).len(), 1);
 }
 
 /// An `isServer` guard proves nothing where a redirect of Solid's packages may apply.

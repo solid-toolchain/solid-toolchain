@@ -706,6 +706,12 @@ fn extended_project(name: &str, base: &str, child: &str) -> std::path::PathBuf {
         "export function g() { return async () => { \"use server\"; return this; }; }\n",
     )
     .unwrap();
+    // The project says its server-function pass runs: without it the rule is silent (#88).
+    std::fs::write(
+        dir.join("solid-check.json"),
+        r#"{ "serverDirective": "use server" }"#,
+    )
+    .unwrap();
     dir
 }
 
@@ -1382,6 +1388,7 @@ fn watch_publishes_a_config_edit_s_answers() {
         "watch-types-env",
         &[
             ("tsconfig.json", &config(true)),
+            ("solid-check.json", r#"{ "serverDirective": "use server" }"#),
             (
                 "src/server.ts",
                 "export function f() { return async () => { \"use server\"; return this.x; }; }\n",

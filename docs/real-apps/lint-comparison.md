@@ -480,7 +480,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`imports`](../rules/imports.md): broken imports TypeScript does not check, from the packages' summaries
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
 - [`no-boolean-enumerated-attribute`](../rules/no-boolean-enumerated-attribute.md)
-- [`no-browser-globals-in-server-function`](../rules/no-browser-globals-in-server-function.md): only `document`, only where it runs whenever the server function is called; held to Solid 2.0.4's server-function runtime
+- [`no-browser-globals-in-server-function`](../rules/no-browser-globals-in-server-function.md): only `document`, only where nothing before it can stop the server function's body, and only where the host attests the pass and no DOM shim; held to Solid 2.0.4's server-function runtime
 - [`no-innerhtml`](../rules/no-innerhtml.md): rebuilt on the text, writers and printed-text facts and TypeScript's verdict on the attribute; its fix held to Solid 2.0.4
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
 - [`no-module-scope-reactive-primitive`](../rules/no-module-scope-reactive-primitive.md): an SSR compile's (or a Vite SSR entry's per-request render's) top-level signal a server-rendered component writes; call graph, mode facts, the host's build, the project's per-request render fact

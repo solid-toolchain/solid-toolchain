@@ -96,7 +96,10 @@ export interface TransformOptions {
   /**
    * What the host knows of the project beyond this compile, for the lint rules (the compile's
    * own `generate`, `hydratable`, `dev` and `serverDirective` are filled in over it): whether
-   * any server render exists, the server runtime, and the bundler's aliases in order: every
+   * any server render exists, the server runtime, whether the server may run with DOM globals
+   * something installs (`serverInstallsDom`: `false` only from a host that read the project's
+   * manifests and found no DOM installer or preload; left out, unknown, and
+   * `solid/no-browser-globals-in-server-function` is silent), and the bundler's aliases in order: every
    * entry of the bundler's list (the checker reads which specifiers a RegExp `find` can match
    * off its source and flags). `{ opaque: true }`, or an entry with a `customResolver`, is one
    * the host cannot describe: no import is then proven Solid's. `{ opaque: true, solidAsk: true }`
@@ -111,6 +114,7 @@ export interface TransformOptions {
   render?: {
     serverRender?: boolean;
     serverRuntime?: string;
+    serverInstallsDom?: boolean;
     aliases?: (
       | { find: string | RegExp; replacement: string; customResolver?: unknown }
       | { opaque: true; solidAsk?: boolean }

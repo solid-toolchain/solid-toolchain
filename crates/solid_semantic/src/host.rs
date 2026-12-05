@@ -275,6 +275,13 @@ pub struct RenderConfig {
     pub server_render: Known<bool>,
     /// The runtime server code runs on (`node`, `webworker`, `workerd`, `bun`, `deno`, ...).
     pub server_runtime: Known<String>,
+    /// Whether the server may run with browser globals something installs on its global object
+    /// (a DOM implementation among the project's packages, jsdom, happy-dom, linkedom or
+    /// domino, or a module its start command preloads): `Known(false)` only where a project
+    /// host read the project's manifests and found none (`solid_project`'s
+    /// `Config::with_server_installs`). No server runtime Solid 2.0.4 publishes a condition for
+    /// defines `document`; this is the other half of "it is missing there".
+    pub server_installs_dom: Known<bool>,
     /// The directive the server-function pass extracts on the module, `None` when no pass runs
     /// on it (server functions off, or their filter leaves the module out).
     pub server_directive: Known<Option<String>>,
@@ -438,6 +445,26 @@ pub enum Unbuilt {
     TestRunner,
 }
 
+/// The packages that install DOM globals (`document`, `window`) on the global object when a
+/// module loads or calls them: jsdom and its registrars, happy-dom (and every `@happy-dom/`
+/// package: its global registrator), linkedom, domino. A server that loads one may define
+/// `document` ([`RenderConfig::server_installs_dom`]).
+pub const DOM_INSTALLERS: [&str; 6] = [
+    "jsdom",
+    "happy-dom",
+    "linkedom",
+    "global-jsdom",
+    "jsdom-global",
+    "domino",
+];
+
+/// Whether the import specifier or package name `specifier` names a package of
+/// [`DOM_INSTALLERS`] (or one of its subpaths).
+pub fn dom_installer(specifier: &str) -> bool {
+    let package = specifier.split('/').next().unwrap_or_default();
+    specifier.starts_with("@happy-dom/") || DOM_INSTALLERS.contains(&package)
+}
+
 /// Whether the file at `path` is one a test runner loads by its default patterns, whatever
 /// the project's build: Vitest's and Jest's `*.test.*` and `*.spec.*`, Jest's `__tests__`
 /// directories, Node's runner's `*-test.*`, `*_test.*`, `test-*.*`, `test.*` and `test`
@@ -467,6 +494,7 @@ impl RenderConfig {
         hydratable: Known::Unknown,
         server_render: Known::Unknown,
         server_runtime: Known::Unknown,
+        server_installs_dom: Known::Unknown,
         server_directive: Known::Unknown,
         aliases: Known::Unknown,
         dev: Known::Unknown,
@@ -502,6 +530,7 @@ impl RenderConfig {
             hydratable: self.hydratable.or(under.hydratable),
             server_render: self.server_render.or(under.server_render),
             server_runtime: self.server_runtime.or(under.server_runtime),
+            server_installs_dom: self.server_installs_dom.or(under.server_installs_dom),
             server_directive: self.server_directive.or(under.server_directive),
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
