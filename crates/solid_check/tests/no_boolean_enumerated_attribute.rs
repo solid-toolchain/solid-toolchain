@@ -191,6 +191,38 @@ fn values_not_proven_silent() {
     }
 }
 
+/// A `.jsx` file with no `import` or `export` is a module once Solid compiles it
+/// (`solid_semantic::script::compiled_module`), but not where the script grammar the file was
+/// parsed with reads it apart from the module grammar the compile reads (`read_apart`): there
+/// the constants claim nothing.
+#[test]
+fn a_script_the_module_grammar_reads_apart_is_silent() {
+    let setup = |path: &str| Setup {
+        // A `.js` path parsed with JSX, as a tool may do it.
+        dialect: SourceType::from_path(path).unwrap().with_jsx(true),
+        // A `.tsx` file's report waits for TypeScript's answer: it accepts the attribute.
+        accepted: Some(Answer::Yes),
+        ..JSX
+    };
+    let count = |path: &str, source: &str| run(&setup(path), source).0.len();
+    let plain = "let y = 1; const on = false;\nconst v = <img draggable={on} />;";
+    // The premise holds: reported.
+    assert_eq!(count("drag.jsx", plain), 1);
+    assert_eq!(count("drag.tsx", plain), 1);
+    // Not a `.jsx`/`.tsx` file: Solid's plugin does not compile it by default.
+    assert_eq!(count("drag.js", plain), 0);
+    for source in [
+        // Babel reads `false < !--y ? "true" : 0`, and renders `draggable="true"`.
+        "let y = 1; const on = false\n<!--y ? \"true\" : 0; const v = <img draggable={on} />;",
+        // `-->` at the start of a line: a comment in a script, a syntax error in a module.
+        "const on = false;\n--> y\nconst v = <img draggable={on} />;",
+        // `await` an identifier in a script, a top-level `await` in a module.
+        "const on = false;\nconst t = await + \"\";\nconst v = <img draggable={on} />;",
+    ] {
+        assert_eq!(count("drag2.jsx", source), 0, "{source}");
+    }
+}
+
 #[test]
 fn types_prove_nothing() {
     // A type proves nothing of the value, even where TypeScript accepts the attribute.

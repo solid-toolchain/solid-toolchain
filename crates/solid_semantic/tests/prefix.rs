@@ -21,7 +21,7 @@ fn starts(source: &str, values_first: bool) -> Vec<(String, Option<String>)> {
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     struct Ask<'v> {
         values: &'v Values,
         scoping: &'v solid_semantic::Scoping,

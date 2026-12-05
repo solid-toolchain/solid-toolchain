@@ -22,12 +22,16 @@
 //!   reach (it may run in that build when the data allows; another module's data is not
 //!   followed); [`Why::Environment`] when that condition reads the environment;
 //!   [`Why::Entangled`] when it is runtime data in a module where the environment reaches
-//!   state the facts do not follow; [`Why::Builtins`] when the condition folds only through a
-//!   built-in a program may replace; [`Why::TooDeep`] for a module nested deeper than
-//!   [`MAX_DEPTH`].
+//!   state the facts do not follow; [`Why::Component`] when every condition the facts do not
+//!   decide is a component element's (its props and children run when the component reads
+//!   them); [`Why::Builtins`] when the condition folds only through a built-in a program may
+//!   replace; [`Why::TooDeep`] for a module nested deeper than [`MAX_DEPTH`].
 //!
 //! A rule that needs "runs" is silent on `Unknown`; one whose premise is "not excluded by the
-//! build" may read [`Run::possible`], which counts [`Why::Data`] as possible. Whether a function
+//! build" may read [`Run::possible`], which counts [`Why::Data`] as possible. A question about
+//! the build's output rather than the run (does a build that drops unused code keep it?) may
+//! read [`Run::kept`], which also counts [`Why::Component`] in an entangled module: whether a
+//! component reads its props is the runtime's, and no build folds it. Whether a function
 //! is called at all is the call graph's: [`crate::called`] adds `Never` where every site that
 //! runs a function never runs in a build (`solid_check`'s `CheckCx::reach` composes the two).
 //!
@@ -81,7 +85,9 @@
 //! loop) is data. A function's body runs with the reach of the place the
 //! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data; so are
 //! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
-//! whether and when it reads them), while a native element's run where the element is created.
+//! whether and when it reads them; [`Why::Component`], below every other undecided condition
+//! on the way, but a `<Show>` `lowerShow` may rewrite into a ternary, which is data), while a
+//! native element's run where the element is created.
 //!
 //! **Environment reach.** A first walk follows where the module's environment reads go
 //! (`isServer` from any Solid module or re-exported, a namespace member of one, static or
@@ -91,7 +97,8 @@
 //! argument, a `let`, a return, a property, JSX), or code whose reach differs between the builds
 //! writes a binding or a property (an assignment, an update, a `delete`, a `var` initialized),
 //! data conditions may depend on the build through state the facts do not follow: the module is
-//! entangled, and each of its data conditions is [`Why::Entangled`]. A call made in only one
+//! entangled, and each of its data conditions is [`Why::Entangled`] (a component element's is
+//! [`Why::Component`], entangled). A call made in only one
 //! build is not followed (what it changes is the callee's), nor is another module's state.
 //!
 //! # Cost
@@ -147,6 +154,11 @@ pub enum Why {
     /// The condition (its span) tests runtime data, in a module where the environment reaches
     /// state the facts do not follow.
     Entangled(Span),
+    /// Every condition not decided on the way is a component element's (`tag`: the outermost
+    /// one's tag): its props and children run when the component reads them. `entangled`: in a
+    /// module where the environment reaches state the facts do not follow (as
+    /// [`Why::Entangled`]), so whether the component reads them may depend on the build.
+    Component { tag: Span, entangled: bool },
     /// The condition (its span) folds only in a realm whose built-ins are intact (`String(x)`,
     /// `.trim()`, `.join()`, `.filter(Boolean)`, an array converted to a primitive): a program
     /// may replace them, so the fold is no proof.
@@ -161,9 +173,27 @@ impl Run {
     /// [`Run::Never`], `None` when the build may rule it out unseen.
     pub fn possible(self) -> Option<bool> {
         match self {
-            Run::Runs | Run::Unknown(Why::Data(_)) => Some(true),
+            Run::Runs
+            | Run::Unknown(
+                Why::Data(_)
+                | Why::Component {
+                    entangled: false, ..
+                },
+            ) => Some(true),
             Run::Never => Some(false),
             Run::Unknown(_) => None,
+        }
+    }
+
+    /// Whether a build that drops the code it proves unused may keep it: [`Run::possible`], and
+    /// a component's props and children in an entangled module too ([`Why::Component`]). The
+    /// build may differ from the other in whether the component reads them, but it cannot tell
+    /// whether it does: Solid's transform hands them to the component (its `createComponent`
+    /// call's props, getters and functions), and no build sees through that.
+    pub fn kept(self) -> Option<bool> {
+        match self {
+            Run::Unknown(Why::Component { .. }) => Some(true),
+            other => other.possible(),
         }
     }
 
@@ -175,18 +205,23 @@ impl Run {
     pub fn may_run(self) -> bool {
         matches!(
             self,
-            Run::Runs | Run::Unknown(Why::Data(_) | Why::Entangled(_) | Why::Environment(_))
+            Run::Runs
+                | Run::Unknown(
+                    Why::Data(_) | Why::Entangled(_) | Why::Environment(_) | Why::Component { .. }
+                )
         )
     }
 
     /// The order the meet and the join follow: `Never` below anything unknown, a data
-    /// condition above the other reasons, `Runs` on top.
+    /// condition above the other reasons, a component element's above it (any other condition
+    /// on the way wins the meet), `Runs` on top.
     fn rank(self) -> u8 {
         match self {
             Run::Never => 0,
             Run::Unknown(Why::Data(_)) => 2,
+            Run::Unknown(Why::Component { .. }) => 3,
             Run::Unknown(_) => 1,
-            Run::Runs => 3,
+            Run::Runs => 4,
         }
     }
 
@@ -366,18 +401,19 @@ impl Modes {
                 env,
             };
             per_build = [
-                Values::find(program, scoping, imports, Some(&client)),
-                Values::find(program, scoping, imports, Some(&server)),
+                Values::find(program, scoping, imports, Some(&client), false),
+                Values::find(program, scoping, imports, Some(&server), false),
             ];
             Tables::PerBuild(&per_build)
         } else if let Some(values) = values {
             Tables::One(values)
         } else {
-            own = Values::find(program, scoping, imports, outside);
+            own = Values::find(program, scoping, imports, outside, false);
             Tables::One(&own)
         };
         let mut walk = Walk {
             scoping,
+            imports,
             tables,
             environment: &flow,
             unreferenced: Unreferenced::find(program, scoping),
@@ -463,6 +499,10 @@ impl Modes {
 fn entangle(run: Run) -> Run {
     match run {
         Run::Unknown(Why::Data(span)) => Run::Unknown(Why::Entangled(span)),
+        Run::Unknown(Why::Component { tag, .. }) => Run::Unknown(Why::Component {
+            tag,
+            entangled: true,
+        }),
         other => other,
     }
 }
@@ -1195,6 +1235,7 @@ enum Want {
 
 struct Walk<'s> {
     scoping: &'s Scoping,
+    imports: &'s Imports,
     tables: Tables<'s>,
     environment: &'s Environment,
     unreferenced: Unreferenced,
@@ -1417,6 +1458,26 @@ impl Walk<'_> {
         self.reach = reach;
     }
 
+    /// Whether `lowerShow` may rewrite an element of tag `name` into `when ? children :
+    /// fallback` (`crate::show`: an import of `Show`, here from any module since the
+    /// configured runtime's is the host's, or an unresolved `Show`, a built-in).
+    fn may_lower(&self, name: &JSXElementName<'_>) -> bool {
+        let JSXElementName::IdentifierReference(identifier) = name else {
+            return false;
+        };
+        match identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        {
+            Some(symbol) => self
+                .imports
+                .get(symbol)
+                .is_some_and(|import| import.imported == "Show"),
+            None => identifier.name == "Show",
+        }
+    }
+
     /// A write (an assignment, an update, a `delete`, a `var` initialized), where the builds
     /// may differ: the module is entangled.
     fn effect(&mut self) {
@@ -1571,12 +1632,22 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
         self.descend();
-        // A component's props and children run when the component reads them: data.
+        // A component's props and children run when the component reads them.
         if let AstKind::JSXElement(element) = kind
             && is_component_tag(&element.opening_element.name)
         {
             let saved = (self.reach, self.scope);
-            let data = Run::Unknown(Why::Data(element.opening_element.name.span()));
+            let tag = element.opening_element.name.span();
+            // A `<Show>` `lowerShow` may rewrite is a ternary on `when` in the output, which a
+            // build may fold: data, as written.
+            let data = if self.may_lower(&element.opening_element.name) {
+                Run::Unknown(Why::Data(tag))
+            } else {
+                Run::Unknown(Why::Component {
+                    tag,
+                    entangled: false,
+                })
+            };
             let reach = self.reach.and(Reach {
                 client: data,
                 server: data,

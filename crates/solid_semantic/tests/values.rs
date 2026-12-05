@@ -47,12 +47,22 @@ fn module(source: &str) -> Answers {
 }
 
 fn answers(source: &str, path: &str, imported: Option<&dyn Outside>) -> Answers {
+    answers_compiled(source, path, imported, false)
+}
+
+/// [`answers`], `solid_jsx` saying whether Solid's JSX transform compiles the module.
+fn answers_compiled(
+    source: &str,
+    path: &str,
+    imported: Option<&dyn Outside>,
+    solid_jsx: bool,
+) -> Answers {
     let allocator = Allocator::default();
     let document = Document::new(source, path);
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, imported);
+    let values = Values::find(&module.program, &scoping, &imports, imported, solid_jsx);
     let mut ask = Ask {
         values: &values,
         scoping: &scoping,
@@ -375,6 +385,80 @@ fn opaque_modules_answer_unknown() {
     assert!(answers.values.opaque());
 }
 
+/// A possible classic script Solid's transform compiles into an ES module
+/// (`solid_semantic::script::compiled_module`): a native element (every generate mode imports
+/// its helper), no `with`, no function a sloppy block also binds in its function.
+#[test]
+fn a_script_solid_compiles_into_a_module_folds() {
+    for (path, source) in [
+        ("test.jsx", "const q1 = \"a\";\nconst v = <p />;"),
+        (
+            "test.tsx",
+            "const q1 = \"a\";\nconst v = <Show><p /></Show>;",
+        ),
+        (
+            "test.tsx",
+            "const q1 = \"a\";\nfunction f() { return <svg:g />; }",
+        ),
+        (
+            "test.jsx",
+            "\"use strict\";\nconst q1 = \"a\";\n{ function f() {} }\nconst v = <p />;",
+        ),
+    ] {
+        let answers = answers_compiled(source, path, None, true);
+        assert!(!answers.values.opaque(), "{source}");
+        assert_eq!(answers.get("q1"), &string("a"), "{source}");
+        // Not where the host does not attest Solid's transform.
+        assert!(
+            answers_compiled(source, path, None, false).values.opaque(),
+            "{source}"
+        );
+    }
+    for (path, source) in [
+        // A component's element: the server build calls it inline, no import.
+        ("test.tsx", "const q1 = \"a\";\nconst v = <Comp />;"),
+        ("test.tsx", "const q1 = \"a\";\nconst v = <a.b />;"),
+        // A fragment's: no helper.
+        ("test.tsx", "const q1 = \"a\";\nconst v = <>a{1}</>;"),
+        // No JSX.
+        ("test.tsx", "const q1 = \"a\";"),
+        ("test.js", "const q1 = \"a\";"),
+        // Scopes built for a script that are not the module's.
+        (
+            "test.jsx",
+            "const q1 = \"a\";\nwith (o) {}\nconst v = <p />;",
+        ),
+        (
+            "test.jsx",
+            "const q1 = \"a\";\n{ function f() {} }\nconst v = <p />;",
+        ),
+        (
+            "test.tsx",
+            "const q1 = \"a\";\nswitch (x) { case 1: function f() {} }\nconst v = <p />;",
+        ),
+        // Text the script grammar reads apart from the module grammar
+        // (`solid_semantic::script::read_apart`): an HTML-like comment, `await` as a name.
+        (
+            "test.jsx",
+            "let y = 1; const q1 = \"a\"\n<!--y ? \"b\" : 0;\nconst v = <p />;",
+        ),
+        ("test.jsx", "const q1 = \"a\";\n--> note\nconst v = <p />;"),
+        (
+            "test.tsx",
+            "const q1 = \"a\";\nconst t = await + \"\";\nconst v = <p />;",
+        ),
+        // A direct eval, as anywhere.
+        (
+            "test.jsx",
+            "const q1 = \"a\";\neval(\"\");\nconst v = <p />;",
+        ),
+    ] {
+        let answers = answers_compiled(source, path, None, true);
+        assert!(answers.values.opaque(), "{source}");
+        assert_eq!(answers.get("q1"), &Value::Unknown, "{source}");
+    }
+}
+
 fn answers_script_with() -> Answers {
     answers("var o = {}; with (o) { var q1 = 1; }", "test.js", None)
 }
@@ -468,8 +552,13 @@ fn the_facts_are_linear_on_every_shape() {
                 2_000,
                 |n| parsed(shape(n)),
                 |module| {
-                    let values =
-                        Values::find(module.program, &module.scoping, &module.imports, None);
+                    let values = Values::find(
+                        module.program,
+                        &module.scoping,
+                        &module.imports,
+                        None,
+                        false,
+                    );
                     let root = module.scoping.root_scope_id();
                     for &symbol in module.scoping.get_bindings(root).values() {
                         std::hint::black_box(values.binding(symbol));
@@ -661,7 +750,7 @@ fn ask_everything(source: &str, bottom_up: bool) -> Vec<Value> {
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     // Every answer `Unknown` would be linear for nothing.
     assert!(!values.opaque());
     let mut all = All {
@@ -1226,7 +1315,7 @@ const out = [];
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     assert!(!values.opaque());
     let symbol = |name: &str| {
         scoping
@@ -1306,7 +1395,7 @@ fn probe_answers(source: &str, everything: bool) -> Vec<(u32, Value)> {
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     assert!(!values.opaque());
     let mut ask = AskProbes {
         values: &values,
@@ -1438,7 +1527,7 @@ fn result_leaves_narrow_by_the_operators_around_them() {
     let module = solid_syntax::parse(&allocator, &document).unwrap();
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     struct Leaves<'v> {
         values: &'v Values,
         scoping: &'v solid_semantic::Scoping,
@@ -1556,7 +1645,7 @@ fn leaves_and_joins_are_linear() {
         let module = solid_syntax::parse(&allocator, &document).unwrap();
         let scoping = build_scoping(&module);
         let imports = Imports::find(&module.program);
-        let values = Values::find(&module.program, &scoping, &imports, None);
+        let values = Values::find(&module.program, &scoping, &imports, None, false);
         struct Every<'v> {
             values: &'v Values,
             scoping: &'v solid_semantic::Scoping,

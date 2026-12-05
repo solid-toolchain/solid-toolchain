@@ -58,7 +58,7 @@ fn of_source(source: &str) -> Written {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
-    let values = Values::find(&module.program, &scoping, &imports, None);
+    let values = Values::find(&module.program, &scoping, &imports, None, false);
     let mut marked = Marked {
         values: &values,
         calls: &calls,

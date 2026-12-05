@@ -361,6 +361,39 @@ fn a_name_the_module_does_not_keep_is_silent() {
     }
 }
 
+/// #185: a use in a component's props or children keeps the import (Solid's transform hands it
+/// to the component, which no build sees through), even in a module whose environment reads
+/// entangle its data conditions (`let on = isServer`). Any other condition on the way decides.
+#[test]
+fn a_use_handed_to_a_component_is_kept() {
+    let run = Run {
+        unused: true,
+        ..Run::default()
+    };
+    let import = "import { isServer } from \"@solidjs/web\";\nimport { equalFn } from \"solid-js\";\nlet on = isServer;\n";
+    for rest in [
+        "export const App = () => <Tabs active={on}>{String(equalFn(1, 1))}</Tabs>;\n",
+        "export const App = () => <Foo same={equalFn} />;\n",
+        "export const App = () => <Foo>{() => <p>{equalFn(1, 1)}</p>}</Foo>;\n",
+    ] {
+        let source = format!("{import}{rest}");
+        let found = run.go(&source, solid_2_0_4).diagnostics;
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert_eq!(found[0].suggestions.len(), 1, "{source}");
+    }
+    for rest in [
+        "export const App = () => <Show>{on && equalFn(1, 1)}</Show>;\n",
+        "export const App = () => on && <Show>{equalFn(1, 1)}</Show>;\n",
+        "export const App = () => <Show>{import.meta.env.SSR || equalFn(1, 1)}</Show>;\n",
+        // A `<Show>` `lowerShow` may rewrite: a ternary on `when`, which a build may fold.
+        "export const App = () => <Show when={on}>{String(equalFn(1, 1))}</Show>;\n",
+    ] {
+        let source = format!("{import}{rest}");
+        let found = run.go(&source, solid_2_0_4).diagnostics;
+        assert!(found.is_empty(), "{source}\n{found:#?}");
+    }
+}
+
 #[test]
 fn a_name_the_module_still_exports_is_silent() {
     // `@solidjs/web` 2.0.4 exports it: the link fact answers no.
