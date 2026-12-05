@@ -1295,7 +1295,7 @@ fn an_unrelated_subscription_adds_no_branch_read() {
 /// stays silent.
 #[test]
 fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
-    let declarations = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nsetTimeout(() => setB(true));";
+    let declarations = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);";
     for (body, reports) in [
         (
             "if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>;",
@@ -1315,7 +1315,7 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
         assert_eq!(check(RULE, &source).len(), reports, "{source}");
     }
     // The initial-literal form of the narrowing too.
-    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));\nconst [b, setB] = createSignal(false);\nsetTimeout(() => setB(true));\nexport function App() { if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>; }";
+    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() { if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>; }";
     assert_eq!(check(RULE, source).len(), 1, "{source}");
     // A return in a function inside the branch is no return of the branch: still silent.
     let source = format!(
