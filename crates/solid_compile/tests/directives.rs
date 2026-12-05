@@ -441,7 +441,7 @@ export async function list() { "use server"; return getDb().all(); }
 
 /// A binding only a client function writes keeps its binding, not its value, so `reset()`
 /// still works and the server-only value and its import go: a `let` or `var` loses its
-/// initializer, a hoisted function or a class becomes `let`, a pattern's binding a declarator of
+/// initializer (each of a `var` declared twice), a hoisted function or a class becomes `let`, a pattern's binding a declarator of
 /// its own, and a `const` becomes `void 0` (its write still a TypeError).
 #[test]
 fn a_client_written_binding_loses_its_server_only_value() {
@@ -455,6 +455,17 @@ fn a_client_written_binding_loses_its_server_only_value() {
             "var query = () => db.find();",
             "query = () => null",
             "var query;",
+        ),
+        // A `var` declared twice loses every initializer, not only the first.
+        (
+            "var query: () => unknown;\nvar query: () => unknown = () => db.find();",
+            "query = () => null",
+            "var query: () => unknown;\nvar query: () => unknown;",
+        ),
+        (
+            "var query = db.first();\nvar query = db.find();",
+            "query = null",
+            "var query;\nvar query;",
         ),
         (
             "function query() { return db.find(); }",

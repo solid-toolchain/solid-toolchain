@@ -184,18 +184,27 @@ impl State<'_, '_> {
                 })
             };
             if self.writes[symbol.index()] > 0 {
-                match self.facts.declarations.get(&node) {
-                    Some(Removal::Declarator) if !self.stripped.contains(&node) => {
-                        removals.initializers.insert(node);
+                // Every declarator and pattern of the symbol, not only the first (a `var`
+                // declared twice): any of them may hold a value.
+                for declaration in scoping.symbol_declarations(symbol) {
+                    if self.removed.contains(&declaration) {
                         continue;
                     }
+                    match self.facts.declarations.get(&declaration) {
+                        Some(Removal::Declarator) if !self.stripped.contains(&declaration) => {
+                            removals.initializers.insert(declaration);
+                        }
+                        Some(Removal::Pattern) => {
+                            removals.rebound.insert(symbol);
+                        }
+                        _ => {}
+                    }
+                }
+                match self.facts.declarations.get(&node) {
+                    Some(Removal::Declarator | Removal::Pattern) => continue,
                     Some(Removal::Function | Removal::Class) if merged() => {}
                     Some(Removal::Function | Removal::Class) => {
                         removals.written.insert(symbol, node);
-                        continue;
-                    }
-                    Some(Removal::Pattern) => {
-                        removals.rebound.insert(symbol);
                         continue;
                     }
                     _ => continue,
