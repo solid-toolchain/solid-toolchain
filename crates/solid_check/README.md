@@ -222,6 +222,17 @@ what guarantees a check is read-only.
   props premise of `reactivity`, `no-destructure` and `components-return-once` asks it;
   `no-module-scope-reactive-primitive` does not (a constant written into module-scope state
   still leaks between requests).
+- `CheckCx::prop_values(id, key)` and `CheckCx::props_aliased(id, a, b)` (research C1,
+  `src/cx/props.rs`): under per-prop constancy, what each render site passes at a key, one
+  `SiteValue::{Constant, Plain, Getter { fresh }, Unknown(Unproven)}` per site (the key's
+  last writer in source order; a spread of a binding, a namespaced or `__proto__` attribute
+  there: `Unknown`; any site not seen: `Err(Unproven::Sites)`), and whether one site passes
+  the same binding at two keys (`Aliasing::{Disjoint, Shared, Unknown}`; an absent inherited
+  key such as `toString` never disjoint). A method called on the props parameter
+  (`props.f()`) is no hand-off when every site's value there is inert
+  (`PropConstancy::inert_method`: an arrow, a function literal or a frozen `const` literal's
+  method of no parameter returning a constant, naming neither `this`, `super` nor
+  `arguments`; #207), and a frozen literal's member (`f={o.m}`) is constant.
 - `CheckCx::comments()` and `CheckCx::comment_meaning(span)` (FACTS2 K): the module's comment
   table (`solid_syntax::comments::CommentTable`, the module's own slot, shared with the
   compile's `requireImportSource` and refresh readers) and what the comments starting inside a

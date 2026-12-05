@@ -135,10 +135,6 @@ fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
             plain("<Label {...{ text: v, u: p.u }} />"),
         ),
         (
-            "the static marker",
-            plain("<Label text={/*@static*/ p.text} />"),
-        ),
-        (
             "a direct call",
             plain("<Label text={v} />{Label({ text: p.x })}"),
         ),
@@ -178,6 +174,13 @@ fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
     ] {
         assert_eq!(reported(REACTIVITY, &source), 1, "{why}");
     }
+    // The static marker (C1 review): the compiler writes a marked value as a data property
+    // (`text: p.text`, evaluated once when the tag runs), in every mode: silent, as for any
+    // value passed plain.
+    assert_eq!(
+        reported(REACTIVITY, &plain("<Label text={/*@static*/ p.text} />")),
+        0
+    );
     // The component writes its props (a plain property takes the write), or hands the object
     // to code that may (opus-pr151 B1): the read once goes stale.
     for write in [
@@ -192,10 +195,11 @@ fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
         "[props][0].text = \"b\";",
         "const r = helper(props);",
         "const s = props; s.text = \"b\";",
-        "props.reset();",
-        "(props.reset)();",
-        "props.reset?.();",
-        "props.tag`x`;",
+        "props.__defineGetter__(\"text\", () => \"b\");",
+        "(props.__defineGetter__)(\"text\", () => \"b\");",
+        "props[\"__defineGetter__\"]?.(\"text\", () => \"b\");",
+        "props[String(1)]();",
+        "props.toString`x`;",
         "delete props.text;",
         "({ text: props.text } = { text: \"b\" });",
         "for (props.text of [\"b\"]);",
@@ -667,4 +671,267 @@ fn reads_after_await_of_constant_props_cost_linear_work() {
         |n| module(n, 4),
         measure,
     );
+}
+
+/// #207: a method of the props called in a component this module renders alone
+/// (`props.f()`: the props object is the callee's `this`) hands the object on only when some
+/// site passes there a value that may use its `this` (`PropConstancy::this_free`); a member
+/// of a frozen `const` literal (`f={o.m}`) is constant. Silent where every site passes an
+/// arrow, a function literal naming no `this`, a frozen literal's method naming none, or a
+/// computed `<Show keyed>` value; reported for everything else.
+#[test]
+fn methods_of_props_rendered_alone() {
+    let module = |declarations: &str, local: &str, sites: &str, export: &str| {
+        format!(
+            "import {{ createSignal, Show }} from \"solid-js\";\n{declarations}\n{export}function Child(props) {{\n  {local}\n  if (props.n) return <i>yes</i>;\n  return <b>no</b>;\n}}\nexport function App() {{\n  return <>{sites}</>;\n}}\n"
+        )
+    };
+    for (why, declarations, local, sites) in [
+        (
+            "a literal arrow",
+            "",
+            "props.f();",
+            "<Child f={() => 0} n={0} />",
+        ),
+        (
+            "a static computed key",
+            "",
+            "props[\"f\"]();",
+            "<Child f={() => 0} n={0} />",
+        ),
+        (
+            "a tagged template",
+            "",
+            "props.f`x`;",
+            "<Child f={() => 0} n={0} />",
+        ),
+        (
+            "a function literal naming no `this` (a nested function's own `this`)",
+            "",
+            "props.f();",
+            "<Child f={function () { return function () { this.x = 1; }; }} n={0} />",
+        ),
+        (
+            "a frozen literal's method",
+            "const o = Object.freeze({ m() { return 0; } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+        ),
+        (
+            "a frozen literal's arrow",
+            "const o = Object.freeze({ m: () => 0 });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+        ),
+        (
+            "a frozen literal's member read",
+            "const o = Object.freeze({ m() { return 0; } });",
+            "",
+            "<Child n={o.m} />",
+        ),
+        (
+            "an arrow child",
+            "",
+            "props.children();",
+            "<Child n={0}>{() => 0}</Child>",
+        ),
+        (
+            "a computed `<Show keyed>` value",
+            "",
+            "",
+            "<Show when={1} keyed>{(v) => <Child n={v - 1} />}</Show>",
+        ),
+    ] {
+        let source = module(declarations, local, sites, "");
+        assert_eq!(reported(RETURN_ONCE, &source), 0, "{why}:\n{source}");
+    }
+    for (why, declarations, local, sites, export) in [
+        (
+            "exported",
+            "",
+            "props.f();",
+            "<Child f={() => 0} n={0} />",
+            "export ",
+        ),
+        (
+            "an arrow returning a signal's read (the call's value changes)",
+            "const [count, setCount] = createSignal(0);\nsetTimeout(() => setCount(1));",
+            "if (props.f()) return null;",
+            "<Child f={() => count()} />",
+            "",
+        ),
+        (
+            "an arrow taking a parameter",
+            "",
+            "props.f();",
+            "<Child f={(x: any) => 0} n={0} />",
+            "",
+        ),
+        (
+            "an `async` arrow",
+            "",
+            "props.f();",
+            "<Child f={async () => 0} n={0} />",
+            "",
+        ),
+        (
+            "`arguments`",
+            "",
+            "props.f();",
+            "<Child f={function () { return arguments[0]; }} n={0} />",
+            "",
+        ),
+        (
+            "a function literal naming `this`",
+            "",
+            "props.f();",
+            "<Child f={function () { this.n = 1; }} n={0} />",
+            "",
+        ),
+        (
+            "`this` in an arrow inside the function",
+            "",
+            "props.f();",
+            "<Child f={function () { [1].forEach(() => { this.n = 1; }); }} n={0} />",
+            "",
+        ),
+        (
+            "one site of two",
+            "",
+            "props.f();",
+            "<Child f={() => 0} n={0} /><Child f={function () { this.n = 1; }} n={0} />",
+            "",
+        ),
+        (
+            "a dynamic key",
+            "const k = \"f\";",
+            "props[k]();",
+            "<Child f={() => 0} n={0} />",
+            "",
+        ),
+        (
+            "an alias of the props",
+            "",
+            "const p = props; p.f();",
+            "<Child f={() => 0} n={0} />",
+            "",
+        ),
+        (
+            "the key given twice",
+            "",
+            "props.f();",
+            "<Child f={() => 0} f={function () { this.n = 1; }} n={0} />",
+            "",
+        ),
+        (
+            "a spread not followed",
+            "let rest: any = {};",
+            "props.f();",
+            "<Child f={() => 0} n={0} {...rest} />",
+            "",
+        ),
+        (
+            "a literal spread naming `this`",
+            "",
+            "props.f();",
+            "<Child {...{ f: function () { this.n = 1; } }} n={0} />",
+            "",
+        ),
+        (
+            "an optional call naming `this`",
+            "",
+            "props.f?.();",
+            "<Child f={function () { this.n = 1; }} n={0} />",
+            "",
+        ),
+        (
+            "a function child naming `this`",
+            "",
+            "props.children();",
+            "<Child n={0}>{function () { this.n = 1; }}</Child>",
+            "",
+        ),
+        (
+            "`Object.prototype`'s method",
+            "",
+            "props.__defineGetter__(\"n\", () => 1);",
+            "<Child n={0} />",
+            "",
+        ),
+        (
+            "a frozen method naming `this`",
+            "const o = Object.freeze({ m() { this.n = 1; } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "a frozen method naming `super`",
+            "const o = Object.freeze({ m() { return super.toString(); } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "`this` in a class field inside a frozen method",
+            "const o = Object.freeze({ m() { class K { x = this; } return new K(); } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "an object not frozen",
+            "const o = { m() { return 0; } };",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "a `let` frozen",
+            "let o = Object.freeze({ m() { return 0; } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "`Object` the module's own",
+            "const Object = { freeze: (x: any) => x };\nconst o = Object.freeze({ m() { return 0; } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "a frozen getter",
+            "const o = Object.freeze({ get m() { return () => 0; } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "a frozen spread",
+            "const base = { m() { return 0; } };\nconst o = Object.freeze({ ...base });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "a frozen key written twice",
+            "const o = Object.freeze({ m() { return 0; }, m: function () { this.n = 1; } });",
+            "props.f();",
+            "<Child f={o.m} n={0} />",
+            "",
+        ),
+        (
+            "a frozen `__proto__`",
+            "const o = Object.freeze({ __proto__: { m: 1 } });",
+            "",
+            "<Child n={o.m} />",
+            "",
+        ),
+    ] {
+        let source = module(declarations, local, sites, export);
+        // The early return on `props.n` (and on `props.f()`, where the module has one).
+        let expected = if local.starts_with("if") { 2 } else { 1 };
+        assert_eq!(reported(RETURN_ONCE, &source), expected, "{why}:\n{source}");
+    }
 }
