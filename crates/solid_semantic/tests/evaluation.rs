@@ -490,6 +490,93 @@ fn closed_data_core() {
     }
     let a = answers("export const o = {};");
     assert_eq!(a.data("o"), Data::Unknown(DataUndecided::Exported));
+    // Closure and write evidence are answered independently (review of #73/#65, blocker 3): a
+    // write wins over an export or an escape seen before it, an escape over an export.
+    for source in [
+        "export const o = { on: true };\no.on = window.value;",
+        "const o = { on: true };\nexport { o };\no.on = window.value;",
+        "const o = { on: true };\nf(o);\no.on = window.value;",
+    ] {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Written(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    for source in [
+        "export const o = { inner: { on: true } };\nconst alias = o.inner;",
+        "const o = { on: true };\nexport { o };\nObject.assign(o, { on: window.value });",
+    ] {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Escapes(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+}
+
+/// Review of #73/#65, blocker 1: a numeric key is never spelled by Rust's float formatting.
+/// JavaScript names `1000000000000000.25` `"1000000000000000.2"` (Rust's shortest digits break
+/// the tie to `...0.3`), so neither a literal's member nor a lookup is keyed by a number other
+/// than a whole one up to 2^53: the chain keeps the depth rule. Each was closed on 7b34d563.
+#[test]
+fn a_numeric_key_is_keyed_only_as_a_whole_number() {
+    for source in [
+        "const o = { 1000000000000000.25: { html: 'x' } };\nconst alias = o['1000000000000000.2'];",
+        "const o = { '1000000000000000.2': { html: 'x' } };\nconst alias = o[1000000000000000.25];",
+        "const o = { 1000000000000000.25: { html: 'x' }, a: 'x' };\nconst v = o.a;",
+        "const o = { 0.5: { html: 'x' } };\nconst alias = o['0.5'];",
+        "const o = { 1e21: { html: 'x' } };\nconst alias = o['1e+21'];",
+        "const o = { a: 'x', inner: { on: true } };\nconst alias = o[1.5];",
+        // A whole number names its key exactly: the object it reads is still handed out.
+        "const o = { 1: { html: 'x' } };\nconst alias = o['1'];",
+        "const o = { '1': { html: 'x' } };\nconst alias = o[1];",
+        "const o = [{ html: 'x' }];\nconst alias = o[0];",
+    ] {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Escapes(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    // A whole number names its key exactly: a primitive beside an object.
+    for source in [
+        "const o = { 1: 'x', 2: { on: true } };\nconst v = o[1];",
+        "const o = { 1: 'x', 2: { on: true } };\nconst v = o['1'];",
+        "const o = ['x', { on: true }];\nconst v = o[0];",
+        "const o = { 0x10: 'x', 2: { on: true } };\nconst v = o['16'];",
+    ] {
+        assert!(
+            matches!(answers(source).data("o"), Data::Closed(_)),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    // The review's `Evaluation::link` reproducer: a signal getter installed through the alias
+    // is read through the other spelling. It may re-run: not `No(Invariant)`.
+    let a = answers(
+        "import { createSignal } from 'solid-js';
+const [label, setLabel] = createSignal('before');
+export const write = () => setLabel('after');
+const o = { 1000000000000000.25: { label: 'initial' } };
+const member = o['1000000000000000.2'];
+Object.defineProperty(member, 'label', { get: label });
+const q = o['1000000000000000.2'].label;",
+    );
+    assert!(matches!(
+        a.data("o"),
+        Data::Unknown(DataUndecided::Escapes(_))
+    ));
+    assert!(!matches!(a.get("q"), Reruns::No(_)), "{:?}", a.get("q"));
 }
 
 /// PR #68 review, finding 1: a function is an object at any depth. A literal that holds one

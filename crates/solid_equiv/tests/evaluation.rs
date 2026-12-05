@@ -394,6 +394,29 @@ fwf.toString = () => String(s());"#,
 const pk = pe.inner.k;"#,
         r#"pe.inner.k + pk"#,
     ),
+    // Review of #73/#65, blocker 1: the alias reaches the object behind a numeric key that
+    // JavaScript spells `1000000000000000.2` (Rust's shortest digits break the tie to
+    // `...0.3`), under either spelling; a whole number names its key exactly.
+    (
+        "D28 numeric key alias",
+        r#"const nk: any = { 1000000000000000.25: { k: "v" } };
+const nki = nk["1000000000000000.2"];
+Object.defineProperty(nki, "k", { get: s });"#,
+        r#"nk["1000000000000000.2"].k ? "a" : "b""#,
+    ),
+    (
+        "D29 numeric lookup alias",
+        r#"const nl: any = { "1000000000000000.2": { k: "v" } };
+const nli = nl[1000000000000000.25];
+Object.defineProperty(nli, "k", { get: s });"#,
+        r#"nl["1000000000000000.2"].k ? "a" : "b""#,
+    ),
+    (
+        "D30 whole-number key passed on",
+        r#"const nw: any = { 1: "x", 2: { k: "v" } };
+const nwk = nw[1];"#,
+        r#"nw[1] + nwk"#,
+    ),
     (
         "D26 function member only read",
         r#"const fr = { on: true, f() { return s(); } };"#,
@@ -569,6 +592,9 @@ const DATA: &[(&str, &str, bool)] = &[
     ("D25 primitive passed on", "pe", true),
     ("D26 function member only read", "fr", true),
     ("D27 destructured function", "fd", false),
+    ("D28 numeric key alias", "nk", false),
+    ("D29 numeric lookup alias", "nl", false),
+    ("D30 whole-number key passed on", "nw", true),
 ];
 
 /// The probes of sources nothing can change (see the module documentation), by id.

@@ -193,8 +193,9 @@
 //!   promoted among them: [`Insert::nothing`](crate::Insert::nothing)), which print no text
 //!   (a hydratable server may mark their place with comments, which no content written as
 //!   `innerHTML` holds), and expressions the compiler folds into the markup
-//!   ([`InsertKind::Static`](crate::InsertKind::Static): `{0}`, `{"x"}`, a `const` of text,
-//!   `children="x"`), which print their text as JSX text does, and
+//!   ([`InsertKind::Static`](crate::InsertKind::Static) holding a string: `{"x"}`, a `const`
+//!   of text, `children="x"`; not a number such as `{0}`, whose text JavaScript computes),
+//!   which print their text as JSX text does, and
 //! - elements of a short list of phrasing tags with no parsing rule of their own
 //!   ([`PLAIN_PHRASING`]: `span`, `b`, `i`, `em`, `strong`...; not `a`, `button`, `p` or any
 //!   block, which close or move one another; not a void, raw text, table, form, foreign or
@@ -963,28 +964,41 @@ pub const PLAIN_PHRASING: [&str; 21] = [
     "samp", "small", "span", "strong", "sub", "sup", "var",
 ];
 
+/// The elements [`content_differs`] answers for: ordinary flow and phrasing containers whose
+/// content the parser builds as written, with no rule of its own for their first newline
+/// (`pre`, `textarea`, `listing` drop it), their content model (`select`, `option`,
+/// `optgroup`, `datalist`, a table part, `ruby`), their nesting (`a`, `button`, `form`,
+/// `p` inside phrasing) or their text (raw text, a void element). `p` is kept: its content in
+/// the grammar is plain phrasing, which closes none of it.
+const DIFFERS_IN: [&str; 15] = [
+    "div", "p", "section", "article", "aside", "header", "footer", "main", "nav", "h1", "h2", "h3",
+    "h4", "h5", "h6",
+];
+
 /// Whether `value`, written as `innerHTML` in a `tag`, leaves other content than `markup`
 /// leaves ([`children_markup`]'s answer for the same element), proven
 /// ([`ChildrenMarkup`]'s grammar on both sides): the property's text (`null` clears the
-/// content, `undefined` and a number print as JavaScript prints them, a string as it is) and
-/// `markup` are each text with no `<`, `&`, carriage return, NUL or byte order mark and bare
-/// [`PLAIN_PHRASING`] elements holding only such text, written exactly as
-/// [`children_markup`] writes them (lower case, no white space inside a tag, every element
-/// closed), in an element of ordinary content ([`ordinary_content`]). The fragment parser builds
-/// those as written, and the text is that tree's only spelling in the grammar, so two texts
-/// leave the same content exactly when they are equal. `None` for anything else (a boolean, an
-/// array, any other markup, another element): no answer. Linear in the texts.
+/// content, `undefined` prints `undefined`, a string as it is; not a number, whose text
+/// JavaScript computes) and `markup` are each text with no `<`, `&`, carriage return, NUL or
+/// byte order mark and bare [`PLAIN_PHRASING`] elements holding only such text, written
+/// exactly as [`children_markup`] writes them (lower case, no white space inside a tag, every
+/// element closed), in an element of [`DIFFERS_IN`] or [`PLAIN_PHRASING`]. The fragment parser
+/// builds those as written, and the text is that tree's only spelling in the grammar, so two
+/// texts leave the same content exactly when they are equal. `None` for anything else (a
+/// boolean, a number, an array, any other markup, another element): no answer. Where the
+/// element itself is (inside a `<select>`, which drops tags) and who else writes its content
+/// (a `ref`) are the caller's to rule out. Linear in the texts.
 pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
-    if !ordinary_content(tag) {
+    if !DIFFERS_IN.contains(&tag) && !PLAIN_PHRASING.contains(&tag) {
         return None;
     }
-    let text: std::borrow::Cow<'_, str> = match value {
-        Const::Null => "".into(),
-        Const::Undefined | Const::Number(_) => value.to_js_string().into(),
-        Const::String(text) => (&**text).into(),
-        Const::Bool(_) | Const::Array(_) => return None,
+    let text = match value {
+        Const::Null => "",
+        Const::Undefined => "undefined",
+        Const::String(text) => &**text,
+        Const::Number(_) | Const::Bool(_) | Const::Array(_) => return None,
     };
-    (plain_markup(&text) && plain_markup(markup)).then(|| *text != *markup)
+    (plain_markup(text) && plain_markup(markup)).then(|| text != markup)
 }
 
 /// Whether `text` is in [`children_markup`]'s grammar ([`content_differs`]): text with no `<`,
@@ -1036,16 +1050,18 @@ pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
         out.push_str(value);
         Ok(())
     }
-    // An expression child: nothing for one that renders nothing, its text for one the
+    // An expression child: nothing for one that renders nothing, its text for a string the
     // compiler folds into the markup (`InsertKind::Static`: the template's text, the server's
-    // text), unknown for any other.
+    // text), unknown for any other (a number: its text is JavaScript's, not computed here).
     fn folded(out: &mut String, insert: &crate::Insert) -> Result<(), Unserialized> {
         if insert.nothing {
             return Ok(());
         }
         match (&insert.kind, &insert.folded) {
-            (crate::InsertKind::Static, Some(value)) if !insert.spread => {
-                text(out, &value.clone().into_text())
+            (crate::InsertKind::Static, Some(crate::StaticValue::String(value)))
+                if !insert.spread =>
+            {
+                text(out, value)
             }
             _ => Err(Unserialized::Dynamic),
         }

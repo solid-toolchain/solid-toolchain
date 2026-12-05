@@ -9,8 +9,10 @@
 //!   at load): a reported value lets it into the fresh DOM, the server's markup and the hydrated
 //!   DOM (a `prop:` only into the DOMs), a silent one (constants, `&&` of a constant, closed
 //!   data, an array of literals, #65's per-key reads) renders only what the module writes;
-//!   the module's own data passed on with no write seen is silent, also where the code it is
-//!   passed to writes the payload (a recorded miss); sol-pr20-r2 1: every way
+//!   the module's own data exported with no use of the module passing it on or writing it is
+//!   silent; passed on, it is reported (the code it is passed to may write the payload); a
+//!   write of the module from a prop is reported whatever else the data does (exported,
+//!   passed on, `Object.assign`, an alias behind a numeric key); sol-pr20-r2 1: every way
 //!   to give that payload a literal type (an assertion, an annotation over `any`, a function
 //!   typed to return a literal, a generic, an overload, an enum, `as const`, `satisfies`, a
 //!   JSDoc cast) is reported and delivers it, in every run;
@@ -285,12 +287,60 @@ const PROBES: &[Probe] = &[
     probe("<div innerHTML={NESTED[\"home\"]} />", &[], Payload(false)),
     probe("<div innerHTML={NESTED.list[0]} />", &[], Payload(false)),
     probe("<div innerHTML={WITH_FN.label} />", &[], Payload(false)),
-    // The module's own literal whose closure the facts do not decide (passed on, exported):
-    // where its text comes from is not proven, so nothing is reported, also where the code it
-    // is passed to writes outside text into it (a miss: the write is not the module's to see).
-    probe("<div innerHTML={KEPT.home} />", &[], Payload(false)),
+    // The module's own literal, exported, that the module neither passes on nor writes: where
+    // its text comes from is not proven (only another module could write it), so nothing is
+    // reported. Passed on, it is reported as on main: the code it is passed to may write
+    // outside text into it (`taint`), which the facts do not follow.
     probe("<div innerHTML={SHARED.home} />", &[], Payload(false)),
-    probe("<div innerHTML={TAINTED.home} />", &[], Payload(true)),
+    probe(
+        "<div innerHTML={KEPT.home} />",
+        &["dangerous"],
+        Payload(false),
+    ),
+    probe(
+        "<div innerHTML={TAINTED.home} />",
+        &["dangerous"],
+        Payload(true),
+    ),
+    // Review of #73/#65, blocker 3: an export or an escape never masks a write of the module
+    // from a prop (each silent on 7b34d563).
+    probe(
+        "(EXPORTED_W.body = props.html, <div innerHTML={EXPORTED_W.body} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
+    probe(
+        "(LATE_EXPORT.body = props.html, <div innerHTML={LATE_EXPORT.body} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
+    probe(
+        "(Object.assign(ASSIGNED, { body: props.html }), <div innerHTML={ASSIGNED.body} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
+    probe(
+        "(Object.assign(EXPORTED_A, { body: props.html }), <div innerHTML={EXPORTED_A.body} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
+    probe(
+        "(sharedMember.html = props.html, <div innerHTML={SHARED_INNER.inner.html} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
+    // Blocker 1: a numeric key JavaScript spells `1000000000000000.2` (Rust's shortest digits
+    // break the tie to `...0.3`), written through an alias under either spelling.
+    probe(
+        "(numericMember.html = props.html, <div innerHTML={NUMERIC[\"1000000000000000.2\"].html} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
+    probe(
+        "(numericStringMember.html = props.html, <div innerHTML={NUMERIC_S[\"1000000000000000.2\"].html} />)",
+        &["dangerous"],
+        Payload(true),
+    ),
     probe(
         "<div innerHTML={[\"<b>x</b>\", \"<i>x</i>\"][props.index]} />",
         &[],
@@ -349,9 +399,11 @@ const PROBES: &[Probe] = &[
         &["conflict"],
         Differ(true),
     ),
+    // A `ref` on the element may write the content itself (review of #73, blocker 2): not
+    // proven to differ, a recorded miss where it writes nothing.
     probe(
         "<div ref={grab} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
-        &["conflict"],
+        &[],
         Differ(true),
     ),
     probe(
@@ -382,7 +434,8 @@ const PROBES: &[Probe] = &[
     ),
     probe("<div innerHTML=\"\">kid</div>", &["conflict"], Differ(true)),
     probe("<div innerHTML={null}>{props.kid}</div>", &[], Differ(true)),
-    probe("<div innerHTML=\"\">{0}</div>", &["conflict"], Differ(true)),
+    // A folded number's text is JavaScript's, not computed here: a recorded miss.
+    probe("<div innerHTML=\"\">{0}</div>", &[], Differ(true)),
     probe(
         "<div innerHTML=\"\" children={props.kid} />",
         &[],
@@ -402,25 +455,25 @@ const PROBES: &[Probe] = &[
         Differ(true),
     ),
     probe(
-        "<pre innerHTML=\"x\">y</pre>",
+        "<p innerHTML=\"x\">y</p>",
         &["conflict", "not-html"],
         Differ(true),
     ),
     probe(
-        "<div innerHTML={7}>8</div>",
+        "<section innerHTML=\"x\"><b>y</b></section>",
         &["conflict", "not-html"],
         Differ(true),
     ),
+    // Review of #73, blocker 2: not a `<pre>` (its leading newline), nor a number (its text):
+    // recorded misses where they differ.
+    probe("<pre innerHTML=\"x\">y</pre>", &["not-html"], Differ(true)),
+    probe("<div innerHTML={7}>8</div>", &["not-html"], Differ(true)),
     probe(
         "<div innerHTML=\"<i>x</i>\"><b>x</b></div>",
         &["conflict"],
         Differ(true),
     ),
-    probe(
-        "<div innerHTML={0}>{null}</div>",
-        &["conflict"],
-        Differ(true),
-    ),
+    probe("<div innerHTML={0}>{null}</div>", &[], Differ(true)),
     probe(
         "<div innerHTML={undefined}>{null}</div>",
         &["conflict"],
@@ -477,6 +530,51 @@ const PROBES: &[Probe] = &[
     ),
     probe(
         "<div innerHTML=\"<b>x</b>\" children={<b>x</b>} />",
+        &[],
+        Differ(true),
+    ),
+    // Review of #73, blocker 2: reported on 7b34d563, though all three trees agree. The parser
+    // drops a `<pre>`'s leading newline; a `<select>` drops the tags its option holds; the
+    // number's text is JavaScript's (`1000000000000000.2`); the ref writes the children's
+    // markup.
+    probe(
+        "<pre innerHTML=\"<b>same</b>\">{\"\\n\"}<b>same</b></pre>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<select><option innerHTML=\"same\"><span>same</span></option></select>",
+        &["not-html"],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML={1000000000000000.25}>1000000000000000.2</div>",
+        &["not-html"],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML={`${1000000000000000.25}`}>1000000000000000.2</div>",
+        &["not-html"],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML={`${1000000000000000.25}`}>1000000000000000.3</div>",
+        &["conflict", "not-html"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<i>html</i>\" ref={(el) => { el.innerHTML = \"<b>kid</b>\"; }}><b>kid</b></div>",
+        &[],
+        Differ(false),
+    ),
+    // Genuine conflicts the narrower grammar drops (lost recall, by design).
+    probe(
+        "<div innerHTML=\"\"><b><i>child</i></b></div>",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<p>html</p>\"><b>child</b></div>",
         &[],
         Differ(true),
     ),
@@ -743,6 +841,17 @@ const KEPT = { home: "<svg></svg>" };
 keep(KEPT);
 export const SHARED = { home: "<svg></svg>" };
 const taint = (o, html) => { o.home = html; };
+export const EXPORTED_W = { body: "<b>initial</b>" };
+const LATE_EXPORT = { body: "<b>initial</b>" };
+export { LATE_EXPORT };
+const ASSIGNED = { body: "<b>initial</b>" };
+export const EXPORTED_A = { body: "<b>initial</b>" };
+export const SHARED_INNER = { inner: { html: "<b>initial</b>" } };
+const sharedMember = SHARED_INNER.inner;
+const NUMERIC = { 1000000000000000.25: { html: "<b>initial</b>" } };
+const numericMember = NUMERIC["1000000000000000.2"];
+const NUMERIC_S = { "1000000000000000.2": { html: "<b>initial</b>" } };
+const numericStringMember = NUMERIC_S[1000000000000000.25];
 const TAINTED = { home: "<svg></svg>" };
 taint(TAINTED, PWN);
 const write = (html) => { ICONS_W.home = "" + html; };

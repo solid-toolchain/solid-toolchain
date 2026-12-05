@@ -774,8 +774,6 @@ fn what_the_children_print() {
         ("<b>x</b>{null}", "<b>x</b>"),
         ("<b>{false}x</b>", "<b>x</b>"),
         ("{\"x\"}", "x"),
-        ("{0}", "0"),
-        ("{1.5}", "1.5"),
         ("a{\"b\"}c", "abc"),
     ] {
         let source = format!("const v = (h) => <div innerHTML={{h}}>{children}</div>;");
@@ -794,6 +792,11 @@ fn what_the_children_print() {
         ("{[]}", Unserialized::Dynamic),
         ("{h && null}", Unserialized::Dynamic),
         ("{\"<b>x</b>\"}", Unserialized::Text),
+        // A number the compiler folds: its text is JavaScript's `Number::toString`, which is
+        // not computed here (`1000000000000000.25` prints `1000000000000000.2`).
+        ("{0}", Unserialized::Dynamic),
+        ("{1.5}", Unserialized::Dynamic),
+        ("{1000000000000000.25}", Unserialized::Dynamic),
         ("<Box />", Unserialized::Dynamic),
         ("<><b>x</b></>", Unserialized::Dynamic),
         ("<b>{h}</b>", Unserialized::Dynamic),
@@ -840,10 +843,18 @@ fn what_the_children_print() {
         ),
         ChildrenMarkup::Unknown(Unserialized::Dynamic)
     );
-    for (children, expected) in [("{null}", ""), ("\"plain\"", "plain"), ("{0}", "0")] {
+    for (children, expected) in [("{null}", ""), ("\"plain\"", "plain")] {
         let source = format!("const v = (h) => <div innerHTML={{h}} children={children} />;");
         assert_eq!(markup(&source, Mode::Ssr), printed(expected), "{children}");
     }
+    // A folded number: its text is JavaScript's, not computed here.
+    assert_eq!(
+        markup(
+            "const v = (h) => <div innerHTML={h} children={0} />;",
+            Mode::Ssr
+        ),
+        ChildrenMarkup::Unknown(Unserialized::Dynamic)
+    );
     // Where the parser builds a balanced phrasing subtree as written.
     for tag in ["div", "p", "span", "ul", "li", "h1", "td", "section", "svg"] {
         assert!(ordinary_content(tag), "{tag}");
@@ -869,7 +880,6 @@ fn whether_innerhtml_leaves_other_content() {
         (Const::Null, "", Some(false)),
         (string("<b>x</b>"), "<b>x</b>", Some(false)),
         (string("a <b>x</b> z"), "a <b>x</b> z", Some(false)),
-        (Const::Number(7.0), "7", Some(false)),
         (Const::Undefined, "undefined", Some(false)),
         (string(""), "<b>kid</b>", Some(true)),
         (Const::Null, "kid", Some(true)),
@@ -877,7 +887,6 @@ fn whether_innerhtml_leaves_other_content() {
         (string("<i>x</i>"), "<b>x</b>", Some(true)),
         (string("x"), "y", Some(true)),
         (string("a > b"), "a", Some(true)),
-        (Const::Number(0.0), "", Some(true)),
         (Const::Undefined, "", Some(true)),
         // Another spelling of the same tree, or markup the grammar does not hold: no answer.
         (string("<b >x</b>"), "<b>x</b>", None),
@@ -893,6 +902,10 @@ fn whether_innerhtml_leaves_other_content() {
         (string("</b>"), "", None),
         (Const::Bool(true), "", None),
         (Const::Bool(false), "", None),
+        // A number: its text is not computed here.
+        (Const::Number(7.0), "7", None),
+        (Const::Number(0.0), "", None),
+        (Const::Number(1e15 + 0.25), "1000000000000000.2", None),
     ] {
         assert_eq!(
             content_differs("div", &value, markup),
@@ -900,7 +913,16 @@ fn whether_innerhtml_leaves_other_content() {
             "{value:?} {markup:?}"
         );
     }
-    for tag in ["table", "select", "template", "textarea", "img", "my-el"] {
+    // Only a short list of ordinary elements: not one that drops a leading newline (`pre`,
+    // `textarea`, `listing`), filters its content (`select`, `option`, `optgroup`, `datalist`,
+    // a table part) or has any other parsing rule of its own.
+    for tag in [
+        "table", "select", "option", "optgroup", "datalist", "template", "textarea", "pre",
+        "listing", "img", "my-el", "a", "button", "ul", "li", "td", "ruby", "svg",
+    ] {
         assert_eq!(content_differs(tag, &string("x"), "y"), None, "{tag}");
+    }
+    for tag in ["div", "p", "section", "h1", "span", "b"] {
+        assert_eq!(content_differs(tag, &string("x"), "y"), Some(true), "{tag}");
     }
 }

@@ -76,11 +76,15 @@
 //! (`Writers::children_markup`: text, bare plain phrasing elements, expressions the compiler
 //! folds into the markup, and `null` or a boolean, which render nothing and which the
 //! browser's `insert` leaves alone), and every value the attribute can hold (a constant, or
-//! each of a choice of constants) leaves other content (`print::content_differs`: both in the
-//! children's grammar, in an element of ordinary content, and not the same text). Anything else
-//! is silent, the contents may agree: a value from elsewhere, an expression child or a
-//! component (the browser inserts it beside `innerHTML`), nested or attributed markup, another
-//! spelling of the same markup, `<table>`. A comment or white space across lines are no JSX
+//! each of a choice of constants) leaves other content (`print::content_differs`: a string,
+//! `null` or `undefined`, never a number, whose text JavaScript computes; both in the
+//! children's grammar, in an element of a short list of ordinary ones, and not the same
+//! text), where the element is built as an HTML element where it is written (not inside a
+//! `<select>` or an `<option>`) and no client `ref` or directive on it may write the content
+//! itself. Anything else is silent, the contents may agree: a value from elsewhere, an
+//! expression child or a component (the browser inserts it beside `innerHTML`), nested or
+//! attributed markup, another spelling of the same markup, `<table>`, `<pre>` (whose leading
+//! newline the parser drops), `<option>`. A comment or white space across lines are no JSX
 //! children to the server (it writes `innerHTML` there), so neither is reported, and nothing
 //! is to fix. One question per element, whatever the number of attributes.
 //!
@@ -122,6 +126,7 @@ use oxc_ast::ast::{
     JSXElementName, JSXExpression,
 };
 use oxc_span::GetSpan;
+use solid_html::namespace::Namespace;
 use solid_kernel::{Diagnostic, Edit, Suggestion};
 use solid_plan::effective::print::{ChildrenMarkup, MarkupText, content_differs, markup_text};
 use solid_plan::effective::{ContentKey, ContentWriter, Mode, Reasons, Sink, WritePath};
@@ -143,9 +148,9 @@ const REJECTED: [u32; 1] = [2322];
 
 /// The writers' reasons the plan does not decide an element's content: a spread, a refused
 /// form, a custom element, a universal renderer, an unplanned element, the platform's own
-/// content, another spelling. Not a `ref` (the conflict is between the element's own two
-/// writers, whatever a ref adds), not `MARKUP` (an `innerHTML` makes the server's markup raw),
-/// not `REPEATED` (the conflict is two writers).
+/// content, another spelling. Not a `ref` (`conflict` rules it out itself, on the client), not
+/// `MARKUP` (an `innerHTML` makes the server's markup raw), not `REPEATED` (the conflict is two
+/// writers).
 fn undecided() -> Reasons {
     Reasons::SPREAD_BEFORE
         | Reasons::SPREAD_AFTER
@@ -375,6 +380,19 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     let dom_content = dom_writers.of(&Sink::Content);
     let server_content = server_writers.of(&Sink::Content);
     if (dom_content.reasons | server_content.reasons).intersects(undecided()) {
+        return;
+    }
+    // A client's `ref` (or a directive) runs with the element once its attributes are written
+    // and may write the content itself (`el.innerHTML = "<b>kid</b>"`): the contents may agree.
+    if dom_content
+        .reasons
+        .intersects(Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE)
+    {
+        return;
+    }
+    // The parser makes an HTML element of the tag where the template writes it: not inside a
+    // `<select>` or an `<option>`, which drop the tags of what they hold, nor in foreign content.
+    if render.namespace(node, Mode::Dom) != Some(Namespace::Html) {
         return;
     }
     // The last child property the browser keeps: what it leaves as the content (a `children`

@@ -13,11 +13,11 @@ the render facts' content writers and fates (`Writers::of(Sink::Content)`, `kept
 <div innerHTML={`<p>${props.name}</p>`} />        // dangerous
 <div innerHTML={html as "<i>trusted</i>"} />      // dangerous: a type proves nothing
 import { ICON } from "./icons"; <i innerHTML={ICON} />  // dangerous: another module's value
-<div innerHTML={props.html}><b>kid</b></div>      // dangerous + conflict: SSR drops innerHTML
 <div innerHTML="<b>x</b>" children={null} />      // conflict: SSR writes only the `children`
 <div innerHTML=""><b>kid</b></div>                // conflict: the browser clears the children
 <div innerHTML="<b>x</b>">{null}</div>            // conflict: the browser keeps innerHTML
 <p innerHTML="Hello" />                           // not HTML; fix: textContent="Hello"
+<div innerHTML={DATA.body} />  // keep(DATA), or DATA.body = props.body, exported or not: dangerous
 <div dangerouslySetInnerHTML={{ __html: H }} />   // React's form (where TypeScript accepts it)
 
 // Not reported:
@@ -26,7 +26,7 @@ const H = "<b>x</b>"; <div innerHTML={H} />       // a constant
 <div innerHTML={c() && "<b>a</b>"} />             // `&&` gives its left side only when falsy
 <div innerHTML={ICONS.home} />                    // closed data no code writes (Calls::data)
 <div innerHTML={NESTED.home} />                   // per key, beside `inner: {}` or `f() {}` (#65)
-<div innerHTML={KEPT.home} />  // keep(KEPT)      // the module's literal, closure not decided
+<div innerHTML={SHARED.home} />  // export const SHARED = {...}, no local write or escape
 <div innerHTML={(["<b>x</b>", "<i>x</i>"] as const)[0]} />  // an array of literals, read once
 <div innerHTML="<b>x</b>">{/* c */}</div>         // no conflict: a comment is no child to SSR
 <div innerHTML="<b>x</b>">
@@ -60,9 +60,13 @@ What comes from elsewhere is reported (`Written::Dynamic`): a prop, a call, an i
 a member of data some code of the module writes with a value from anywhere, JSX. What the
 facts do not answer is not (`Written::Unknown`, #73 and #65): an opaque module (a classic
 script, `eval`, nesting past the depth gate), a leaf the constants do not fold, and a member of
-the module's own `const` data literal that is exported or passed on with no write seen
-(`Unwritten::Unclosed`: `Calls::data` is `Unknown(Exported | Escapes)`). The value may be the
-program's own text there, and a report would claim an input the facts do not show. Policy:
+the module's own `const` data literal that is exported, with no use in the module that passes
+it on or writes it (`Unwritten::Unclosed`: `Calls::data` is `Unknown(Exported)`; only another
+module could write it). The value may be the program's own text there, and a report would
+claim an input the facts do not show. Data the module passes on (an alias, a call,
+`Object.assign(data, ...)`) or writes with a value from anywhere stays reported, exported or
+not: the module's own code may write through it (`data.body = props.body`,
+`const m = data.inner; m.html = props.html`). Policy:
 zero false positives, an unknown stays silent; the price is a miss where the facts are blind
 (below).
 
@@ -226,11 +230,17 @@ Follow-ups: #73 (and #66 item 1, #53).
 - `allowStatic: false` (report every `innerHTML`).
 - What the facts do not answer (#73, #65): any value in an opaque module (a classic script,
   `eval`, past the depth gate), even a prop; a `const` the constants do not fold; a member of the
-  module's own data literal that is exported or passed on, also where the code it is passed to
-  writes outside text into it (`taint(TAINTED)`, a probe).
+  module's own data literal that is exported and that the module neither passes on nor writes,
+  also where another module writes outside text into it.
 - A conflict the facts do not prove: a value from elsewhere, an expression child or a
   component, `{undefined}`, nested or attributed markup, a choice one of whose outcomes agrees,
-  an element whose content is not ordinary (#66 item 1: the content row of `print`).
+  a number (its text is not computed here: `1000000000000000.25` prints `1000000000000000.2`),
+  an element outside a short list of ordinary ones (`div`, `p`, `section`, the headings, `li`,
+  the plain phrasing tags...: not `pre`, `textarea` or `listing`, whose leading newline the
+  parser drops, nor `option`, `select` or anything inside an element whose content the parser
+  filters), an element with a `ref` (it may write the content itself), and genuine conflicts
+  the grammar does not cover (`<div innerHTML=""><b><i>child</i></b></div>`,
+  `<div innerHTML="<p>html</p>"><b>child</b></div>`) (#66 item 1: the content row of `print`).
 - In a file TypeScript may check, anything with no type layer but a string written in place
   (the compile's own checks, the Vite plugin), or where TypeScript reports TS2322 in the
   attribute, even inside its value.

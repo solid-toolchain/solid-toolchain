@@ -131,8 +131,10 @@
 //!   is declined, and so is every chain passed on from a literal with a function or a method,
 //!   `const alias = o.f` or `o.f.prototype`: a function is an object whoever receives it can
 //!   define a getter on, frozen container or not); or, per key (#65 item 1), a chain whose
-//!   static keys (identifiers, strings, numbers, templates without substitutions; at most
-//!   eight, no optional link), followed through the literal, leave its own objects and
+//!   static keys (identifiers, strings, whole numbers up to 2^53, templates without
+//!   substitutions; at most eight, no optional link; a literal's object or function under any
+//!   other numeric key leaves the index unable to answer), followed through the literal,
+//!   leave its own objects and
 //!   functions before the chain ends (a primitive, a member of one, a key the literal does not
 //!   hold): `f(o.label)` beside `inner: {}` or `f() {}` hands out a primitive (`KeyIndex`,
 //!   built in the literal's own pass; only for a use after the declaration, else the depth
@@ -143,7 +145,11 @@
 //!   makes it reactive ([`Closed::written`]). Declined, with the reason ([`Undecided`]): any
 //!   other initializer (a getter, a setter, a spread, a computed or shorthand key), an export,
 //!   the object passed anywhere (`Object.defineProperty(o, …)` included), a nested object
-//!   passed on or written with a value that may be an object.
+//!   passed on or written with a value that may be an object. Every use is seen whatever
+//!   comes first: a write that may change what a chain reads ([`Undecided::Written`]) wins
+//!   over an escape ([`Undecided::Escapes`]), which wins over an export
+//!   ([`Undecided::Exported`]), so `Exported` says the module itself neither passes the
+//!   binding on nor writes it so.
 //!   A second kind, from the import table: a binding imported from a stylesheet
 //!   ([`crate::imports::ImportKind::Stylesheet`]) is closed by the bundler's convention
 //!   ([`DataOrigin::Stylesheet`]), only when the host knows its bundler ([`Host::bundled`]),
@@ -1409,13 +1415,15 @@ pub enum Undecided {
     /// Not a plain `const` initialized with a data literal (nor a stylesheet import under a
     /// known bundler, nor a reactive source).
     NotData,
-    /// Exported: other modules may write it.
+    /// Exported, and neither passed on nor written by the module as [`Undecided::Written`]
+    /// and [`Undecided::Escapes`] say (those win, whatever their order): other modules may
+    /// write it.
     Exported,
     /// A member written at a computed key, at `__proto__`, or with a value that may be an
-    /// object (the use's span).
+    /// object (the first such use's span, whatever else the binding's uses are).
     Written(Span),
     /// Passed on, called, aliased, converted, or a member that may hold an object passed on
-    /// (the use's span).
+    /// (the first such use's span), and no member written as [`Undecided::Written`] says.
     Escapes(Span),
 }
 
@@ -2433,7 +2441,8 @@ enum Own {
 #[derive(Debug, Default)]
 struct KeyIndex {
     children: FxHashMap<(u32, Key), Own>,
-    /// A key the index cannot name (none today: every accepted key is static).
+    /// An own object or function under a key the index cannot name (a number other than a
+    /// whole one up to 2^53, [`index_key`]).
     unkeyed: bool,
 }
 
@@ -2480,27 +2489,35 @@ impl KeyIndex {
     }
 }
 
+/// A numeric key's name, only for a whole number from 0 to 2^53: its decimal digits, which
+/// is how JavaScript's `Number::toString` prints it. `None` for any other number (a fraction,
+/// an exponent past 2^53): its spelling is not computed here, and a wrong one would name
+/// another key (`1000000000000000.25` is the key `"1000000000000000.2"`), so neither a
+/// literal's member nor a lookup is keyed by it.
+fn index_key(value: f64) -> Option<Key> {
+    const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
+    (value.fract() == 0.0 && (0.0..=MAX_SAFE).contains(&value))
+        .then(|| Key::of(&(value as u64).to_string()))
+}
+
 /// A static property key, by its name as `Object.keys` gives it (an identifier, a string, a
-/// number as JavaScript prints it); `None` for a computed key or a string no `&str` holds.
+/// whole number, [`index_key`]); `None` for a computed key, any other number or a string no
+/// `&str` holds.
 fn property_key(key: &PropertyKey<'_>) -> Option<Key> {
     match key {
         PropertyKey::StaticIdentifier(key) => Some(Key::of(&key.name)),
         PropertyKey::StaticStringLiteral(key) => key.value.as_str().map(Key::of),
-        PropertyKey::StaticNumericLiteral(key) => {
-            Some(Key::of(&crate::static_value::format_number(key.value)))
-        }
+        PropertyKey::StaticNumericLiteral(key) => index_key(key.value),
         _ => None,
     }
 }
 
 /// A computed member's key when it is static: a string, a template without substitutions, a
-/// number (as JavaScript prints it).
+/// whole number ([`index_key`]).
 fn computed_key(expression: &Expression<'_>) -> Option<Key> {
     match strip(expression) {
         Expression::StringLiteral(key) => key.value.as_str().map(Key::of),
-        Expression::NumericLiteral(key) => {
-            Some(Key::of(&crate::static_value::format_number(key.value)))
-        }
+        Expression::NumericLiteral(key) => index_key(key.value),
         Expression::TemplateLiteral(template) if template.expressions.is_empty() => template
             .quasis
             .first()
@@ -5056,7 +5073,14 @@ impl Walk<'_> {
                 frozen,
                 functions,
             } = shape;
+            // Closure and write evidence are answered independently: every use is seen, and a
+            // member write that may change what a chain reads (`Written`) wins over an export or
+            // an escape seen before it, then an escape over an export (code of the module may
+            // write through what it is given: an alias, a call), so a reader can tell "no
+            // write of the module is seen, other modules may write it" (`Exported` alone).
             let mut written = false;
+            let mut escapes: Option<Span> = None;
+            let mut exported = false;
             for (_, used) in uses_of(symbol) {
                 solid_kernel::work::tick();
                 // A value passed on is no object only below the deepest level that may hold
@@ -5075,12 +5099,20 @@ impl Walk<'_> {
                         written = true;
                     }
                     UseKind::MemberEscape | UseKind::MethodCall if deeper() => {}
-                    UseKind::Export => return Data::Unknown(Undecided::Exported),
+                    UseKind::Export => exported = true,
                     UseKind::Member { write: true } => {
                         return Data::Unknown(Undecided::Written(used.span));
                     }
-                    _ => return Data::Unknown(Undecided::Escapes(used.span)),
+                    _ => {
+                        escapes.get_or_insert(used.span);
+                    }
                 }
+            }
+            if let Some(span) = escapes {
+                return Data::Unknown(Undecided::Escapes(span));
+            }
+            if exported {
+                return Data::Unknown(Undecided::Exported);
             }
             Data::Closed(Closed {
                 written,

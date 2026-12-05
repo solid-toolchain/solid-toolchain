@@ -52,9 +52,12 @@
 //!   ([`Unwritten::Unfolded`], its span: a read that can only throw, a `const` whose
 //!   initializer is not folded), or one leaf reads the module's own data literal that the call
 //!   graph neither proves closed nor shows written ([`Unwritten::Unclosed`], its span:
-//!   [`Calls::data`] is `Unknown` because the binding is exported or passed on, and no member
-//!   write of a value that may come from elsewhere is seen). Not a proof of anything either
-//!   way: neither that the value is the module's text nor that it comes from elsewhere.
+//!   [`Calls::data`] is `Unknown(Exported)`: the binding is exported, and the module neither
+//!   passes it on nor writes a member of it with a value that may come from elsewhere, so
+//!   only another module could write it). Not a proof of anything either way: neither that
+//!   the value is the module's text nor that it comes from elsewhere. Data the module passes
+//!   on (`Unknown(Escapes)`: an alias, a call, `Object.assign`) or writes (`Unknown(Written)`)
+//!   is a member read the constants call dynamic: code of the module may write through it.
 //!
 //! Cost: one walk of the operator spine (the constants' own, kept by node), per leaf that
 //! is a member read one walk up its chain of objects (and once over an array literal's
@@ -91,9 +94,9 @@ pub enum Unwritten {
     /// The first leaf (its span) the constants do not fold, which is no text written in place.
     Unfolded { span: Span },
     /// The first leaf (its span) that reads, through static or computed members, a `const`
-    /// bound to a data literal of the module whose closure the call graph does not decide
-    /// ([`Calls::data`]: `Unknown(Exported)` or `Unknown(Escapes)`): the literal's text unless
-    /// code the module does not show writes it.
+    /// bound to a data literal of the module that is exported and that the module neither
+    /// passes on nor writes ([`Calls::data`]: `Unknown(Exported)`): the literal's text unless
+    /// another module writes it.
     Unclosed { span: Span },
 }
 
@@ -241,7 +244,7 @@ fn unfolded_part<'e, 'a>(
 enum Read {
     /// Closed data, or one member of an array of literals written in place.
     Closed,
-    /// A `const` data literal whose closure the call graph does not decide
+    /// An exported `const` data literal the module neither passes on nor writes
     /// ([`Unwritten::Unclosed`]).
     Unclosed,
     Other,
@@ -249,7 +252,8 @@ enum Read {
 
 /// A chain of member reads rooted at a binding the call graph proves closed and never written,
 /// or one member read of an array literal of literals written in place ([`Read::Closed`]);
-/// rooted at a data literal whose closure is not decided ([`Read::Unclosed`]).
+/// rooted at an exported data literal the module neither passes on nor writes
+/// ([`Read::Unclosed`]).
 fn member_read(calls: &Calls, scoping: &Scoping, expression: &Expression<'_>) -> Read {
     let closed = |closed: bool| if closed { Read::Closed } else { Read::Other };
     let mut current = expression;
@@ -277,7 +281,9 @@ fn member_read(calls: &Calls, scoping: &Scoping, expression: &Expression<'_>) ->
                 };
                 return match calls.data(symbol) {
                     Data::Closed(Closed { written: false, .. }) => Read::Closed,
-                    Data::Unknown(Undecided::Exported | Undecided::Escapes(_)) => Read::Unclosed,
+                    // Exported, and no use of the module's own passes it on or writes it
+                    // (`Escapes` and `Written` win over `Exported`): only another module may.
+                    Data::Unknown(Undecided::Exported) => Read::Unclosed,
                     _ => Read::Other,
                 };
             }

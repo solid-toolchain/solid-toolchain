@@ -596,3 +596,30 @@ fn lists_that_may_change_stay_reported() {
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
 }
+
+/// Review of #73/#65, blocker 1 (`Calls::data` per key, through `Evaluation::link`): a signal
+/// getter installed on the literal's object through an alias, read through the other spelling
+/// of a numeric key (JavaScript names `1000000000000000.25` `"1000000000000000.2"`). The read
+/// may re-run, so the rows may not show the same after an update: no `<For>` fix (7b34d563
+/// offered one; with it applied, Solid 2.0.4 keeps `stable: before` where the original shows
+/// `stable: after`).
+#[test]
+fn a_getter_behind_a_numeric_key_keeps_the_fix_off() {
+    for key in ["1000000000000000.25", "\"1000000000000000.2\""] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';
+const [label, setLabel] = createSignal('before');
+export const update = () => setLabel('after');
+const data = {{ {key}: {{ label: 'initial' }} }};
+const member = data[\"1000000000000000.2\"];
+Object.defineProperty(member, 'label', {{ get: label }});
+export function App(props) {{
+  return <ul>{{['stable', ...props.rows].map((row) => {{ const label = data[\"1000000000000000.2\"].label; return <li>{{row}}: {{label}}</li>; }})}}</ul>;
+}}
+"
+        );
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:#?}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}

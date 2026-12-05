@@ -17,7 +17,7 @@ const H = "<b>x</b>";
 const ICONS = { home: "<svg/>", away: "<i/>" };
 const DEEP = { nested: { away: "<i/>" } };
 const NESTED = { home: "<svg/>", inner: { on: true }, f() {} };
-export const SHARED = { home: "<svg/>" };
+export const SHARED = { home: "<svg/>", away: "<i/>" };
 const KEPT = { home: "<svg/>" };
 keep(KEPT);
 const WRITTEN = { home: "<svg/>" };
@@ -124,6 +124,14 @@ fn other_sources_are_dynamic() {
         ("c", Source::Parameter),
         // A dynamic leaf beside the module's own data not proven closed.
         ("c ? DEEP.nested : props.html", Source::Member),
+        // The module's own data passed on (an alias, a call, a read handing out one of its
+        // objects): code of the module may write through what it is given.
+        ("DEEP.nested", Source::Member),
+        ("NESTED.inner", Source::Member),
+        ("NESTED.f", Source::Member),
+        ("KEPT.home", Source::Member),
+        ("c ? H : KEPT.home", Source::Member),
+        ("KEPT.home + H", Source::Member),
         // An array literal holding anything else, or read deeper than once.
         ("[\"<b>x</b>\", props.html][0]", Source::Member),
         ("[\"<b>x</b>\", ...props.list][0]", Source::Member),
@@ -198,19 +206,11 @@ fn what_the_constants_do_not_answer_is_unknown_with_its_reason() {
     );
 }
 
-/// The module's own data literal whose closure the call graph does not decide (exported, passed
-/// on, or a chain handing out one of its objects): neither its text nor another's, proven.
+/// The module's own data literal, exported, that the module neither passes on nor writes: only
+/// another module could write it, so neither its text nor another's is proven.
 #[test]
-fn the_modules_own_data_not_proven_closed_is_unknown() {
-    for expression in [
-        "DEEP.nested",
-        "NESTED.inner",
-        "NESTED.f",
-        "SHARED.home",
-        "KEPT.home",
-        "c ? H : KEPT.home",
-        "KEPT.home + H",
-    ] {
+fn the_modules_own_exported_data_is_unknown() {
+    for expression in ["SHARED.home", "c ? H : SHARED.home", "SHARED.home + H"] {
         assert!(
             matches!(of(expression), Written::Unknown(Unwritten::Unclosed { .. })),
             "{expression}: {:?}",
@@ -218,10 +218,31 @@ fn the_modules_own_data_not_proven_closed_is_unknown() {
         );
     }
     // The first such leaf.
-    let Written::Unknown(Unwritten::Unclosed { span }) = of("c ? KEPT.home : SHARED.home") else {
+    let Written::Unknown(Unwritten::Unclosed { span }) = of("c ? SHARED.home : SHARED.away") else {
         panic!("unclosed");
     };
-    assert_eq!(span.end - span.start, "KEPT.home".len() as u32);
+    assert_eq!(span.end - span.start, "SHARED.home".len() as u32);
+}
+
+/// Review of #73/#65, blocker 3: closure and write evidence are answered independently, so an
+/// export or an escape seen first never masks a write of the module from a prop. Each was
+/// `Unknown(Unclosed)` on 7b34d563.
+#[test]
+fn an_export_or_an_escape_never_masks_a_write() {
+    for source in [
+        "export const data = { body: \"x\" };\nexport const out = (props) => { data.body = props.body; return __mark(data.body); };\n",
+        "const data = { body: \"x\" };\nexport { data };\nexport const out = (props) => { data.body = props.body; return __mark(data.body); };\n",
+        "export const data = { body: \"x\" };\nexport const out = (props) => { Object.assign(data, { body: props.body }); return __mark(data.body); };\n",
+        "export const data = { inner: { html: \"x\" } };\nconst member = data.inner;\nexport const out = (props) => { member.html = props.html; return __mark(data.inner.html); };\n",
+        "const data = { inner: { html: \"x\" } };\nconst member = data.inner;\nexport const out = (props) => { member.html = props.html; return __mark(data.inner.html); };\n",
+    ] {
+        let found = of_source(source);
+        assert_eq!(
+            source_of(found),
+            Some(Source::Member),
+            "{source}: {found:?}"
+        );
+    }
 }
 
 /// A string literal one byte past what the constants hold.

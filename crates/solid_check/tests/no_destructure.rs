@@ -436,3 +436,29 @@ fn rendered_functions_are_components_whatever_their_name() {
         assert_none(RULE, source);
     }
 }
+
+/// Review of #73/#65, blocker 1 (`Calls::data` per key): a signal getter installed on the
+/// literal's object through an alias, read through the other spelling of a numeric key, passed
+/// as a prop. The prop may change, so the destructured parameter is reported (7b34d563 was
+/// silent; Solid 2.0.4 keeps the destructured `before` where `props.label` shows `after`).
+#[test]
+fn a_getter_behind_a_numeric_key_is_no_constant_prop() {
+    for key in ["1000000000000000.25", "\"1000000000000000.2\""] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';
+const [label, setLabel] = createSignal('before');
+export const update = () => setLabel('after');
+const data = {{ {key}: {{ label: 'initial' }} }};
+const member = data[\"1000000000000000.2\"];
+Object.defineProperty(member, 'label', {{ get: label }});
+function Child({{ label }}) {{ return <span>{{label}}</span>; }}
+export function App() {{ return <Child label={{data[\"1000000000000000.2\"].label}} />; }}
+"
+        );
+        assert_eq!(
+            spans(&source, &check(RULE, &source)),
+            ["{ label }"],
+            "{source}"
+        );
+    }
+}
