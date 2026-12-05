@@ -42,6 +42,12 @@ const PROBES: &[(&str, Expect)] = &[
         "const Inner = () => <ul><li>a<li>b</li></li></ul>;",
         Reported,
     ),
+    // C10a (#92): `@jsxImportSource @solidjs/web` names Solid's runtime, whose transform reads
+    // no pragma: it refuses the template all the same.
+    (
+        "/** @jsxImportSource @solidjs/web */\nconst Inner = () => <p><div>x</div></p>;",
+        Reported,
+    ),
     // Inserted: each template valid; the client inserts as written, the server's parser moves it.
     (
         "const c = () => true;\nconst Inner = () => <p>{c() && <div>ins</div>}</p>;",

@@ -64,6 +64,9 @@ The table says how Solid reads an option. Two more things can tell a value from 
   fact (`defaults::restated`) lists an option only when every other property is `key: value`
   with a value that can observe no receiver: a literal, a template or an arrow function. A
   method, a shorthand, a name, a call or a `function` expression refuses the whole object.
+  This asks what a value *is*, not what evaluating it runs, so the effects oracle (research C5)
+  does not decide it: reading `fallback` runs nothing, and the function it holds sees `keyed`
+  (the runtime test's `maparray-fallback-by-name` and `maparray-fallback-by-name-folded`).
   A sibling prop's expression cannot do the same to a props object: the compiler hoists the
   enclosing `this` out of the getters it writes (held by the runtime test's
   `for-this-in-sibling-prop`).
@@ -82,7 +85,7 @@ The table says how Solid reads an option. Two more things can tell a value from 
 | --- | --- |
 | Is this call Solid's primitive, this tag Solid's component? | The call graph: `Calls::primitive` (proven: the callee is the import binding itself or a namespace member, from `solid-js`, `@solidjs/signals` or `@solidjs/web`; no spread argument) and `Calls::component` (new: a value import of the component from `solid-js` or `@solidjs/web` under any local name, or a namespace member; never an unbound built-in, which the compiler imports from the configured `moduleName`, gate-pr28). Both are built with the host's aliases (`CheckCx::solid_host`, one cell, `Host::of_bundler`), read once per document: a string alias that is, holds or is under a Solid specifier (Vite matches `find` or `find/…`, so `@` and `~` touch nothing), a regular expression that may match one (read off its source: no flags, a `^`, then literal text; anything else is unbounded), or an entry the host cannot describe (a `customResolver`: `Alias::Opaque`) leaves no identity proven. Vite's own `/^\/?@vite\/env/` and `/^\/?@vite\/client/` keep the premise, so an ordinary Vite config reports. Without a bundler (the command line) the premise stands alone. Held to Vite 8.3.5's own resolver by `packages/vite-plugin/src/lint-render.test.ts`. Not seen: a plugin's `resolveId`, `tsconfig` paths applied by a plugin (#71). |
 | What is its default? | `SolidPrimitive::defaults`, `SolidComponent::default_of` (new, above). |
-| Is the value the default, written so that TypeScript accepts it and removing it runs nothing? | `defaults::literal` (new): a boolean literal, that literal `as const`, or `!0`/`!1`, in any parentheses, read as the boolean it writes. Anything wider has a TypeScript diagnostic of its own or widens the type (rev-facts-pr28 B2, sol-facts-pr28 #1: `1 > 0`, `true as boolean`, `satisfies`, `!null`, `??`, ...). |
+| Is the value the default, written so that TypeScript accepts it and removing it runs nothing? | `defaults::literal` (new): a boolean literal, that literal `as const`, or `!0`/`!1`, in any parentheses, read as the boolean it writes. Anything wider has a TypeScript diagnostic of its own or widens the type (rev-facts-pr28 B2, sol-facts-pr28 #1: `1 > 0`, `true as boolean`, `satisfies`, `!null`, `??`, ...), so another form (#71 item 5) needs three facts: the constants fold it to the default (`CheckCx::value`), the effects oracle proves its evaluation runs no user code and completes in every build, a suspension counted (`CheckCx::effects`), and TypeScript is known to report nothing in its span (`report_where_unreported`: a file it does not check, or the type layer's answer). `keyed={K}` with `const K = true` stays silent: the oracle does not prove `K` initialized where it is read (rendered before the `const`, the read throws: the runtime test's `for-keyed-const-before-init`). |
 | Does anything else supply the prop? | The component's props (`Render::component_props(node).sole(name)`: the one entry of its name, no spread before or after it, no `__proto__` entry: sol-facts-pr28 #2, gate-pr28's TS2783 overlap). Asked last, for a reportable prop only: the module is planned once, on the first such prop. |
 | Does anything else supply the option, or see it? | The options fact (`defaults::restated`, new, over `CheckCx::keys`, #25), asked of the object literal written as the primitive's options argument (`createSignal({ lazy: false }, { ownedWrite: false })` reports the second object): no spread, no `__proto__`, every key's name known, the option defined once with a value (not a getter, a method, a shorthand or a computed key), and no other property that can observe the object (above); `Err(Observes)` says which. |
 | Does a prototype supply it once it is gone? | `CheckCx::standard_prototypes` (new, `cx/prototypes.rs`): `Err(Extended::Named)` when the source names a prototype. Evidence, not proof (above). |
@@ -129,8 +132,9 @@ non-defaults (`<For keyed={false}>`, `keyed={(item) => …}`, `<Show keyed>`), a
 
 ## Cost
 
-The trigger is syntax, one pass: an attribute of a listed name with a literal value, or an object
-literal argument holding one. Only then are the facts asked: the call graph (once per module,
+The trigger is syntax, one pass: an attribute of a listed name with a literal value (or a name or
+an operator), or an object literal argument holding one. Only then are the facts asked (the
+constants and the effects oracle only for a value not a literal form): the call graph (once per module,
 the host's aliases read once with it: `aliases_are_read_once` holds n candidates under n aliases
 to linear time), a hash lookup per candidate, the object's keys and the options fact (one pass
 each), the prototype evidence (one search of the source per module), the `<Show>` lowering (once per module)

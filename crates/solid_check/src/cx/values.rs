@@ -56,10 +56,15 @@ impl CheckCx<'_, '_> {
             }
             let outside = self.outside();
             let program = &self.module.program;
-            // The comments' kinds are read only where the answer matters (no module syntax).
+            // The comments' kinds are read only where the answer matters (no module syntax);
+            // a JSX pragma's runtime only where one is there (`Calls::solid_jsx`'s reading).
             let solid_jsx = solid_semantic::script::is_script(program)
                 && solid_semantic::script::jsx_file(self.module.source_type)
-                && !self.comments().all().intersects(Kinds::JSX_PRAGMA);
+                && !(self.comments().all().intersects(Kinds::JSX_PRAGMA)
+                    && solid_syntax::comments::other_jsx_runtime(
+                        &program.comments,
+                        program.source_text,
+                    ));
             solid_semantic::Values::find(
                 program,
                 &self.facts.scoping,

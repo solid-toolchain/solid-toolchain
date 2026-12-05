@@ -3,14 +3,17 @@
 //! passing the same binding at two keys) and `PropConstancy::inert_method` (a method of the props
 //! called with the object as `this`, inert). A site not seen is `Unknown(Sites)` for every key; a
 //! site that spreads a binding, or whose spread, namespaced or `__proto__` attribute hides its
-//! keys, is `Unknown` there; a key given twice at a site is its last writer there. Runtime agreement for the readers that ask it: `solid_equiv`'s
-//! `prop_constancy` and `signal_writes` probes.
+//! keys, is `Unknown` there; a key given twice at a site is its last writer there.
+//! `PropConstancy::constant`: the one primitive every site passes at a key, when the module's
+//! constants know it at each. Runtime agreement for the readers that ask it: `solid_equiv`'s
+//! `prop_constancy`, `signal_writes` and `no_module_scope_reactive_primitive` probes.
 
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::calls::{Calls, FnId, Host};
 use solid_semantic::evaluation::{Evaluation, Inputs};
 use solid_semantic::prop_constancy::{Aliasing, PropConstancy, SiteValue, Unproven};
+use solid_semantic::values::Const;
 use solid_semantic::{AnalysisOptions, Imports, Needs, Origins, Values, analyze, build_scoping};
 
 #[path = "../../solid_check/tests/support/scaling.rs"]
@@ -35,12 +38,14 @@ fn with_fact<T>(source: &str, ask: impl FnOnce(&PropConstancy, FnId) -> T) -> T 
     };
     let evaluation = Evaluation::new();
     let analyzed = analyze(&module, Needs::JSX, &AnalysisOptions::default());
-    let found = PropConstancy::find(
+    let found = PropConstancy::find_reading(
         &module.program,
         &scoping,
         &calls,
         analyzed.jsx(),
         &|expression| evaluation.of(&inputs, expression).never_changes(),
+        &|_| false,
+        &values,
     );
     let at = source.find("/*C*/").expect("a /*C*/ marker") as u32;
     ask(&found, calls.enclosing(at))
@@ -58,6 +63,10 @@ fn aliased(source: &str, a: &str, b: &str) -> Aliasing {
 
 fn inert_method(source: &str, key: &str) -> bool {
     with_fact(source, |found, id| found.inert_method(id, key))
+}
+
+fn constant(source: &str, key: &str) -> Option<Const> {
+    with_fact(source, |found, id| found.constant(id, key))
 }
 
 /// `C`, rendered by `sites` (an `App` of `p`), after `declarations`.
@@ -654,6 +663,87 @@ fn inert_methods() {
 /// n tags each spreading one `const` of n keys and passing one attribute, asked about a key
 /// and an aliasing: each `const`'s keys added once per component (not once per site), each
 /// site's `const`s looked up only for the key asked, each answer linear in the sites.
+/// The one primitive every site passes (research C1 for `no-module-scope-reactive-primitive`'s
+/// props premise): written in place or through a `const` the constants know, by a tag's
+/// attribute, a literal spread, a direct call's literal; absent is `undefined`. Anything else at
+/// any site, a site not seen or hiding its keys, two values, is `None`.
+#[test]
+fn the_one_constant_every_site_passes() {
+    let seen = || Some(Const::String("s".into()));
+    // A string attribute, a literal, an untagged template, a `const`, a literal spread, a
+    // direct call's literal: one value.
+    let same = module(
+        "const K = \"s\";",
+        "<C a=\"s\" /><C a={\"s\"} /><C a={`s`} /><C a={K} /><C {...{ a: \"s\" }} />",
+    );
+    assert_eq!(constant(&same, "a"), seen());
+    assert_eq!(
+        constant(&format!("{same}C({{ a: \"s\" }});\n"), "a"),
+        seen()
+    );
+    // Absent everywhere: `undefined`; an attribute with no value: `true`; a number.
+    assert_eq!(constant(&same, "zzz"), Some(Const::Undefined));
+    assert_eq!(
+        constant(&module("", "<C on /><C on={true} />"), "on"),
+        Some(Const::Bool(true))
+    );
+    assert_eq!(
+        constant(&module("", "<C n={-1} /><C n={-1} />"), "n"),
+        Some(Const::Number(-1.0))
+    );
+    // A key's last writer at its site.
+    assert_eq!(
+        constant(&module("", "<C a=\"x\" {...{ a: \"s\" }} />"), "a"),
+        seen()
+    );
+    // Two values, or a site that leaves the key `undefined`.
+    for sites in [
+        "<C a=\"s\" /><C a=\"t\" />",
+        "<C a=\"s\" /><C />",
+        "<C a={0} /><C a={-0} />",
+        "<C a=\"s\" /><C a={p.a} />",
+        "<C a=\"s\" /><C a={p} />",
+    ] {
+        assert_eq!(constant(&module("", sites), "a"), None, "{sites}");
+    }
+    // Not a primitive the constants know: a new object at each evaluation (an object or array
+    // literal, a function), a call, a `let`, a fold through a built-in a program may replace, a
+    // value chosen by a condition.
+    for (declarations, value) in [
+        ("", "{{ x: 1 }}"),
+        ("", "{[1]}"),
+        ("", "{() => 1}"),
+        ("", "{String(1)}"),
+        ("let L = \"s\";", "{L}"),
+        ("const B = String(1);", "{B}"),
+        ("const A = [1, 2].join();", "{A}"),
+        ("", "{p.on ? \"s\" : \"t\"}"),
+    ] {
+        let source = module(declarations, &format!("<C a={value} /><C a={value} />"));
+        assert_eq!(constant(&source, "a"), None, "{value}");
+    }
+    // A site hiding its keys, spreading a binding or a `const`, a row, a site not seen.
+    for (declarations, sites) in [
+        ("", "<C a=\"s\" {...p} />"),
+        ("const O = { b: 1 };", "<C a=\"s\" {...O} />"),
+        ("", "<C a=\"s\" on:click={p} />"),
+        ("", "<C a=\"s\" __proto__={p} />"),
+    ] {
+        let source = module(declarations, &format!("<C a=\"s\" />{sites}"));
+        assert_eq!(constant(&source, "a"), None, "{sites}");
+    }
+    let rows = "const ROWS = [{ a: \"s\" }, { a: \"s\" }];\nfunction C(props) { /*C*/ return <b>{props.a}</b>; }\nexport const App = () => <>{ROWS.map(C)}</>;\n";
+    assert_eq!(constant(rows, "a"), None);
+    let exported = "export function C(props) { /*C*/ return <b>{props.a}</b>; }\nexport const App = () => <C a=\"s\" />;\n";
+    assert_eq!(constant(exported, "a"), None);
+    // A key `Object.prototype` holds: absent, the prototype's; passed at every site, its value.
+    assert_eq!(constant(&module("", "<C /><C />"), "toString"), None);
+    assert_eq!(
+        constant(&module("", "<C toString=\"s\" />"), "toString"),
+        seen()
+    );
+}
+
 #[test]
 fn values_over_spread_sites_cost_linear_work() {
     let source = |n: usize| {
@@ -683,6 +773,7 @@ fn values_over_spread_sites_cost_linear_work() {
                     found.values(id, "k0").map(Iterator::count),
                     found.aliased(id, "a", "b"),
                     found.inert_method(id, "f"),
+                    found.constant(id, "b"),
                 )
             })
         },

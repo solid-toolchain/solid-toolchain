@@ -119,7 +119,7 @@ impl Check for NoStoreMutationOutsideSetter {
         let calls = cx.calls();
         let stores: FxHashMap<NodeId, (SolidPrimitive, SymbolId)> = calls
             .primitive_calls()
-            .filter(|(_, call)| call.proven && call.arity.is_some())
+            .filter(|(_, call)| call.proven && !call.spread)
             .filter_map(|(node, call)| {
                 let symbol = call.getter.or(call.result)?;
                 (calls.tracked(symbol) == Some(Tracked::Store))

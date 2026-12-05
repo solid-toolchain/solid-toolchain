@@ -4,6 +4,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Statement};
+use oxc_span::GetSpan;
 use solid_kernel::SourceType;
 use solid_semantic::calls::{SolidComponent, SolidPrimitive};
 use solid_semantic::defaults::{self, Restates};
@@ -143,4 +144,77 @@ fn the_table() {
             assert!(defaults::NAMES.contains(&default.name), "{}", default.name);
         }
     }
+}
+
+/// `defaults::restated` over the options object `text`, with `folds` answering for the values
+/// that are not literal forms: each restated option's index and how it is written, or the
+/// reason it refuses.
+fn restated(
+    text: &str,
+    folds: impl Fn(&str) -> bool,
+) -> Result<Vec<(usize, defaults::Written)>, defaults::Observes> {
+    let allocator = Allocator::default();
+    let source = format!("({text});");
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let Some(Statement::ExpressionStatement(statement)) = module.program.body.first() else {
+        panic!("{text}");
+    };
+    let Expression::ObjectExpression(object) = statement.expression.without_parentheses() else {
+        panic!("{text}");
+    };
+    let keys = solid_semantic::values::keys(object, |_| solid_semantic::Value::Unknown);
+    let options = SolidPrimitive::CreateMemo.defaults().unwrap();
+    defaults::restated(object, options, &keys, |value, default| {
+        assert!(!default, "{text}: createMemo's defaults are false");
+        folds(&source[value.span().start as usize..value.span().end as usize])
+    })
+    .map(|list| {
+        list.into_iter()
+            .map(|restated| (restated.property, restated.written))
+            .collect()
+    })
+}
+
+/// A value not a literal form restates the default only on the caller's proof (`folds`, asked
+/// of a listed option's value alone); one it does not prove is a sibling like any other.
+#[test]
+fn restated_asks_the_caller_of_other_forms() {
+    use defaults::{Observes, Written};
+    assert_eq!(
+        restated("{ lazy: false, sync: !!0 }", |_| true),
+        Ok(vec![(0, Written::Literal), (1, Written::Folded)])
+    );
+    assert_eq!(
+        restated("{ lazy: false, sync: !!0 }", |_| false),
+        Ok(vec![(0, Written::Literal)])
+    );
+    // A name the caller does not prove may be a function Solid calls on the object.
+    assert_eq!(
+        restated("{ lazy: false, sync: K }", |_| false),
+        Err(Observes::Receiver)
+    );
+    assert_eq!(
+        restated("{ lazy: K }", |_| true),
+        Ok(vec![(0, Written::Folded)])
+    );
+    // Never asked of a literal, an unlisted name, a computed key, or a second definition's
+    // twin; and a second definition refuses both.
+    assert_eq!(
+        restated("{ name: K, lazy: false }", |value| panic!(
+            "asked of {value}"
+        )),
+        Err(Observes::Receiver)
+    );
+    assert_eq!(
+        restated("{ [\"lazy\"]: !!0 }", |value| panic!("asked of {value}")),
+        Err(Observes::Unkeyed(solid_semantic::values::Unkeyed::Computed))
+    );
+    assert_eq!(restated("{ lazy: !!0, lazy: false }", |_| true), Ok(vec![]));
+    // An accessor refuses before anything is asked.
+    assert_eq!(
+        restated("{ get name() { return 1; }, lazy: !!0 }", |value| panic!(
+            "asked of {value}"
+        )),
+        Err(Observes::Accessor)
+    );
 }

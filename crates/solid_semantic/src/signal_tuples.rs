@@ -150,6 +150,7 @@ impl SignalTuples {
             .filter(|(_, call)| {
                 call.primitive == SolidPrimitive::CreateSignal
                     && call.proven
+                    && !call.spread
                     && call.arity.is_some_and(|arity| arity <= 1)
                     && (call.getter.is_some() || call.setter.is_some())
             })
