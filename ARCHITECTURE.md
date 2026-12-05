@@ -943,6 +943,14 @@ consumer's. `crates/solid_check/README.md` holds the audit: each decision a rule
 syntax, what it reads now, and what is kept because it is the rule's definition
 (eslint-plugin-solid's naming conventions, JSX's native tags, control flow).
 
+- *Value kinds* (`Calls::kind`, fact C2; no rule reads it yet): what every value a proven
+  `createSignal` or `createOptimistic` holds is (`Primitive`, `DenseArray`, `PlainObject`, or
+  `Unknown` with its reason), its first argument and every setter write built in place joined
+  (an updater through its parameter: a least fixed point over the signal's own writes), an
+  array or an object kept only when nothing may change it in place (`Unkinded::Shared`); any
+  other setter use is an escape. Found per signal on its first question. Store paths are not
+  followed (`Unkinded::Store`); the realm's built-ins are intact, as for `Origins::dense_array`.
+
 *Tests.* `crates/solid_check/tests/` (per rule, and server code); `crates/solid_diff/tests/
 checks.rs` over the 4,794 JSX inputs (in-repo and corpus): every diagnostic on an in-repo input
 listed in `checks.golden` and reviewed, every suggestion (462) compiles and removes one
