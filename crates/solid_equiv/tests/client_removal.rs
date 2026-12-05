@@ -3,7 +3,8 @@
 //! only a server function reads, in a pattern position, with `helper` (from `./util.mjs`) in its
 //! default, key or initializer, and calls `helper` from client code too. Before #206's fix the
 //! removed element's default was counted twice, `helper` reached zero, and its import went: the
-//! client build threw a `ReferenceError`.
+//! client build threw a `ReferenceError`. Beside them, #219: a value sharing its name with a
+//! TypeScript type, which the client kept (and the server-only module with it).
 //!
 //! Every module is built for the client and the server, in production and development, as
 //! JavaScript and as TypeScript, and run:
@@ -14,6 +15,9 @@
 //! - each client build, whose client function gives the same result, beside a `./db.server.mjs`
 //!   that throws when loaded: the server-only module, and the code reading it, is still gone
 //!   from the client (its text is checked too).
+//!
+//! A TypeScript-only module (#219's) runs as written with its types stripped, and in the four
+//! TypeScript builds: the JavaScript ones cannot parse it.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -70,6 +74,37 @@ const SHAPES: &[&str] = &[
     "let { a = helper() } = db.find();\nexport function reset() { a = 1; }",
     "let [a = helper()] = db.find();\nexport function reset() { a = 1; }",
     "let { x: { a = helper() } = {} } = db.find();\nexport function reset() { a = 1; }",
+];
+
+/// #219: a value sharing its name with a type (one merged symbol, the type first) goes as if
+/// the type were not there. TypeScript only: run as written with its types stripped, and in the
+/// four TypeScript builds.
+const TYPED: &[&str] = &[
+    // #219 as filed.
+    "type a = string;\nconst a = db.find();",
+    "type a = string;\nconst { a = helper() } = db.find();",
+    "interface a {}\nconst a = db.find();",
+    "interface a { x: number }\nconst [a = helper()] = db.find();",
+    // Ambient and exported types: `export type` exports the type alone.
+    "declare interface a {}\nconst a = db.find();",
+    "export type a = string;\nconst a = db.find();",
+    "export interface a {}\nlet a = db.find();",
+    // The type in the removed value's own annotation.
+    "type a = { n: string };\nconst a: a = db.find();",
+    "interface a { n: string }\nconst { a = helper() }: { a: a } = db.find();",
+    // A class, both a type and a value, merged with an interface.
+    "interface a { y: unknown }\nclass a { x = helper(); y = db.find(); }",
+    // A function and its overload signature.
+    "type a = () => unknown;\nfunction a(): unknown;\nfunction a(x?: unknown) { return [x, db.find()]; }",
+    // A `.d.ts`-style ambient value: nothing runs.
+    "interface a {}\ndeclare const a: a;\nexport const n = 1;",
+    // The type named by kept client code, and `typeof` the value in a kept type: erased.
+    "type a = { n: unknown };\nconst a = db.find();\nexport const typed: a = { n: helper() };",
+    "type a = string;\nconst a = db.find();\nexport type T = typeof a;",
+    "interface a {}\nconst a = db.find();\nexport function typed(x: a): a { return x; }",
+    // A binding the client writes keeps it, without its value.
+    "type a = string;\nlet a = db.find();\nexport function reset() { a = \"x\"; }",
+    "interface a {}\nclass a { y = db.find(); }\nexport function reset() { a = class {}; }",
 ];
 
 /// Server functions in a removed element's default: the generated `createServerReference`
@@ -162,15 +197,20 @@ const BUILDS: [(bool, bool, &str); 8] = [
     (true, true, "development"),
 ];
 
-/// Runs each source as written and in every build; `client_probe` reads what the client build
-/// can (its client functions), `server_probe` that and the server functions.
-fn check(sources: &[String], client_probe: &str, server_probe: &str) {
+/// Runs each source as written and in every build (the TypeScript ones alone, its types
+/// stripped as written, for `typed` sources); `client_probe` reads what the client build can
+/// (its client functions), `server_probe` that and the server functions.
+fn check(sources: &[String], typed: bool, client_probe: &str, server_probe: &str) {
+    let builds: Vec<_> = BUILDS
+        .into_iter()
+        .filter(|(typescript, _, _)| *typescript || !typed)
+        .collect();
     let mut modules = Vec::new();
     let mut failures = Vec::new();
     for source in sources {
-        modules.push(module(source, "server", false, client_probe));
-        modules.push(module(source, "server", false, server_probe));
-        for (typescript, client, env) in BUILDS {
+        modules.push(module(source, "server", typed, client_probe));
+        modules.push(module(source, "server", typed, server_probe));
+        for &(typescript, client, env) in &builds {
             let code = compile(source, typescript, client, env);
             if client && (code.contains("db.server") || code.contains("db.")) {
                 failures.push(format!("server-only code in the client build:\n{code}"));
@@ -184,16 +224,16 @@ fn check(sources: &[String], client_probe: &str, server_probe: &str) {
         }
     }
     let results = run(&modules);
-    for (source, results) in sources.iter().zip(results.chunks(2 + BUILDS.len())) {
-        let [written_client, written_server, builds @ ..] = results else {
-            unreachable!("ten runs a source");
+    for (source, results) in sources.iter().zip(results.chunks(2 + builds.len())) {
+        let [written_client, written_server, results @ ..] = results else {
+            unreachable!("two runs as written a source");
         };
         if !written_client.starts_with("ok ") || !written_server.starts_with("ok ") {
             failures.push(format!(
                 "as written: {written_client} / {written_server}\n{source}"
             ));
         }
-        for ((typescript, client, env), result) in BUILDS.iter().zip(builds) {
+        for ((typescript, client, env), result) in builds.iter().zip(results) {
             let expected = if *client {
                 written_client
             } else {
@@ -215,6 +255,7 @@ fn a_removed_pattern_element_keeps_what_the_client_still_uses() {
     let sources: Vec<String> = SHAPES.iter().map(|shape| source(shape)).collect();
     check(
         &sources,
+        false,
         "async (m) => [m.client(), m.reset?.() ?? null, m.zz ?? null]",
         "async (m) => [m.client(), m.reset?.() ?? null, m.zz ?? null, await m.list()]",
     );
@@ -231,7 +272,20 @@ fn a_removed_default_keeps_the_generated_import() {
         .collect();
     check(
         &sources,
+        false,
         "async (m) => [typeof m.read]",
         "async (m) => [typeof m.read, typeof (await m.read())]",
+    );
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_value_named_like_a_type_goes_past_it() {
+    let sources: Vec<String> = TYPED.iter().map(|shape| source(shape)).collect();
+    check(
+        &sources,
+        true,
+        "async (m) => [m.client(), m.reset?.() ?? null, typeof m.typed, m.n ?? null]",
+        "async (m) => [m.client(), m.reset?.() ?? null, typeof m.typed, m.n ?? null, await m.list()]",
     );
 }
