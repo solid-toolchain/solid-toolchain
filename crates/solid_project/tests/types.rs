@@ -359,7 +359,8 @@ fn prefer_for_needs_an_array_proven_by_the_types() {
     let reply = Answering(Answer::No).answer(&batch);
     assert!(p.apply_types(&batch, reply).is_empty());
     assert!(shown(&p, "/p/list.tsx").is_empty());
-    // An array's: reported, with the `<For>` fix.
+    // An array's: reported, without the `<For>` fix (a declared type proves no dense array,
+    // #171).
     let mut p = project(&[("/p/list.tsx", list)]);
     let batch = p.type_plan();
     let reply = Answering(Answer::Yes).answer(&batch);
@@ -369,7 +370,7 @@ fn prefer_for_needs_an_array_proven_by_the_types() {
         ["solid/prefer-for: props.items.map((i) => <li>{i}</li>)"]
     );
     let file = p.graph().file("/p/list.tsx").unwrap();
-    assert_eq!(p.diagnostics(file)[0].suggestions.len(), 1);
+    assert!(p.diagnostics(file)[0].suggestions.is_empty());
 }
 
 #[test]

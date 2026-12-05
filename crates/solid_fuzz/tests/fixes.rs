@@ -2572,6 +2572,12 @@ const NARROWED: &[&str] = &[
     "fixes/no-destructure-loop-test.tsx",
     "fixes/no-destructure-assigned-source.tsx",
     "fixes/no-destructure-nocheck-digit.tsx",
+    // The round 2 review's: a `for…of`/`for…in` head's write (TS2339, TS2551), a prop written
+    // under `// @ts-nocheck`, and a write through an alias of a props member (both render
+    // "after" where the original rendered "before").
+    "fixes/no-destructure-for-head.tsx",
+    "fixes/no-destructure-write-nocheck.tsx",
+    "fixes/no-destructure-write-alias.tsx",
 ];
 
 #[test]
@@ -2589,6 +2595,27 @@ fn a_narrowing_the_fix_would_lose_gets_no_fix() {
             );
         }
     }
+}
+
+/// #171 round 2 review: a binding the facts prove an array may be sparse (`rows.length = 2`):
+/// `.map` skips the hole, `<For>` renders a row for it. `solid/prefer-for` reports it, and
+/// offers `<For>` only over a dense array made where it is written.
+#[test]
+fn a_sparse_array_gets_no_for() {
+    let path = "fixes/prefer-for-sparse-binding.tsx";
+    let source =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+            .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/prefer-for"),
+    );
+    assert!(
+        offers.is_empty(),
+        "{path}: {:?}",
+        offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+    );
 }
 
 /// #170: the type half runs under `noUncheckedIndexedAccess`, with `strictNullChecks` and

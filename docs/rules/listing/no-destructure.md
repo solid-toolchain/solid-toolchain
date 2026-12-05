@@ -38,7 +38,12 @@
   (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
   `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in
   a function of the component's own (a handler: with the prop absent, the error names the
-  callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61). It owns destructuring props; `solid/reactivity` the reads bound whole
+  callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61).
+  No fix, in any file, where the component writes what a moved read could see: any member
+  written (an assignment of any kind, `++`/`--`, a destructuring assignment's or a
+  `for…in`/`for…of` head's target), a `delete`, a props object's binding or a replaced local
+  written; nor where TypeScript's narrowing of a local would be lost, or whether TypeScript
+  checks the file is unknowable (a pragma its versions read apart) (#170). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
 
 ## lint-design-status

@@ -561,3 +561,52 @@ fn a_pragma_typescript_versions_read_apart_is_unknown() {
         assert_eq!(scope(header, "a.js"), (false, js), "{header:?}");
     }
 }
+
+/// #170 round 2 review: only a directive line, matched as a whole comment, is spelled like a
+/// pragma. Prose that mentions one (`ts-check` in a sentence, `@ts-nocheck` after other words)
+/// never changes the coverage: a canonical pragma before or after it decides, and JavaScript
+/// with neither is the host's.
+#[test]
+fn prose_that_mentions_a_pragma_changes_nothing() {
+    let scope = |header: &str, name: &str, programs: TypeScope| {
+        let source = format!("{header}\nexport const x = 1;\n");
+        let allocator = Allocator::default();
+        let document = Document::new(&source, name);
+        let module = solid_syntax::parse(&allocator, &document).unwrap();
+        (
+            ambiguous(&module.program),
+            TypeScope::of(&module.program, programs),
+        )
+    };
+    let prose = [
+        "// Documentation mentions ts-check here.",
+        "// TODO: drop @ts-nocheck once typed",
+        "// see ts-nocheck",
+        "// eslint-disable-next-line -- @ts-check is in the header",
+        "// ts-check",
+    ];
+    for line in prose {
+        for (pragma, expected) in [
+            ("// @ts-check", TypeScope::Checked),
+            ("// @ts-nocheck", TypeScope::Unchecked),
+        ] {
+            for header in [format!("{pragma}\n{line}"), format!("{line}\n{pragma}")] {
+                for programs in [TypeScope::Checked, TypeScope::Unchecked, TypeScope::Unknown] {
+                    assert_eq!(
+                        scope(&header, "a.js", programs),
+                        (false, expected),
+                        "{header:?}"
+                    );
+                }
+            }
+        }
+        for programs in [TypeScope::Checked, TypeScope::Unchecked, TypeScope::Unknown] {
+            assert_eq!(scope(line, "a.js", programs), (false, programs), "{line:?}");
+        }
+        assert_eq!(
+            scope(line, "a.ts", TypeScope::Unknown),
+            (false, TypeScope::Checked),
+            "{line:?}"
+        );
+    }
+}

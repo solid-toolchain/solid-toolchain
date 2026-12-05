@@ -185,15 +185,24 @@ fn prefer_for_invalid() {
         let typed = |source: &str| check_typed("solid/prefer-for", source, |_, _| Answer::Yes).0;
         let found = typed(source);
         assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
-        // A rest parameter (6) cannot be `<For>`'s child; an index (7) is read as its accessor.
+        // No fix on a type-only proof (#171): a declared array may be sparse, or no array.
+        assert!(
+            found[0].suggestions.is_empty(),
+            "invalid[{index}]: {source}"
+        );
+        // Over a dense array made in place: a rest parameter (6) cannot be `<For>`'s child; an
+        // index (7) is read as its accessor.
+        let dense = source.replace("props.data", "[...props.data]");
+        let found = typed(&dense);
+        assert_eq!(found.len(), 1, "invalid[{index}]: {dense}");
         assert_eq!(
             found[0].suggestions.len(),
             usize::from(index != 6),
-            "invalid[{index}]: {source}"
+            "invalid[{index}]: {dense}"
         );
         for suggestion in &found[0].suggestions {
-            let fixed = suggestion.apply(source);
-            assert_eq!(typed(&fixed), [], "{source}\n=>\n{fixed}");
+            let fixed = suggestion.apply(&dense);
+            assert_eq!(typed(&fixed), [], "{dense}\n=>\n{fixed}");
         }
     }
 }

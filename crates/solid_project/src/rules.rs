@@ -413,6 +413,12 @@ pub fn collect_uses(
         return UseCandidates::none();
     };
     let program = &module.program;
+    // A pragma TypeScript versions may read apart: whether TypeScript checks the file, which
+    // the rule's gates rest on, is unknowable, so the rule is silent there (as every rule
+    // reading the coverage is: `solid_check::run_typed`).
+    if solid_semantic::pragmas::ambiguous(program) {
+        return UseCandidates::none();
+    }
     // A signal comes from an import: Solid's primitives, or another module's export.
     let bindings: FxHashMap<&str, (&str, Imported)> = shared
         .imports(module)

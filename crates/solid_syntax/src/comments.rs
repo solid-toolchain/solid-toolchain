@@ -536,29 +536,27 @@ pub fn ts_check_canonical(body: &str) -> Option<bool> {
     }
 }
 
-/// Whether a line comment's body is spelled like a `@ts-check` or `@ts-nocheck` pragma in some
-/// form: it names one (ASCII case aside, `@ts-nocheck2`, `@ts-checked` included), or
-/// TypeScript 6's reading (`/^\/\/\/?\s*@([^\s:]+)/`: any Unicode space after `//`, the name
-/// lower-cased by Unicode rules) or 7's ([`ts_check_pragma`]) takes it as one. Where such a
-/// comment is not [`ts_check_canonical`], the TypeScript versions may disagree on it
-/// (`//\u{a0}@ts-nocheck` is a pragma to 6 alone, `// @ts-nocheck2` to 7 alone).
+/// Whether a line comment's body is, as a whole, a directive line naming `@ts-check` or
+/// `@ts-nocheck` in some spelling: an optional third `/`, whitespace of any kind, `@`, then a
+/// name (up to whitespace or `:`) that begins with `ts-check` or `ts-nocheck`, lower-cased by
+/// Unicode rules (`@ts-nocheck2`, `@TS-Checked`, `\u{a0}@ts-nocheck`): every comment TypeScript
+/// 6 (`/^\/\/\/?\s*@([^\s:]+)/`) or 7 ([`ts_check_pragma`]) takes as a pragma, and its near
+/// misses. Prose that mentions the pragma (`// see ts-check`,
+/// `// TODO @ts-nocheck`) is no directive line. Where such a line is not
+/// [`ts_check_canonical`], the TypeScript versions may disagree on it.
 pub fn ts_check_like(body: &str) -> bool {
     let separator = |c: char| is_js_whitespace(c) || c == '\u{feff}';
-    let typescript_6 = || {
-        let content = body.strip_prefix('/').unwrap_or(body);
-        let Some(rest) = content.trim_start_matches(separator).strip_prefix('@') else {
-            return false;
-        };
-        let end = rest
-            .find(|c: char| separator(c) || c == ':')
-            .unwrap_or(rest.len());
-        let name = rest[..end].to_lowercase();
-        name == "ts-check" || name == "ts-nocheck"
+    let content = body.strip_prefix('/').unwrap_or(body);
+    let Some(rest) = content.trim_start_matches(separator).strip_prefix('@') else {
+        return false;
     };
-    contains_ignore_ascii_case(body, "ts-check")
-        || contains_ignore_ascii_case(body, "ts-nocheck")
-        || ts_check_pragma(body).is_some()
-        || typescript_6()
+    let end = rest
+        .find(|c: char| separator(c) || c == ':')
+        .unwrap_or(rest.len());
+    // Lower-cased by Unicode rules, as TypeScript 6 does (U+212A is a `k`); TypeScript 7's
+    // name, a run of ASCII letters and `-` from the same start, begins this one.
+    let name = rest[..end].to_lowercase();
+    name.starts_with("ts-check") || name.starts_with("ts-nocheck")
 }
 
 /// A coverage pragma as Babel's coverage handling reads it, `/^\s*(istanbul|c8)\s+ignore\b/`

@@ -503,6 +503,20 @@ pub fn run_typed(
     shared: &Shared,
 ) -> Checked {
     let mut out = Checked::default();
+    // A pragma TypeScript versions may read apart (`solid_semantic::pragmas::ambiguous`): whether
+    // TypeScript checks the file is unknowable, so every rule whose reports rest on it
+    // ([`Needs::COVERAGE`]) is silent there, neither reporting nor asking the host.
+    let kept: Vec<RuleSetting>;
+    let rules = if solid_semantic::pragmas::ambiguous(&module.program) {
+        kept = rules
+            .iter()
+            .filter(|setting| !setting.check.needs().contains(Needs::COVERAGE))
+            .copied()
+            .collect();
+        &kept[..]
+    } else {
+        rules
+    };
     if rules.is_empty() {
         return out;
     }

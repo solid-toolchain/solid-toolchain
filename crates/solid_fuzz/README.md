@@ -291,6 +291,25 @@ half before and passes after (the rule offers the fragment alone there):
   union type: TS2339), `components-return-once-this-guard.tsx` (S1: a `this is` method guard,
   `props.shape.isCircle()`: TS2339).
 
+### Fixed findings (#170, #171: the round 2 review)
+
+Each a reproduction in `fixes/` that fails the gate before (on `5e6b1e0e`) and is offered no
+fix after:
+
+- `no-destructure-for-head.tsx`: a `for…of` head writing the prop (`for (props.inbox of …)`)
+  and a `for…in` head writing a member narrowed the property read the fix wrote: TS2339,
+  TS2551.
+- `no-destructure-write-nocheck.tsx` (under `// @ts-nocheck`) and
+  `no-destructure-write-alias.tsx` (`const alias = props.inbox; alias.value = …`): the moved
+  read rendered `<b>after</b>` where the local rendered `<b>before</b>`. `no-destructure` now
+  withholds its fix wherever the component writes a member, deletes, or writes a props binding,
+  in every file.
+- `prefer-for-sparse-binding.tsx`: a `const` holding an array literal made sparse
+  (`rows.length = 2`): `.map` skipped the hole, `<For>` rendered a row for it. `prefer-for` now
+  fixes only a dense array made where it is written (`Origins::dense_array`); a type-only
+  proof is reported without a fix (the type layer's reproductions, which this gate cannot
+  answer, are `solid_check`'s tests: `types.rs`, `prefer_for_type_only_proofs_report_without_a_fix`).
+
 ### Fixed findings (#146)
 
 The third eslint audit's wrong fixes (items 2, 3 and 6), each a reproduction in `fixes/` that

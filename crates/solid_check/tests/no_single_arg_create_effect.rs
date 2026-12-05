@@ -358,15 +358,47 @@ fn pragmas_as_typescript_reads_them() {
         };
         assert_eq!(run.go(&source), (expected, 0), "{source}");
     }
-    // Not the pragma's name, but spelled like it (TypeScript 6 and 7 read such spellings
-    // apart: #170 review): the file's coverage is unknown, so nothing is reported, the case
-    // left to the type layer's answer.
-    let source = format!("// @ts-nocheckish\n{body}");
-    let run = Run {
-        programs: TypeScope::Checked,
-        ..Run::dialect(SourceType::ts())
-    };
-    assert_eq!(run.go(&source), (vec![], 1), "{source}");
+    // A directive line spelled like the pragma, not canonically (TypeScript 6 and 7 may read
+    // it apart: #170 reviews): whether TypeScript checks the file is unknowable, so the rule
+    // is silent, nothing reported and nothing asked, whatever the host's programs say.
+    for pragma in [
+        "// @ts-nocheckish",
+        "// @ts-check2",
+        "//\u{a0}@ts-nocheck",
+        "// @ts-check\n// @ts-nocheck2",
+    ] {
+        for (source_type, programs) in [
+            (SourceType::ts(), TypeScope::Checked),
+            (SourceType::jsx(), TypeScope::Unchecked),
+            (SourceType::jsx(), TypeScope::Unknown),
+        ] {
+            let source = format!("{pragma}\n{body}");
+            let run = Run {
+                programs,
+                ..Run::dialect(source_type)
+            };
+            assert_eq!(run.go(&source), (vec![], 0), "{source}");
+        }
+    }
+    // Prose that mentions the pragma is no directive line: a canonical pragma before it decides
+    // (round 2 review: `// @ts-check` then prose duplicated TS2554 where the project does not
+    // check JavaScript; `// @ts-nocheck` then prose dropped the report).
+    for (pragma, expected) in [("// @ts-check", vec![]), ("// @ts-nocheck", one.clone())] {
+        for prose in [
+            "// Documentation mentions ts-check here.",
+            "// TODO: drop @ts-nocheck once typed",
+            "// see ts-nocheck",
+        ] {
+            let source = format!("{pragma}\n{prose}\n{body}");
+            for programs in [TypeScope::Checked, TypeScope::Unchecked, TypeScope::Unknown] {
+                let run = Run {
+                    programs,
+                    ..Run::dialect(SourceType::jsx())
+                };
+                assert_eq!(run.go(&source), (expected.clone(), 0), "{source}");
+            }
+        }
+    }
 }
 
 /// `solid-js`'s server entry runs a one-function effect (`serverEffect`): reported only where

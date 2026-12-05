@@ -67,10 +67,19 @@
 //! and whatever is given to a call made as a statement, an optional one too (an assertion
 //! function's: `assert(typeof a === "string")`), with the `const`s they read followed (an
 //! aliased condition, a destructured discriminant: `const { kind } = item`). Where that evidence
-//! is uncertain the fix is withheld: a `const` not found where it is looked for, an assignment
-//! to anything under the root the replaced reads start at (`props.inbox = …`, which narrows
-//! `props.inbox` by what it assigns) or under a replaced local, and a pragma TypeScript versions
-//! read apart (the file treated as checked).
+//! is uncertain the fix is withheld: a `const` not found where it is looked for, and a pragma
+//! TypeScript versions read apart (`solid_semantic::pragmas::ambiguous`: whether TypeScript
+//! checks the file is unknowable).
+//!
+//! Nor, in any file (checked, unchecked or `// @ts-nocheck`), where the component writes
+//! anything the moved reads could see: a member written in any way (`=`, a compound
+//! assignment, `++`/`--`, a destructuring assignment's target, a `for…in`/`for…of` head:
+//! `for (props.inbox of list)`), since the object may be the props, a props member or an alias
+//! of either (`const box = props.inbox; box.value = …`); a `delete`; a props object's binding
+//! written (`props = other`); a replaced local written. TypeScript narrows a reference by what
+//! is assigned to it, and the read moved to the use sees the new value where the local kept
+//! the old one. Any member write withholds the fix, an unrelated object's too (`ref.current =
+//! el`): a cost in fixes for a rule with no alias tracking.
 //!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
@@ -355,12 +364,17 @@ impl<'a> Scan<'_, '_, 'a> {
             }
         }
         if !members.is_empty() {
-            self.members(component, &members);
+            self.members(component, &members, &props);
         }
     }
 
     /// The prop values destructured whose locals the JSX reads where the compiler tracks it.
-    fn members(&mut self, component: ComponentFn<'_, 'a>, members: &[Member<'_, 'a>]) {
+    fn members(
+        &mut self,
+        component: ComponentFn<'_, 'a>,
+        members: &[Member<'_, 'a>],
+        objects: &FxHashSet<SymbolId>,
+    ) {
         // Each local: its member, and the pattern it is bound by.
         let mut locals: FxHashMap<SymbolId, usize> = FxHashMap::default();
         for (index, member) in members.iter().enumerate() {
@@ -421,7 +435,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 "Destructuring `{source}` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `{name}` keeps the member read then, and never sees a new `{source}` from the parent nor a member replaced on it. Read the member where it is used{read}",
                 source = member.source
             );
-            let fix = self.member_fix(component, member);
+            let fix = self.member_fix(component, member, objects);
             self.found.push((member.pattern.span(), message, fix));
         }
     }
@@ -431,8 +445,12 @@ impl<'a> Scan<'_, '_, 'a> {
         &self,
         component: ComponentFn<'_, 'a>,
         member: &Member<'_, 'a>,
+        objects: &FxHashSet<SymbolId>,
     ) -> Option<Suggestion> {
-        if member.declaration.declarations.len() != 1 || self.reads_arguments(component) {
+        if member.declaration.declarations.len() != 1
+            || self.reads_arguments(component)
+            || self.coverage_unknowable()
+        {
             return None;
         }
         let mut accesses: FxHashMap<SymbolId, (String, bool)> = FxHashMap::default();
@@ -470,6 +488,7 @@ impl<'a> Scan<'_, '_, 'a> {
         let narrow = Narrow::of(self.cx, component, &props, &accesses);
         let mut uses = Uses::new(self.cx, &accesses, narrow);
         uses.root = Some((member.root_name, member.root));
+        uses.props = Some(objects);
         component.visit(&mut uses);
         if uses.refused
             || !uses.complete(&accesses)
@@ -496,6 +515,13 @@ impl<'a> Scan<'_, '_, 'a> {
                 .is_none_or(|scope| self.cx.reads_arguments().contains(&scope))
     }
 
+    /// Whether a pragma TypeScript versions may read apart leaves unknowable whether
+    /// TypeScript checks the file (`solid_semantic::pragmas::ambiguous`): what it narrows, which
+    /// the fixes keep, is unknowable too, so no fix.
+    fn coverage_unknowable(&self) -> bool {
+        self.cx.file_type_scope() == Some(TypeScope::Unknown)
+    }
+
     /// The parameter rewritten to `props` and every use of its locals to a property access.
     fn fix(
         &self,
@@ -506,6 +532,7 @@ impl<'a> Scan<'_, '_, 'a> {
         if parameter.initializer.is_some()
             || pattern.rest.is_some()
             || self.reads_arguments(component)
+            || self.coverage_unknowable()
         {
             return None;
         }
@@ -597,6 +624,9 @@ struct Uses<'s, 'c, 'a> {
     types: u32,
     /// What TypeScript narrows in the component; `None` in a file it does not check.
     narrow: Option<Narrow<'s, 'c, 'a>>,
+    /// The props objects (the root the replaced reads start at, and what Solid derives from
+    /// it), whose binding a write replaces.
+    props: Option<&'s FxHashSet<SymbolId>>,
     scopes: Scopes,
     refused: bool,
 }
@@ -613,9 +643,8 @@ struct Uses<'s, 'c, 'a> {
 /// a test within the one last read is that one's. A `const` a test reads is followed
 /// ([`narrowing::alias`]: an aliased condition, a destructured discriminant), the locals the fix
 /// replaces excepted (their own narrowing is the walk's). Uncertain evidence withholds the fix:
-/// a `const` not found, and an assignment to anything under the root the replaced reads start at
-/// (`props.inbox = …` narrows `props.inbox` by what it assigns, before or after the
-/// destructuring).
+/// a `const` not found. A write the reads could see withholds it in any file, whatever this
+/// finds ([`Uses`]' `refused`).
 struct Narrow<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
     props: &'s narrowing::Props,
@@ -636,8 +665,7 @@ struct Narrow<'s, 'c, 'a> {
     /// `const`'s initializer being walked.
     test: (u32, u32),
     const_end: u32,
-    /// A test read a `const` whose initializer was not found, or the root the replaced reads
-    /// start at is assigned under: anything may be narrowed.
+    /// A test read a `const` whose initializer was not found: anything may be narrowed.
     unknown: bool,
     /// Each use replaced: its local, and the functions around it.
     uses: Vec<(SymbolId, u32)>,
@@ -728,6 +756,7 @@ impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
             functions: 0,
             types: 0,
             narrow,
+            props: None,
             scopes: Scopes::default(),
             refused: false,
         }
@@ -744,40 +773,6 @@ impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
         let functions = self.functions;
         if let Some(narrow) = &mut self.narrow {
             narrow.test(test, functions);
-        }
-    }
-
-    /// An assignment to `target`: when what it writes is under the root the replaced reads
-    /// start at (`props.inbox = …`), or under a replaced local (`item.kind = …`), the narrowing
-    /// it brings is unknown (it narrows the reference by what it assigns).
-    fn assigned(&mut self, target: &AssignmentTarget<'a>) {
-        if self.narrow.is_some() {
-            let mut finder = self.finder();
-            finder.visit_assignment_target(target);
-            self.assigned_if(finder.found);
-        }
-    }
-
-    fn assigned_member(&mut self, target: &MemberExpression<'a>) {
-        if self.narrow.is_some() {
-            let mut finder = self.finder();
-            finder.visit_member_expression(target);
-            self.assigned_if(finder.found);
-        }
-    }
-
-    fn finder(&self) -> RootFinder<'s> {
-        RootFinder {
-            scoping: self.scoping,
-            root: self.root.map(|(_, root)| root),
-            locals: self.locals,
-            found: false,
-        }
-    }
-
-    fn assigned_if(&mut self, found: bool) {
-        if found && let Some(narrow) = &mut self.narrow {
-            narrow.unknown = true;
         }
     }
 
@@ -919,6 +914,18 @@ impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
         if self.check_props && identifier.name == "props" && local.is_none() {
             self.spells_props = true;
         }
+        // A props object's binding written (`props = other`, `for (props of list)`): the reads
+        // moved to the uses would read another object.
+        if let Some(props) = self.props
+            && let Some(reference) = identifier.reference_id.get()
+            && let reference = self.scoping.get_reference(reference)
+            && reference.is_write()
+            && reference
+                .symbol_id()
+                .is_some_and(|symbol| props.contains(&symbol))
+        {
+            self.refused = true;
+        }
         let Some((reference, (access, _))) = local else {
             return;
         };
@@ -1038,18 +1045,26 @@ impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
         walk::walk_expression_statement(self, statement);
     }
 
-    // An assignment under the root the replaced reads start at narrows what they read by what
-    // it assigns (`props.inbox = props.replacement`), before or after the destructuring.
-    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        self.assigned(&assignment.left);
-        walk::walk_assignment_expression(self, assignment);
+    // A write the fix's reads could see (#170): any member written (an assignment of any kind,
+    // `++`/`--`, a destructuring assignment's or a `for…in`/`for…of` head's target), since
+    // the object may be the props, a props member or an alias of either (`const box =
+    // props.inbox; box.value = …`), and TypeScript narrows a reference by what it assigns. In
+    // every file, checked or not: the write also changes what the moved read sees.
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if !matches!(
+            target,
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(_)
+        ) {
+            self.refused = true;
+        }
+        walk::walk_simple_assignment_target(self, target);
     }
 
-    fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
-        if let Some(target) = update.argument.as_member_expression() {
-            self.assigned_member(target);
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == UnaryOperator::Delete {
+            self.refused = true;
         }
-        walk::walk_update_expression(self, update);
+        walk::walk_unary_expression(self, unary);
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
@@ -1105,31 +1120,5 @@ fn statement_call<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b CallExpr
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// Whether a reference to `root`, or to a replaced local, is anywhere in what is walked (an
-/// assignment's target).
-struct RootFinder<'s> {
-    scoping: &'s oxc_semantic::Scoping,
-    root: Option<SymbolId>,
-    locals: &'s FxHashMap<SymbolId, (String, bool)>,
-    found: bool,
-}
-
-impl<'a> Visit<'a> for RootFinder<'_> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-        solid_kernel::work::tick();
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if let Some(symbol) = identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-            && (self.root == Some(symbol) || self.locals.contains_key(&symbol))
-        {
-            self.found = true;
-        }
     }
 }

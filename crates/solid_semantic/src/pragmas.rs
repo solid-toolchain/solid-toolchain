@@ -33,10 +33,12 @@ pub fn ts_check(program: &Program<'_>) -> Option<bool> {
     pragma
 }
 
-/// Whether a comment where pragmas are read is spelled like one
-/// (`solid_syntax::comments::ts_check_like`) but not canonically
+/// Whether a comment where pragmas are read is, as a whole, a directive line naming one
+/// (`solid_syntax::comments::ts_check_like`) but not spelled canonically
 /// (`solid_syntax::comments::ts_check_canonical`): TypeScript 6 and 7 may disagree on whether the
-/// file is checked.
+/// file is checked, so whether TypeScript checks it is unknowable, and every rule whose reports
+/// rest on that is silent in it (`solid_check::run_typed`). Prose that mentions a pragma
+/// (`// see ts-check`) is no directive line: it never changes the coverage.
 pub fn ambiguous(program: &Program<'_>) -> bool {
     leading_line_comments(program).any(|body| {
         solid_syntax::comments::ts_check_like(body)

@@ -638,3 +638,65 @@ fn the_narrowing_costs_linear_work() {
         assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
     }
 }
+
+/// #170 round 2 review: a write the moved reads could see withholds the fix in every file,
+/// checked or not (`// @ts-nocheck`, `.jsx`): any member written (an assignment of any kind,
+/// `++`/`--`, a destructuring assignment, a `for…of`/`for…in` head), since the object may be
+/// the props, a props member or an alias of either; a `delete`; a props object's binding
+/// written. TypeScript narrows by what is assigned (the `for…of` head below made
+/// `value.toUpperCase()` a TS2339 after the fix), and the moved read sees the new value (SSR
+/// rendered `<b>BEFORE</b>`, then threw after the fix).
+#[test]
+fn a_write_the_reads_could_see_withholds_the_fix() {
+    let writes = [
+        // The review's reproducer: a `for…of` head writes the prop.
+        "export function View(props: { inbox: { value: string } | { value: number } }) {\n  if (typeof props.inbox.value !== \"string\") return null;\n  const { value } = props.inbox;\n  for (props.inbox of [{ value: 42 }]) {\n    return <b>{value.toUpperCase()}</b>;\n  }\n  return <b>{value}</b>;\n}",
+        // A `for…in` head writes a member that narrows a number-or-string property.
+        "export function View(props: { inbox: { value: string | number; key: string } }) {\n  const { value } = props.inbox;\n  for (props.inbox.key in { a: 1 }) {\n    return <b>{value}</b>;\n  }\n  return <b>{value}</b>;\n}",
+        // A direct write, before or after the destructuring.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  props.inbox = { value: \"after\" };\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  props.inbox.value = \"after\";\n  return <b>{value}</b>;\n}",
+        // Through an alias of a props member.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  const alias = props.inbox;\n  alias.value = \"after\";\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  const box = props;\n  box.inbox[\"value\"] = \"after\";\n  return <b>{value}</b>;\n}",
+        // A compound assignment, an update, a destructuring assignment, a `delete`.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  props.inbox.value += \"!\";\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string; n: number } }) {\n  const { value } = props.inbox;\n  props.inbox.n++;\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  ({ value: props.inbox.value } = { value: \"after\" });\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value?: string } }) {\n  const { value } = props.inbox;\n  delete props.inbox.value;\n  return <b>{value}</b>;\n}",
+        // In a handler.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  return <b onClick={() => { props.inbox.value = \"after\"; }}>{value}</b>;\n}",
+        // The parameter form: a member of a destructured local written, or any member.
+        "export function View({ value }: { value: { text: string } }) {\n  value.text = \"after\";\n  return <b>{value.text}</b>;\n}",
+        "const box = { n: 0 };\nexport function View({ value }: { value: string }) {\n  box.n++;\n  return <b>{value}</b>;\n}",
+    ];
+    for source in writes {
+        for header in ["", "// @ts-nocheck\n"] {
+            let source = format!("{header}{source}");
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        }
+    }
+    // JavaScript, no types.
+    for source in [
+        "export function View(props) {\n  const { value } = props.inbox;\n  for (props.inbox of [{ value: 42 }]) {}\n  return <b>{value}</b>;\n}",
+        "export function View(props) {\n  const { value } = props.inbox;\n  const alias = props.inbox;\n  alias.value = \"after\";\n  return <b>{value}</b>;\n}",
+    ] {
+        let diagnostics = check_in(RULE, source, false, solid_kernel::SourceType::jsx());
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // Controls: writes to plain locals only, and a declaration in a loop head, keep the fix.
+    for source in [
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  let n = 0;\n  n += 1;\n  for (const x of [1]) n = x;\n  return <b>{value}{n}</b>;\n}",
+        "export function View({ value }: { value: string }) {\n  let count = 0;\n  count++;\n  return <b>{value}{count}</b>;\n}",
+    ] {
+        for header in ["", "// @ts-nocheck\n"] {
+            let source = format!("{header}{source}");
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+        }
+    }
+}

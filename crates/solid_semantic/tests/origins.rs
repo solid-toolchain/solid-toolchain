@@ -59,9 +59,23 @@ fn accessor(source: &str, name: &str) -> Accessor {
 
 /// Whether the initializer of `const probe = ...` (anywhere) is an array.
 fn array(source: &str) -> bool {
+    probed(source, |probe, init| {
+        probe.origins.is_array(&probe.scoping, init)
+    })
+}
+
+/// Whether the initializer of `const probe = ...` (anywhere) is a dense array made there.
+fn dense(source: &str) -> bool {
+    probed(source, |probe, init| {
+        Origins::dense_array(&probe.scoping, init)
+    })
+}
+
+fn probed(source: &str, ask: fn(&Probe, &Expression<'_>) -> bool) -> bool {
     with(source, |program, probe| {
         struct Find<'p> {
             probe: &'p Probe,
+            ask: fn(&Probe, &Expression<'_>) -> bool,
             found: Option<bool>,
         }
         impl<'a> Visit<'a> for Find<'_> {
@@ -70,12 +84,16 @@ fn array(source: &str) -> bool {
                     (&declarator.id, &declarator.init)
                     && id.name == "probe"
                 {
-                    self.found = Some(self.probe.origins.is_array(&self.probe.scoping, init));
+                    self.found = Some((self.ask)(self.probe, init));
                 }
                 walk::walk_variable_declarator(self, declarator);
             }
         }
-        let mut find = Find { probe, found: None };
+        let mut find = Find {
+            probe,
+            ask,
+            found: None,
+        };
         find.visit_program(program);
         find.found.expect("a `probe` declarator")
     })
@@ -375,4 +393,54 @@ fn import_kinds() {
     ] {
         assert_eq!(ImportKind::of(specifier), kind, "{specifier}");
     }
+}
+
+/// #171: a dense array made where it is written, by its syntax alone: no hole, no type
+/// trusted, no binding followed (`.map` skips a hole, Solid's `<For>` renders it).
+#[test]
+fn dense_arrays() {
+    for init in [
+        "[a, b]",
+        "[...xs]",
+        "[...xs, a]",
+        "[]",
+        "Array.from(xs)",
+        "Array.from({ length: 3 })",
+        "Object.keys(o)",
+        "Object.values(o)",
+        "Object.entries(o)",
+        "Array.of(a, b)",
+        "Array()",
+        "new Array(a, b)",
+        "[...xs].filter(Boolean)",
+        "Array.from(xs).map((x) => x).slice(1)",
+        "([a, b] as string[])",
+        "[a, b] satisfies string[]",
+    ] {
+        assert!(dense(&format!("const probe = {init};")), "{init}");
+    }
+    for init in [
+        "[a, , b]",
+        "Array(3)",
+        "new Array(n)",
+        "Array.of(n)",
+        "Array(...xs)",
+        "rows",
+        "rows()",
+        "rows() as string[]",
+        "JSON.parse(text)",
+        "[a].concat(xs)",
+        "xs.filter(Boolean)",
+        "[...xs]?.filter(Boolean)",
+    ] {
+        assert!(!dense(&format!("const probe = {init};")), "{init}");
+    }
+    // A binding holding a literal is no proof: code may make it sparse.
+    assert!(!dense(
+        "const rows = [a, b]; rows.length = 3; const probe = rows;"
+    ));
+    // Not the globals.
+    assert!(!dense(
+        "const Array = { from: (x) => x }; const probe = Array.from(xs);"
+    ));
 }
