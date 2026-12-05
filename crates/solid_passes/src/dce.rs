@@ -9,13 +9,20 @@
 //! [`DceFacts`] (the transformed tree, counted on the original) and are kept up to date by hand:
 //! there is no second semantic analysis and no printing in between, and the one final print
 //! maps every kept node to the source.
+//!
+//! A use is subtracted once if, and only if, the code holding it leaves the tree: whoever
+//! detaches a subtree accounts for it, once, after detaching it, and nothing accounts for code
+//! that stays (#206: a pattern default was counted by its element and again by its parent).
+//! Each reference is subtracted at most once besides. A count that would go below zero means
+//! the facts missed a use: its symbol is kept from then on, as is the generated import, since
+//! keeping a binding is always safe and dropping a used one is a `ReferenceError`.
 
 use oxc_allocator::Vec as ArenaVec;
 use oxc_ast::{ast::*, builder::AstBuilder};
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_semantic::Scoping;
 use oxc_span::SPAN;
-use oxc_syntax::{node::NodeId, scope::ScopeFlags, symbol::SymbolId};
+use oxc_syntax::{node::NodeId, reference::ReferenceId, scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::dce::{DceFacts, Removal};
 
@@ -41,7 +48,13 @@ struct State<'n, 'f> {
     stripped: FxHashSet<NodeId>,
     /// Declaring nodes already removed, directly or inside removed code.
     removed: FxHashSet<NodeId>,
+    /// References already subtracted: each is, at most once.
+    accounted: FxHashSet<ReferenceId>,
+    /// Symbols whose count would have gone below zero: the facts missed a use, so they stay.
+    unsure: FxHashSet<SymbolId>,
     generated: Generated<'n>,
+    /// The generated import's count would have gone below zero: it stays.
+    generated_unsure: bool,
 }
 
 /// One round's removals.
@@ -97,7 +110,10 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
         writes: facts.writes.clone(),
         stripped: FxHashSet::default(),
         removed: FxHashSet::default(),
+        accounted: FxHashSet::default(),
+        unsure: FxHashSet::default(),
         generated,
+        generated_unsure: false,
     };
     loop {
         let removals = state.removals();
@@ -129,6 +145,7 @@ impl State<'_, '_> {
         for symbol in scoping.symbol_ids() {
             let name = scoping.symbol_name(symbol);
             if self.reads[symbol.index()] > 0
+                || self.unsure.contains(&symbol)
                 || !self.candidates.contains(name)
                 || (scoping.symbol_scope_id(symbol) == root && self.facts.exported.contains(name))
             {
@@ -223,14 +240,16 @@ impl State<'_, '_> {
                 Some(Removal::LoopBinding) | None => {}
             }
         }
-        removals.generated_import =
-            self.generated.reads == 0 && self.candidates.contains(self.generated.name);
+        removals.generated_import = self.generated.reads == 0
+            && !self.generated_unsure
+            && self.candidates.contains(self.generated.name);
         removals
     }
 }
 
 /// Accounts for removed code: what it referenced becomes a candidate and is used once less, and
-/// the declarations inside it are gone.
+/// the declarations inside it are gone. Only for code already detached from the tree, by the
+/// code that detached it.
 struct Removed<'s, 'n, 'f> {
     state: &'s mut State<'n, 'f>,
 }
@@ -260,11 +279,28 @@ impl<'a: 'n, 'n> Visit<'a> for Removed<'_, 'n, '_> {
                 } else {
                     return;
                 };
-                *count = count.saturating_sub(1);
+                let first = state.accounted.insert(reference_id);
+                debug_assert!(first, "`{}` accounted for twice", it.name);
+                if !first {
+                    return;
+                }
+                match count.checked_sub(1) {
+                    Some(left) => *count = left,
+                    None => {
+                        debug_assert!(false, "`{}` used more than counted", it.name);
+                        state.unsure.insert(symbol);
+                    }
+                }
             }
             None => {
                 if it.name == state.generated.name {
-                    state.generated.reads = state.generated.reads.saturating_sub(1);
+                    match state.generated.reads.checked_sub(1) {
+                        Some(left) => state.generated.reads = left,
+                        None => {
+                            debug_assert!(false, "`{}` used more than counted", it.name);
+                            state.generated_unsure = true;
+                        }
+                    }
                 }
             }
         }
@@ -359,7 +395,8 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
     }
 
     /// Prunes removed bindings out of a pattern. Returns whether nothing is left of it, for
-    /// the parent to remove (defaults and computed keys go with their element).
+    /// the parent to remove and account for (defaults and computed keys go with their element):
+    /// a pattern accounts only for the parts it detaches itself, and never for what it returns.
     fn prune_pattern(&mut self, pattern: &mut BindingPattern<'a>) -> bool {
         match pattern {
             BindingPattern::BindingIdentifier(id) => {
@@ -377,12 +414,9 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
                     _ => false,
                 }
             }
+            // The default goes with the element, which its parent detaches and accounts for.
             BindingPattern::AssignmentPattern(assignment) => {
-                if !self.prune_pattern(&mut assignment.left) {
-                    return false;
-                }
-                self.account().visit_expression(&assignment.right);
-                true
+                self.prune_pattern(&mut assignment.left)
             }
             BindingPattern::ObjectPattern(object) => {
                 let mut index = 0;
@@ -398,7 +432,8 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
                 if let Some(rest) = &mut object.rest
                     && self.prune_pattern(&mut rest.argument)
                 {
-                    object.rest = None;
+                    let removed = object.rest.take().expect("checked above");
+                    self.account().visit_binding_rest_element(&removed);
                     self.changed = true;
                 }
                 object.properties.is_empty() && object.rest.is_none()
@@ -416,7 +451,8 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
                 if let Some(rest) = &mut array.rest
                     && self.prune_pattern(&mut rest.argument)
                 {
-                    array.rest = None;
+                    let removed = array.rest.take().expect("checked above");
+                    self.account().visit_binding_rest_element(&removed);
                     self.changed = true;
                 }
                 // A removed element leaves a hole when later ones remain; trailing holes go.
