@@ -728,6 +728,19 @@ describe("render", () => {
     expect(count({ generate: "universal", moduleName: "my-renderer" })).toBe(0);
     expect(count({ generate: "dom", render: { serverRender: true } })).toBe(1);
   });
+  // #88: `solid/no-browser-globals-in-server-function` reports only where the host attests that
+  // nothing installs a DOM on the server (`serverInstallsDom: false`, from the project's
+  // manifests); the compile's own `serverDirective` attests the pass.
+  test("serverInstallsDom", () => {
+    const rules = { "solid/no-browser-globals-in-server-function": "warn" };
+    const source = `// @ts-nocheck\nexport async function f() { "use server"; return document.title; }\n`;
+    const count = (render) => compiler.check(source, { filename: "a.ts", rules, render }).length;
+    expect(count({})).toBe(0);
+    expect(count({ serverInstallsDom: true })).toBe(0);
+    expect(count({ serverInstallsDom: false })).toBe(1);
+    expect(compiler.check(source, { filename: "a.ts", rules, serverDirective: false, render: { serverInstallsDom: false } })).toEqual([]);
+    expect(() => compiler.check(source, { filename: "a.ts", rules, render: { serverInstallsDom: "no" } })).toThrow(/serverInstallsDom` must be boolean/);
+  });
 });
 
 describe("solid/imports", () => {

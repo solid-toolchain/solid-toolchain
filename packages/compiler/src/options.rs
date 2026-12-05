@@ -307,6 +307,10 @@ pub struct RenderOption {
     pub server_render: Option<bool>,
     /// The runtime server code runs on (`node`, `webworker`, ...).
     pub server_runtime: Option<String>,
+    /// Whether the server may run with DOM globals something installs (a DOM installer among
+    /// the project's packages, a preload): `false` only from a host that read the project's
+    /// manifests and found none.
+    pub server_installs_dom: Option<bool>,
     /// The bundler's import aliases, in order: a string `find` and its `replacement`, a regular
     /// expression's `regex` (its source) and `flags`, or `opaque: true` (with `solidAsk: true`
     /// when the host can ask its resolver whether it keeps Solid's packages where they are).
@@ -335,6 +339,7 @@ impl RenderOption {
         RenderConfig {
             server_render: self.server_render.into(),
             server_runtime: self.server_runtime.into(),
+            server_installs_dom: self.server_installs_dom.into(),
             // An entry that is none of them (a binding called without `index.js`): opaque.
             aliases: Known::from(self.aliases.map(|aliases| {
                 aliases

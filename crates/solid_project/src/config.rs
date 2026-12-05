@@ -22,9 +22,13 @@
 //! solid-check does not ship is accepted and ignored; an id the plugin does not define is an
 //! error. An option a rule does not read is a warning ([`Config::warnings`]), not an error.
 //! `resolve` configures how imports resolve ([`ResolveConfig`]; the host's resolver reads it).
-//! `serverDirective` is the directive the project's server-function pass extracts (`use
-//! server` by default), or `false` when it runs none: `solid/no-invalid-server-capture` reports
-//! that directive's functions, and nothing with `false` (the functions then stay in place).
+//! `serverDirective` is the directive the project's server-function pass extracts, or `false`
+//! when it runs none: `solid/no-invalid-server-capture` reports that directive's functions, and
+//! nothing with `false` (the functions then stay in place). Left out, whether a pass runs is not
+//! known: the facts read `use server`, and the rules whose premise is that the pass runs
+//! (`solid/no-invalid-server-capture`, `solid/valid-use-server`,
+//! `solid/require-async-server-function`, `solid/no-browser-globals-in-server-function`) are
+//! silent.
 //! `render` says what the project builds ([`RenderSettings`], the host render configuration
 //! `solid_semantic::host::RenderConfig`): a rule whose premise is a field it leaves out stays
 //! silent (`solid/no-react-specific-props` needs `generate`). With `serverRender: false` (and a
@@ -138,7 +142,8 @@ pub struct Config {
     pub built_ins: Option<Vec<String>>,
     pub static_marker: Option<String>,
     /// `serverDirective`: the directive the server-function pass extracts (a string), or
-    /// `false` where the project runs no server-function pass; unset, `use server`.
+    /// `false` where the project runs no server-function pass; unset, not known (the facts
+    /// read `use server`).
     pub server_directive: Option<Option<String>>,
     /// The `resolve` section.
     pub resolve: ResolveConfig,
@@ -623,6 +628,18 @@ impl Config {
             && crate::builds::directory_declares_universal(root)
         {
             self.render.0.generate = Known::Known(OutputMode::Universal);
+        }
+    }
+
+    /// Whether the project's server may run with DOM globals something installs
+    /// (`RenderConfig::server_installs_dom`), from the manifests at `root` and above it
+    /// ([`crate::installs::server_installs_dom`]): known only where they were all read. The
+    /// command line and the language server call it with the project's root.
+    pub fn with_server_installs(&mut self, root: &Path) {
+        if self.render.0.server_installs_dom.known().is_none()
+            && let Some(installs) = crate::installs::server_installs_dom(root)
+        {
+            self.render.0.server_installs_dom = Known::Known(installs);
         }
     }
 

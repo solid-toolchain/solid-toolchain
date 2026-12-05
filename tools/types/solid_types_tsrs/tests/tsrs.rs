@@ -479,6 +479,18 @@ fn a_tsrx_file_no_program_maps_keeps_the_fast_facts() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The checks of a project that says its server-function pass runs (`serverDirective`): without
+/// it nothing is known and the server rules are silent (#88).
+fn serving() -> Checks {
+    Checks {
+        render: solid_semantic::host::RenderConfig {
+            server_directive: solid_semantic::host::Known::Known(Some("use server".to_owned())),
+            ..Checks::default().render
+        },
+        ..Checks::default()
+    }
+}
+
 /// `solid/no-invalid-server-capture` and TypeScript's TS2683 (`this` implicitly `any` under
 /// `strict`): an enclosing function's untyped `this` is TypeScript's to report, so the rule is
 /// silent there (`Ask::Rejected` with TS2683 answers yes); a typed receiver and an unchecked JavaScript
@@ -506,7 +518,7 @@ export function typed(this: { key: string }) {
 ";
     write(&root, "src/server.ts", server);
     write(&root, "src/plain.js", script);
-    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    let mut project = Project::with_checks(RelativeResolver::default(), serving());
     project.update_many_owned(
         [("src/server.ts", server), ("src/plain.js", script)]
             .iter()
@@ -560,7 +572,7 @@ fn module_level_arguments_typescript_rejects_is_not_reported_again() {
     write(&root, "src/module.ts", module);
     write(&root, "src/checked.js", &checked);
     write(&root, "src/plain.js", module);
-    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    let mut project = Project::with_checks(RelativeResolver::default(), serving());
     project.update_many_owned(
         [
             ("src/module.ts", module),
@@ -622,7 +634,7 @@ fn extended(name: &str, base: &str, child: &str) -> (PathBuf, Project<RelativeRe
         ),
     );
     write(&root, "src/a.ts", CAPTURE);
-    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    let mut project = Project::with_checks(RelativeResolver::default(), serving());
     project.update_many_owned([(
         root.join("src/a.ts").to_string_lossy().into_owned(),
         CAPTURE.to_owned(),

@@ -1,42 +1,54 @@
 //! `solid/no-browser-globals-in-server-function`: a read of the browser's `document` that runs
-//! whenever a server function is called (eslint-plugin-solid's rule of the same name, MIT,
+//! every time a server function's body runs (eslint-plugin-solid's rule of the same name, MIT,
 //! narrowed to what the facts prove).
 //!
-//! **What it reports.** An identifier `document` that no binding declares, read (not written,
-//! not the operand of `typeof` or `delete`) directly in the body of a function the
-//! server-function pass extracts ([`CheckCx::server_functions`]: the pass's own sites under the
-//! host's directive), where the mode facts say it runs in the server build whenever the body
-//! runs to it (`CheckCx::reach`, `Run::Runs`). On the server the function's body is registered
-//! and called by the runtime; evaluating an unresolvable reference throws
-//! `ReferenceError: document is not defined`.
+//! **What it reports.** An identifier `document` that no binding declares, read in the body of
+//! a function the server-function pass extracts ([`CheckCx::server_functions`]: the pass's own
+//! sites under the host's directive), where that read is the body's first evaluation not
+//! proven to complete normally (`solid_semantic::completion`: everything evaluated before it,
+//! from the body's start, provably completes, so nothing before it can stop the body), and the
+//! mode facts say it runs in the server build (`CheckCx::reach`, `Run::Runs`: the place the
+//! function is created, and every condition on the way, folds in its favour). On the server
+//! the function's body is registered and called by the runtime; evaluating an unresolvable
+//! reference throws `ReferenceError: document is not defined`. Only the first such read of a
+//! body can run: it throws.
+//!
+//! **What the host must attest** (silent otherwise):
+//! - that the server-function pass runs on the module (`RenderConfig::server_directive` known
+//!   and set: a project's `serverDirective`, the Vite plugin's `serverFunctions` per module); a
+//!   project that does not say is not assumed to run one;
+//! - that nothing installs DOM globals on the server (`RenderConfig::server_installs_dom` known
+//!   `false`: the project's manifests read, no DOM implementation among its packages, no
+//!   preload; `solid_project::installs`).
 //!
 //! **Why only `document`.** The rule claims the read throws, so the name must be absent from
 //! every server runtime Solid 2.0.4 publishes a condition for: Node, Bun, Deno (1 and 2) and
 //! workerd define no `document`. `window` is defined by Deno 1; `localStorage`, `location`,
 //! `alert`, `caches` and `navigator` by some runtime or under a runtime flag (sol-pr21 P1): a
-//! read of those may succeed, so none is reported. A server that installs a DOM shim on
-//! `globalThis` (jsdom, happy-dom, linkedom) is outside the premise.
+//! read of those may succeed, so none is reported. The runtime a host names
+//! (`RenderConfig::server_runtime`) is a build target (Vite's `ssr.target`), not the
+//! deployment's, so it proves no other name absent.
 //!
 //! **What it leaves out** (silence, never a guess):
-//! - a read under any condition the mode facts do not fold in the server build: `typeof`
-//!   guards, `process.env`, request data, a parameter, a call (`Run::Unknown`, whatever its
-//!   reason); a read after an `isServer` (from `@solidjs/web`) exit is `Never`;
-//! - a read inside a nested function or class (whether and when it runs is the callee's:
-//!   `Calls::runs` is not followed), inside a `try` statement (a `catch` may handle it), or in
-//!   the function's parameters (a default runs only without an argument);
+//! - a read after anything not proven to complete: a call (`await Promise.reject(1)`, a helper
+//!   that always throws, `await new Promise(() => {})`), a member read, `await` of anything but
+//!   a primitive literal, a loop, `try` or `switch` (past its first test), a branch the mode
+//!   facts do not decide, an earlier `document` read; and a read the mode facts do not prove
+//!   runs in the server build (any `Unknown`, whatever its reason);
+//! - a read inside a nested function or class (whether and when it runs is the callee's), in
+//!   the function's parameters (a default runs only without an argument), in JSX (the
+//!   renderer's), `typeof document` (no lookup throws);
 //! - a module-level directive (its exports are the server functions; not followed), a
-//!   generator (its body runs when iterated), JSX (when the server's markup reads an
-//!   expression is the renderer's);
+//!   generator (its body runs when iterated);
 //! - a module that may install the global itself: one that references `global`, `globalThis`
 //!   or `require` (unresolved, any form), has a side-effect-only import (`import "x"`), imports
-//!   a known DOM installer (jsdom, happy-dom, linkedom, global-jsdom, jsdom-global, domino) or
-//!   calls `import()`;
+//!   a known DOM installer (`solid_semantic::host::DOM_INSTALLERS`) or calls `import()`;
 //! - a test runner's module (`Host::test_module`, `Unbuilt::TestRunner`): the runner's
 //!   environment (Vitest's `jsdom`) may define `document`;
 //! - a module that names `@solidjs/web` where a redirect of Solid's packages may apply
-//!   (`CheckCx::solid_host`): the mode facts' `isServer` fold is by specifier;
-//! - a module whose server functions the host does not extract (`RenderConfig::server_directive`
-//!   unknown or off), and a module above the depth gate.
+//!   (`CheckCx::solid_host`): the mode facts' `isServer` fold is by specifier, and an import of
+//!   Solid is proven initialized only for Solid's own packages;
+//! - a module above the depth gate.
 //!
 //! **Not TypeScript's.** Without the DOM library TypeScript already rejects `document`
 //! (TS2304/TS2584, "Cannot find name"), and with it a call or `new` of `document` (TS2349,
@@ -44,18 +56,14 @@
 //! `Ask::Rejected` on those codes at the token), so only where TypeScript is known to accept the
 //! token, or does not check the file at all. With no type layer and a file it may check, nothing.
 
-use oxc_ast::ast::{
-    ArrowFunctionExpression, Class, FormalParameters, Function, IdentifierReference,
-    ImportExpression, JSXElement, JSXFragment, TryStatement, UnaryExpression, UnaryOperator,
-    WithStatement,
-};
+use oxc_ast::ast::{ArrowFunctionExpression, Function, ImportExpression};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
 use oxc_syntax::scope::ScopeFlags;
 use solid_kernel::Span;
 use solid_semantic::Needs;
-use solid_semantic::Scoping;
-use solid_semantic::host::Unbuilt;
+use solid_semantic::completion::{First, Prefix};
+use solid_semantic::host::{Known, Unbuilt, dom_installer};
 use solid_semantic::imports::Declarations;
 use solid_semantic::modes::Run;
 
@@ -73,7 +81,7 @@ const GLOBAL: &str = "document";
 /// callable (TS2349), not constructable (TS2351).
 const TYPESCRIPT: [u32; 5] = [2304, 2349, 2351, 2552, 2584];
 
-const MESSAGE: &str = "`document` does not exist on the server: this server function's body runs there, and this read throws `ReferenceError: document is not defined` whenever the function is called. Read what you need on the client and pass it in as an argument";
+const MESSAGE: &str = "`document` does not exist on the server: this server function runs there, nothing before this read can stop its body, and the read throws `ReferenceError: document is not defined` every time the body runs. Read what you need on the client and pass it in as an argument";
 
 impl Check for NoBrowserGlobalsInServerFunction {
     fn rule(&self) -> &'static str {
@@ -81,7 +89,7 @@ impl Check for NoBrowserGlobalsInServerFunction {
     }
 
     fn description(&self) -> &'static str {
-        "A read of `document` that runs whenever a server function is called: no server runtime defines it, so it throws (only where TypeScript accepts the token)"
+        "A read of `document` that runs every time a server function's body runs: no server runtime defines it, so it throws (only where the host attests the server-function pass and no DOM shim, and TypeScript accepts the token)"
     }
 
     /// The type layer only for the gate (`Ask::Rejected`).
@@ -90,12 +98,22 @@ impl Check for NoBrowserGlobalsInServerFunction {
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
-        // Cheap first: the name's and the directive's text, the host's pass, the depth gate.
+        // Cheap first: the name's text, the host's attestations, the directive's text, the
+        // depth gate.
         if !cx.source().contains(GLOBAL) {
             return;
         }
         // A test runner's module: the runner's environment may define `document`.
         if matches!(cx.module_build(), Err(Unbuilt::TestRunner)) {
+            return;
+        }
+        let render = cx.render_config();
+        // The host attests that the pass runs on the module, and that nothing installs a DOM
+        // on the server.
+        let Some(Some(directive)) = render.server_directive.known() else {
+            return;
+        };
+        if render.server_installs_dom != Known::Known(false) {
             return;
         }
         // A module that may install the global itself (`Object.assign(global, …)`, a shim's
@@ -108,15 +126,15 @@ impl Check for NoBrowserGlobalsInServerFunction {
         {
             return;
         }
-        let Some(Some(directive)) = cx.render_config().server_directive.known() else {
-            return;
-        };
         if !cx.source().contains(directive.as_str()) || cx.depth().is_err() {
             return;
         }
-        // The mode facts fold `isServer` by its specifier: where a redirect of Solid's packages
-        // may apply (`CheckCx::solid_host`), a guard on it proves nothing.
-        if cx.source().contains("@solidjs/web") && cx.solid_host().unproven.is_some() {
+        // The mode facts fold `isServer` by its specifier, and an import of Solid is proven
+        // initialized only for Solid's own packages: where a redirect may apply
+        // (`CheckCx::solid_host`), a guard on it proves nothing.
+        let solid_names = cx.source().contains("@solidjs/web") || cx.source().contains("solid-js");
+        let solid_proven = solid_names && cx.solid_host().unproven.is_none();
+        if cx.source().contains("@solidjs/web") && !solid_proven {
             return;
         }
         let reads = {
@@ -124,11 +142,24 @@ impl Check for NoBrowserGlobalsInServerFunction {
             if sites.is_empty() {
                 return;
             }
+            let imports = cx.imports();
+            // An import of Solid's own packages cannot be in a cycle with this module: it holds
+            // its value wherever the body runs.
+            let ready = |symbol| {
+                solid_proven
+                    && imports
+                        .get(symbol)
+                        .is_some_and(|import| solid_semantic::is_solid_module(&import.source))
+            };
+            let reach = |span| cx.reach(span).server;
+            let prefix = Prefix {
+                scoping: &cx.facts.scoping,
+                reach: &reach,
+                ready: &ready,
+            };
             let mut find = Find {
                 sites,
-                scoping: &cx.facts.scoping,
-                site: false,
-                blocked: 0,
+                prefix: &prefix,
                 reads: Vec::new(),
                 dynamic_import: false,
             };
@@ -139,7 +170,7 @@ impl Check for NoBrowserGlobalsInServerFunction {
             find.reads
         };
         for span in reads {
-            // The mode facts, asked for a candidate only.
+            // The place the function is created, and every condition on the way.
             if cx.reach(span).server != Run::Runs {
                 continue;
             }
@@ -149,152 +180,60 @@ impl Check for NoBrowserGlobalsInServerFunction {
     }
 }
 
-/// Known packages that install DOM globals (`jsdom`, `global-jsdom/register`, happy-dom's
-/// registrar, …), by package name.
-const INSTALLERS: [&str; 6] = [
-    "jsdom",
-    "happy-dom",
-    "linkedom",
-    "global-jsdom",
-    "jsdom-global",
-    "domino",
-];
-
 /// Whether a value import may install a global: a side-effect-only import (`import "x"`), or
 /// any import of a known DOM installer (one pass over the declarations).
 fn installs(declarations: &Declarations) -> bool {
     declarations.iter().any(|declaration| {
-        if declaration.type_only {
-            return false;
-        }
-        if declaration.specifiers == 0 {
-            return true;
-        }
-        let source = &*declaration.source;
-        let package = source.split('/').next().unwrap_or_default();
-        source.starts_with("@happy-dom/") || INSTALLERS.contains(&package)
+        !declaration.type_only
+            && (declaration.specifiers == 0 || dom_installer(&declaration.source))
     })
 }
 
-/// One walk of the module: the unbound `document` reads directly in an extracted function's
-/// body, outside nested functions, classes, `try` and `with` statements.
-struct Find<'s> {
+/// One walk of the module: each extracted function's body asked for its first evaluation not
+/// proven to complete normally, kept when it is a `document` read.
+struct Find<'p, 's> {
     /// The pass's sites, sorted.
-    sites: &'s [NodeId],
-    scoping: &'s Scoping,
-    /// Inside an extracted function's body.
-    site: bool,
-    /// How many nested functions, classes, `try` or `with` statements enclose the walk within
-    /// the site.
-    blocked: u32,
+    sites: &'p [NodeId],
+    prefix: &'p Prefix<'s>,
     reads: Vec<Span>,
     /// The module calls `import()` (it may load a shim).
     dynamic_import: bool,
 }
 
-impl Find<'_> {
-    fn is_site(&self, node: NodeId) -> bool {
-        !self.site && self.sites.binary_search(&node).is_ok()
-    }
-
-    /// Walks `walk` as nested (blocked) code when inside a site.
-    fn nested(&mut self, walk: impl FnOnce(&mut Self)) {
-        if self.site {
-            self.blocked += 1;
-            walk(self);
-            self.blocked -= 1;
-        } else {
-            walk(self);
+impl Find<'_, '_> {
+    fn site<'a>(&mut self, node: NodeId, body: Option<&'a oxc_ast::ast::FunctionBody<'a>>) {
+        if self.sites.binary_search(&node).is_err() {
+            return;
         }
-    }
-
-    /// Walks a site's body (its parameters are left out: a default runs only without an
-    /// argument).
-    fn in_site(&mut self, walk: impl FnOnce(&mut Self)) {
-        self.site = true;
-        walk(self);
-        self.site = false;
+        if let Some(body) = body
+            && let First::Global(identifier) = self.prefix.first(body)
+            && identifier.name == GLOBAL
+        {
+            self.reads.push(identifier.span);
+        }
     }
 }
 
-impl<'a> Visit<'a> for Find<'_> {
+impl<'a> Visit<'a> for Find<'_, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         // A generator's body runs when it is iterated, not when it is called.
-        if !function.generator && self.is_site(function.node_id()) {
-            if let Some(body) = &function.body {
-                self.in_site(|find| find.visit_function_body(body));
-            }
-        } else {
-            self.nested(|find| walk::walk_function(find, function, flags));
+        if !function.generator {
+            self.site(function.node_id(), function.body.as_deref());
         }
+        walk::walk_function(self, function, flags);
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        if self.is_site(arrow.node_id()) {
-            if let Some(body) = arrow.get_function_body() {
-                self.in_site(|find| find.visit_function_body(body));
-            }
-        } else {
-            self.nested(|find| walk::walk_arrow_function_expression(find, arrow));
-        }
+        self.site(arrow.node_id(), arrow.get_function_body());
+        walk::walk_arrow_function_expression(self, arrow);
     }
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
         self.dynamic_import = true;
         walk::walk_import_expression(self, import);
-    }
-
-    fn visit_class(&mut self, class: &Class<'a>) {
-        self.nested(|find| walk::walk_class(find, class));
-    }
-
-    /// Whether and when the server's markup reads an expression is the renderer's.
-    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        self.nested(|find| walk::walk_jsx_element(find, element));
-    }
-
-    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
-        self.nested(|find| walk::walk_jsx_fragment(find, fragment));
-    }
-
-    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
-        self.nested(|find| walk::walk_try_statement(find, statement));
-    }
-
-    fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
-        self.nested(|find| walk::walk_with_statement(find, statement));
-    }
-
-    fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
-        self.nested(|find| walk::walk_formal_parameters(find, parameters));
-    }
-
-    /// `typeof document` never throws; `delete document` is a strict-mode early error.
-    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
-        if matches!(
-            unary.operator,
-            UnaryOperator::Typeof | UnaryOperator::Delete
-        ) {
-            self.nested(|find| walk::walk_unary_expression(find, unary));
-        } else {
-            walk::walk_unary_expression(self, unary);
-        }
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if !self.site || self.blocked > 0 || identifier.name != GLOBAL {
-            return;
-        }
-        let Some(reference) = identifier.reference_id.get() else {
-            return;
-        };
-        let reference = self.scoping.get_reference(reference);
-        if reference.symbol_id().is_none() && reference.flags().is_read() {
-            self.reads.push(identifier.span);
-        }
     }
 }

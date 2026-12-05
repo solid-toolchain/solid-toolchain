@@ -48,8 +48,8 @@ pub struct Checks {
     pub static_marker: String,
     /// What the project builds (`solid_semantic::host::RenderConfig`): `solid-check.json`'s
     /// `render` section and `serverDirective` (the directive the server-function pass
-    /// extracts, `use server` by default; `None`: no server-function pass runs on the
-    /// project's modules). The rules whose premise is a field read it; a field left unknown
+    /// extracts; `None`: no server-function pass runs on the project's modules; unknown when
+    /// the configuration does not say, the facts then reading `use server`). The rules whose premise is a field read it; a field left unknown
     /// keeps them silent.
     pub render: RenderConfig,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
@@ -102,15 +102,15 @@ impl Checks {
         ))
     }
 
-    /// What a project knows of its build with no configuration: the compiler's defaults for
-    /// the server-function directive (`use server`) and the effect wrapper (on: reactive
-    /// values are bound in an effect; `render.effectWrapper: false` says a build turns it
-    /// off), nothing else.
+    /// What a project knows of its build with no configuration: the compiler's default for
+    /// the effect wrapper (on: reactive values are bound in an effect;
+    /// `render.effectWrapper: false` says a build turns it off), nothing else. Whether a
+    /// server-function pass runs is not known (`serverDirective` unset): the facts still read
+    /// the compiler's default directive ([`Checks::server_directive`], the analysis options'
+    /// `ServerOptions`), and a rule whose premise is that the pass runs on the module reads
+    /// `RenderConfig::server_directive`, unknown here.
     pub fn default_render() -> RenderConfig {
         RenderConfig {
-            server_directive: Known::Known(Some(
-                solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned(),
-            )),
             effect_wrapper: Known::Known(true),
             ..RenderConfig::UNKNOWN
         }

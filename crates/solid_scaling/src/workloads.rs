@@ -72,6 +72,10 @@ impl Workload {
                     render: RenderConfig {
                         generate: Known::Known(OutputMode::Dom),
                         server_render: Known::Known(false),
+                        // The server-function rules' premises, attested: the pass runs with
+                        // the default directive, and nothing installs a DOM on the server.
+                        server_directive: Known::Known(Some("use server".to_owned())),
+                        server_installs_dom: Known::Known(false),
                         ..Checks::default_render()
                     },
                     ..Checks::default()

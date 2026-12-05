@@ -9,6 +9,7 @@ use solid_syntax::Module;
 
 pub mod bindings;
 pub mod calls;
+pub mod completion;
 pub mod components;
 pub mod current;
 pub mod dce;

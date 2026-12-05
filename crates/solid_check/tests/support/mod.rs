@@ -15,6 +15,8 @@ pub fn dom_render() -> RenderConfig {
     RenderConfig {
         generate: Known::Known(OutputMode::Dom),
         server_directive: Known::Known(Some("use server".to_owned())),
+        // A project host that read the manifests and found no DOM installer.
+        server_installs_dom: Known::Known(false),
         effect_wrapper: Known::Known(true),
         ..RenderConfig::UNKNOWN
     }

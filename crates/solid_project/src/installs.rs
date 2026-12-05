@@ -1,0 +1,199 @@
+//! Whether the project's server may run with DOM globals something installs
+//! (`solid_semantic::host::RenderConfig::server_installs_dom`), read from the manifests a
+//! project root and its ancestors hold, as written (nothing is run).
+//!
+//! **Answer.** `Some(false)` only when every one of these was read and holds:
+//!
+//! - the root has a `package.json`, a JSON object, with no `workspaces` field, and no ancestor's
+//!   `package.json` has one, and no `pnpm-workspace.yaml` sits at the root or above it (a
+//!   workspace's other packages hold dependencies and start commands not read here);
+//! - no `package.json` at the root or above it (Node resolves a bare import through every
+//!   ancestor's `node_modules`) lists a DOM installer
+//!   (`solid_semantic::host::DOM_INSTALLERS`) in `dependencies`, `devDependencies`,
+//!   `optionalDependencies` or `peerDependencies`, nor has a script that may preload a module
+//!   into the runtime (`--require`, `-r`, `--import`, `--preload`, `--loader`,
+//!   `--experimental-loader`, `NODE_OPTIONS`);
+//! - no `bunfig.toml` at the root or above it names `preload` (Bun's preloaded modules);
+//! - no `.npmrc` at the root or above it sets `node-options`.
+//!
+//! `Some(true)` when one names an installer or a preload, `None` when a manifest is missing,
+//! unreadable or in a workspace. A development dependency counts: the development server runs
+//! server functions too. What a deployment's own start command or environment adds
+//! (`NODE_OPTIONS` set outside the project, a container's entry point) is not read: that stays
+//! the host's premise, as the runtime is.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+const DEPENDENCY_FIELDS: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+];
+
+/// Command-line options that load a module before the entry point (Node's, Bun's, Deno's).
+const PRELOADS: [&str; 7] = [
+    "--require",
+    "-r ",
+    "--import",
+    "--preload",
+    "--loader",
+    "--experimental-loader",
+    "NODE_OPTIONS",
+];
+
+/// See the module documentation.
+pub fn server_installs_dom(root: &Path) -> Option<bool> {
+    let manifest = std::fs::read_to_string(root.join("package.json")).ok()?;
+    let manifest: Value = serde_json::from_str(&manifest).ok()?;
+    manifest.as_object()?;
+    let mut installs = false;
+    for directory in root.ancestors() {
+        if directory.join("pnpm-workspace.yaml").exists() {
+            return None;
+        }
+        let path = directory.join("package.json");
+        if path.exists() {
+            let package = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())?;
+            if package.get("workspaces").is_some() {
+                return None;
+            }
+            installs |= package_installs(&package);
+        }
+        installs |= file_names(&directory.join("bunfig.toml"), "preload");
+        installs |= file_names(&directory.join(".npmrc"), "node-options");
+    }
+    Some(installs)
+}
+
+/// Whether a `package.json` lists a DOM installer or has a script that may preload a module.
+fn package_installs(package: &Value) -> bool {
+    let installer = DEPENDENCY_FIELDS.iter().any(|field| {
+        package
+            .get(field)
+            .and_then(Value::as_object)
+            .is_some_and(|dependencies| {
+                dependencies
+                    .keys()
+                    .any(|name| solid_semantic::host::dom_installer(name))
+            })
+    });
+    let preload = package
+        .get("scripts")
+        .and_then(Value::as_object)
+        .is_some_and(|scripts| {
+            scripts.values().any(|script| {
+                script
+                    .as_str()
+                    .is_none_or(|script| PRELOADS.iter().any(|option| script.contains(option)))
+            })
+        });
+    installer || preload
+}
+
+/// Whether the file at `path` exists and its text names `name` (unreadable: as if it did).
+fn file_names(path: &Path, name: &str) -> bool {
+    path.exists() && std::fs::read_to_string(path).map_or(true, |text| text.contains(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch directory, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(files: &[(&str, &str)]) -> Scratch {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "solid-project-installs-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        for (path, text) in files {
+            let path = directory.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Scratch(directory)
+    }
+
+    #[test]
+    fn reads_the_manifests() {
+        let plain = r#"{ "dependencies": { "solid-js": "2.0.4" }, "scripts": { "dev": "vite" } }"#;
+        let none = project(&[("app/package.json", plain)]);
+        assert_eq!(server_installs_dom(&none.path().join("app")), Some(false));
+        for (path, text) in [
+            (
+                "app/package.json",
+                r#"{ "devDependencies": { "global-jsdom": "1" } }"#,
+            ),
+            (
+                "app/package.json",
+                r#"{ "dependencies": { "@happy-dom/global-registrator": "1" } }"#,
+            ),
+            (
+                "app/package.json",
+                r#"{ "scripts": { "start": "node --import ./dom.js server.js" } }"#,
+            ),
+            (
+                "app/package.json",
+                r#"{ "scripts": { "start": "node -r ./dom.js server.js" } }"#,
+            ),
+            ("app/bunfig.toml", "preload = [\"./dom.ts\"]"),
+            ("app/.npmrc", "node-options=--require ./dom.js"),
+            // Above the root: Node resolves through every ancestor's `node_modules`.
+            ("package.json", r#"{ "dependencies": { "linkedom": "1" } }"#),
+        ] {
+            let files = [("app/package.json", plain), (path, text)];
+            let files = if path == "app/package.json" {
+                &files[1..]
+            } else {
+                &files[..]
+            };
+            let installs = project(files);
+            assert_eq!(
+                server_installs_dom(&installs.path().join("app")),
+                Some(true),
+                "{path}: {text}"
+            );
+        }
+        for files in [
+            &[][..],
+            &[("app/package.json", "not json")][..],
+            &[("app/package.json", r#"{ "workspaces": ["a"] }"#)][..],
+            &[("app/package.json", plain), ("pnpm-workspace.yaml", "")][..],
+            &[
+                ("app/package.json", plain),
+                ("package.json", r#"{ "workspaces": ["app"] }"#),
+            ][..],
+        ] {
+            let unknown = project(files);
+            std::fs::create_dir_all(unknown.path().join("app")).unwrap();
+            assert_eq!(
+                server_installs_dom(&unknown.path().join("app")),
+                None,
+                "{files:?}"
+            );
+        }
+    }
+}

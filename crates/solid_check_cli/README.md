@@ -58,10 +58,16 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   "serverDirective": "use server" | false, "resolve": { "enabled", "platform", "conditions",
   "packages", "workspaceSources" }, "render": { "generate", "hydratable", "serverRender",
   "serverRuntime", "dev", "effectWrapper", "aliases" } }`. `serverDirective` is the directive the project's
-  server-function pass extracts (`serverFunctions.directive`; `"use server"` by default), or
-  `false` when the project runs none (`solid/no-invalid-server-capture` then reports nothing:
-  the functions stay where they are written). The CLI and the language server cannot see a
-  bundler's filter: set `false`, or turn the rule off, where `"use server"` is not transformed.
+  server-function pass extracts (`serverFunctions.directive`), or `false` when the project runs
+  none (`solid/no-invalid-server-capture` then reports nothing: the functions stay where they
+  are written). Left out, whether a pass runs is not known: the facts read `"use server"`, and
+  the rules whose premise is that the pass runs (`solid/no-invalid-server-capture`,
+  `solid/valid-use-server`, `solid/require-async-server-function`,
+  `solid/no-browser-globals-in-server-function`) report nothing; set it where a pass runs. The
+  CLI and the language server cannot see a bundler's filter: set `false`, or turn the rule off,
+  where `"use server"` is not transformed. They read the root's manifests (`package.json`, and
+  every one above it, `bunfig.toml`, `.npmrc`) for a DOM installer or a preload
+  (`solid/no-browser-globals-in-server-function` needs none found, outside any workspace).
   `extends` is `solid/recommended`, `solid/typescript`, `solid/v2` or `solid/v2-strict`, or an
   array of them (a later one wins); without it, `solid/v2-strict`, also with no file at all:
   `no-destructure`, `prefer-for`, `no-react-specific-props` and `no-accessor-as-prop` are

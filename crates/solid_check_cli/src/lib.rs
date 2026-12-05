@@ -395,6 +395,8 @@ fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
     }
     // `render.generate` unset: the root's Vite config may declare Solid's output mode.
     config.with_vite_output(root);
+    // Whether the server may run with DOM globals installed: the root's manifests.
+    config.with_server_installs(root);
     Ok(config)
 }
 
