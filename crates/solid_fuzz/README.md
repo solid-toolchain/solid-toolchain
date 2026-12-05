@@ -84,7 +84,8 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    - TypeScript 6.0.3 (`typescript`, in process) and 7.0.2 (`typescript7`, the native `tsc` on
      scratch files), both pinned in `packages/compiler`'s devDependencies;
    - each with `strictNullChecks` on and off;
-   - all under `strict`, Solid 2.0.4's JSX types and `jsxImportSource: "@solidjs/web"`, each
+   - all under `strict` and `noUncheckedIndexedAccess` (#170: a narrowing a fix loses on an
+     index signature's member shows only there), Solid 2.0.4's JSX types and `jsxImportSource: "@solidjs/web"`, each
      file a module of its own.
 
    A fix to a file every configuration already rejects is not compared (most of the fuzzer's

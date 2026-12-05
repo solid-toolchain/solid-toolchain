@@ -52,6 +52,40 @@ fn prefer_for_asks_nothing_where_the_facts_decide() {
     }
 }
 
+/// #171: the `<For>` fix changes what renders, so on a type-only proof (`Ask::ArrayMap`) it is
+/// offered only where TypeScript checks the module, by its dialect or pragma. Under
+/// `// @ts-nocheck` (or in JavaScript without `// @ts-check`) a value declared `string[]` may be
+/// a custom collection with its own `.map`, which `<For>` renders as nothing. The report stays
+/// wherever the type layer answers yes: no question but `Ask::ArrayMap`.
+#[test]
+fn prefer_for_fixes_only_in_a_checked_module() {
+    let yes = |_: Ask, _: &str| Answer::Yes;
+    let shown = |found: &[solid_kernel::Diagnostic]| -> Vec<usize> {
+        found.iter().map(|found| found.suggestions.len()).collect()
+    };
+    let tsx = "export function List(props: { items: string[] }) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    let (found, pending) = check_typed(PREFER_FOR, tsx, yes);
+    assert_eq!(shown(&found), [1]);
+    let asked: Vec<Ask> = pending[0].questions.iter().map(|q| q.ask).collect();
+    assert_eq!(asked, [Ask::ArrayMap]);
+    // `// @ts-nocheck`: reported, no fix.
+    let nocheck = format!("// @ts-nocheck\n{tsx}");
+    assert_eq!(shown(&check_typed(PREFER_FOR, &nocheck, yes).0), [0]);
+    // JavaScript with no pragma: reported, no fix, nothing more asked.
+    let jsx = "/** @param {{ items: string[] }} props */\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    let (found, pending) = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), yes);
+    assert_eq!(shown(&found), [0]);
+    let asked: Vec<Ask> = pending[0].questions.iter().map(|q| q.ask).collect();
+    assert_eq!(asked, [Ask::ArrayMap]);
+    // `// @ts-check` JavaScript is checked: fixed.
+    let ts_check = "// @ts-check\nexport function List(props) { return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>; }\n";
+    let (found, _) = check_typed_as(PREFER_FOR, ts_check, solid_kernel::SourceType::jsx(), yes);
+    assert_eq!(shown(&found), [1]);
+    // A list the facts prove an array needs no type answer: fixed anywhere.
+    let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>;\n";
+    assert_eq!(shown(&check_typed(PREFER_FOR, literal, yes).0), [1]);
+}
+
 const CUSTOM: &str = r#"import { useCounter } from "./counter";
 function Counter() {
   const count = useCounter();

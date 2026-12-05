@@ -16,6 +16,8 @@ use solid_semantic::host::{Known, OutputMode, RenderConfig};
 
 struct Row {
     name: &'static str,
+    /// The file's extension (`tsx`, or `jsx`: the project allows JavaScript, without `checkJs`).
+    extension: &'static str,
     text: &'static str,
     /// What the rule shows without the type layer: the `.map` call's text, and `(fix)`.
     fast: &'static [&'static str],
@@ -27,6 +29,7 @@ const ROWS: &[Row] = &[
     // L2's reproducer: `Paginator` has its own `.map`.
     Row {
         name: "pager",
+        extension: "tsx",
         text: "class Paginator<T> {\n  constructor(public rows: T[]) {}\n  map<U>(fn: (r: T) => U): U[] { return this.rows.map(fn); }\n}\nexport function List(props: { pager: Paginator<string> }) {\n  return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>;\n}\n",
         fast: &[],
         typed: &[],
@@ -34,6 +37,7 @@ const ROWS: &[Row] = &[
     // A `createSignal<T[]>` accessor's array: only the type layer proves it.
     Row {
         name: "signal",
+        extension: "tsx",
         text: "import { createSignal } from \"solid-js\";\nexport function List() {\n  const [rows] = createSignal<string[]>([]);\n  return <ul>{rows().map((r) => <li>{r}</li>)}</ul>;\n}\n",
         fast: &[],
         typed: &["rows().map((r) => <li>{r}</li>) (fix)"],
@@ -41,9 +45,36 @@ const ROWS: &[Row] = &[
     // An array literal: the facts prove it.
     Row {
         name: "literal",
+        extension: "tsx",
         text: "import { createSignal } from \"solid-js\";\nexport function List() {\n  const [a] = createSignal(\"a\");\n  return <ul>{[a(), \"b\"].map((r) => <li>{r}</li>)}</ul>;\n}\n",
         fast: &["[a(), \"b\"].map((r) => <li>{r}</li>) (fix)"],
         typed: &["[a(), \"b\"].map((r) => <li>{r}</li>) (fix)"],
+    },
+    // #171: the `<For>` fix changes what renders, so a type-only proof grants it only in a
+    // module TypeScript checks. Under `// @ts-nocheck`, `items` may be given a custom collection
+    // with its own `.map`: reported, no fix.
+    Row {
+        name: "nocheck",
+        extension: "tsx",
+        text: "// @ts-nocheck\nexport function List(props: { items: string[] }) {\n  return <ul>{props.items.map((r) => <li>{r}</li>)}</ul>;\n}\n",
+        fast: &[],
+        typed: &["props.items.map((r) => <li>{r}</li>)"],
+    },
+    // So in JavaScript without `checkJs`, whatever its JSDoc says.
+    Row {
+        name: "jsdoc",
+        extension: "jsx",
+        text: "/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <ul>{rows.map((r) => <li>{r}</li>)}</ul>;\n",
+        fast: &[],
+        typed: &["rows.map((r) => <li>{r}</li>)"],
+    },
+    // `// @ts-check` JavaScript is checked: its JSDoc proves the array, and the fix stands.
+    Row {
+        name: "jsdoc_checked",
+        extension: "jsx",
+        text: "// @ts-check\nimport { Show } from \"solid-js\";\n/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <Show when={rows}><ul>{rows.map((r) => <li>{r}</li>)}</ul></Show>;\n",
+        fast: &[],
+        typed: &["rows.map((r) => <li>{r}</li>) (fix)"],
     },
 ];
 
@@ -99,7 +130,7 @@ fn reported_only_over_a_proven_array() {
     let root = std::fs::canonicalize(&root).unwrap();
     std::fs::write(
         root.join("tsconfig.json"),
-        r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "jsxImportSource": "@solidjs/web", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true }, "include": ["src"] }"#,
+        r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "jsxImportSource": "@solidjs/web", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true, "allowJs": true }, "include": ["src"] }"#,
     )
     .unwrap();
     std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -112,7 +143,7 @@ fn reported_only_over_a_proven_array() {
     let files: Vec<(String, String)> = ROWS
         .iter()
         .map(|row| {
-            let path = root.join(format!("src/{}.tsx", row.name));
+            let path = root.join(format!("src/{}.{}", row.name, row.extension));
             std::fs::write(&path, row.text).unwrap();
             (path.to_string_lossy().into_owned(), row.text.to_owned())
         })

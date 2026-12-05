@@ -58,7 +58,10 @@
 //! `Array.from`/`of`, `Object.keys`/`values`/`entries`, an array method's result, a `const`
 //! holding one, an array-typed assertion); any other receiver is reported only when the type
 //! layer (ARCHITECTURE.md D12) answers that the `.map` is the standard library's `Array` (or
-//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token). Without a type layer,
+//! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token); its fix then only where
+//! TypeScript checks the module by its dialect or pragma ([`typed_fix`], #171: under
+//! `// @ts-nocheck` or in JavaScript without `// @ts-check`, reported without the fix; a parent
+//! in unchecked JavaScript passing a non-array to a checked component is the residual). Without a type layer,
 //! or for a file it cannot type, such a receiver is not reported (`props.items.map(...)`,
 //! `items().map(...)`: a miss, never a broken fix).
 
@@ -119,10 +122,15 @@ impl Check for PreferFor {
         // a `const` holding one, ...) unasked; otherwise only by the type layer (`Ask::ArrayMap`
         // yes). Disproven or unknown: nothing.
         let known_array = cx.origins().is_array(&cx.facts.scoping, array);
-        let report = |cx: &mut CheckCx<'_, '_>, diagnostic: solid_kernel::Diagnostic| {
+        let report = |cx: &mut CheckCx<'_, '_>, mut diagnostic: solid_kernel::Diagnostic| {
             if known_array {
                 cx.report(diagnostic.span, diagnostic.message, diagnostic.suggestions);
             } else {
+                // The fix changes what renders: on a type-only proof, only where TypeScript
+                // checks the module (#171).
+                if !diagnostic.suggestions.is_empty() && !typed_fix(cx) {
+                    diagnostic.suggestions.clear();
+                }
                 cx.ask(
                     vec![Question::new(Ask::ArrayMap, method)],
                     Some(diagnostic),
@@ -176,6 +184,22 @@ impl Check for PreferFor {
         );
         report(cx, diagnostic);
     }
+}
+
+/// Whether the `<For>` fix may rest on the type layer's proof that `array` is an array
+/// (`Ask::ArrayMap`, #171): the declared types say what TypeScript checked, and only where it
+/// checks the module. Under `// @ts-nocheck`, or in JavaScript without `checkJs`, a value
+/// declared `string[]` (a JSDoc `@type`, a prop given here) may be a custom collection whose own
+/// `.map` renders where `<For>` renders nothing. So the fix needs this module checked by its own
+/// dialect or pragma (`CheckCx::file_type_scope`: TypeScript, `// @ts-check`); elsewhere the
+/// report stands without it. JavaScript with no pragma gets the report alone too: a case's
+/// answers report and fix together, so `Ask::Checked` cannot grant the fix apart from the
+/// report. A value another module produces (a parent's prop, an import) is trusted as its
+/// declared type says, which TypeScript checks where that module is checked: a parent in
+/// unchecked JavaScript (or under `// @ts-nocheck`) passing a non-array to a checked component
+/// is the residual.
+fn typed_fix(cx: &CheckCx<'_, '_>) -> bool {
+    cx.file_type_scope() == Some(crate::types::TypeScope::Checked)
 }
 
 /// Whether the compiler re-evaluates the child and it holds JSX: only then does a re-run create

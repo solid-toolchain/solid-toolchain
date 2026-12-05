@@ -462,3 +462,125 @@ export function App() {{ return <Child label={{data[\"1000000000000000.2\"].labe
         );
     }
 }
+
+/// #170: TypeScript keeps a local's narrowing inside a function created after it, and through an
+/// aliased condition; a property read written in its place is narrowed only in the function
+/// that tests it, and never through an alias. So the fix is withheld where a use it replaces
+/// would lose a narrowing (`tsc` would fail on the fixed file), and where a use sits in a type
+/// (`typeof local`). Every source here type-checks as written.
+const NARROWED: &[&str] = &[
+    // A test of the component's code, a use in a handler.
+    "export function A({ first }: { first: string | number }) {\n  if (typeof first !== \"string\") return null;\n  return <b onClick={() => console.log(first.toUpperCase())}>{first}</b>;\n}",
+    "export function B({ first }: { first?: string }) {\n  if (!first) return null;\n  return <b onClick={() => console.log(first.length)}>{first}</b>;\n}",
+    "function assertStr(x: unknown): asserts x is string {\n  if (typeof x !== \"string\") throw new Error(\"no\");\n}\nexport function H({ first }: { first: string | number }) {\n  assertStr(first);\n  return <b onClick={() => console.log(first.toUpperCase())}>{first}</b>;\n}",
+    "export function K({ first }: { first: Date | string }) {\n  return <i>{first instanceof Date && <b onClick={() => console.log(first.getTime())}>x</b>}{String(first)}</i>;\n}",
+    "type P = { kind: \"n\"; value: number } | { kind: \"s\"; value: string };\nexport function M({ kind, value }: P) {\n  switch (kind) {\n    case \"n\":\n      return <b onClick={() => console.log(value.toFixed(1))}>{value}</b>;\n  }\n  return <i>{value}</i>;\n}",
+    // An aliased condition: lost inline too.
+    "export function E({ first }: { first: string | number }) {\n  const isStr = typeof first === \"string\";\n  return <b>{isStr ? first.toUpperCase() : null}</b>;\n}",
+    "export function Pa({ first }: { first: string | number }) {\n  return <b onClick={() => { const ok = typeof first === \"string\"; if (ok) console.log(first.toUpperCase()); }}>{first}</b>;\n}",
+    // A test in a handler, a use in a function inside it.
+    "export function J({ first }: { first: string | number }) {\n  return <b onClick={() => { if (typeof first === \"string\") setTimeout(() => console.log(first.toUpperCase())); }}>{first}</b>;\n}",
+    // `typeof local` in a type.
+    "export function C({ first }: { first: string | undefined }) {\n  let copy: typeof first = undefined;\n  copy = first;\n  return <b>{first}{copy}</b>;\n}",
+    // A prop's value destructured: the local narrowed, a sibling of a narrowed local, the
+    // value narrowed before it was read, an index signature's member.
+    "export function D(props: { inbox: { a: string | number } }) {\n  const { a } = props.inbox;\n  if (typeof a !== \"string\") return null;\n  return <b onClick={() => console.log(a.toUpperCase())}>{a}</b>;\n}",
+    "type U = { kind: \"n\"; value: number } | { kind: \"s\"; value: string };\nexport function N(props: { inbox: U }) {\n  const { kind, value } = props.inbox;\n  if (kind !== \"n\") return null;\n  return <b onClick={() => console.log(value.toFixed(1))}>{value}</b>;\n}",
+    "export function F(props: { inbox?: { a: string } }) {\n  if (!props.inbox) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a.length)}>{a}</b>;\n}",
+    "type Q = { kind: \"a\"; inbox: { a: string } } | { kind: \"b\"; inbox: { a: number } };\nexport function L(props: Q) {\n  if (props.kind !== \"a\") return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a.toUpperCase())}>{a}</b>;\n}",
+    "export function O(props: { labels: Record<string, string> }) {\n  const { title } = props.labels;\n  if (!title) return null;\n  return <b onClick={() => console.log(title.length)}>{title}</b>;\n}",
+];
+
+#[test]
+fn a_narrowing_the_fix_would_lose_withholds_it() {
+    for source in NARROWED {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_narrowing_the_fix_keeps_leaves_it() {
+    for (source, fixed_source) in [
+        // Narrowed in place, or in the handler that uses it.
+        (
+            "export function I({ first }: { first: string | number }) {\n  return <b>{typeof first === \"string\" ? first.toUpperCase() : first}</b>;\n}",
+            "export function I(props: { first: string | number }) {\n  return <b>{typeof props.first === \"string\" ? props.first.toUpperCase() : props.first}</b>;\n}",
+        ),
+        (
+            "export function J({ first }: { first: string | number }) {\n  return <b onClick={() => { if (typeof first === \"string\") console.log(first.toUpperCase()); }}>{first}</b>;\n}",
+            "export function J(props: { first: string | number }) {\n  return <b onClick={() => { if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}>{props.first}</b>;\n}",
+        ),
+        // A test of another prop, the props' type proven not a union.
+        (
+            "export function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a)}>{a}</b>;\n}",
+            "export function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  return <b onClick={() => console.log(props.inbox.a)}>{props.inbox.a}</b>;\n}",
+        ),
+    ] {
+        assert_eq!(fixed(RULE, source), fixed_source);
+    }
+    // A file TypeScript does not check: nothing to keep.
+    let source = format!("// @ts-nocheck\n{}", NARROWED[0]);
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+}
+
+/// #170's cost: what the tests narrow is read once per fix. A test inside another (a
+/// left-nested `&&` chain of n, `?:` tests inside an `if`'s) is read with it, not again; each
+/// `const`'s initializer once, and a chain of n `const`s each reading the one before is followed
+/// once per test that reads it, at most `ALIASES` deep; n tests and n uses in handlers cost a
+/// lookup each. Linear work.
+#[test]
+fn the_narrowing_costs_linear_work() {
+    let nested = |n: usize| {
+        let chain = (0..n).fold("first".to_owned(), |test, i| format!("({test} && x{i})"));
+        let declared: String = (0..n)
+            .map(|i| format!("const x{i} = props0 + {i};\n"))
+            .collect();
+        format!(
+            "const props0 = 1;\n{declared}export function A({{ first }}: {{ first: string }}) {{\n  if ({chain}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n"
+        )
+    };
+    let aliases = |n: usize| {
+        let consts: String = (0..n)
+            .map(|i| {
+                let before = if i == 0 {
+                    "first".to_owned()
+                } else {
+                    format!("c{}", i - 1)
+                };
+                format!("  const c{i} = {before} !== \"\";\n")
+            })
+            .collect();
+        let tests: String = (0..n)
+            .map(|i| format!("  if (c{i}) console.log({i});\n"))
+            .collect();
+        format!(
+            "export function A({{ first }}: {{ first: string }}) {{\n{consts}{tests}  return <b>{{first}}</b>;\n}}\n"
+        )
+    };
+    let handlers = |n: usize| {
+        let tests: String = (0..n)
+            .map(|i| format!("  if (globalThis.n === {i}) console.log({i});\n"))
+            .collect();
+        let uses: String = (0..n)
+            .map(|i| format!("<i onClick={{() => console.log(first, {i})}}>{{first}}</i>"))
+            .collect();
+        format!(
+            "export function A({{ first }}: {{ first: string }}) {{\n{tests}  return <b>{uses}</b>;\n}}\n"
+        )
+    };
+    let measure = |source: &String| check(RULE, source).len();
+    support::scaling::assert_linear("narrowing: a nested test of n", 16, nested, measure);
+    support::scaling::assert_linear("narrowing: n aliases in a chain", 64, aliases, measure);
+    support::scaling::assert_linear("narrowing: n tests, n handlers", 64, handlers, measure);
+    // Each gets its fix or not as the narrowing says: `first` is narrowed by the nested test
+    // (no use in a function), through the aliases (withheld), and not at all in `handlers`.
+    for (source, fixes) in [(nested(3), 1), (aliases(3), 0), (handlers(3), 1)] {
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
+    }
+}

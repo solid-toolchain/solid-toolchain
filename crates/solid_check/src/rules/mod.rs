@@ -238,7 +238,7 @@ pub(crate) fn quote(value: &str) -> String {
 
 /// A property key's name when it is not computed, or computed from a string literal
 /// (`a`, `"a-b"`, `["a"]`).
-pub(crate) fn static_key<'b>(key: &'b PropertyKey<'_>) -> Option<&'b str> {
+pub(crate) fn static_key<'a>(key: &PropertyKey<'a>) -> Option<&'a str> {
     match key {
         PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
         PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {

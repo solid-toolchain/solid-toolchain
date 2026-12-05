@@ -2553,3 +2553,58 @@ fn a_host_fix_that_changes_more_than_its_import_fails() {
     assert!(runtime(&case, &other).is_some(), "another function");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #170: the reproductions whose locals TypeScript narrows where the fix's property read would
+/// not be (a handler, an aliased condition, a type): `solid/no-destructure` (and
+/// `solid/reactivity`, which never had the gap) offer no fix there. The old fixes are in the type
+/// half's probe below; the gate runs whatever the rules offer on these files.
+const NARROWED: &[&str] = &[
+    "fixes/no-destructure-narrowed-in-closure.tsx",
+    "fixes/no-destructure-aliased-condition.tsx",
+    "fixes/no-destructure-typeof-in-type.tsx",
+    "fixes/no-destructure-member-narrowed-in-closure.tsx",
+    "fixes/reactivity-narrowed-in-closure.tsx",
+];
+
+#[test]
+fn a_narrowing_the_fix_would_lose_gets_no_fix() {
+    for path in NARROWED {
+        let source =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .expect("the reproduction");
+        for rule in ["solid/no-destructure", "solid/reactivity"] {
+            let offers = fixes::offers(&case(&source), &fixes::fix_tasks(), &fixes::one_rule(rule));
+            assert!(
+                offers.is_empty(),
+                "{path}: {rule} {:?}",
+                offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// #170: the type half runs under `noUncheckedIndexedAccess`, with `strictNullChecks` and
+/// without, so it sees what a lost narrowing does: the fix `solid/no-destructure` used to offer
+/// on an index signature's member is rejected only under `noUncheckedIndexedAccess` (TS18048),
+/// and a fix accepted with `strictNullChecks` but rejected without is rejected too.
+#[test]
+#[ignore = "runs the type half's Node script (`pnpm install`): CI's solid-equiv job"]
+fn the_type_half_sees_a_lost_narrowing() {
+    let source = "export function Indexed(props: { labels: Record<string, string> }) {\n  const { title } = props.labels;\n  if (!title) return null;\n  return <b onClick={() => console.log(title.length)}>{title}</b>;\n}\n";
+    let old_fix = "export function Indexed(props: { labels: Record<string, string> }) {\n  if (!props.labels.title) return null;\n  return <b onClick={() => console.log(props.labels.title.length)}>{props.labels.title}</b>;\n}\n";
+    let indexed = case(source);
+    let answers = fixes::typecheck(&[(&indexed, vec![old_fix.to_owned()])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.starts_with("TS18048 ")),
+        "{answers:?}"
+    );
+    // Accepted with `strictNullChecks`, rejected without it (an `undefined` discriminant
+    // narrows nothing there): only the second configuration sees it, and says so.
+    let original = "export const n = 1;\n";
+    let fixed = "type A = { k: undefined; a: number } | { k: string; b: number };\nexport function f(x: A) {\n  return x.k === undefined ? x.a : x.b;\n}\n";
+    let answers = fixes::typecheck(&[(&case(original), vec![fixed.to_owned()])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.ends_with("strictNullChecks off)")),
+        "{answers:?}"
+    );
+}
