@@ -5,6 +5,7 @@
 //!
 //! Nothing here reads the syntax tree: each function takes the names and values it decides on.
 
+pub mod content;
 pub mod namespace;
 pub mod page;
 mod properties;
