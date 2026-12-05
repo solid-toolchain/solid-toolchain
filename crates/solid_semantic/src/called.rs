@@ -46,8 +46,9 @@
 //!
 //! Read only for a module where the mode facts answer [`Run::Never`] somewhere (no other site
 //! can be ruled out), once per module: per build, one pass over the functions and their sites,
-//! each function and each site visited once. A query is a binary search ([`Calls::enclosing`])
-//! and one look-up.
+//! each function and each site visited once. Kept only where it claims more than the mode facts
+//! do at a function's creation; a query is then a binary search ([`Calls::enclosing`]) and one
+//! look-up.
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::{FunctionBody, Program};
@@ -195,7 +196,25 @@ impl Called {
                 }
             }
         }
-        Some(Called { never })
+        // A claim the mode facts already make where the function is created adds nothing
+        // (its body is `Never` there too): dropped, which leaves the mode facts' own answer.
+        // With none left, nothing is kept, and a query costs no look-up.
+        let mut any = false;
+        for id in calls.ids() {
+            let bits = &mut never[id.index()];
+            if *bits == 0 {
+                continue;
+            }
+            solid_kernel::work::tick();
+            let created = modes.at(calls.get(id).span.start);
+            for (bit, mode) in BUILDS {
+                if created.of(mode) == Run::Never {
+                    *bits &= !bit;
+                }
+            }
+            any |= *bits != 0;
+        }
+        any.then_some(Called { never })
     }
 
     /// Whether the function `id` is proven never run in the build `mode`.
