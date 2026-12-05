@@ -744,6 +744,34 @@ fn untracked_reads_of_changing_sources_stay_reported() {
     }
 }
 
+/// Research 2.2: `untrack(a)` reads `a` directly, so a source not shown to change
+/// (`Changes::NotShown`) and one proven never to (`Changes::Never`) both only silence that read
+/// (`main`'s answer); a read beside it that changes keeps the report.
+#[test]
+fn untrack_of_an_accessor_is_silenced_only_as_its_own_read() {
+    let page = |declaration: &str, test: &str| {
+        format!(
+            "import {{ createSignal, createOptimistic, untrack }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\n{declaration}\nexport function A() {{ if ({test}) return <i />; return <b />; }}"
+        )
+    };
+    let shown = "const [a, setA] = createSignal(false);\nsetTimeout(() => setA(true));";
+    let quiet = [
+        "const [a] = createSignal(false);",
+        "const [a, setA] = createSignal(false);",
+        "const [a] = createOptimistic(false);",
+        "const [a] = createSignal(() => false);",
+    ];
+    let source = page(shown, "untrack(a)");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    for declaration in quiet {
+        assert_none(RULE, &page(declaration, "untrack(a)"));
+        for test in ["untrack(a) + b()", "b() || untrack(a)"] {
+            let source = page(declaration, test);
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+}
+
 /// #161 review B2, B3, S1: three more narrowings a `<Show>` fix would lose (tsc 6.0.3 with Solid
 /// 2.0.4's types: TS18048, TS2339): through a `const` alias of the condition (TS 4.4's
 /// aliased conditions, a readonly prop); through a default parameter of a union type; through
@@ -1039,7 +1067,7 @@ fn a_memo_that_reruns_to_the_same_value_decides_nothing() {
 }
 
 /// #160, #162: an early return whose whole test is one read of a plain signal nothing writes
-/// (`Calls::narrowed`: a setter used only in a function nothing runs, or only ever given the
+/// (`Calls::never`, `Never::Inert`: a setter used only in a function nothing runs, or only ever given the
 /// literal the signal was created with) is silent: the test decides the same way on every run
 /// (`solid_equiv`'s `signal_writes` probes: no difference under Solid 2.0.4). `!s()` and `s()
 /// === literal` too. A write that may run, of another value or through code the facts do not
@@ -1322,6 +1350,54 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
         "{declarations}\nexport function App() {{ if (!a()) {{ const f = () => b() ? 1 : 2; return <i>{{f}}</i>; }} return <b>no</b>; }}"
     );
     assert_none(RULE, &source);
+}
+
+/// Research 2.2: the narrowed `if` runs its branch as plain code only on a proof that its lone
+/// read never changes (`Calls::never`: `Never::Inert` or `Never::Setterless`). A source not
+/// shown to change (`Changes::NotShown`: an optimistic signal or a derived one with no setter
+/// use) only silences a test that is its direct read (`main`'s answer), and silences nothing
+/// beside a read that changes.
+#[test]
+fn only_a_proof_narrows_and_a_source_not_shown_silences_only_its_own_read() {
+    let live = "const [b, setB] = createSignal(false);\nexport const flip = () => setB(true);";
+    let page = |declaration: &str, test: &str| {
+        format!(
+            "import {{ createSignal, createOptimistic }} from 'solid-js';\n{live}\n{declaration}\nexport function App() {{ if ({test}) return <i>yes</i>; return <b>no</b>; }}"
+        )
+    };
+    let shown = "const [a, setA] = createSignal(false);\nsetTimeout(() => setA(true));";
+    let inert = "const [a, setA] = createSignal(false);\nfunction never() { setA(true); }";
+    let setterless = "const [a] = createSignal(false);";
+    let not_shown = [
+        "const [a] = createOptimistic(false);",
+        "const [a, setA] = createOptimistic(false);",
+        "const [a] = createSignal(() => false);",
+    ];
+    // The lone read: reported only when a write is shown and not proven inert.
+    let source = page(shown, "!a()");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    for declaration in [inert, setterless].into_iter().chain(not_shown) {
+        assert_none(RULE, &page(declaration, "!a()"));
+    }
+    // Beside a read that changes whenever the test runs, in either order: no tier silences it.
+    for declaration in [shown, inert, setterless].into_iter().chain(not_shown) {
+        for test in ["b() || a()", "a() + b()", "b() + a()", "b() && a()"] {
+            let source = page(declaration, test);
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+    // `main`'s answer, kept: behind a source with no write shown, a read that may not run
+    // (`a() || b()`: the constants do not know `a()`) is no evidence, so the test is silent,
+    // although `a()` is `false` here and `b()` runs on every evaluation. A shown `a` is the
+    // evidence instead (reported by `a()` alone). A false negative of the first-witness
+    // summary (research C1, 2.9), the same on `main`; no grant.
+    for declaration in [setterless].into_iter().chain(not_shown) {
+        assert_none(RULE, &page(declaration, "a() || b()"));
+    }
+    for declaration in [shown, inert] {
+        let source = page(declaration, "a() || b()");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
 }
 
 /// #170 review: a `this is` method of a props object proven not a union narrows it (to the

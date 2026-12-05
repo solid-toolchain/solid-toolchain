@@ -258,7 +258,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use self::placements::{Placement, Placements, Read};
 pub use self::stores::{Stores, Unwritten};
 use crate::calls::{
-    Calls, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Tracked, Unrun, UseKind, When,
+    Calls, Changes, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Tracked, Unrun, UseKind, When,
 };
 use crate::evaluation::{Reruns, Undecided};
 use crate::imports::Imports;
@@ -774,8 +774,10 @@ impl Settled {
                 }
                 _ => None,
             };
+            // Only a write seen seeds: a write not shown and a proof it never changes both
+            // leave the source out (silence: what reads only it is not shown to change).
             if let Some(symbol) = symbol
-                && calls.changes(symbol)
+                && let Changes::Shown(_) = calls.changes(symbol)
             {
                 seeds.push(symbol);
             }
