@@ -3,7 +3,9 @@
 //! `with`), the steps a caller accepts, and cost on long bodies.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Program, Statement};
+use oxc_ast::ast::{Function, Statement, WithStatement};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
 use solid_kernel::Document;
 use solid_semantic::build_scoping;
 use solid_semantic::effects::{Allow, Context, Effect, Kind, Oracle, Runs};
@@ -21,6 +23,7 @@ struct Asked {
     script: bool,
     /// Accept every call of a function named `accessor` (`Oracle::allow`).
     allow_accessor: bool,
+    query: Query,
 }
 
 /// The answer for the body of the function named `probe` in `source` (every branch taken as
@@ -64,14 +67,25 @@ fn first_in(
     let ready = |_| false;
     let oracle = Oracle {
         scoping: &scoping,
-        context: Context::of(&module.program, &scoping),
+        context: &Context::of(&module.program, &scoping),
         reach: &reach,
         ready: &ready,
         suspends: asked.suspends,
         allow,
     };
-    let body = probe(&module.program).expect("a function named `probe`");
-    match oracle.body(body) {
+    let effect = match asked.query {
+        Query::Program => oracle.statements(&module.program.body),
+        query => {
+            let mut find = Find {
+                oracle: &oracle,
+                query,
+                answer: None,
+            };
+            find.visit_program(&module.program);
+            find.answer.expect("the range asked for")
+        }
+    };
+    match effect {
         Effect::Pure => None,
         Effect::Runs(Runs { span, kind }) => Some((
             kind,
@@ -80,20 +94,50 @@ fn first_in(
     }
 }
 
-fn first(source: &str) -> Option<(Kind, String)> {
-    first_with(source, "test.tsx", Asked::default())
+/// The range a test asks about.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Query {
+    /// The body of the first function named `probe`, at any depth.
+    #[default]
+    Probe,
+    /// The program's statements.
+    Program,
+    /// The body of the first `with` statement (a block).
+    WithBody,
 }
 
-/// The body of the top-level function named `probe`.
-fn probe<'b, 'a>(program: &'b Program<'a>) -> Option<&'b oxc_ast::ast::FunctionBody<'a>> {
-    program.body.iter().find_map(|statement| match statement {
-        Statement::FunctionDeclaration(function)
-            if function.id.as_ref().is_some_and(|id| id.name == "probe") =>
+/// Asks the oracle about the range a [`Query`] names, where the walk meets it.
+struct Find<'o, 's> {
+    oracle: &'o Oracle<'s>,
+    query: Query,
+    answer: Option<Effect>,
+}
+
+impl<'a> Visit<'a> for Find<'_, '_> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.answer.is_none()
+            && self.query == Query::Probe
+            && function.id.as_ref().is_some_and(|id| id.name == "probe")
+            && let Some(body) = &function.body
         {
-            function.body.as_deref()
+            self.answer = Some(self.oracle.body(body));
         }
-        _ => None,
-    })
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
+        if self.answer.is_none()
+            && self.query == Query::WithBody
+            && let Statement::BlockStatement(block) = &statement.body
+        {
+            self.answer = Some(self.oracle.statements(&block.body));
+        }
+        walk::walk_with_statement(self, statement);
+    }
+}
+
+fn first(source: &str) -> Option<(Kind, String)> {
+    first_with(source, "test.tsx", Asked::default())
 }
 
 /// Each body is pure: the confident core (module documentation).
@@ -139,18 +183,39 @@ fn first_step_by_kind() {
         ("var o; o.k;", Kind::Getter, "o.k"),
         ("var o; o['k'];", Kind::Getter, "o['k']"),
         ("var o; o?.k;", Kind::Getter, "o?.k"),
-        ("var o; o?.[k()];", Kind::Getter, "o?.[k()]"),
+        // An optional key that is not pure: the member is a step on a condition.
+        ("var o; o?.[k()];", Kind::Control, "o?.[k()]"),
+        ("var o; o?.['k'];", Kind::Getter, "o?.['k']"),
+        // A key not proven primitive is converted before the read.
+        ("var o, k; o[k];", Kind::Conversion, "o[k]"),
         ("var o, f; o?.m(f());", Kind::Getter, "o?.m"),
-        ("var f; f?.(g());", Kind::Call, "f?.(g())"),
+        ("var f; f?.(g());", Kind::Control, "f?.(g())"),
+        ("var f; f?.(1);", Kind::Call, "f?.(1)"),
         ("var o; o.k = 1;", Kind::Setter, "o.k = 1"),
         ("var o; o.k += 1;", Kind::Getter, "o.k += 1"),
         ("var a; a = 1;", Kind::Write, "a = 1"),
         ("var a; a += 1;", Kind::Conversion, "a += 1"),
-        ("var a; a ||= 1;", Kind::Write, "a ||= 1"),
+        ("var a; a ||= 1;", Kind::Control, "a ||= 1"),
+        // A compound assignment reads its target, evaluates the value, then converts.
+        ("var a; a += g();", Kind::Global("g".into()), "g"),
+        ("var a, g; a += g();", Kind::Call, "g()"),
+        (
+            "document += 1;",
+            Kind::Global("document".into()),
+            "document",
+        ),
+        (
+            "document ||= 1;",
+            Kind::Global("document".into()),
+            "document",
+        ),
+        ("var o, g; o[g()] += 1;", Kind::Call, "g()"),
         ("var a; [a] = [1];", Kind::Iterator, "[a] = [1]"),
         ("var a; ({ a } = {});", Kind::Getter, "{ a } = {}"),
         ("var a; a++;", Kind::Conversion, "a++"),
+        ("document++;", Kind::Global("document".into()), "document"),
         ("var o; o.k++;", Kind::Getter, "o.k++"),
+        ("var o, g; o[g()]++;", Kind::Call, "g()"),
         ("var a; a + 1;", Kind::Conversion, "a + 1"),
         ("var a; a == 1;", Kind::Conversion, "a == 1"),
         ("var a; a < 1;", Kind::Conversion, "a < 1"),
@@ -161,6 +226,11 @@ fn first_step_by_kind() {
         ("var a; [...a];", Kind::Iterator, "...a"),
         ("var a, f; f(...a);", Kind::Iterator, "...a"),
         ("var a; ({ ...a });", Kind::Getter, "...a"),
+        // A spread's argument runs before its iterator or its copy (sol-c5 6).
+        ("var g; [...g()];", Kind::Call, "g()"),
+        ("var g; ({ ...g() });", Kind::Call, "g()"),
+        ("var f, g; f(...g());", Kind::Call, "g()"),
+        ("var C, g; new C(...g());", Kind::Call, "g()"),
         ("var a; ({ [a]: 1 });", Kind::Conversion, "a"),
         ("var a; const [b] = a;", Kind::Iterator, "[b] = a"),
         ("var a; const { b } = a;", Kind::Getter, "{ b } = a"),
@@ -171,6 +241,7 @@ fn first_step_by_kind() {
         ),
         ("var a; await a;", Kind::Thenable, "await a"),
         ("var o; delete o.k;", Kind::Delete, "delete o.k"),
+        ("var g; delete g().k;", Kind::Unlisted, "delete g().k"),
         ("eval('1');", Kind::Eval, "eval('1')"),
         ("document;", Kind::Global("document".into()), "document"),
         (
@@ -190,6 +261,13 @@ fn first_step_by_kind() {
         ),
         ("<div />;", Kind::Jsx, "<div />"),
         ("import('x');", Kind::Import, "import('x')"),
+        ("var g; import(g());", Kind::Call, "g()"),
+        // A member target's key is converted after the value of `=`, before a compound read.
+        ("var o, k; o[k] = 1;", Kind::Conversion, "o[k] = 1"),
+        ("var o, k, g; o[k] = g();", Kind::Call, "g()"),
+        ("var o, k; o[k] += 1;", Kind::Conversion, "o[k] += 1"),
+        ("var o, k; o[k]++;", Kind::Conversion, "o[k]++"),
+        ("var o, k; delete o[k];", Kind::Conversion, "delete o[k]"),
         ("return 1;", Kind::Leaves, "return 1;"),
         ("throw 1;", Kind::Leaves, "throw 1;"),
         ("for (;;) {}", Kind::Control, "for (;;) {}"),
@@ -223,6 +301,15 @@ fn first_step_by_kind() {
             Asked::default()
         ),
         None
+    );
+    // A `yield`'s argument runs first; a delegated one then iterates.
+    assert_eq!(
+        first("function* probe(g) { yield g(); }"),
+        Some((Kind::Call, "g()".to_owned()))
+    );
+    assert_eq!(
+        first("function* probe(g) { yield* g; }"),
+        Some((Kind::Iterator, "yield* g".to_owned()))
     );
     // A generator's `yield`.
     assert_eq!(
@@ -344,18 +431,36 @@ fn allowed_steps_continue() {
         first_with(source, "test.tsx", allowed),
         Some((Kind::Getter, "other.k".to_owned()))
     );
-    // JSX accepted: its parts are the caller's to judge, the walk goes on after it.
-    let jsx = |kind: &Kind, _: &oxc_ast::ast::Expression<'_>| matches!(kind, Kind::Jsx);
+    // JSX is never accepted: its parts would go unjudged.
+    let jsx = |_: &Kind, _: &oxc_ast::ast::Expression<'_>| true;
     assert_eq!(
         first_allowing("function probe(o) { <div onClick={o.k} />; o.k; }", &jsx),
-        Some((Kind::Getter, "o.k".to_owned()))
+        Some((Kind::Jsx, "<div onClick={o.k} />".to_owned()))
+    );
+    // Accepting a getter accepts that read alone: an optional key or argument that is not
+    // pure is still judged (sol-c5 4).
+    let getter = |kind: &Kind, _: &oxc_ast::ast::Expression<'_>| *kind == Kind::Getter;
+    assert_eq!(
+        first_allowing("function probe(o, g) { o?.[g()]; }", &getter),
+        Some((Kind::Control, "o?.[g()]".to_owned()))
     );
     assert_eq!(
-        first_allowing(
-            "function probe(o) { <div onClick={o.k} />; o.k; }",
-            &|_, _| false
-        ),
-        Some((Kind::Jsx, "<div onClick={o.k} />".to_owned()))
+        first_allowing("function probe(o, g) { o[g()]; }", &getter),
+        Some((Kind::Call, "g()".to_owned()))
+    );
+    let call = |kind: &Kind, _: &oxc_ast::ast::Expression<'_>| *kind == Kind::Call;
+    assert_eq!(
+        first_allowing("function probe(f, o) { f?.(o.k); }", &call),
+        Some((Kind::Control, "f?.(o.k)".to_owned()))
+    );
+    assert_eq!(
+        first_allowing("function probe(f, o) { f?.(1); f(o.k); }", &call),
+        Some((Kind::Getter, "o.k".to_owned()))
+    );
+    // Accepting a getter of a key not proven primitive does not accept its conversion.
+    assert_eq!(
+        first_allowing("function probe(o, k) { o[k]; }", &getter),
+        Some((Kind::Conversion, "o[k]".to_owned()))
     );
     assert_eq!(
         first_with(
@@ -467,5 +572,96 @@ fn with_makes_every_read_a_trap() {
             script
         ),
         Some((Kind::ProxyTrap, "a".to_owned()))
+    );
+}
+
+/// Annex B (sol-c5 1): in a classic script's sloppy code, reaching a block-level function
+/// copies it to the variable of its name, at the top level the global object's property.
+#[test]
+fn block_functions_of_a_script_set_the_global() {
+    let program = Asked {
+        script: true,
+        query: Query::Program,
+        ..Asked::default()
+    };
+    assert_eq!(
+        first_with("{ function hook() {} }", "a.js", program),
+        Some((Kind::Setter, "function hook() {}".to_owned()))
+    );
+    // A function declared at the top level, or in a module (strict: no copy), is hoisted.
+    assert_eq!(first_with("function hook() {}", "a.js", program), None);
+    assert_eq!(first("function probe() { { function hook() {} } }"), None);
+}
+
+/// `with` (sol-c5 2): a `var` initializer and an assignment to a name resolve it through the
+/// object first.
+#[test]
+fn with_routes_var_initializers_and_assignments() {
+    let with_body = Asked {
+        script: true,
+        query: Query::WithBody,
+        ..Asked::default()
+    };
+    assert_eq!(
+        first_with(
+            "var obj; function outer() { with (obj) { var x = 1; } }",
+            "a.js",
+            with_body
+        ),
+        Some((Kind::ProxyTrap, "x = 1".to_owned()))
+    );
+    assert_eq!(
+        first_with(
+            "var obj; function outer() { with (obj) { var x; } }",
+            "a.js",
+            with_body
+        ),
+        None
+    );
+    let script = Asked {
+        script: true,
+        ..Asked::default()
+    };
+    assert_eq!(
+        first_with(
+            "function probe() { var x; x = 1; } with ({}) {}",
+            "a.js",
+            script
+        ),
+        Some((Kind::ProxyTrap, "x = 1".to_owned()))
+    );
+}
+
+/// A parameter read while its list is evaluated (sol-c5 3): from a function created in an
+/// enclosing function's default, from a later default, from a catch pattern.
+#[test]
+fn parameters_not_yet_bound_are_uninitialized() {
+    assert_eq!(
+        first("function outer(a = (function probe() { b; })(), b) {}"),
+        Some((Kind::Uninitialized, "b".to_owned()))
+    );
+    assert_eq!(
+        first("function outer(a = (function probe() { a; })()) {}"),
+        Some((Kind::Uninitialized, "a".to_owned()))
+    );
+    assert_eq!(
+        first("const outer = ({ a = (function probe() { b; })() }, b) => {};"),
+        Some((Kind::Uninitialized, "b".to_owned()))
+    );
+    assert_eq!(
+        first("try {} catch ({ a = (function probe() { b; })(), b }) {}"),
+        Some((Kind::Uninitialized, "b".to_owned()))
+    );
+    // A body's read of its function's parameters, and a nested function's read of an
+    // enclosing function's parameters from its body, are bound.
+    assert_eq!(first("function probe(a = 1, b) { a; b; }"), None);
+    assert_eq!(
+        first("function outer(a = 1) { return function probe() { a; }; }"),
+        None
+    );
+    // A simple list: nothing runs while it is bound.
+    assert_eq!(
+        first("function outer(a) { (function probe() { a; })(); }"),
+        None
     );
 }

@@ -69,10 +69,17 @@
 //! - **A classic script** (a file with no `import` and no `export`, [`crate::script`]): its
 //!   top-level `var`s are properties of the global object, where an accessor defined before
 //!   the script ran stays in place (`var name` in a browser is `window.name`). A read of one is
-//!   a [`Kind::Getter`], a top-level `var` initializer a [`Kind::Setter`].
+//!   a [`Kind::Getter`], a top-level `var` initializer a [`Kind::Setter`]. A function declared
+//!   in a block of a script is copied to its function's (or the global object's) binding when
+//!   the declaration is evaluated (Annex B.3.2): a [`Kind::Setter`] where it is written.
 //! - **`with`** (sloppy code only): a name inside its body may resolve to a property of its
 //!   object, through a getter or a proxy's `has` and `get`. In a module with a `with` anywhere
-//!   every identifier read is a [`Kind::ProxyTrap`].
+//!   every identifier read, every `var` initializer and every assignment to a name is a
+//!   [`Kind::ProxyTrap`] (a `var` hoisted out of a `with` body still assigns through it).
+//! - **Parameters not yet bound**: while a parameter list with a default, a pattern or a rest
+//!   (or a catch clause's pattern) is evaluated, a parameter later in it is uninitialized, and
+//!   so is it to a function created there and called before the list ends. A reference inside
+//!   such a list to one of its own scope's bindings is a [`Kind::Uninitialized`].
 //! - **The built-ins** (`Array.prototype.map`, `globalThis.*`, `Object.entries`) can be
 //!   replaced: a member read or a global lookup is never pure, whatever it names.
 //!
@@ -85,15 +92,16 @@
 //! once per module, reads the program's top-level statements and every scope's flags.
 
 use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
 use oxc_str::CompactStr;
 use oxc_syntax::{
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
-    scope::ScopeFlags,
+    scope::{ScopeFlags, ScopeId},
     symbol::{SymbolFlags, SymbolId},
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::modes::{MAX_DEPTH, Run};
 
@@ -174,7 +182,10 @@ pub enum Kind {
     /// A statement whose control the walk does not follow: a loop, `try`, `switch` (past its
     /// first test), a label, `break`, `continue`.
     Control,
-    /// A class: its computed keys, `extends`, static fields and blocks run.
+    /// A class: its computed keys, `extends`, static fields and blocks run. Like
+    /// [`Kind::Jsx`], [`Kind::Control`], [`Kind::With`] and [`Kind::Unlisted`], it names a
+    /// construct the walk does not follow, at its start: one of its parts may be what runs
+    /// first. Every other kind names the step itself, after its parts were found pure.
     Class,
     /// JSX: the renderer decides when and how its parts run (a component call, a member tag
     /// called as a method on the server, an event handler or handler object, a `ref`).
@@ -205,24 +216,87 @@ pub struct Ask {
 }
 
 /// What the module lets the oracle assume, read once per module ([`Context::of`]).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Context {
     /// The file may be a classic script ([`crate::script::is_script`]).
     pub script: bool,
     /// The module has a `with` statement.
     pub with: bool,
+    /// The parameter lists that are not simple (a default, a pattern), and a `catch` clause's
+    /// pattern, by the scope their bindings belong to: while one is evaluated, the bindings of
+    /// that scope (its parameters, and the body's names a reference there may resolve to) are
+    /// not all initialized.
+    pub parameters: FxHashMap<ScopeId, Span>,
+    /// Nothing is known (a module past the depth gate, which the walk behind [`Context::of`]
+    /// must not enter): every answer is [`Kind::Unlisted`].
+    pub opaque: bool,
 }
 
 impl Context {
-    /// The module's context: whether it may be a classic script, and whether it has a `with`.
+    /// The module's context: whether it may be a classic script, whether it has a `with`, and
+    /// where its parameter lists are. One walk of the program: callers keep it under the depth
+    /// gate ([`crate::depth`]), and use [`Context::opaque`] past it.
     pub fn of(program: &Program<'_>, scoping: &Scoping) -> Self {
+        let mut parameters = Parameters(FxHashMap::default());
+        parameters.visit_program(program);
         Self {
             script: crate::script::is_script(program),
             with: scoping.scope_descendants_from_root().any(|scope| {
                 solid_kernel::work::tick();
                 scoping.scope_flags(scope).contains(ScopeFlags::With)
             }),
+            parameters: parameters.0,
+            opaque: false,
         }
+    }
+
+    /// The context of a module the oracle must not walk: every answer is [`Kind::Unlisted`].
+    pub fn opaque() -> Self {
+        Self {
+            opaque: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// The walk behind [`Context::parameters`].
+struct Parameters(FxHashMap<ScopeId, Span>);
+
+impl Parameters {
+    fn list(&mut self, scope: Option<ScopeId>, parameters: &FormalParameters<'_>) {
+        if let Some(scope) = scope
+            && (parameters.rest.is_some()
+                || parameters.items.iter().any(|parameter| {
+                    parameter.initializer.is_some() || !parameter.pattern.is_binding_identifier()
+                }))
+        {
+            self.0.insert(scope, parameters.span);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Parameters {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.list(function.scope_id.get(), &function.params);
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.list(arrow.scope_id.get(), &arrow.params);
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        if let (Some(scope), Some(parameter)) = (clause.scope_id.get(), &clause.param)
+            && !matches!(parameter.pattern, BindingPattern::BindingIdentifier(_))
+        {
+            self.0.insert(scope, parameter.span);
+        }
+        walk::walk_catch_clause(self, clause);
     }
 }
 
@@ -232,7 +306,7 @@ pub type Allow = dyn Fn(&Kind, &Expression<'_>) -> bool;
 /// The effects oracle over one module (module documentation).
 pub struct Oracle<'s> {
     pub scoping: &'s Scoping,
-    pub context: Context,
+    pub context: &'s Context,
     /// The mode facts in the asked build ([`crate::modes::Reach`]), asked for the node at a
     /// span when a branch needs them: one never run is skipped, one that runs is followed, any
     /// other is [`Kind::Control`].
@@ -247,10 +321,13 @@ pub struct Oracle<'s> {
     pub suspends: bool,
     /// The steps the caller accepts, and the walk goes on past: a call, `new` or tagged
     /// template ([`Kind::Call`], [`Kind::New`], [`Kind::TaggedTemplate`], with the whole
-    /// expression, or the optional chain holding it) or a member read ([`Kind::Getter`], with
-    /// the member expression, or the optional chain holding it), once the parts before it are
-    /// pure; JSX ([`Kind::Jsx`], whose parts the walk does not follow: the caller judges them). What the caller accepts is its own claim: the answer is then
-    /// "the first step not accepted". `None` accepts nothing.
+    /// expression, or the optional chain holding it), a member read ([`Kind::Getter`]) or its
+    /// key's conversion ([`Kind::Conversion`], with the member expression, or the optional
+    /// chain holding it). Asked only once every part the step evaluates first (its object,
+    /// key, callee, arguments) is pure: accepting a step accepts that step alone. After an
+    /// accepted step of an optional chain, what follows in the chain runs only where it did not
+    /// short-circuit. What the caller accepts is its own claim: the answer is then "the first
+    /// step not accepted". `None` accepts nothing.
     pub allow: Option<&'s Allow>,
 }
 
@@ -264,24 +341,30 @@ fn stop(span: Span, kind: Kind) -> Step {
 impl<'s> Oracle<'s> {
     /// Evaluating `body` from its first statement (its directives run nothing).
     pub fn body(&self, body: &FunctionBody<'_>) -> Effect {
-        self.statements(&body.statements)
+        self.answer(body.span, |walk| walk.statements(&body.statements))
     }
 
-    /// Evaluating `statements` in order, from the first. Like [`Oracle::expression`], it
-    /// assumes the range runs in a function body or at the module's top level, after the
-    /// function's parameters are bound: a parameter read in a parameter list's default may
-    /// still be uninitialized, and that place is not asked about.
+    /// Evaluating `statements` in order, from the first.
     pub fn statements(&self, statements: &[Statement<'_>]) -> Effect {
-        self.answer(|walk| walk.statements(statements))
+        let span = match (statements.first(), statements.last()) {
+            (Some(first), Some(last)) => Span::new(first.span().start, last.span().end),
+            _ => Span::default(),
+        };
+        self.answer(span, |walk| walk.statements(statements))
     }
 
-    /// Evaluating `expression`, in a function body or at the module's top level (as
-    /// [`Oracle::statements`]).
+    /// Evaluating `expression`.
     pub fn expression(&self, expression: &Expression<'_>) -> Effect {
-        self.answer(|walk| walk.expression(expression))
+        self.answer(expression.span(), |walk| walk.expression(expression))
     }
 
-    fn answer(&self, run: impl FnOnce(&mut Walk<'_, 's>) -> Step) -> Effect {
+    fn answer(&self, span: Span, run: impl FnOnce(&mut Walk<'_, 's>) -> Step) -> Effect {
+        if self.context.opaque {
+            return Effect::Runs(Runs {
+                span,
+                kind: Kind::Unlisted,
+            });
+        }
         let mut walk = Walk {
             oracle: self,
             initialized: FxHashSet::default(),
@@ -322,6 +405,12 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// Whether `step` completes with nothing not pure, for a part that runs only on some
+    /// condition the walk does not decide: its first step is not reported as certain.
+    fn pure(&mut self, step: impl FnOnce(&mut Self) -> Step) -> bool {
+        step(self).is_ok()
+    }
+
     fn statements(&mut self, statements: &[Statement<'_>]) -> Step {
         for statement in statements {
             self.statement(statement)?;
@@ -345,8 +434,16 @@ impl Walk<'_, '_> {
             Statement::EmptyStatement(_)
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSInterfaceDeclaration(_) => Ok(()),
-            // Hoisted: nothing runs where it is written.
-            Statement::FunctionDeclaration(_) => Ok(()),
+            // Hoisted: nothing runs where it is written. In a block of a classic script's
+            // sloppy code, reaching it copies the function to the variable of the same name
+            // (Annex B.3.2), which at the top level is the global object's property: a setter.
+            Statement::FunctionDeclaration(function) => {
+                if walk.oracle.context.script && walk.block_level(function) {
+                    stop(span, Kind::Setter)
+                } else {
+                    Ok(())
+                }
+            }
             Statement::ClassDeclaration(class) if class.declare => Ok(()),
             Statement::TSEnumDeclaration(declaration) if declaration.declare => Ok(()),
             Statement::ExpressionStatement(statement) => walk.expression(&statement.expression),
@@ -396,6 +493,17 @@ impl Walk<'_, '_> {
         })
     }
 
+    /// Whether `function` is declared in a block (not directly in a function body, a static
+    /// block or the program).
+    fn block_level(&self, function: &Function<'_>) -> bool {
+        let scoping = self.oracle.scoping;
+        function
+            .scope_id
+            .get()
+            .and_then(|scope| scoping.scope_parent_id(scope))
+            .is_none_or(|parent| !scoping.scope_flags(parent).is_var())
+    }
+
     fn declaration(&mut self, declaration: &VariableDeclaration<'_>) -> Step {
         if declaration.declare {
             return Ok(());
@@ -410,6 +518,14 @@ impl Walk<'_, '_> {
             return stop(declaration.span, Kind::Unlisted);
         }
         for declarator in &declaration.declarations {
+            // A `var` initializer resolves its name first, through a `with` object's `has`,
+            // and assigns through its setter.
+            if declarator.init.is_some()
+                && declaration.kind == VariableDeclarationKind::Var
+                && self.oracle.context.with
+            {
+                return stop(declarator.span, Kind::ProxyTrap);
+            }
             if let Some(init) = &declarator.init {
                 self.expression(init)?;
             }
@@ -461,6 +577,17 @@ impl Walk<'_, '_> {
         };
         let flags = scoping.symbol_flags(symbol);
         if flags.contains(SymbolFlags::Ambient) {
+            return stop(span, Kind::Uninitialized);
+        }
+        // Read inside the parameter list of the function its binding belongs to (directly, or
+        // in a function created there): that list may still be being evaluated.
+        if self
+            .oracle
+            .context
+            .parameters
+            .get(&scoping.symbol_scope_id(symbol))
+            .is_some_and(|list| list.start <= span.start && span.end <= list.end)
+        {
             return stop(span, Kind::Uninitialized);
         }
         if self.global_var(symbol) {
@@ -527,7 +654,9 @@ impl Walk<'_, '_> {
             Expression::ArrayExpression(array) => {
                 for element in &array.elements {
                     match element {
+                        // The argument, then its iterator.
                         ArrayExpressionElement::SpreadElement(spread) => {
+                            self.expression(&spread.argument)?;
                             return stop(spread.span, Kind::Iterator);
                         }
                         ArrayExpressionElement::Elision(_) => {}
@@ -539,9 +668,10 @@ impl Walk<'_, '_> {
             Expression::ObjectExpression(object) => {
                 for property in &object.properties {
                     match property {
-                        // Copies the own enumerable properties: getters, a proxy's
-                        // `ownKeys` and `get`.
+                        // The argument, then a copy of its own enumerable properties:
+                        // getters, a proxy's `ownKeys` and `get`.
                         ObjectPropertyKind::SpreadProperty(spread) => {
+                            self.expression(&spread.argument)?;
                             return stop(spread.span, Kind::Getter);
                         }
                         ObjectPropertyKind::ObjectProperty(property) => {
@@ -570,8 +700,19 @@ impl Walk<'_, '_> {
                     _ => stop(span, Kind::Unlisted),
                 },
                 UnaryOperator::Void | UnaryOperator::LogicalNot => self.expression(&unary.argument),
-                // `delete`: not followed, as `typeof` of a member is not.
-                UnaryOperator::Delete => stop(span, Kind::Delete),
+                // `delete`: where its operand's parts are pure the deletion is the step; any
+                // other operand is not judged, as `typeof` of a member is not.
+                UnaryOperator::Delete => match unary.argument.get_inner_expression() {
+                    Expression::Identifier(_) => stop(span, Kind::Delete),
+                    argument => match argument.as_member_expression() {
+                        Some(member)
+                            if !member.optional() && self.pure(|walk| walk.target(member)) =>
+                        {
+                            Self::accessed(member, span, Kind::Delete)
+                        }
+                        _ => stop(span, Kind::Unlisted),
+                    },
+                },
                 _ => {
                     self.expression(&unary.argument)?;
                     stop(span, Kind::Conversion)
@@ -613,23 +754,26 @@ impl Walk<'_, '_> {
                     Ok(())
                 }
             }
-            Expression::YieldExpression(_) => stop(span, Kind::Suspends),
-            // The object, then (computed) the key; the read itself may run a getter or throw.
-            Expression::StaticMemberExpression(member) => {
-                self.expression(&member.object)?;
-                self.unless_allowed(Kind::Getter, expression)
-            }
-            Expression::ComputedMemberExpression(member) => {
-                self.expression(&member.object)?;
-                if !member.optional {
-                    self.expression(&member.expression)?;
+            // The argument, then (delegated) its iterator, or the suspension.
+            Expression::YieldExpression(expression) => {
+                if let Some(argument) = &expression.argument {
+                    self.expression(argument)?;
                 }
-                self.unless_allowed(Kind::Getter, expression)
+                stop(
+                    span,
+                    if expression.delegate {
+                        Kind::Iterator
+                    } else {
+                        Kind::Suspends
+                    },
+                )
             }
-            Expression::PrivateFieldExpression(member) => {
-                self.expression(&member.object)?;
-                self.unless_allowed(Kind::Getter, expression)
-            }
+            Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_) => match expression.as_member_expression() {
+                Some(member) => self.member(expression, member),
+                None => stop(span, Kind::Unlisted),
+            },
             Expression::ChainExpression(chain) => match &chain.expression {
                 ChainElement::CallExpression(call) => self.call(
                     expression,
@@ -640,17 +784,7 @@ impl Walk<'_, '_> {
                 ),
                 ChainElement::TSNonNullExpression(inner) => self.expression(&inner.expression),
                 element => match element.as_member_expression() {
-                    Some(MemberExpression::ComputedMemberExpression(member)) => {
-                        self.expression(&member.object)?;
-                        if !member.optional {
-                            self.expression(&member.expression)?;
-                        }
-                        self.unless_allowed(Kind::Getter, expression)
-                    }
-                    Some(member) => {
-                        self.expression(member.object())?;
-                        self.unless_allowed(Kind::Getter, expression)
-                    }
+                    Some(member) => self.member(expression, member),
                     None => stop(span, Kind::Unlisted),
                 },
             },
@@ -687,83 +821,133 @@ impl Walk<'_, '_> {
                 self.unless_allowed(Kind::TaggedTemplate, expression)
             }
             Expression::AssignmentExpression(assignment) => self.assignment(assignment),
+            // The operand is read (a member's object and key first), then converted.
             Expression::UpdateExpression(update) => {
-                if let Some(member) = update.argument.as_member_expression() {
-                    self.expression(member.object())?;
-                    return stop(span, Kind::Getter);
+                if let SimpleAssignmentTarget::AssignmentTargetIdentifier(target) = &update.argument
+                {
+                    self.identifier(target)?;
+                } else if let Some(member) = update.argument.as_member_expression() {
+                    self.target(member)?;
+                    return Self::accessed(member, span, Kind::Getter);
                 }
                 stop(span, Kind::Conversion)
             }
             Expression::ClassExpression(_) => stop(span, Kind::Class),
-            // Not followed: the caller that accepts it judges its parts itself.
-            Expression::JSXElement(_) | Expression::JSXFragment(_) => {
-                self.unless_allowed(Kind::Jsx, expression)
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => stop(span, Kind::Jsx),
+            // The specifier and the options, then the import, which converts the specifier.
+            Expression::ImportExpression(import) => {
+                self.expression(&import.source)?;
+                if let Some(options) = &import.options {
+                    self.expression(options)?;
+                }
+                stop(span, Kind::Import)
             }
-            Expression::ImportExpression(_) => stop(span, Kind::Import),
             _ => stop(span, Kind::Unlisted),
         }
     }
 
-    /// A member target's object (and computed key) first, then the value; a plain identifier
-    /// is resolved without a lookup; a pattern is destructured after the value. A compound or
-    /// logical assignment reads the target before the value: the walk stops there.
+    /// A member read: the object, then (computed) the key, then the key's conversion (a
+    /// primitive literal's runs nothing) and the read, which may run a getter or throw. An
+    /// optional member's key runs only where the object is not nullish: where it is not pure,
+    /// the member is a [`Kind::Control`] step, its key's first step not reported as certain.
+    fn member(&mut self, expression: &Expression<'_>, member: &MemberExpression<'_>) -> Step {
+        self.expression(member.object())?;
+        if let MemberExpression::ComputedMemberExpression(computed) = member {
+            if computed.optional {
+                if !self.pure(|walk| walk.expression(&computed.expression)) {
+                    return stop(expression.span(), Kind::Control);
+                }
+            } else {
+                self.expression(&computed.expression)?;
+            }
+            if !primitive(&computed.expression) {
+                self.unless_allowed(Kind::Conversion, expression)?;
+            }
+        }
+        self.unless_allowed(Kind::Getter, expression)
+    }
+
+    /// An assignment or update target's member: its object, then (computed) its key.
+    fn target(&mut self, member: &MemberExpression<'_>) -> Step {
+        self.expression(member.object())?;
+        if let MemberExpression::ComputedMemberExpression(member) = member {
+            self.expression(&member.expression)?;
+        }
+        Ok(())
+    }
+
+    /// The step that reads or writes a target `member` at `span`: its key's conversion first
+    /// where the key is not a primitive literal, else `kind`.
+    fn accessed(member: &MemberExpression<'_>, span: Span, kind: Kind) -> Step {
+        match member {
+            MemberExpression::ComputedMemberExpression(member)
+                if !primitive(&member.expression) =>
+            {
+                stop(span, Kind::Conversion)
+            }
+            _ => stop(span, kind),
+        }
+    }
+
+    /// In ECMA-262 order: a plain `=` resolves its target (a member's object and key, or a
+    /// name, which a `with` object answers), evaluates the value, then writes (a pattern is
+    /// destructured after the value). A compound assignment reads its target first (a
+    /// member's getter, a name's read), then the value, then converts; a logical one reads
+    /// its target and assigns the value only on a condition the walk does not decide.
     fn assignment(&mut self, assignment: &AssignmentExpression<'_>) -> Step {
         let span = assignment.span;
+        let logical = matches!(
+            assignment.operator,
+            AssignmentOperator::LogicalAnd
+                | AssignmentOperator::LogicalOr
+                | AssignmentOperator::LogicalNullish
+        );
         let assign = assignment.operator.is_assign();
-        let compound = |written| {
-            if assign {
-                written
-            } else if matches!(
-                assignment.operator,
-                AssignmentOperator::LogicalAnd
-                    | AssignmentOperator::LogicalOr
-                    | AssignmentOperator::LogicalNullish
-            ) {
-                Kind::Write
-            } else {
-                Kind::Conversion
-            }
-        };
         match &assignment.left {
-            AssignmentTarget::AssignmentTargetIdentifier(_) => {
+            AssignmentTarget::AssignmentTargetIdentifier(target) => {
                 if assign {
+                    if self.oracle.context.with {
+                        return stop(span, Kind::ProxyTrap);
+                    }
                     self.expression(&assignment.right)?;
+                    return stop(span, Kind::Write);
                 }
-                stop(span, compound(Kind::Write))
+                self.identifier(target)?;
+                if logical {
+                    return stop(span, Kind::Control);
+                }
+                self.expression(&assignment.right)?;
+                stop(span, Kind::Conversion)
             }
             AssignmentTarget::ArrayAssignmentTarget(_) => {
-                if assign {
-                    self.expression(&assignment.right)?;
-                }
-                stop(span, compound(Kind::Iterator))
+                self.expression(&assignment.right)?;
+                stop(span, Kind::Iterator)
             }
             AssignmentTarget::ObjectAssignmentTarget(_) => {
-                if assign {
-                    self.expression(&assignment.right)?;
-                }
-                stop(span, compound(Kind::Getter))
+                self.expression(&assignment.right)?;
+                stop(span, Kind::Getter)
             }
             target => {
                 let Some(member) = target.as_member_expression() else {
                     return stop(span, Kind::Unlisted);
                 };
-                self.expression(member.object())?;
-                if let MemberExpression::ComputedMemberExpression(member) = member {
-                    self.expression(&member.expression)?;
-                }
+                self.target(member)?;
                 if assign {
+                    // The value, then the key's conversion and the setter.
                     self.expression(&assignment.right)?;
-                    stop(span, Kind::Setter)
+                    Self::accessed(member, span, Kind::Setter)
                 } else {
-                    // The target's getter runs first.
-                    stop(span, Kind::Getter)
+                    // The key's conversion and the target's getter run first.
+                    Self::accessed(member, span, Kind::Getter)
                 }
             }
         }
     }
 
     /// A call's or `new`'s callee, then its arguments in order; the call itself is the step.
-    /// An optional call's arguments run only when the callee is not nullish: not followed.
+    /// An optional call's arguments run only when the callee is not nullish: where they are
+    /// not pure, the call is a [`Kind::Control`] step, their first step not reported as
+    /// certain.
     fn call(
         &mut self,
         expression: &Expression<'_>,
@@ -774,15 +958,27 @@ impl Walk<'_, '_> {
     ) -> Step {
         self.expression(callee)?;
         if optional {
-            return stop(expression.span(), kind);
+            if !self.pure(|walk| walk.arguments(arguments)) {
+                return stop(expression.span(), Kind::Control);
+            }
+        } else {
+            self.arguments(arguments)?;
         }
+        self.unless_allowed(kind, expression)
+    }
+
+    /// The arguments in order: a spread's argument, then its iterator.
+    fn arguments(&mut self, arguments: &[Argument<'_>]) -> Step {
         for argument in arguments {
             match argument {
-                Argument::SpreadElement(spread) => return stop(spread.span, Kind::Iterator),
+                Argument::SpreadElement(spread) => {
+                    self.expression(&spread.argument)?;
+                    return stop(spread.span, Kind::Iterator);
+                }
                 argument => self.expression(argument.to_expression())?,
             }
         }
-        self.unless_allowed(kind, expression)
+        Ok(())
     }
 
     /// An object literal's key: a computed one is evaluated, then converted to a key, which

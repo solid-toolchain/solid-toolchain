@@ -9,10 +9,12 @@
 #![cfg(feature = "harness")]
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::Statement;
+use oxc_ast::ast::{Expression, Function, Statement, WithStatement};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
 use solid_equiv::runner_dir;
 use solid_kernel::Document;
-use solid_semantic::effects::{Context, Effect, Kind, Oracle, Runs};
+use solid_semantic::effects::{Allow, Context, Effect, Kind, Oracle, Runs};
 use solid_semantic::modes::Run;
 
 /// What the runtime must show.
@@ -20,7 +22,7 @@ use solid_semantic::modes::Run;
 enum Seen {
     /// No hook fires, and the probe completes.
     Nothing,
-    /// A hook fires.
+    /// A hook fires, or the probe throws.
     Fires,
     /// The oracle's answer is conservative here: nothing is required.
     Conservative,
@@ -34,9 +36,24 @@ struct Probe {
     script: bool,
     /// The question counts a suspension (`Oracle::suspends`).
     suspends: bool,
+    /// The range asked about.
+    query: Query,
+    /// The question accepts every member read (`Oracle::allow`).
+    allow_getter: bool,
     /// The oracle's answer: `None` for pure.
     kind: Option<Kind>,
     seen: Seen,
+    /// The hook that must fire first: the answer's step is the first that runs code.
+    first: Option<&'static str>,
+}
+
+/// The range a probe asks about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Query {
+    /// The body of the first function named `probe`, at any depth, else the program.
+    Probe,
+    /// The body of the first `with` statement.
+    WithBody,
 }
 
 const fn pure(body: &'static str) -> Probe {
@@ -45,8 +62,11 @@ const fn pure(body: &'static str) -> Probe {
         body,
         script: false,
         suspends: false,
+        query: Query::Probe,
+        allow_getter: false,
         kind: None,
         seen: Seen::Nothing,
+        first: None,
     }
 }
 
@@ -56,8 +76,11 @@ const fn runs(body: &'static str, kind: Kind) -> Probe {
         body,
         script: false,
         suspends: false,
+        query: Query::Probe,
+        allow_getter: false,
         kind: Some(kind),
         seen: Seen::Fires,
+        first: None,
     }
 }
 
@@ -151,6 +174,66 @@ fn probes() -> Vec<Probe> {
                 Kind::Getter,
             )
         },
+        // sol-c5 1: Annex B copies a block function of a script to the global's setter.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('annex-b:set'); }, configurable: true });",
+            script: true,
+            ..runs("{ function hook() {} }", Kind::Setter)
+        },
+        // sol-c5 2: a `var` initializer in `with` assigns through the object's setter.
+        Probe {
+            setup: "var obj = { set x(v) { fire('with:set'); } };",
+            script: true,
+            query: Query::WithBody,
+            ..runs(
+                "function outer() { with (obj) { var x = 1; } } outer();",
+                Kind::ProxyTrap,
+            )
+        },
+        // sol-c5 3: an enclosing function's parameter read before it is bound throws.
+        Probe {
+            script: true,
+            ..runs(
+                "function outer(a = (function probe() { b; })(), b) {} outer();",
+                Kind::Uninitialized,
+            )
+        },
+        // sol-c5 4: accepting a getter does not accept an optional key's call.
+        Probe {
+            setup: "o = Object.create(null);",
+            allow_getter: true,
+            first: Some("g"),
+            ..runs("o?.[g()];", Kind::Control)
+        },
+        // sol-c5 6, and the same order elsewhere: what runs first is the answer's step.
+        Probe {
+            first: Some("g"),
+            ..runs("[...g()];", Kind::Call)
+        },
+        Probe {
+            first: Some("g"),
+            ..runs("({ ...g() });", Kind::Call)
+        },
+        Probe {
+            first: Some("g"),
+            ..runs("f(...g());", Kind::Call)
+        },
+        Probe {
+            first: Some("g"),
+            ..runs("let x = o; x += g();", Kind::Call)
+        },
+        Probe {
+            first: Some("g"),
+            ..runs("arr[g()] += 1;", Kind::Call)
+        },
+        Probe {
+            first: Some("g"),
+            ..runs("arr[g()]++;", Kind::Call)
+        },
+        Probe {
+            first: Some("k:get:Symbol(Symbol.toPrimitive)"),
+            ..runs("arr[k];", Kind::Conversion)
+        },
         // Other jobs run while an `await` waits.
         Probe {
             setup: "RealPromise.resolve().then(() => fire('job'));",
@@ -176,33 +259,62 @@ fn oracle(probe: &Probe) -> Option<Kind> {
     let scoping = solid_semantic::build_scoping(&module);
     let reach = |_| Run::Runs;
     let ready = |_| false;
+    let getter = |kind: &Kind, _: &Expression<'_>| *kind == Kind::Getter;
+    let allow: Option<&Allow> = if probe.allow_getter {
+        Some(&getter)
+    } else {
+        None
+    };
     let oracle = Oracle {
         scoping: &scoping,
-        context: Context::of(&module.program, &scoping),
+        context: &Context::of(&module.program, &scoping),
         reach: &reach,
         ready: &ready,
         suspends: probe.suspends,
-        allow: None,
+        allow,
     };
-    let function = module
-        .program
-        .body
-        .iter()
-        .find_map(|statement| match statement {
-            Statement::FunctionDeclaration(function)
-                if function.id.as_ref().is_some_and(|id| id.name == "probe") =>
-            {
-                function.body.as_deref()
-            }
-            _ => None,
-        });
-    let effect = match function {
-        Some(body) => oracle.body(body),
-        None => oracle.statements(&module.program.body),
+    let mut find = Find {
+        oracle: &oracle,
+        query: probe.query,
+        answer: None,
     };
+    find.visit_program(&module.program);
+    let effect = find
+        .answer
+        .unwrap_or_else(|| oracle.statements(&module.program.body));
     match effect {
         Effect::Pure => None,
         Effect::Runs(Runs { kind, .. }) => Some(kind),
+    }
+}
+
+/// Asks the oracle about the range a [`Query`] names, where the walk meets it.
+struct Find<'o, 's> {
+    oracle: &'o Oracle<'s>,
+    query: Query,
+    answer: Option<Effect>,
+}
+
+impl<'a> Visit<'a> for Find<'_, '_> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.answer.is_none()
+            && self.query == Query::Probe
+            && function.id.as_ref().is_some_and(|id| id.name == "probe")
+            && let Some(body) = &function.body
+        {
+            self.answer = Some(self.oracle.body(body));
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
+        if self.answer.is_none()
+            && self.query == Query::WithBody
+            && let Statement::BlockStatement(block) = &statement.body
+        {
+            self.answer = Some(self.oracle.statements(&block.body));
+        }
+        walk::walk_with_statement(self, statement);
     }
 }
 
@@ -258,11 +370,14 @@ fn the_oracle_agrees_with_node() {
     for (probe, result) in probes.iter().zip(&results) {
         let fired = result["fired"].as_array().unwrap();
         let done = result["done"].as_bool().unwrap();
+        let threw = !result["threw"].is_null();
         let ok = match probe.seen {
             Seen::Nothing => fired.is_empty() && done,
-            Seen::Fires => !fired.is_empty(),
+            Seen::Fires => !fired.is_empty() || threw,
             Seen::Conservative => true,
-        };
+        } && probe
+            .first
+            .is_none_or(|first| fired.first().and_then(|tag| tag.as_str()) == Some(first));
         println!("{:?}\t{result}\t{}", probe.seen, probe.body);
         if !ok {
             failures.push(format!(

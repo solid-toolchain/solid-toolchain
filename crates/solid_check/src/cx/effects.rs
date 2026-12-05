@@ -5,8 +5,10 @@
 //! which evaluation first may run code, throw or leave (`Effect::Runs`, with its span and
 //! kind)? Confident core: the module documentation of `solid_semantic::effects` (anything it
 //! does not list stops the walk). The module's context (a classic script, a `with`) is read
-//! once per module; each asked range is walked once, on first ask, and its answer kept (keyed
-//! by the range's kind and span, and the question). A branch asks the mode facts
+//! once per module (opaque past the depth gate, [`CheckCx::depth`]); each asked range is
+//! walked once, on first ask, and its answer kept, keyed by the question and the range's own
+//! nodes: the body's, the expression's, every statement's of the slice (never by spans: two
+//! slices may share their ends). A branch asks the mode facts
 //! ([`CheckCx::reach`]) only when the walk reaches it. Bindings proven initialized wherever a
 //! range runs: an import of Solid's own packages (they cannot be in a cycle with this module)
 //! where the module names Solid and no redirect of it may apply ([`CheckCx::solid_host`]).
@@ -14,7 +16,8 @@
 use std::cell::{OnceCell, RefCell};
 
 use oxc_ast::ast::{Expression, FunctionBody, Statement};
-use oxc_span::{GetSpan, Span};
+use oxc_span::Span;
+use oxc_syntax::node::{GetNodeId, NodeId};
 use rustc_hash::FxHashMap;
 use solid_semantic::effects::{Allow, Ask, Builds, Context, Effect, Oracle};
 use solid_semantic::modes::{Run, Why};
@@ -26,15 +29,26 @@ pub(crate) struct Cells {
     context: OnceCell<Context>,
     /// The source names one of Solid's packages.
     solid_names: OnceCell<bool>,
-    answers: RefCell<FxHashMap<(Range, Span, Ask), Effect>>,
+    answers: RefCell<FxHashMap<(Range, Ask), Effect>>,
 }
 
-/// The kind of range an answer is kept for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The range an answer is kept for, by its nodes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Range {
-    Body,
-    Statements,
-    Expression,
+    Body(NodeId),
+    Statements(Vec<NodeId>),
+    Expression(NodeId),
+}
+
+impl Range {
+    /// Whether every node has its id (a tree the semantic pass numbered): otherwise the answer
+    /// is not kept.
+    fn numbered(&self) -> bool {
+        match self {
+            Range::Body(node) | Range::Expression(node) => *node != NodeId::DUMMY,
+            Range::Statements(nodes) => nodes.iter().all(|node| *node != NodeId::DUMMY),
+        }
+    }
 }
 
 /// The effects oracle over the module ([`CheckCx::effects`]).
@@ -61,23 +75,21 @@ impl<'c, 'a> CheckCx<'c, 'a> {
 impl Effects<'_, '_, '_> {
     /// Evaluating `body` from its first statement.
     pub fn body(&self, ask: Ask, body: &FunctionBody<'_>) -> Effect {
-        self.kept(Range::Body, body.span, ask, |oracle| oracle.body(body))
+        self.kept(Range::Body(body.node_id()), ask, |oracle| oracle.body(body))
     }
 
     /// Evaluating `statements` in order, from the first.
     pub fn statements(&self, ask: Ask, statements: &[Statement<'_>]) -> Effect {
-        let (Some(first), Some(last)) = (statements.first(), statements.last()) else {
+        if statements.is_empty() {
             return Effect::Pure;
-        };
-        let span = Span::new(first.span().start, last.span().end);
-        self.kept(Range::Statements, span, ask, |oracle| {
-            oracle.statements(statements)
-        })
+        }
+        let range = Range::Statements(statements.iter().map(GetNodeId::node_id).collect());
+        self.kept(range, ask, |oracle| oracle.statements(statements))
     }
 
     /// Evaluating `expression`.
     pub fn expression(&self, ask: Ask, expression: &Expression<'_>) -> Effect {
-        self.kept(Range::Expression, expression.span(), ask, |oracle| {
+        self.kept(Range::Expression(expression.node_id()), ask, |oracle| {
             oracle.expression(expression)
         })
     }
@@ -88,14 +100,11 @@ impl Effects<'_, '_, '_> {
         self.with(ask, Some(allow), run)
     }
 
-    fn kept(
-        &self,
-        range: Range,
-        span: Span,
-        ask: Ask,
-        walk: impl FnOnce(&Oracle<'_>) -> Effect,
-    ) -> Effect {
-        let key = (range, span, ask);
+    fn kept(&self, range: Range, ask: Ask, walk: impl FnOnce(&Oracle<'_>) -> Effect) -> Effect {
+        if !range.numbered() {
+            return self.with(ask, None, walk);
+        }
+        let key = (range, ask);
         let answers = &self.cx.shared.effects.answers;
         if let Some(answer) = answers.borrow().get(&key) {
             return answer.clone();
@@ -107,11 +116,13 @@ impl Effects<'_, '_, '_> {
 
     fn with<R>(&self, ask: Ask, allow: Option<&Allow>, run: impl FnOnce(&Oracle<'_>) -> R) -> R {
         let cx = self.cx;
-        let context = *cx
-            .shared
-            .effects
-            .context
-            .get_or_init(|| Context::of(&cx.module.program, &cx.facts.scoping));
+        let context = cx.shared.effects.context.get_or_init(|| {
+            if cx.depth().is_err() {
+                Context::opaque()
+            } else {
+                Context::of(&cx.module.program, &cx.facts.scoping)
+            }
+        });
         let reach = |span| {
             let reach = cx.reach(span);
             match ask.builds {
