@@ -663,9 +663,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   or in a project host where the build fact proves a server build renders the export holding
   the tag per request (`CheckCx::loads`, the `Ask::Rendered` gate at that export; loading the
   module is not enough; a test runner's file is silent), whose setter's only use (`Calls::uses`)
-  is a call with a parameter or member read (`CheckCx::value`'s source; a `props.key` every
-  render site passes as one primitive the constants know is that constant, research C1's
-  `PropConstancy::constant`, and silent like `setA("seen")`) in a component this
+  is a call with a parameter or member read (`CheckCx::value`'s source) in a component this
   module renders by a tag (`Calls::runs`: `Scheduled(Render)`) held directly by an export, at a
   point and from a tag M proves runs in the server build. No fix. One walk of the module, only when a write survives (`Check::run`).
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
