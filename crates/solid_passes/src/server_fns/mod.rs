@@ -316,6 +316,7 @@ impl<'a> Rewrite<'_, '_, '_, 'a> {
 
     fn function_level(&mut self, program: &mut Program<'a>, server: &ServerFacts) {
         let extracted: FxHashSet<NodeId> = server.sites.iter().map(|site| site.function).collect();
+        default_expression(program, self.ast, &extracted);
         bubble::bubble_declarations(program, self.ast, &extracted, &mut self.names);
         // Names are generated in extraction order: the register import, the
         // `serverFunction_N` binding, then the create import.
@@ -361,6 +362,37 @@ impl<'a> Rewrite<'_, '_, '_, 'a> {
         }
         program.body = statements;
     }
+}
+
+/// `export default function () { "use server" }` as `export default (function () {…})`, the
+/// expression the replacement then takes the place of, and without its overload signatures
+/// (#204: [`solid_semantic::server::anonymous_default`]).
+fn default_expression<'a>(
+    program: &mut Program<'a>,
+    ast: &AstBuilder<'a>,
+    extracted: &FxHashSet<NodeId>,
+) {
+    use solid_semantic::server::{anonymous_default, default_signature};
+    let Some(index) = program.body.iter().position(|statement| {
+        anonymous_default(statement).is_some_and(|function| extracted.contains(&function.node_id()))
+    }) else {
+        return;
+    };
+    let Statement::ExportDefaultDeclaration(export) = &mut program.body[index] else {
+        unreachable!("an anonymous default export");
+    };
+    let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+        export.declaration.take_in(ast)
+    else {
+        unreachable!("an anonymous default function declaration");
+    };
+    let Expression::FunctionExpression(function) = function_expression(function) else {
+        unreachable!("a function expression");
+    };
+    export.declaration = ExportDefaultDeclarationKind::FunctionExpression(function);
+    program
+        .body
+        .retain(|statement| !default_signature(statement));
 }
 
 enum Replacement<'a> {

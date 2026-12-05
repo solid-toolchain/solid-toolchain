@@ -15,6 +15,7 @@
 //! the value's export.
 
 use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -72,6 +73,10 @@ pub enum UnsupportedReason {
     NoInitializer,
     DestructuringPattern,
     NotABinding,
+    /// `module.exports`, `exports.x` or TypeScript's `export =` (#205): the runtime registers
+    /// ES module exports only, so a CommonJS one is never a server function, and the client
+    /// build, rebuilt from the ES module exports, would lack it.
+    CommonJs,
 }
 
 /// A top-level statement as bubbling leaves it.
@@ -530,7 +535,7 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
         }
     }
 
-    let unsupported = check_supported_exports(&top, &tracer);
+    let unsupported = commonjs_export(program).or_else(|| check_supported_exports(&top, &tracer));
     let mut seen: FxHashMap<String, u32> = FxHashMap::default();
     let bindings = tracer
         .unique
@@ -812,4 +817,60 @@ fn export_specifier_name(specifier: &ExportSpecifier<'_>) -> String {
             .map(|name| name.to_string())
             .unwrap_or_default(),
     }
+}
+
+/// The first CommonJS export of a module-level directive file, in source order (#205):
+/// TypeScript's `export = value`, or, in a file that is not an ES module (a classic script, or
+/// CommonJS: `.cjs`, `.cts`), a reference to `exports` or to `module.exports`. Such a file
+/// registers nothing and its client build exports nothing, while its server build runs as
+/// written: every call from the client would fail. (In an ES module neither name is bound
+/// unless the module binds it, so a reference there is the module's own.) No walk where the
+/// source does not spell `exports`.
+fn commonjs_export(program: &Program<'_>) -> Option<UnsupportedExport> {
+    let assignment = program.body.iter().find_map(|statement| match statement {
+        Statement::TSExportAssignment(assignment) => Some(assignment.span),
+        _ => None,
+    });
+    let unsupported = |span, name: &str| UnsupportedExport {
+        span,
+        name: name.to_owned(),
+        reason: UnsupportedReason::CommonJs,
+    };
+    if program.source_type.is_module() || !program.source_text.contains("exports") {
+        return assignment.map(|span| unsupported(span, "export ="));
+    }
+    #[derive(Default)]
+    struct First(Option<(Span, &'static str)>);
+    impl<'a> Visit<'a> for First {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
+        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+            if self.0.is_none() && it.name == "exports" {
+                self.0 = Some((it.span, "exports"));
+            }
+        }
+
+        fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+            if self.0.is_none()
+                && let Expression::Identifier(object) = it.object()
+                && object.name == "module"
+                && it
+                    .static_property_name()
+                    .is_some_and(|key| key == "exports")
+            {
+                self.0 = Some((it.span(), "module.exports"));
+            }
+            walk::walk_member_expression(self, it);
+        }
+    }
+    let mut first = First::default();
+    first.visit_program(program);
+    let reference = first.0.map(|(span, name)| unsupported(span, name));
+    let assignment = assignment.map(|span| unsupported(span, "export ="));
+    [reference, assignment]
+        .into_iter()
+        .flatten()
+        .min_by_key(|found| found.span.start)
 }

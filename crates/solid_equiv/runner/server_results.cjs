@@ -3,10 +3,11 @@
 // runtime (`@solidjs/web/server-functions`): `solid/require-async-server-function`'s oracle.
 //
 // Input (stdin): a JSON array of `{ key, server, client, call, args, caller?, serverConfig?,
-// clientConfig? }`, `server` and `client` the module compiled by `transformDirectives` in each
-// mode; `serverConfig`/`clientConfig` the source of an object handed to
+// clientConfig?, env? }`, `server` and `client` the module compiled by `transformDirectives` in
+// each mode; `serverConfig`/`clientConfig` the source of an object handed to
 // `configureServerFunctionsServer`/`configureServerFunctionsClient`. Each side is bundled for
-// its platform (`node`, `browser` conditions; production) into its own module instance. The
+// its platform (`node`, `browser` conditions) into its own module instance, under `env`
+// (`production` by default, or `development`: the package condition and `NODE_ENV`). The
 // client's `fetch` is the server's own HTTP handler (`handleServerFunctionRequest`), run in a
 // request context, so a client call goes over the real wire format.
 //
@@ -37,7 +38,8 @@ async function settle(call) {
   }
 }
 
-async function bundle(code, conditions, extra) {
+async function bundle(code, conditions, extra, env = "production") {
+  if (env === "development") conditions = [...conditions, "development"];
   const built = await esbuild.build({
     stdin: { contents: code + "\n" + extra, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
     bundle: true,
@@ -47,7 +49,7 @@ async function bundle(code, conditions, extra) {
     target: "es2022",
     logLevel: "silent",
     conditions,
-    define: { "process.env.NODE_ENV": '"production"' }
+    define: { "process.env.NODE_ENV": JSON.stringify(env) }
   });
   const module = { exports: {} };
   new Function("require", "module", "exports", built.outputFiles[0].text)(require, module, module.exports);
@@ -62,12 +64,14 @@ async function run(testCase) {
     const server = await bundle(
       testCase.server,
       ["node"],
-      'export { getServerFunction as __registered, handleServerFunctionRequest as __handle, configureServerFunctionsServer as __configure } from "@solidjs/web/server-functions";'
+      'export { getServerFunction as __registered, handleServerFunctionRequest as __handle, configureServerFunctionsServer as __configure } from "@solidjs/web/server-functions";',
+      testCase.env
     );
     const client = await bundle(
       testCase.client,
       ["browser"],
-      'export { configureServerFunctionsClient as __configure } from "@solidjs/web/server-functions";'
+      'export { configureServerFunctionsClient as __configure } from "@solidjs/web/server-functions";',
+      testCase.env
     );
     const context = (globalThis[Symbol.for("solid.RequestContext")] ??= new AsyncLocalStorage());
     if (testCase.serverConfig) server.__configure(new Function(`return (${testCase.serverConfig});`)());
