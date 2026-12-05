@@ -1508,6 +1508,40 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
 }
 
 impl Returns<'_, '_, '_, '_, '_> {
+    /// Whether a return of `statement` (not of a function inside it) returns a conditional or
+    /// logical expression (`?:`, `&&`, `||`, `??`) that [`Evidence::changes`] holds.
+    fn changing_choice(&self, statement: &Statement<'_>) -> bool {
+        struct Choices<'n, 's, 'c, 'a, 'f> {
+            evidence: &'n Evidence<'s, 'c, 'a, 'f>,
+            found: bool,
+        }
+        impl<'a> Visit<'a> for Choices<'_, '_, '_, '_, '_> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+            fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+                if let Some(argument) = &statement.argument
+                    && matches!(
+                        super::unwrap_ts(argument.without_parentheses()),
+                        Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
+                    )
+                    && self.evidence.changes(argument)
+                {
+                    self.found = true;
+                }
+            }
+            fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+            fn visit_class(&mut self, _: &Class<'a>) {}
+        }
+        let mut choices = Choices {
+            evidence: self.evidence,
+            found: false,
+        };
+        choices.visit_statement(statement);
+        choices.found
+    }
+
     fn condition(&mut self, changes: bool, walk: impl FnOnce(&mut Self)) {
         self.conditions.push(changes);
         walk(self);
@@ -1529,9 +1563,17 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
         self.visit_expression(&statement.test);
         let truthy = self.evidence.settled(&statement.test);
+        // A narrowed test decides the same way on every run, so its branch runs as plain code,
+        // unless a return there is itself a conditional or logical choice that may change:
+        // only the early return's report covers that stale choice (review of #166, round 4).
         let changes = truthy.is_none()
             && self.evidence.changes(&statement.test)
-            && !self.evidence.narrowed_read(&statement.test);
+            && !(self.evidence.narrowed_read(&statement.test)
+                && !self.changing_choice(&statement.consequent)
+                && !statement
+                    .alternate
+                    .as_ref()
+                    .is_some_and(|alternate| self.changing_choice(alternate)));
         self.condition(changes, |this| {
             if truthy != Some(false) {
                 this.visit_statement(&statement.consequent);
@@ -2014,7 +2056,6 @@ fn reads_narrowed<'a>(
     found
 }
 
-/// A literal a discriminant is compared with: a string, number, boolean, `null` or `undefined`.
 /// Whether `node` is a primitive literal written as such: a boolean, a number, a string,
 /// `null`, a big integer (no template: its expressions run).
 fn primitive_literal(node: &Expression<'_>) -> bool {
@@ -2028,6 +2069,7 @@ fn primitive_literal(node: &Expression<'_>) -> bool {
     )
 }
 
+/// A literal a discriminant is compared with: a string, number, boolean, `null` or `undefined`.
 fn literal(node: &Expression<'_>) -> bool {
     match super::unwrap_ts(node) {
         Expression::StringLiteral(_)

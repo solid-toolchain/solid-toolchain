@@ -1287,3 +1287,39 @@ fn an_unrelated_subscription_adds_no_branch_read() {
         assert_none(RULE, &source);
     }
 }
+
+/// Review of #166, round 4: a narrowed test runs its branch as plain code, but a return there
+/// that is itself a conditional or logical choice that may change keeps the early return's
+/// report (`main`'s answer). `solid_equiv`: each is stale under Solid 2.0.4 (the client keeps
+/// `<b>y</b>` where the fragment shows `<i>x</i>`). A narrowed branch returning plain JSX
+/// stays silent.
+#[test]
+fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
+    let declarations = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nsetTimeout(() => setB(true));";
+    for (body, reports) in [
+        (
+            "if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>;",
+            1,
+        ),
+        (
+            "if (!a()) { return b() ? <i>x</i> : <b>y</b>; } return <b>no</b>;",
+            1,
+        ),
+        ("if (!a()) return b() && <i>x</i>; return <b>no</b>;", 1),
+        (
+            "if (a()) return <i>y</i>; else return b() ? <i>x</i> : <b>y</b>;",
+            2,
+        ),
+    ] {
+        let source = format!("{declarations}\nexport function App() {{ {body} }}");
+        assert_eq!(check(RULE, &source).len(), reports, "{source}");
+    }
+    // The initial-literal form of the narrowing too.
+    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));\nconst [b, setB] = createSignal(false);\nsetTimeout(() => setB(true));\nexport function App() { if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>; }";
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
+    // A return in a function inside the branch is no return of the branch: still silent.
+    let source = format!(
+        "{declarations}\nexport function App() {{ if (!a()) {{ const f = () => b() ? 1 : 2; return <i>{{f}}</i>; }} return <b>no</b>; }}"
+    );
+    assert_none(RULE, &source);
+}
