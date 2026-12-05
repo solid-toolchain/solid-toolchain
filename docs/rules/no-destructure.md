@@ -188,4 +188,20 @@ once, twice, through an alias, inside a function, or at two render sites; a prim
 inserted twice at two sites; a literal spread of a signal's read and a constant; a hand-off of
 a plain array or of a signal's object.
 
-**RECALL**
+**Recall lost.** Measured with the delta gate (`crates/solid_diff/scripts/delta-gate.sh`) over
+the corpus, the in-repo fixtures with every rule-test literal, and the matrix, against main
+at `84cec70a`. The reports are the same on both sides (793), and only fixes go (424 rows, every
+one a lost `no-destructure` fix):
+
+| inputs | reports | parameter fixes | member fixes |
+|---|---:|---:|---:|
+| corpus (`packages/compiler/corpus`) | 168 | 145 → 0 | 0 → 0 |
+| Solid's conformance sources | 6 | 2 → 0 | 1 → 0 |
+| `crates/solid_fuzz/fixes` | 34 | 3 → 1 | 2 → 0 |
+| rule-test literals | 577 | 219 → 0 | 63 → 10 |
+
+The parameter fix is gone from the corpus: its components are exported or rendered from
+another module, so no render site is seen, and where one is, every key is constant and the
+pattern is not reported. It remains where a module renders its own component and passes some
+key a signal's read (`crates/solid_fuzz/fixes/no-destructure-call.tsx`). That is the cost of
+the principle, accepted: the report still names every destructuring.
