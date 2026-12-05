@@ -4321,3 +4321,31 @@ fn what_is_narrowed_is_found_only_when_asked() {
     assert!(first > 200, "{first}");
     assert!(again < 10, "{again}");
 }
+
+/// `Calls::flips` (research C6, #189): a plain signal written at least once, every write the
+/// other truthiness than its initial literal, flips for good; a write of the same truthiness,
+/// two writes netting to the initial value, a non-literal write or none at all do not.
+#[test]
+fn a_signal_flips_only_when_every_write_has_the_other_truthiness() {
+    let facts = facts(
+        r#"import { createSignal } from "solid-js";
+const [on, setOn] = createSignal(false);
+setTimeout(() => setOn(true));
+setTimeout(() => setOn(1));
+const [same, setSame] = createSignal(false);
+setTimeout(() => setSame(0));
+const [back, setBack] = createSignal(false);
+setTimeout(() => { setBack(true); setBack(false); });
+const [open, setOpen] = createSignal(false);
+setTimeout(() => setOpen(globalThis.x));
+const [still] = createSignal(false);
+const [off, setOff] = createSignal("yes");
+setTimeout(() => setOff(""));"#,
+    );
+    let flips = |name: &str| facts.calls.flips(facts.symbol(name));
+    assert!(flips("on"));
+    assert!(flips("off"));
+    for name in ["same", "back", "open", "still"] {
+        assert!(!flips(name), "{name} flips");
+    }
+}
