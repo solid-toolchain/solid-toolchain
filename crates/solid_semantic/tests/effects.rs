@@ -444,6 +444,24 @@ fn allowed_steps_continue() {
         first_allowing("function probe(o, g) { o?.[g()]; }", &getter),
         Some((Kind::Control, "o?.[g()]".to_owned()))
     );
+    // After an optional link, a later call's arguments or member's key run on a condition
+    // (opus-c5 round 2); a parenthesized chain is whole.
+    for (source, step) in [
+        ("function probe(o, g) { o?.f(g()); }", "o?.f(g())"),
+        ("function probe(o, g) { o?.a[g()]; }", "o?.a[g()]"),
+        ("function probe(o, g) { o?.a.b[g()]; }", "o?.a.b[g()]"),
+        ("function probe(o, g) { o?.a!.f(g()); }", "o?.a!.f(g())"),
+    ] {
+        assert_eq!(
+            first_in(source, "test.ts", Asked::default(), Some(&getter)),
+            Some((Kind::Control, step.to_owned())),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        first_allowing("function probe(o, g) { (o?.a)[g()]; }", &getter),
+        Some((Kind::Call, "g()".to_owned()))
+    );
     assert_eq!(
         first_allowing("function probe(o, g) { o[g()]; }", &getter),
         Some((Kind::Call, "g()".to_owned()))
@@ -488,15 +506,21 @@ fn classic_script_vars_are_global_properties() {
         first_with("function probe() { name; } var name;", "a.js", script),
         Some((Kind::Getter, "name".to_owned()))
     );
-    // A function's own `var`, a top-level `let` or function: plain bindings.
+    // A function's own `var` and function: plain bindings.
     assert_eq!(
         first_with(
-            "function g() {} function probe() { var v = 1; v; g; }",
+            "function probe() { function g() {} var v = 1; v; g; }",
             "a.js",
             script
         ),
         None
     );
+    // A top-level function: the global's property (a V8 `vm` context keeps an accessor).
+    assert_eq!(
+        first_with("function g() {} function probe() { g; }", "a.js", script),
+        Some((Kind::Getter, "g".to_owned()))
+    );
+    assert_eq!(first("function g() {} function probe() { g; }"), None);
     assert_eq!(first("var name; function probe() { name; }"), None);
 }
 
@@ -591,6 +615,112 @@ fn block_functions_of_a_script_set_the_global() {
     // A function declared at the top level, or in a module (strict: no copy), is hoisted.
     assert_eq!(first_with("function hook() {}", "a.js", program), None);
     assert_eq!(first("function probe() { { function hook() {} } }"), None);
+    // An `if` branch is evaluated as if it were a block (B.3.3), either branch (opus-c5 B1).
+    for source in [
+        "if (true) function hook() {}",
+        "if (false) ; else function hook() {}",
+    ] {
+        assert_eq!(
+            first_with(source, "a.js", program),
+            Some((Kind::Setter, "function hook() {}".to_owned())),
+            "{source}"
+        );
+    }
+    // Inside a function of a script the copy goes to the function's declarative variable.
+    let script = Asked {
+        script: true,
+        ..Asked::default()
+    };
+    for source in [
+        "function probe() { { function hook() {} } }",
+        "function probe() { if (true) function hook() {} }",
+        "function probe() { hook; { function hook() {} } hook; }",
+    ] {
+        assert_eq!(first_with(source, "a.js", script), None, "{source}");
+    }
+}
+
+/// A classic script's block function read outside its block is the global object's property
+/// (opus-c5 B2); inside its block, its own binding.
+#[test]
+fn block_functions_of_a_script_are_global_outside_their_block() {
+    let script = Asked {
+        script: true,
+        ..Asked::default()
+    };
+    for source in [
+        "function probe() { hook; } { function hook() {} }",
+        "{ function hook() {} } function probe() { hook; }",
+        "{ function hook() {} } function probe() { typeof hook; }",
+        "if (true) function hook() {} function probe() { hook; }",
+        "{ l: function hook() {} } function probe() { hook; }",
+        "switch (1) { case 1: function hook() {} } function probe() { hook; }",
+        "try { function hook() {} } finally {} function probe() { hook; }",
+        "try {} catch (e) { function hook() {} } function probe() { hook; }",
+        "{ function hook() {} } { function hook() {} } function probe() { hook; }",
+        "{ { function hook() {} } function probe() { hook; } }",
+    ] {
+        assert_eq!(
+            first_with(source, "a.js", script),
+            Some((Kind::Getter, "hook".to_owned())),
+            "{source}"
+        );
+    }
+    // A switch's discriminant is outside its case block (inside a function, the copy and the
+    // read are the function's declarative variable).
+    let program = Asked {
+        script: true,
+        query: Query::Program,
+        ..Asked::default()
+    };
+    assert_eq!(
+        first_with(
+            "switch (hook) { case 1: function hook() {} }",
+            "a.js",
+            program
+        ),
+        Some((Kind::Getter, "hook".to_owned()))
+    );
+    assert_eq!(
+        first_with(
+            "function probe() { hook; switch (hook) { case 1: function hook() {} } }",
+            "a.js",
+            script
+        ),
+        Some((
+            Kind::Control,
+            "switch (hook) { case 1: function hook() {} }".to_owned()
+        ))
+    );
+    for source in [
+        "{ function hook() {} function probe() { hook; } }",
+        "switch (1) { case 1: function hook() {} function probe() { hook; } }",
+        "function outer() { { function hook() {} } function probe() { hook; } }",
+    ] {
+        assert_eq!(first_with(source, "a.js", script), None, "{source}");
+    }
+    // `catch (e) { var e }` (B.3.4): the `var` is the global's property outside the catch.
+    assert_eq!(
+        first_with(
+            "try {} catch (e) { var e = 1; } function probe() { e; }",
+            "a.js",
+            script
+        ),
+        Some((Kind::Getter, "e".to_owned()))
+    );
+    let inside = first_with(
+        "try {} catch (e) { (function probe() { e; })(); var e = 1; }",
+        "a.js",
+        script,
+    );
+    assert!(
+        matches!(&inside, None | Some((Kind::Getter, _))),
+        "{inside:?}"
+    );
+    assert_eq!(
+        first("{ function hook() {} } function probe() { hook; }"),
+        Some((Kind::Global("hook".into()), "hook".to_owned()))
+    );
 }
 
 /// `with` (sol-c5 2): a `var` initializer and an assignment to a name resolve it through the

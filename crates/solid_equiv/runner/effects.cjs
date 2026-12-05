@@ -82,9 +82,10 @@ async function runCase(input) {
   if (input.setup) vm.runInContext(input.setup, context);
   const params = "a, b, o, p, f, g, arr, H, k";
   // The probe records its own end: nothing outside it touches the realm's promises (their
-  // \`then\` and \`constructor\` are hooked).
+  // \`then\` and \`constructor\` are hooked). A script's body is the script itself (its
+  // functions top-level, not in a block); a throw out of it is caught below.
   const code = input.script
-    ? `armed = true; try { ${input.body}\n; armed = false; __done = true; } catch (e) { armed = false; __threw = e; }`
+    ? `armed = true; ${input.body}\n; armed = false; __done = true;`
     : `(async function probe(${params}) { try { ${input.body}\n } catch (e) { armed = false; __threw = e; return; } armed = false; __done = true; })(${params}); undefined`;
   context.__done = false;
   context.__threw = undefined;

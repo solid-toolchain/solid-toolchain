@@ -69,9 +69,14 @@
 //! - **A classic script** (a file with no `import` and no `export`, [`crate::script`]): its
 //!   top-level `var`s are properties of the global object, where an accessor defined before
 //!   the script ran stays in place (`var name` in a browser is `window.name`). A read of one is
-//!   a [`Kind::Getter`], a top-level `var` initializer a [`Kind::Setter`]. A function declared
-//!   in a block of a script is copied to its function's (or the global object's) binding when
-//!   the declaration is evaluated (Annex B.3.2): a [`Kind::Setter`] where it is written.
+//!   a [`Kind::Getter`], a top-level `var` initializer a [`Kind::Setter`]; a read of a
+//!   top-level function too (a Node `vm` context's global forwards to its sandbox, whose
+//!   accessor its declaration does not replace in V8). A function declared
+//!   in a block of a script's sloppy code (or as an `if` branch, B.3.3) outside every function
+//!   is copied to the global object's property of its name when the declaration is evaluated
+//!   (Annex B.3.2): a [`Kind::Setter`] where it is written, and a read of its name outside
+//!   that block a [`Kind::Getter`] ([`Context::annex`]). Inside a function the copy goes to
+//!   the function's own declarative variable, where nothing runs.
 //! - **`with`** (sloppy code only): a name inside its body may resolve to a property of its
 //!   object, through a getter or a proxy's `has` and `get`. In a module with a `with` anywhere
 //!   every identifier read, every `var` initializer and every assignment to a name is a
@@ -227,6 +232,13 @@ pub struct Context {
     /// that scope (its parameters, and the body's names a reference there may resolve to) are
     /// not all initialized.
     pub parameters: FxHashMap<ScopeId, Span>,
+    /// In a classic script, the functions declared in a block (or as an `if` branch, B.3.3)
+    /// outside every function, by symbol, with the span of the block that holds their lexical
+    /// binding: evaluating one copies it to the global object's property of its name (Annex
+    /// B.3.2.2), and a read of its name outside that block is a read of that property, which
+    /// an accessor defined before the script ran answers (or a `ReferenceError` where the
+    /// global object could not take it). oxc resolves such a read to the function's symbol.
+    pub annex: FxHashMap<SymbolId, Span>,
     /// Nothing is known (a module past the depth gate, which the walk behind [`Context::of`]
     /// must not enter): every answer is [`Kind::Unlisted`].
     pub opaque: bool,
@@ -237,15 +249,23 @@ impl Context {
     /// where its parameter lists are. One walk of the program: callers keep it under the depth
     /// gate ([`crate::depth`]), and use [`Context::opaque`] past it.
     pub fn of(program: &Program<'_>, scoping: &Scoping) -> Self {
-        let mut parameters = Parameters(FxHashMap::default());
-        parameters.visit_program(program);
+        let script = crate::script::is_script(program);
+        let mut scan = Scan {
+            parameters: FxHashMap::default(),
+            annex: FxHashMap::default(),
+            script,
+            block: None,
+            functions: 0,
+        };
+        scan.visit_program(program);
         Self {
-            script: crate::script::is_script(program),
+            script,
             with: scoping.scope_descendants_from_root().any(|scope| {
                 solid_kernel::work::tick();
                 scoping.scope_flags(scope).contains(ScopeFlags::With)
             }),
-            parameters: parameters.0,
+            parameters: scan.parameters,
+            annex: scan.annex,
             opaque: false,
         }
     }
@@ -259,10 +279,44 @@ impl Context {
     }
 }
 
-/// The walk behind [`Context::parameters`].
-struct Parameters(FxHashMap<ScopeId, Span>);
+/// The walk behind [`Context::parameters`] and [`Context::annex`].
+struct Scan {
+    parameters: FxHashMap<ScopeId, Span>,
+    annex: FxHashMap<SymbolId, Span>,
+    script: bool,
+    /// The block whose statement list the walk is in, `None` directly in the program or a
+    /// function body (where a function declaration is hoisted, not copied).
+    block: Option<Span>,
+    /// The functions (and static blocks) the walk is in: an Annex B copy inside one goes to
+    /// its declarative variable, where nothing runs.
+    functions: u32,
+}
 
-impl Parameters {
+impl Scan {
+    /// Walks `inner` in `block` (`None`: a new variable scope, one function deeper).
+    fn within(&mut self, block: Option<Span>, inner: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.block, block);
+        let deeper = u32::from(block.is_none());
+        self.functions += deeper;
+        inner(self);
+        self.functions -= deeper;
+        self.block = outer;
+    }
+
+    /// A statement that is an `if` branch: a function declaration there is evaluated as if it
+    /// were alone in a block (B.3.3).
+    fn branch(&mut self, statement: &Statement<'_>) {
+        if matches!(statement, Statement::FunctionDeclaration(_)) {
+            let outer = self.block.replace(statement.span());
+            self.visit_statement(statement);
+            self.block = outer;
+        } else {
+            self.visit_statement(statement);
+        }
+    }
+}
+
+impl Scan {
     fn list(&mut self, scope: Option<ScopeId>, parameters: &FormalParameters<'_>) {
         if let Some(scope) = scope
             && (parameters.rest.is_some()
@@ -270,31 +324,75 @@ impl Parameters {
                     parameter.initializer.is_some() || !parameter.pattern.is_binding_identifier()
                 }))
         {
-            self.0.insert(scope, parameters.span);
+            self.parameters.insert(scope, parameters.span);
         }
     }
 }
 
-impl<'a> Visit<'a> for Parameters {
+impl<'a> Visit<'a> for Scan {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.script
+            && self.functions == 0
+            && function.is_declaration()
+            && let (Some(block), Some(symbol)) = (
+                self.block,
+                function.id.as_ref().and_then(|id| id.symbol_id.get()),
+            )
+        {
+            self.annex.insert(symbol, block);
+        }
         self.list(function.scope_id.get(), &function.params);
-        walk::walk_function(self, function, flags);
+        self.within(None, |scan| walk::walk_function(scan, function, flags));
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.list(arrow.scope_id.get(), &arrow.params);
-        walk::walk_arrow_function_expression(self, arrow);
+        self.within(None, |scan| {
+            walk::walk_arrow_function_expression(scan, arrow)
+        });
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.within(None, |scan| walk::walk_static_block(scan, block));
+    }
+
+    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.within(Some(block.span), |scan| {
+            walk::walk_block_statement(scan, block)
+        });
+    }
+
+    // The case block holds the lexical bindings; the discriminant is outside it.
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.visit_expression(&statement.discriminant);
+        let cases = statement
+            .cases
+            .first()
+            .map(|case| Span::new(case.span.start, statement.span.end));
+        self.within(cases.or(self.block), |scan| {
+            for case in &statement.cases {
+                scan.visit_switch_case(case);
+            }
+        });
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.visit_expression(&statement.test);
+        self.branch(&statement.consequent);
+        if let Some(alternate) = &statement.alternate {
+            self.branch(alternate);
+        }
     }
 
     fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
         if let (Some(scope), Some(parameter)) = (clause.scope_id.get(), &clause.param)
             && !matches!(parameter.pattern, BindingPattern::BindingIdentifier(_))
         {
-            self.0.insert(scope, parameter.span);
+            self.parameters.insert(scope, parameter.span);
         }
         walk::walk_catch_clause(self, clause);
     }
@@ -436,9 +534,15 @@ impl Walk<'_, '_> {
             | Statement::TSInterfaceDeclaration(_) => Ok(()),
             // Hoisted: nothing runs where it is written. In a block of a classic script's
             // sloppy code, reaching it copies the function to the variable of the same name
-            // (Annex B.3.2), which at the top level is the global object's property: a setter.
+            // (Annex B.3.2), which outside every function is the global object's property: a
+            // setter ([`Context::annex`]). Inside a function the variable is declarative.
             Statement::FunctionDeclaration(function) => {
-                if walk.oracle.context.script && walk.block_level(function) {
+                if function
+                    .id
+                    .as_ref()
+                    .and_then(|id| id.symbol_id.get())
+                    .is_some_and(|symbol| walk.oracle.context.annex.contains_key(&symbol))
+                {
                     stop(span, Kind::Setter)
                 } else {
                     Ok(())
@@ -493,17 +597,6 @@ impl Walk<'_, '_> {
         })
     }
 
-    /// Whether `function` is declared in a block (not directly in a function body, a static
-    /// block or the program).
-    fn block_level(&self, function: &Function<'_>) -> bool {
-        let scoping = self.oracle.scoping;
-        function
-            .scope_id
-            .get()
-            .and_then(|scope| scoping.scope_parent_id(scope))
-            .is_none_or(|parent| !scoping.scope_flags(parent).is_var())
-    }
-
     fn declaration(&mut self, declaration: &VariableDeclaration<'_>) -> Step {
         if declaration.declare {
             return Ok(());
@@ -549,13 +642,17 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Whether `symbol` is a classic script's top-level `var`: a property of the global object.
+    /// Whether `symbol` is a classic script's top-level `var` or function: a property of the
+    /// global object. A function's is an own data property once the script is instantiated
+    /// (CreateGlobalFunctionBinding), except where the global object forwards to another
+    /// object (a Node `vm` context's sandbox, V8): declaring it runs that object's setter and
+    /// leaves its accessor in place, and a read runs the getter.
     fn global_var(&self, symbol: SymbolId) -> bool {
         let scoping = self.oracle.scoping;
         self.oracle.context.script
             && scoping
                 .symbol_flags(symbol)
-                .contains(SymbolFlags::FunctionScopedVariable)
+                .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::Function)
             && scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
     }
 
@@ -590,7 +687,13 @@ impl Walk<'_, '_> {
         {
             return stop(span, Kind::Uninitialized);
         }
-        if self.global_var(symbol) {
+        // A classic script's block function (oxc places its symbol in the variable scope):
+        // read outside its block, the global's property; inside, the block's own binding.
+        if let Some(block) = self.oracle.context.annex.get(&symbol) {
+            if !(block.start <= span.start && span.end <= block.end) {
+                return stop(span, Kind::Getter);
+            }
+        } else if self.global_var(symbol) {
             return stop(span, Kind::Getter);
         }
         if self.initialized.contains(&symbol)
@@ -848,12 +951,13 @@ impl Walk<'_, '_> {
 
     /// A member read: the object, then (computed) the key, then the key's conversion (a
     /// primitive literal's runs nothing) and the read, which may run a getter or throw. An
-    /// optional member's key runs only where the object is not nullish: where it is not pure,
-    /// the member is a [`Kind::Control`] step, its key's first step not reported as certain.
+    /// optional member's key (or a member's whose object short-circuits an optional chain,
+    /// `o?.a[k]`) runs only where nothing before is nullish: where it is not pure, the member
+    /// is a [`Kind::Control`] step, its key's first step not reported as certain.
     fn member(&mut self, expression: &Expression<'_>, member: &MemberExpression<'_>) -> Step {
         self.expression(member.object())?;
         if let MemberExpression::ComputedMemberExpression(computed) = member {
-            if computed.optional {
+            if computed.optional || short_circuits(member.object()) {
                 if !self.pure(|walk| walk.expression(&computed.expression)) {
                     return stop(expression.span(), Kind::Control);
                 }
@@ -945,9 +1049,9 @@ impl Walk<'_, '_> {
     }
 
     /// A call's or `new`'s callee, then its arguments in order; the call itself is the step.
-    /// An optional call's arguments run only when the callee is not nullish: where they are
-    /// not pure, the call is a [`Kind::Control`] step, their first step not reported as
-    /// certain.
+    /// An optional call's arguments (or a call's whose callee short-circuits an optional
+    /// chain, `o?.f(x)`) run only when nothing before is nullish: where they are not pure, the
+    /// call is a [`Kind::Control`] step, their first step not reported as certain.
     fn call(
         &mut self,
         expression: &Expression<'_>,
@@ -957,7 +1061,7 @@ impl Walk<'_, '_> {
         kind: Kind,
     ) -> Step {
         self.expression(callee)?;
-        if optional {
+        if optional || short_circuits(callee) {
             if !self.pure(|walk| walk.arguments(arguments)) {
                 return stop(expression.span(), Kind::Control);
             }
@@ -995,6 +1099,20 @@ impl Walk<'_, '_> {
             }
             None => Ok(()),
         }
+    }
+}
+
+/// Whether evaluating `expression`, a part of an optional chain, may stop the chain early
+/// (an optional member or call in it): what the chain evaluates after it then runs only on
+/// a condition the walk does not decide. A parenthesized chain is whole: `(o?.a)[k]` always
+/// evaluates `k`.
+fn short_circuits(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::CallExpression(call) => call.optional || short_circuits(&call.callee),
+        Expression::TSNonNullExpression(inner) => short_circuits(&inner.expression),
+        expression => expression
+            .as_member_expression()
+            .is_some_and(|member| member.optional() || short_circuits(member.object())),
     }
 }
 

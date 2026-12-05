@@ -33,10 +33,11 @@
 //! - a read after anything not proven to complete: a call (`await Promise.reject(1)`, a helper
 //!   that always throws, `await new Promise(() => {})`), a member read, `await` of anything but
 //!   a primitive literal, a loop, `try` or `switch` (past its first test), a branch the mode
-//!   facts do not decide, an earlier `document` read, a read of a top-level `var` in a file
-//!   that may be a classic script (the global object's property), any read in a file with a
-//!   `with`; and a read the mode facts do not prove runs in the server build (any `Unknown`,
-//!   whatever its reason);
+//!   facts do not decide, an earlier `document` read, a read of a top-level `var` or function
+//!   (or of a function declared in a top-level block, outside it, Annex B) in a file that may
+//!   be a classic script (the global object's property), any read in a file with a `with`; and a
+//!   read the mode facts do not prove runs in the server build (any `Unknown`, whatever its
+//!   reason);
 //! - a read inside a nested function or class (whether and when it runs is the callee's), in
 //!   the function's parameters (a default runs only without an argument), in JSX (the
 //!   renderer's), `typeof document` (no lookup throws);

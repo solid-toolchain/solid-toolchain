@@ -70,6 +70,13 @@ const fn pure(body: &'static str) -> Probe {
     }
 }
 
+fn pure_script(body: &'static str) -> Probe {
+    Probe {
+        script: true,
+        ..pure(body)
+    }
+}
+
 const fn runs(body: &'static str, kind: Kind) -> Probe {
     Probe {
         setup: "",
@@ -233,6 +240,218 @@ fn probes() -> Vec<Probe> {
         Probe {
             first: Some("k:get:Symbol(Symbol.toPrimitive)"),
             ..runs("arr[k];", Kind::Conversion)
+        },
+        // opus-c5-round2 (B1, B2 and siblings; the other kinds are the oracle's).
+        // R2-1: Annex B for a function declaration that is an `if` branch (B.3.3).
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('annex-b:if:set'); }, configurable: true });",
+            script: true,
+            ..runs("if (true) function hook() {}", Kind::Setter)
+        },
+        // R2-2: a read of a block function's name outside its block is the global's accessor.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function probe() { hook; } probe(); { function hook() {} }",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "{ function hook() {} } function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        // R2-3: a catch pattern's later binding read from a function called in its default.
+        Probe {
+            script: true,
+            ..runs(
+                "try { throw {}; } catch ({ a = (function probe() { b; })(), b }) {}",
+                Kind::Uninitialized,
+            )
+        },
+        // R2-4: sloppy `arguments` (no binding oxc knows).
+        Probe {
+            script: true,
+            seen: Seen::Conservative,
+            ..runs(
+                "function probe(x) { arguments; } probe(1);",
+                global("arguments"),
+            )
+        },
+        // R2-5: an `if` branch function inside a function: copied to a declarative variable.
+        pure_script("function probe() { if (true) function q() {} } probe();"),
+        // R2-6: a function's own name in its parameter default, called from there.
+        Probe {
+            script: true,
+            seen: Seen::Conservative,
+            ..runs(
+                "(function self(x = (function probe() { self; })()) {})();",
+                Kind::Uninitialized,
+            )
+        },
+        // R2-7: a body var read from a parameter default: not in scope there.
+        Probe {
+            script: true,
+            ..runs(
+                "function outer(a = (function probe() { v; })()) { var v = 1; } outer();",
+                global("v"),
+            )
+        },
+        // R2-8: `o[k] = v` with a null object: the value runs before the throw.
+        Probe {
+            setup: "o = null;",
+            first: Some("g"),
+            ..runs("o.x = g();", Kind::Call)
+        },
+        Probe {
+            setup: "o = {}; k = { toString() { fire('k'); return 'x'; } };",
+            first: Some("g"),
+            ..runs("o[k] = g();", Kind::Call)
+        },
+        Probe {
+            setup: "k = { toString() { fire('k'); return 'x'; } };",
+            first: Some("proto0:Symbol(Symbol.toPrimitive):get"),
+            ..runs("o[k] += g();", Kind::Conversion)
+        },
+        Probe {
+            setup: "k = { toString() { fire('k'); return 'x'; } };",
+            first: Some("proto0:Symbol(Symbol.toPrimitive):get"),
+            ..runs("delete o[k];", Kind::Conversion)
+        },
+        Probe {
+            first: Some("g"),
+            ..runs("import(g());", Kind::Call)
+        },
+        Probe {
+            first: Some("o:get:Symbol(Symbol.toPrimitive)"),
+            ..runs("import(o);", Kind::Import)
+        },
+        // Round 3: the Annex B siblings. The `else` branch, a `switch` case, a labelled
+        // function in a block, `try` and `catch` blocks: each copies to the global's setter.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('annex-b:else:set'); }, configurable: true });",
+            script: true,
+            ..runs("if (false) ; else function hook() {}", Kind::Setter)
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('annex-b:case:set'); }, configurable: true });",
+            script: true,
+            ..runs("switch (1) { case 1: function hook() {} }", Kind::Control)
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('annex-b:label:set'); }, configurable: true });",
+            script: true,
+            ..runs("{ l: function hook() {} }", Kind::Control)
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { set() { fire('annex-b:try:set'); }, configurable: true });",
+            script: true,
+            ..runs("try { function hook() {} } catch (e) {}", Kind::Control)
+        },
+        // Reads outside the block: a `switch` discriminant, a function after a `case` or
+        // `catch` block, `typeof`, an `if` branch function, duplicate block functions.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function probe() { hook; } switch (1) { case 1: function hook() {} } probe();",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "try { throw 1; } catch (e) { function hook() {} } function probe() { typeof hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "if (true) function hook() {} function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "{ function hook() {} } { function hook() {} } function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        // Inside its block the name is the block's own binding; in a function, the copy is
+        // declarative.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..pure("{ function hook() {} function probe() { hook; } probe(); }")
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('annex-b:get'); return 1; }, set() { fire('annex-b:set'); }, configurable: true });",
+            script: true,
+            ..pure(
+                "function outer() { { function hook() {} } (function probe() { hook; })(); } outer();",
+            )
+        },
+        // A top-level function (labelled or not) is the global's own data property in a plain
+        // realm; in a V8 `vm` context the sandbox's accessor stays, and a read runs it.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('global:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "l: function hook() {} function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'hook', { get() { fire('global:get'); return 1; }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "function hook() {} function probe() { hook; } probe();",
+                Kind::Getter,
+            )
+        },
+        // `catch (e) { var e }`: outside the catch, the `var` is the global's property.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'e', { get() { fire('e:get'); }, set() {}, configurable: true });",
+            script: true,
+            ..runs(
+                "try {} catch (e) { var e = 1; } function probe() { e; } probe();",
+                Kind::Getter,
+            )
+        },
+        // `catch (e) { var e = 1 }` writes the catch binding (B.3.4), not the global.
+        Probe {
+            setup: "Object.defineProperty(globalThis, 'e', { get() { fire('e:get'); }, set() { fire('e:set'); }, configurable: true });",
+            script: true,
+            seen: Seen::Conservative,
+            ..runs("try { throw 1; } catch (e) { var e = 1; }", Kind::Control)
+        },
+        // An optional chain's later argument or key runs only when nothing before is nullish.
+        Probe {
+            setup: "o = { f() {}, a: {} };",
+            allow_getter: true,
+            first: Some("g"),
+            ..runs("o?.f(g());", Kind::Control)
+        },
+        Probe {
+            setup: "o = { a: {} };",
+            allow_getter: true,
+            first: Some("g"),
+            ..runs("o?.a[g()];", Kind::Control)
+        },
+        Probe {
+            setup: "o = null;",
+            allow_getter: true,
+            seen: Seen::Nothing,
+            ..runs("o?.a[g()]; o?.f(g());", Kind::Control)
         },
         // Other jobs run while an `await` waits.
         Probe {
