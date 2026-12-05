@@ -191,12 +191,12 @@ fn unsupported_export(
 ) -> String {
     if let UnsupportedReason::CommonJs = export.reason {
         return format!(
-            "{}: a \"{directive}\" module must export its server functions as an ES module: \
-             `{}` is a CommonJS export, and the server-function runtime registers ES module \
-             exports only, so nothing here would be registered, and the client build of this \
-             module, rebuilt from its ES module exports, would export nothing. Export each \
-             server function with `export` (`export async function save() {{}}`), as a bundler \
-             such as Vite reads the file anyway.",
+            "{}: a \"{directive}\" module must export its server functions as an ES module, \
+             and this file exports through CommonJS (`{}`): the server-function runtime \
+             registers ES module exports only, so none of its functions would be registered, \
+             and the client build of this module, rebuilt from its ES module exports, would \
+             export nothing. Export each server function with `export` (`export async function \
+             save() {{}}`), as a bundler such as Vite reads the file anyway.",
             at(source, filename, export.span.start),
             export.name,
         );

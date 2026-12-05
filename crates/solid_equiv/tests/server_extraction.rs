@@ -65,6 +65,33 @@ const EXTRACTED: &[Extracted] = &[
         source: "export default (async function (n: number) { \"use server\"; return secret(n); });\n",
         name: "anonymous",
     },
+    // The review's (opus-204-205): a nested directive, a `typeof` in a signature, a `declare`,
+    // a named function exported as the default.
+    Extracted {
+        key: "anonymous-nested-directive",
+        source: "export default async function (n: number) { \"use server\"; async function inner() { \"use server\"; return secret(n); } return inner(); }\n",
+        name: "anonymous",
+    },
+    Extracted {
+        key: "typeof-in-signature",
+        source: "const box = { n: 1 };\nexport default function (n: typeof box.n): Promise<string>;\nexport default async function (n: any) { \"use server\"; return secret(n); }\n",
+        name: "anonymous",
+    },
+    Extracted {
+        key: "declare-beside",
+        source: "declare const injected: number;\nexport default async function (n: number) { \"use server\"; return secret(n); }\n",
+        name: "anonymous",
+    },
+    Extracted {
+        key: "export-as-default",
+        source: "async function f(n: number) { \"use server\"; return secret(n); }\nexport { f as default };\n",
+        name: "f",
+    },
+    Extracted {
+        key: "default-declared-later",
+        source: "export default f;\nasync function f(n: number) { \"use server\"; return secret(n); }\n",
+        name: "f",
+    },
     Extracted {
         key: "named-function",
         source: "export default async function save(n: number) { \"use server\"; return secret(n); }\n",
@@ -80,7 +107,7 @@ struct Rejected {
 }
 
 const METHOD: &str = "has no effect on a method";
-const COMMONJS: &str = "is a CommonJS export";
+const COMMONJS: &str = "this file exports through CommonJS";
 
 const REJECTED: &[Rejected] = &[
     Rejected {
@@ -286,6 +313,27 @@ fn unextractable_shapes_are_errors_in_both_builds() {
                     }
                     Err(_) => {}
                 }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #205 review: a module-level directive `.cts` file that exports through ES module syntax
+/// compiled on main; an unrelated `exports` identifier must not turn it into an error.
+#[test]
+fn an_es_module_cts_binding_its_own_exports_name_compiles() {
+    let sources = [
+        "\"use server\";\nfunction keys(exports: object) { return Object.keys(exports); }\nexport async function save(n: number) { return \"server-only:\" + keys({ n }); }\n",
+        "\"use server\";\nimport { module } from \"./m\";\nexport async function save() { return module.exports; }\n",
+    ];
+    let mut failures = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        for client in [false, true] {
+            if let Err(error) =
+                directives(&format!("cts-{index}"), "cts", source, client, "production")
+            {
+                failures.push(format!("{index} (client {client}): {error}"));
             }
         }
     }

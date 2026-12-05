@@ -16,6 +16,7 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -535,7 +536,7 @@ pub(crate) fn analyze(program: &Program<'_>) -> (ModuleExports, Option<Unsupport
         }
     }
 
-    let unsupported = commonjs_export(program).or_else(|| check_supported_exports(&top, &tracer));
+    let unsupported = check_supported_exports(&top, &tracer);
     let mut seen: FxHashMap<String, u32> = FxHashMap::default();
     let bindings = tracer
         .unique
@@ -819,56 +820,156 @@ fn export_specifier_name(specifier: &ExportSpecifier<'_>) -> String {
     }
 }
 
+/// Whether [`commonjs_export`] reads the module's scopes: a file that is not an ES module (a
+/// classic script, or CommonJS: `.cjs`, `.cts`), has no ES `import` or `export`, and spells
+/// `exports`. Only there can a reference be CommonJS's.
+pub(crate) fn reads_commonjs_scopes(program: &Program<'_>) -> bool {
+    !program.source_type.is_module()
+        && !has_es_module_syntax(program)
+        && program.source_text.contains("exports")
+}
+
+/// An ES `import` or `export` (not TypeScript's `export =` or `export as namespace`): the
+/// file's ES exports are what registers, whatever else it does.
+fn has_es_module_syntax(program: &Program<'_>) -> bool {
+    program.body.iter().any(|statement| {
+        statement
+            .as_module_declaration()
+            .is_some_and(|declaration| {
+                !matches!(
+                    declaration,
+                    ModuleDeclaration::TSExportAssignment(_)
+                        | ModuleDeclaration::TSNamespaceExportDeclaration(_)
+                )
+            })
+    })
+}
+
 /// The first CommonJS export of a module-level directive file, in source order (#205):
-/// TypeScript's `export = value`, or, in a file that is not an ES module (a classic script, or
-/// CommonJS: `.cjs`, `.cts`), a reference to `exports` or to `module.exports`. Such a file
-/// registers nothing and its client build exports nothing, while its server build runs as
-/// written: every call from the client would fail. (In an ES module neither name is bound
-/// unless the module binds it, so a reference there is the module's own.) No walk where the
-/// source does not spell `exports`.
-fn commonjs_export(program: &Program<'_>) -> Option<UnsupportedExport> {
-    let assignment = program.body.iter().find_map(|statement| match statement {
-        Statement::TSExportAssignment(assignment) => Some(assignment.span),
-        _ => None,
-    });
+/// TypeScript's `export = value`, or, in a file [`reads_commonjs_scopes`] holds, a reference to
+/// CommonJS's own `exports` or `module` (`exports.x = …`, `module.exports = …`): one no
+/// declaration of the file binds, or only an ambient one (`declare const module: any`, how
+/// TypeScript types CommonJS's). A name the file binds (a parameter, a `catch` parameter, a
+/// local, an import, `import exports = require(…)`) is its own, and a `typeof` test of the
+/// global alone (`typeof exports === "object"`) exports nothing. Such a file has no ES export,
+/// so it registers nothing and its client build exports nothing, while its server build runs
+/// as written: every call from the client would fail. `scoping` is the module's, built where
+/// [`reads_commonjs_scopes`] holds.
+pub(crate) fn commonjs_export(
+    program: &Program<'_>,
+    scoping: &Scoping,
+) -> Option<UnsupportedExport> {
     let unsupported = |span, name: &str| UnsupportedExport {
         span,
         name: name.to_owned(),
         reason: UnsupportedReason::CommonJs,
     };
-    if program.source_type.is_module() || !program.source_text.contains("exports") {
-        return assignment.map(|span| unsupported(span, "export ="));
+    let assignment = program.body.iter().find_map(|statement| match statement {
+        Statement::TSExportAssignment(assignment) => Some(unsupported(assignment.span, "export =")),
+        _ => None,
+    });
+    if !reads_commonjs_scopes(program) {
+        return assignment;
     }
-    #[derive(Default)]
-    struct First(Option<(Span, &'static str)>);
-    impl<'a> Visit<'a> for First {
+    struct First<'s> {
+        scoping: &'s Scoping,
+        found: Option<(Span, &'static str)>,
+    }
+    impl First<'_> {
+        /// CommonJS's own `name`: bound by no declaration of the file, or by an ambient one.
+        fn global(&self, identifier: &IdentifierReference<'_>, name: &str) -> bool {
+            if identifier.name != name {
+                return false;
+            }
+            // Scopes are built wherever this walk runs; without them, nothing is proven bound.
+            let Some(reference) = identifier.reference_id.get() else {
+                return true;
+            };
+            match self.scoping.get_reference(reference).symbol_id() {
+                None => true,
+                Some(symbol) => self.scoping.symbol_flags(symbol).is_ambient(),
+            }
+        }
+
+        /// `exports`, or `module.exports` (`module["exports"]` too).
+        fn commonjs(&self, expression: &Expression<'_>) -> Option<(Span, &'static str)> {
+            match expression {
+                Expression::Identifier(identifier) if self.global(identifier, "exports") => {
+                    Some((identifier.span, "exports"))
+                }
+                expression => {
+                    let member = expression.as_member_expression()?;
+                    let Expression::Identifier(object) = member.object() else {
+                        return None;
+                    };
+                    (self.global(object, "module")
+                        && member
+                            .static_property_name()
+                            .is_some_and(|key| key == "exports"))
+                    .then(|| (member.span(), "module.exports"))
+                }
+            }
+        }
+    }
+    impl<'a> Visit<'a> for First<'_> {
         fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
             solid_kernel::work::tick();
         }
 
-        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-            if self.0.is_none() && it.name == "exports" {
-                self.0 = Some((it.span, "exports"));
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if self.found.is_some() {
+                return;
             }
+            if let Expression::UnaryExpression(unary) = expression
+                && unary.operator == UnaryOperator::Typeof
+                && self.commonjs(&unary.argument).is_some()
+            {
+                return;
+            }
+            if let Some(found) = self.commonjs(expression) {
+                self.found = Some(found);
+                return;
+            }
+            walk::walk_expression(self, expression);
         }
 
-        fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
-            if self.0.is_none()
-                && let Expression::Identifier(object) = it.object()
-                && object.name == "module"
-                && it
-                    .static_property_name()
-                    .is_some_and(|key| key == "exports")
-            {
-                self.0 = Some((it.span(), "module.exports"));
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            if self.found.is_some() {
+                return;
             }
-            walk::walk_member_expression(self, it);
+            let found = match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier)
+                    if self.global(identifier, "exports") =>
+                {
+                    Some((identifier.span, "exports"))
+                }
+                target => target
+                    .as_member_expression()
+                    .and_then(|member| match member.object() {
+                        Expression::Identifier(object)
+                            if self.global(object, "module")
+                                && member
+                                    .static_property_name()
+                                    .is_some_and(|key| key == "exports") =>
+                        {
+                            Some((member.span(), "module.exports"))
+                        }
+                        _ => None,
+                    }),
+            };
+            if found.is_some() {
+                self.found = found;
+                return;
+            }
+            walk::walk_simple_assignment_target(self, target);
         }
     }
-    let mut first = First::default();
+    let mut first = First {
+        scoping,
+        found: None,
+    };
     first.visit_program(program);
-    let reference = first.0.map(|(span, name)| unsupported(span, name));
-    let assignment = assignment.map(|span| unsupported(span, "export ="));
+    let reference = first.found.map(|(span, name)| unsupported(span, name));
     [reference, assignment]
         .into_iter()
         .flatten()

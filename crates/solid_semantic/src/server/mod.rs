@@ -117,14 +117,19 @@ fn is_module_level(program: &Program<'_>, directive: &str) -> bool {
 }
 
 /// Whether analysis reads scopes for this file: the capture check and client dead-code removal
-/// (a function body has the directive, so its text is in the source), or the broadcast check
-/// (`broadcast` is imported from the runtime).
+/// (a function body has the directive, so its text is in the source), the broadcast check
+/// (`broadcast` is imported from the runtime), or, in a module-level directive file with no ES
+/// module syntax, whether `exports` and `module` are CommonJS's (#205).
 pub(crate) fn reads_scopes(module: &Module<'_>, options: &ServerOptions<'_>) -> bool {
     let program = &module.program;
     if broadcast::applies(program, module.source(), options.runtime_sources) {
         return true;
     }
-    !is_module_level(program, options.directive) && module.source().contains(options.directive)
+    if is_module_level(program, options.directive) {
+        // Whether a reference is CommonJS's own `exports` or `module` (#205).
+        return exports::reads_commonjs_scopes(program);
+    }
+    module.source().contains(options.directive)
 }
 
 // no-invalid-server-capture: begin
@@ -279,12 +284,14 @@ pub(crate) fn analyze(
     };
     let (module_exports, sites, error) = if is_module_level(program, options.directive) {
         let (exports, unsupported) = exports::analyze(program);
+        let unsupported = exports::commonjs_export(program, scoping).or(unsupported);
         // Its rewrite moves top-level declarations only (one whose name another declaration
         // binds stays), and adds top-level bindings: the module's scope is the chain of both.
-        // The module's scopes are not built for a module-level directive file. A classic script
-        // has no ES module export, so its rewrite registers nothing and imports no runtime: it
-        // stays a script. One that exports through CommonJS is an error (#205: an
-        // [`UnsupportedReason::CommonJs`] export), as nothing would register its functions.
+        // The module's scopes are not built for a module-level directive file, but for one with
+        // no ES module syntax that spells `exports`. A classic script has no ES module export,
+        // so its rewrite registers nothing and imports no runtime: it stays a script. One that
+        // exports through CommonJS is an error (#205: an [`UnsupportedReason::CommonJs`]
+        // export), as nothing would register its functions.
         let generated = || {
             let at = Span::empty(0);
             hygiene::Hygiene::new(program, None)
@@ -391,7 +398,11 @@ pub fn dropped_signature(statement: &Statement<'_>) -> bool {
 /// body (#204). Where its body holds the directive the function-level pass extracts it as the
 /// default-exported function expression it then is (`export default createServerReference(…)`,
 /// named `anonymous` as `export default async () => {}` is), and drops its overload signatures
-/// (`export default function (a: string): void;`) with it.
+/// (`export default function (a: string): void;`) with it. It counts among the `anonymous` ids
+/// in source order (`anonymous-<hash>-<n>`). Unlike the declaration, its reference is not
+/// hoisted: a module of an import cycle that calls the default before this one runs meets it
+/// uninitialized, as it does `export default async () => {}` and every server function's
+/// binding ([`hygiene::Hygiene::observable`]).
 /// Only a module's own statement list holds one: the parser rejects `export default` in a
 /// namespace, and a body in an ambient `declare module`.
 pub fn anonymous_default<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
