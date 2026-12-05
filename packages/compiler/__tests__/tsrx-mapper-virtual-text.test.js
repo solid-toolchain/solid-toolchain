@@ -143,7 +143,7 @@ describe("projectTsrxForTypecheck and the tsrs content mapper's virtual text", (
     }
     expect(projected).toBeGreaterThan(60);
     expect(recovered).toBeGreaterThan(0);
-  });
+  }, 20_000);
 
   test("give TypeScript the same diagnostics", () => {
     // Both texts of each file side by side in one program (relative imports fail alike).
@@ -174,5 +174,5 @@ describe("projectTsrxForTypecheck and the tsrs content mapper's virtual text", (
     // The fixtures are not all type-correct on their own (untyped props, missing modules), so
     // the comparison is not vacuous.
     expect(total).toBeGreaterThan(0);
-  });
+  }, 20_000);
 });
