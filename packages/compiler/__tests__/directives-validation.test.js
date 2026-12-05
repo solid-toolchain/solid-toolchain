@@ -458,6 +458,78 @@ describe('"use server" closure-capture validation', () => {
   });
 });
 
+// Pass hygiene (#177): where a binding the pass adds or a declaration it moves
+// could be observed, the pass rejects the module instead of rewriting it. The
+// `direct-eval` fixture (frozen Babel output, which rewrote it) moved here.
+describe('"use server" pass hygiene', () => {
+  const modes = ["server", "client"];
+
+  it("rejects a module with a direct eval, in both builds", () => {
+    const code = [
+      'import { db } from "./db";',
+      "",
+      "export const run = async q => {",
+      '  "use server";',
+      "  return db.query(q);",
+      "};",
+      "",
+      "export function inspect(expr) {",
+      "  return eval(expr);",
+      "}"
+    ].join("\n");
+    for (const mode of modes) {
+      expect(() => compile(code, { mode })).toThrow(
+        /module\.ts:9:10: server functions cannot be compiled in a module that refers to `eval`/
+      );
+    }
+  });
+
+  it("compiles an indirect or optional eval call", () => {
+    const code = [
+      "export const run = async () => {",
+      '  "use server";',
+      "  return 1;",
+      "};",
+      'export const read = () => [(0, eval)("1"), eval?.("2")];'
+    ].join("\n");
+    for (const mode of modes) {
+      expect(compile(code, { mode }).valid).toBe(true);
+    }
+  });
+
+  it("rejects #177: a sloppy switch declaring a server function's name twice", () => {
+    const code = [
+      "function run() {",
+      "  switch (0) {",
+      "    case 0: return save();",
+      "    case 1: function save() { return 1; }",
+      '    case 2: function save() { "use server"; return 2; }',
+      "  }",
+      "}"
+    ].join("\n");
+    for (const mode of modes) {
+      expect(() => compile(code, { mode, filename: `${ROOT}/src/module.js` })).toThrow(
+        /module\.js:5:22: server functions cannot be compiled where their name is declared more than once in one scope: `save`/
+      );
+    }
+  });
+
+  it("rejects a sloppy function declared in a block", () => {
+    const code = [
+      "function run(n) {",
+      "  if (n) { function helper() { return 1; } }",
+      "  return typeof helper;",
+      "}",
+      'async function save() { "use server"; }'
+    ].join("\n");
+    for (const mode of modes) {
+      expect(() => compile(code, { mode, filename: `${ROOT}/src/module.js` })).toThrow(
+        /sloppy-mode code that declares a function in a block: outside strict mode `helper` may also be bound/
+      );
+    }
+  });
+});
+
 // Module-level `"use server"` registers each export's *evaluated value* as
 // the server function: `export const x = withValidation(schema, fn)`
 // registers the wrapper's return, so server-side composition (validation,

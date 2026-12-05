@@ -6,10 +6,12 @@
 // references that call the function in process, here inside one request event) or the
 // browser's (references that fetch).
 //
-// Input (stdin): a JSON array of `{ key, code, build, typescript, probe }`: `build` is
+// Input (stdin): a JSON array of `{ key, code, build, typescript, script, probe }`: `build` is
 // `server` or `client`, `typescript` strips the module's types first (esbuild's `transform`,
-// one file, which erases a local type's export as TypeScript does), `probe` the source of an
-// async function of the module's namespace whose result is serialized.
+// one file, which erases a local type's export as TypeScript does), `script` runs the code as
+// a classic (sloppy) script in a context of its own instead, its global object standing for the
+// namespace, `probe` the source of an async function of the module's namespace whose result
+// is serialized.
 // Output (stdout): a JSON array of `{ key, result }`, `result` `ok <json>`, or the load or
 // probe error.
 
@@ -18,6 +20,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { pathToFileURL } = require("url");
+const vm = require("vm");
 const { requireFromCompiler } = require("./paths.cjs");
 
 const esbuild = requireFromCompiler("esbuild");
@@ -48,6 +51,16 @@ async function run(dir, index, testCase) {
   if (testCase.typescript) {
     code = (await esbuild.transform(code, { loader: "ts", format: "esm", target: "es2022" })).code;
   }
+  if (testCase.script) {
+    const context = vm.createContext({});
+    try {
+      vm.runInContext(code, context, { filename: `script${index}.js` });
+    } catch (error) {
+      out.result = "load: " + message(error);
+      return out;
+    }
+    return probe(out, testCase, context);
+  }
   const entry = testCase.build === "client" ? clientEntry : serverEntry;
   code = code.replace(RUNTIME, JSON.stringify(pathToFileURL(entry).href));
   const file = path.join(dir, `module${index}.mjs`);
@@ -59,9 +72,13 @@ async function run(dir, index, testCase) {
     out.result = "load: " + message(error);
     return out;
   }
+  return probe(out, testCase, namespace);
+}
+
+async function probe(out, testCase, namespace) {
   try {
-    const probe = (0, eval)(`(${testCase.probe})`);
-    out.result = "ok " + JSON.stringify(await requests.run(request(), () => probe(namespace)));
+    const run = (0, eval)(`(${testCase.probe})`);
+    out.result = "ok " + JSON.stringify(await requests.run(request(), () => run(namespace)));
   } catch (error) {
     out.result = "probe: " + message(error);
   }

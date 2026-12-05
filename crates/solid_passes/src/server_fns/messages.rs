@@ -4,6 +4,7 @@
 use solid_kernel::location::line_column;
 use solid_semantic::server::{
     BroadcastError, CaptureError, Implicit, ServerError, UnsupportedExport, UnsupportedReason,
+    hygiene::{Reason, Unobservable},
 };
 
 /// `file:line:column` for a byte offset.
@@ -17,6 +18,42 @@ pub(super) fn error(error: &ServerError, source: &str, filename: &str, directive
         ServerError::Capture(error) => capture(error, source, filename, directive),
         ServerError::Broadcast(error) => broadcast(error, source, filename),
         ServerError::Export(export) => unsupported_export(export, source, filename, directive),
+        ServerError::Unobservable(unobservable) => {
+            unobservable_change(unobservable, source, filename)
+        }
+    }
+}
+
+/// A binding the pass would add or a declaration it would move, that code could tell apart
+/// from the source: the pass bails rather than model what that code does.
+fn unobservable_change(unobservable: &Unobservable, source: &str, filename: &str) -> String {
+    let at = at(source, filename, unobservable.span.start);
+    match &unobservable.reason {
+        Reason::Eval => format!(
+            "{at}: server functions cannot be compiled in a module that refers to `eval`: \
+             extracting them adds bindings to the module and turns function declarations into \
+             `const`s, and a direct `eval` reads and writes bindings by names no identifier \
+             spells. Move the code that refers to `eval` to another module."
+        ),
+        Reason::With => format!(
+            "{at}: server functions cannot be compiled in a module that uses `with`: inside a \
+             `with` statement a name may resolve to a property of its object, and extracting \
+             server functions adds bindings to the module and moves function declarations. \
+             Remove the `with` statement."
+        ),
+        Reason::AnnexB { name } => format!(
+            "{at}: server functions cannot be compiled in sloppy-mode code that declares a \
+             function in a block: outside strict mode `{name}` may also be bound in the enclosing \
+             function (Annex B), and extracting server functions moves function declarations \
+             into bindings of the block alone. Make the code strict (an ES module, or a \
+             \"use strict\" directive), or bind the function with `const {name} = function () {{}}`."
+        ),
+        Reason::Redeclared { name } => format!(
+            "{at}: server functions cannot be compiled where their name is declared more than \
+             once in one scope: `{name}` is also bound there by a parameter, a `var` or another \
+             function declaration, and extracting it would move one declaration of the name. \
+             Rename one of them."
+        ),
     }
 }
 

@@ -431,16 +431,24 @@ fn a_direct_eval_that_sees_enclosing_locals_is_a_capture() {
 
 #[test]
 fn an_eval_that_sees_only_the_module_is_no_capture() {
+    // Indirect: global scope wherever it is.
     for source in [
-        // At module top level, where the function is extracted to, it sees the same scopes.
-        "const x = 1; export const get = async () => { \"use server\"; return eval(\"x\"); };",
-        // Indirect: global scope wherever it is.
         "export function make(x) { return async () => { \"use server\"; return (0, eval)(\"1\"); }; }",
         "export function make(x) { return async () => { \"use server\"; return eval?.(\"1\"); }; }",
-        // Never runs.
-        "export function make(x) { return async () => { \"use server\"; return false && eval(\"x\"); }; }",
     ] {
         accepted(source, 1);
+    }
+    // No capture either: at module top level, where the function is extracted to, it sees the
+    // same scopes; or it never runs. But a direct `eval` could read the bindings the pass adds
+    // to the module, so the pass bails (pass hygiene) with an error that is not the capture.
+    for source in [
+        "const x = 1; export const get = async () => { \"use server\"; return eval(\"x\"); };",
+        "export function make(x) { return async () => { \"use server\"; return false && eval(\"x\"); }; }",
+    ] {
+        rejected(
+            source,
+            "server functions cannot be compiled in a module that refers to `eval`",
+        );
     }
 }
 
