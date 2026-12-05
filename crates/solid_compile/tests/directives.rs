@@ -352,6 +352,56 @@ export async function list() { "use server"; return query("s"); }
     assert!(client.contains("namespace query"), "{client}");
 }
 
+/// A block's or a `switch`'s own `query` is another binding than the one the server function
+/// read: removal never looks past its type and overload signature for it, and the client write
+/// to it keeps it (gone, the write throws a ReferenceError; the plain block lost it on main).
+#[test]
+fn a_written_binding_of_the_helper_name_stays_in_the_client_build() {
+    let switch = r#"const query = () => 1;
+export async function list() { "use server"; return query(); }
+export function reset() {
+  switch (0) {
+    case 0:
+      type query = () => number;
+      function query(): number;
+      function query() { return 0; }
+      (query as () => number) = () => 2;
+  }
+}
+"#;
+    let block = r#"const query = () => 1;
+export async function list() { "use server"; return query(); }
+export function reset() {
+  {
+    type query = () => number;
+    function query(): number;
+    function query() { return 0; }
+    (query as () => number) = () => 2;
+  }
+}
+"#;
+    let plain = r#"const query = () => 1;
+export async function list() { "use server"; return query(); }
+export function reset() {
+  {
+    function query() { return 0; }
+    query = () => 2;
+  }
+}
+"#;
+    let mut lost = Vec::new();
+    for (name, source) in [("switch", switch), ("block", block), ("plain", plain)] {
+        let [server, client] = both_typescript_builds(source);
+        assert!(server.contains("query = () => 1"), "{server}");
+        assert!(!client.contains("query = () => 1"), "{client}");
+        assert!(client.contains("= () => 2"), "{client}");
+        if !client.contains("function query() {") {
+            lost.push((name, client));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
 #[test]
 fn a_filename_is_required() {
     let options = DirectivesOptions {

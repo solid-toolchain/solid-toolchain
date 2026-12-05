@@ -4,7 +4,8 @@
 //! bodies used must go: that is the guarantee server code does not reach the browser. Removal
 //! starts from the names the replaced bodies referenced ("orphans"), and spreads to the names
 //! each removed declaration referenced. Bindings that were unreferenced before the transform
-//! are not orphans and stay.
+//! are not orphans and stay, and so does any binding a surviving reference reads or writes (a
+//! surviving assignment to a removed binding throws a ReferenceError).
 //!
 //! The counts here describe the tree as the server-function pass leaves it, not the original:
 //! the replaced bodies are gone, and so are the type parameters and return types of bubbled
@@ -28,8 +29,12 @@ use crate::server::{
 pub struct DceFacts {
     /// Names the replaced functions referenced: the bindings removal starts from.
     pub orphans: FxHashSet<String>,
-    /// Read references to each symbol (by index) in the transformed tree.
-    pub reads: Vec<u32>,
+    /// The symbols they referenced, exactly: the only bindings whose declarations removal looks
+    /// past a type for (another binding of the name, in a block or a `switch`, is never one).
+    pub orphan_symbols: FxHashSet<SymbolId>,
+    /// References to each symbol (by index) in the transformed tree that keep its binding:
+    /// reads, and writes (a surviving assignment to a removed binding throws).
+    pub uses: Vec<u32>,
     /// How each removable declaration goes, keyed by the node `Scoping` records as declaring
     /// a symbol. A declaring node that is not here (a parameter, a catch binding) stays.
     pub declarations: FxHashMap<NodeId, Removal>,
@@ -77,7 +82,8 @@ pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerF
         },
         facts: DceFacts {
             orphans: FxHashSet::default(),
-            reads: vec![0; scoping.symbols_len()],
+            orphan_symbols: FxHashSet::default(),
+            uses: vec![0; scoping.symbols_len()],
             declarations: FxHashMap::default(),
             types: FxHashSet::default(),
             exported: exported_names(program),
@@ -295,12 +301,15 @@ impl<'a> Visit<'a> for Walker<'_> {
         let Some(symbol) = reference.symbol_id() else {
             return;
         };
+        if self.in_site && !self.erased {
+            self.facts.orphan_symbols.insert(symbol);
+        }
         if self.own_names.contains(&symbol) {
             self.facts.self_references.insert(reference_id);
             return;
         }
-        if !self.in_site && !self.erased && reference.is_read() {
-            self.facts.reads[symbol.index()] += 1;
+        if !self.in_site && !self.erased && (reference.is_read() || reference.is_write()) {
+            self.facts.uses[symbol.index()] += 1;
         }
     }
 

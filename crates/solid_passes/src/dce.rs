@@ -1,11 +1,13 @@
 //! Removes the bindings the client build's replaced server functions orphaned, and what those
 //! removals orphan in turn, on the tree.
 //!
-//! Each round removes every candidate binding with no read left, then counts what the removed
-//! code read off its symbols and makes the names it referenced candidates, until a round
-//! changes nothing. The counts start from [`DceFacts`] (the transformed tree, counted on the
-//! original) and are kept up to date by hand: there is no second semantic analysis and no
-//! printing in between, and the one final print maps every kept node to the source.
+//! Each round removes every candidate binding with no read or write left, then counts what the
+//! removed code read and wrote off its symbols and makes the names it referenced candidates,
+//! until a round changes nothing. A binding a candidate name only shadows goes too, as in the
+//! reference transform: nothing reads or writes it, so nothing misses it. The counts start from
+//! [`DceFacts`] (the transformed tree, counted on the original) and are kept up to date by hand:
+//! there is no second semantic analysis and no printing in between, and the one final print
+//! maps every kept node to the source.
 
 use oxc_allocator::Vec as ArenaVec;
 use oxc_ast::{ast::*, builder::AstBuilder};
@@ -28,7 +30,10 @@ struct State<'n, 'f> {
     scoping: &'f Scoping,
     facts: &'f DceFacts,
     candidates: FxHashSet<&'n str>,
-    reads: Vec<u32>,
+    /// The symbols the replaced functions and the removed code referenced, exactly.
+    reached: FxHashSet<SymbolId>,
+    /// Reads and writes left of each symbol (by index): either keeps its binding.
+    uses: Vec<u32>,
     /// Declaring nodes already removed, directly or inside removed code.
     removed: FxHashSet<NodeId>,
     generated: Generated<'n>,
@@ -68,7 +73,8 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
         scoping,
         facts,
         candidates: facts.orphans.iter().map(String::as_str).collect(),
-        reads: facts.reads.clone(),
+        reached: facts.orphan_symbols.clone(),
+        uses: facts.uses.clone(),
         removed: FxHashSet::default(),
         generated,
     };
@@ -92,15 +98,15 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
 }
 
 impl State<'_, '_> {
-    /// Candidates with no read left whose declaration can go. A top-level exported name stays:
-    /// exports are reads from outside.
+    /// Candidates with no read or write left whose declaration can go. A top-level exported name
+    /// stays: exports are reads from outside.
     fn removals(&self) -> Removals {
         let scoping = self.scoping;
         let root = scoping.root_scope_id();
         let mut removals = Removals::default();
         for symbol in scoping.symbol_ids() {
             let name = scoping.symbol_name(symbol);
-            if self.reads[symbol.index()] > 0
+            if self.uses[symbol.index()] > 0
                 || !self.candidates.contains(name)
                 || (scoping.symbol_scope_id(symbol) == root && self.facts.exported.contains(name))
             {
@@ -115,8 +121,12 @@ impl State<'_, '_> {
             };
             // Past a type sharing the name (an interface before it), a function's: the only
             // value of a merged symbol whose liveness its reads say (a `let` may be written, a
-            // class or a `const` runs code).
+            // class or a `const` runs code). Only for a symbol removal reached, never for
+            // another binding of its name.
             if self.facts.types.contains(&node) {
+                if !self.reached.contains(&symbol) {
+                    continue;
+                }
                 match scoping
                     .symbol_declarations(symbol)
                     .find(|node| !self.removed.contains(node) && !self.facts.types.contains(node))
@@ -148,7 +158,7 @@ impl State<'_, '_> {
     }
 }
 
-/// Accounts for removed code: what it referenced becomes a candidate and is read once less, and
+/// Accounts for removed code: what it referenced becomes a candidate and is used once less, and
 /// the declarations inside it are gone.
 struct Removed<'s, 'n, 'f> {
     state: &'s mut State<'n, 'f>,
@@ -164,15 +174,17 @@ impl<'a: 'n, 'n> Visit<'a> for Removed<'_, 'n, '_> {
         state.candidates.insert(it.name.as_str());
         match it.reference_id.get() {
             Some(reference_id) => {
+                let reference = state.scoping.get_reference(reference_id);
+                let Some(symbol) = reference.symbol_id() else {
+                    return;
+                };
+                state.reached.insert(symbol);
                 if state.facts.self_references.contains(&reference_id) {
                     return;
                 }
-                let reference = state.scoping.get_reference(reference_id);
-                if reference.is_read()
-                    && let Some(symbol) = reference.symbol_id()
-                {
-                    let reads = &mut state.reads[symbol.index()];
-                    *reads = reads.saturating_sub(1);
+                if reference.is_read() || reference.is_write() {
+                    let uses = &mut state.uses[symbol.index()];
+                    *uses = uses.saturating_sub(1);
                 }
             }
             None => {
