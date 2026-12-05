@@ -740,8 +740,9 @@ fn the_content_writers_each_mode_keeps() {
 }
 
 /// What the JSX children print (`Writers::children_markup`, `print::children_markup`): the
-/// markup of text and bare plain phrasing elements one level deep, asked only of an element
-/// with a content property. Runtime agreement: `solid_equiv/tests/no_innerhtml.rs` (an
+/// markup of text, expressions that render nothing or that the compiler folds into the markup,
+/// and bare plain phrasing elements one level deep, asked only of an element with a content
+/// property. Runtime agreement: `solid_equiv/tests/no_innerhtml.rs` (an
 /// `innerHTML` holding exactly this text leaves what the children leave, in every mode).
 #[test]
 fn what_the_children_print() {
@@ -764,6 +765,16 @@ fn what_the_children_print() {
         ("{/* c */}", ""),
         ("\n", ""),
         ("{\"\"}", ""),
+        // #73: expressions that render nothing (`insert` leaves the content alone, the server
+        // prints no text), and those the compiler folds into the markup.
+        ("{null}", ""),
+        ("{false}", ""),
+        ("{true}", ""),
+        ("{(null as any)}", ""),
+        ("<b>x</b>{null}", "<b>x</b>"),
+        ("<b>{false}x</b>", "<b>x</b>"),
+        ("{\"x\"}", "x"),
+        ("a{\"b\"}c", "abc"),
     ] {
         let source = format!("const v = (h) => <div innerHTML={{h}}>{children}</div>;");
         for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
@@ -777,8 +788,15 @@ fn what_the_children_print() {
     for (children, reason) in [
         // An expression, whatever it folds to; a component; a fragment.
         ("{h}", Unserialized::Dynamic),
-        ("{null}", Unserialized::Dynamic),
-        ("{\"x\"}", Unserialized::Dynamic),
+        ("{undefined}", Unserialized::Dynamic),
+        ("{[]}", Unserialized::Dynamic),
+        ("{h && null}", Unserialized::Dynamic),
+        ("{\"<b>x</b>\"}", Unserialized::Text),
+        // A number the compiler folds: its text is JavaScript's `Number::toString`, which is
+        // not computed here (`1000000000000000.25` prints `1000000000000000.2`).
+        ("{0}", Unserialized::Dynamic),
+        ("{1.5}", Unserialized::Dynamic),
+        ("{1000000000000000.25}", Unserialized::Dynamic),
         ("<Box />", Unserialized::Dynamic),
         ("<><b>x</b></>", Unserialized::Dynamic),
         ("<b>{h}</b>", Unserialized::Dynamic),
@@ -812,7 +830,8 @@ fn what_the_children_print() {
         ChildrenMarkup::Unknown(Unserialized::Long)
     );
     // Asked only of an element with a content property. A `children` attribute is one: its
-    // value is an expression among the children, so nothing is known of what they print.
+    // value is an expression among the children, known only where it renders nothing or is
+    // folded.
     assert_eq!(
         markup("const v = <div><b>x</b></div>;", Mode::Ssr),
         ChildrenMarkup::Unknown(Unserialized::Unasked)
@@ -820,6 +839,18 @@ fn what_the_children_print() {
     assert_eq!(
         markup(
             "const v = (h) => <div innerHTML={h} children={<b>x</b>} />;",
+            Mode::Ssr
+        ),
+        ChildrenMarkup::Unknown(Unserialized::Dynamic)
+    );
+    for (children, expected) in [("{null}", ""), ("\"plain\"", "plain")] {
+        let source = format!("const v = (h) => <div innerHTML={{h}} children={children} />;");
+        assert_eq!(markup(&source, Mode::Ssr), printed(expected), "{children}");
+    }
+    // A folded number: its text is JavaScript's, not computed here.
+    assert_eq!(
+        markup(
+            "const v = (h) => <div innerHTML={h} children={0} />;",
             Mode::Ssr
         ),
         ChildrenMarkup::Unknown(Unserialized::Dynamic)
@@ -833,5 +864,65 @@ fn what_the_children_print() {
         "script", "style", "textarea", "title", "br", "img", "my-el",
     ] {
         assert!(!ordinary_content(tag), "{tag}");
+    }
+}
+
+/// Whether a constant written as `innerHTML` leaves other content than the children's markup
+/// (`print::content_differs`, #73): proven only where both are in the children's grammar,
+/// in an element of ordinary content. Runtime agreement: `solid_equiv/tests/no_innerhtml.rs`.
+#[test]
+fn whether_innerhtml_leaves_other_content() {
+    use solid_plan::effective::print::content_differs;
+    use solid_semantic::values::Const;
+    let string = |text: &str| Const::String(text.into());
+    for (value, markup, differs) in [
+        (string(""), "", Some(false)),
+        (Const::Null, "", Some(false)),
+        (string("<b>x</b>"), "<b>x</b>", Some(false)),
+        (string("a <b>x</b> z"), "a <b>x</b> z", Some(false)),
+        (Const::Undefined, "undefined", Some(false)),
+        (string(""), "<b>kid</b>", Some(true)),
+        (Const::Null, "kid", Some(true)),
+        (string("<b>x</b>"), "", Some(true)),
+        (string("<i>x</i>"), "<b>x</b>", Some(true)),
+        (string("x"), "y", Some(true)),
+        (string("a > b"), "a", Some(true)),
+        (Const::Undefined, "", Some(true)),
+        // Another spelling of the same tree, or markup the grammar does not hold: no answer.
+        (string("<b >x</b>"), "<b>x</b>", None),
+        (string("<B>x</B>"), "<b>x</b>", None),
+        (string("<b>x"), "<b>x</b>", None),
+        (string("<b><i>x</i></b>"), "<b><i>x</i></b>", None),
+        (string("<b class=\"a\">x</b>"), "", None),
+        (string("<p>x</p>"), "", None),
+        (string("a &amp; b"), "a", None),
+        (string("a < b"), "a", None),
+        (string("x\r\n"), "x", None),
+        (string("\u{feff}x"), "x", None),
+        (string("</b>"), "", None),
+        (Const::Bool(true), "", None),
+        (Const::Bool(false), "", None),
+        // A number: its text is not computed here.
+        (Const::Number(7.0), "7", None),
+        (Const::Number(0.0), "", None),
+        (Const::Number(1e15 + 0.25), "1000000000000000.2", None),
+    ] {
+        assert_eq!(
+            content_differs("div", &value, markup),
+            differs,
+            "{value:?} {markup:?}"
+        );
+    }
+    // Only a short list of ordinary elements: not one that drops a leading newline (`pre`,
+    // `textarea`, `listing`), filters its content (`select`, `option`, `optgroup`, `datalist`,
+    // a table part) or has any other parsing rule of its own.
+    for tag in [
+        "table", "select", "option", "optgroup", "datalist", "template", "textarea", "pre",
+        "listing", "img", "my-el", "a", "button", "ul", "li", "td", "ruby", "svg",
+    ] {
+        assert_eq!(content_differs(tag, &string("x"), "y"), None, "{tag}");
+    }
+    for tag in ["div", "p", "section", "h1", "span", "b"] {
+        assert_eq!(content_differs(tag, &string("x"), "y"), Some(true), "{tag}");
     }
 }

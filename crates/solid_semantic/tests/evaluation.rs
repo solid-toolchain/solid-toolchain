@@ -400,10 +400,60 @@ fn closed_data_core() {
             "const o = { child: { on: true } };\nconst alias = o.child;",
             None,
         ),
-        // Conservative: a chain passed on is judged by its depth, not its keys (`o.a` is a
-        // primitive, but the literal holds an object at that depth).
+        // Per key (#65 item 1): a chain passed on that reads a primitive is closed, though the
+        // literal holds an object at that depth; one that reads the object is not.
         (
             "const o = { a: 'x', inner: { on: true } };\nconst v = o.a;",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o['a'];",
+            Some(false),
+        ),
+        (
+            "const o = { list: ['x', { on: true }] };\nconst v = o.list[0];",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o.inner.on;",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o.missing;",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\no.a.toUpperCase();",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o.inner;",
+            None,
+        ),
+        (
+            "const o = { a: 'x', list: [{ on: true }] };\nconst v = o.list[0];",
+            None,
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o[k];",
+            None,
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\no.inner.toString();",
+            None,
+        ),
+        // The same key twice: the last wins, and either may be the object.
+        (
+            "const o = { a: { on: true }, a: 'x' };\nconst v = o.a;",
+            None,
+        ),
+        (
+            "const o = { a: 'x', a: { on: true } };\nconst v = o.a;",
+            None,
+        ),
+        // A use before the declaration (a hoisted function): the depth rule.
+        (
+            "function f() { return o.a; }\nconst o = { a: 'x', inner: { on: true } };",
             None,
         ),
         (
@@ -440,12 +490,107 @@ fn closed_data_core() {
     }
     let a = answers("export const o = {};");
     assert_eq!(a.data("o"), Data::Unknown(DataUndecided::Exported));
+    // Closure and write evidence are answered independently (review of #73/#65, blocker 3): a
+    // write wins over an export or an escape seen before it, an escape over an export.
+    for source in [
+        "export const o = { on: true };\no.on = window.value;",
+        "const o = { on: true };\nexport { o };\no.on = window.value;",
+        "const o = { on: true };\nf(o);\no.on = window.value;",
+        // A write whose value is always a primitive is the module's write too (review round 2
+        // of #73/#65): a template or `+` of what comes from elsewhere is that text.
+        "export const o = { on: \"\" };\no.on = `${window.value}`;",
+        "export const o = { on: \"\" };\no.on = \"\" + window.value;",
+        "export const o = { on: \"\" };\no.on += window.value;",
+        "const o = { on: \"\" };\no[\"on\"] = `${window.value}`;\nexport { o };",
+    ] {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Written(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    for source in [
+        "export const o = { inner: { on: true } };\nconst alias = o.inner;",
+        "const o = { on: true };\nexport { o };\nObject.assign(o, { on: window.value });",
+    ] {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Escapes(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+}
+
+/// Review of #73/#65, blocker 1: a numeric key is never spelled by Rust's float formatting.
+/// JavaScript names `1000000000000000.25` `"1000000000000000.2"` (Rust's shortest digits break
+/// the tie to `...0.3`), so neither a literal's member nor a lookup is keyed by a number other
+/// than a whole one up to 2^53: the chain keeps the depth rule. Each was closed on 7b34d563.
+#[test]
+fn a_numeric_key_is_keyed_only_as_a_whole_number() {
+    for source in [
+        "const o = { 1000000000000000.25: { html: 'x' } };\nconst alias = o['1000000000000000.2'];",
+        "const o = { '1000000000000000.2': { html: 'x' } };\nconst alias = o[1000000000000000.25];",
+        "const o = { 1000000000000000.25: { html: 'x' }, a: 'x' };\nconst v = o.a;",
+        "const o = { 0.5: { html: 'x' } };\nconst alias = o['0.5'];",
+        "const o = { 1e21: { html: 'x' } };\nconst alias = o['1e+21'];",
+        "const o = { a: 'x', inner: { on: true } };\nconst alias = o[1.5];",
+        // A whole number names its key exactly: the object it reads is still handed out.
+        "const o = { 1: { html: 'x' } };\nconst alias = o['1'];",
+        "const o = { '1': { html: 'x' } };\nconst alias = o[1];",
+        "const o = [{ html: 'x' }];\nconst alias = o[0];",
+    ] {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Escapes(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    // A whole number names its key exactly: a primitive beside an object.
+    for source in [
+        "const o = { 1: 'x', 2: { on: true } };\nconst v = o[1];",
+        "const o = { 1: 'x', 2: { on: true } };\nconst v = o['1'];",
+        "const o = ['x', { on: true }];\nconst v = o[0];",
+        "const o = { 0x10: 'x', 2: { on: true } };\nconst v = o['16'];",
+    ] {
+        assert!(
+            matches!(answers(source).data("o"), Data::Closed(_)),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    // The review's `Evaluation::link` reproducer: a signal getter installed through the alias
+    // is read through the other spelling. It may re-run: not `No(Invariant)`.
+    let a = answers(
+        "import { createSignal } from 'solid-js';
+const [label, setLabel] = createSignal('before');
+export const write = () => setLabel('after');
+const o = { 1000000000000000.25: { label: 'initial' } };
+const member = o['1000000000000000.2'];
+Object.defineProperty(member, 'label', { get: label });
+const q = o['1000000000000000.2'].label;",
+    );
+    assert!(matches!(
+        a.data("o"),
+        Data::Unknown(DataUndecided::Escapes(_))
+    ));
+    assert!(!matches!(a.get("q"), Reruns::No(_)), "{:?}", a.get("q"));
 }
 
 /// PR #68 review, finding 1: a function is an object at any depth. A literal that holds one
 /// (an arrow, a function expression, a method; frozen or not, in an array or an object) keeps
-/// its plain member reads, and declines every chain passed on or called: whoever receives the
-/// function, or its `prototype`, can define a getter on it.
+/// its plain member reads, and declines every chain passed on or called that reaches it or
+/// goes through it: whoever receives the function, or its `prototype`, can define a getter
+/// on it. A chain whose static keys lead to a primitive beside it is closed (#65 item 1,
+/// #65's PR #68 follow-up 2).
 #[test]
 fn a_function_valued_member_passed_on_opens_the_data() {
     let closed: &[&str] = &[
@@ -460,6 +605,11 @@ void o.f;",
 void o[0].x;",
         // No function: a chain below the deepest object hands out a primitive.
         "const o = { a: 'x', inner: { k: 'v' } };
+const v = o.inner.k;",
+        // Per key: a primitive beside a function.
+        "const o = { label: 'x', f() {} };
+const v = o.label;",
+        "const o = { label: 'x', inner: { f: () => 1, k: 'v' } };
 const v = o.inner.k;",
     ];
     for source in closed {
@@ -496,7 +646,9 @@ const e = <button onClick={o.f} />;",
         "const o = { f() {} };
 export default o.f;",
         "const o = { label: 'x', f() {} };
-const v = o.label;",
+const v = o[label];",
+        "const o = { label: 'x', inner: { f: () => 1 } };
+const v = o.inner;",
     ];
     for source in declined {
         assert!(

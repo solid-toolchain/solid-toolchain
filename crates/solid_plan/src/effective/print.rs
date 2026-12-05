@@ -188,7 +188,14 @@
 //! mode and the parser reads it back as those children? The answer is
 //! [`ChildrenMarkup::Markup`] with that text for children that are only
 //!
-//! - JSX text with no `<`, `&`, carriage return or NUL (as [`markup_text`]'s text), and
+//! - JSX text with no `<`, `&`, carriage return or NUL (as [`markup_text`]'s text),
+//! - expressions that render nothing (`{null}`, `{false}`, `{true}`, a `children={null}`
+//!   promoted among them: [`Insert::nothing`](crate::Insert::nothing)), which print no text
+//!   (a hydratable server may mark their place with comments, which no content written as
+//!   `innerHTML` holds), and expressions the compiler folds into the markup
+//!   ([`InsertKind::Static`](crate::InsertKind::Static) holding a string: `{"x"}`, a `const`
+//!   of text, `children="x"`; not a number such as `{0}`, whose text JavaScript computes),
+//!   which print their text as JSX text does, and
 //! - elements of a short list of phrasing tags with no parsing rule of their own
 //!   ([`PLAIN_PHRASING`]: `span`, `b`, `i`, `em`, `strong`...; not `a`, `button`, `p` or any
 //!   block, which close or move one another; not a void, raw text, table, form, foreign or
@@ -202,7 +209,8 @@
 //! same tree from it: an `innerHTML` holding exactly this text leaves what the children leave
 //! (`solid_equiv/tests/no_innerhtml.rs` holds it to Solid 2.0.4 in the DOM, on the server and
 //! hydrating). Anything else is [`ChildrenMarkup::Unknown`] with the first reason
-//! ([`Unserialized`]): an expression (whatever it folds to: the facts do not say what it prints),
+//! ([`Unserialized`]): any other expression (whatever it folds to: the facts do not say what it
+//! prints),
 //! a component, a fragment, another element, text the parser may not read as written, more
 //! text than [`MAX_CHILDREN_MARKUP`]. Linear in the children and their own children.
 
@@ -934,7 +942,7 @@ pub enum ChildrenMarkup {
 pub enum Unserialized {
     /// The element has no content property: the question is not answered for it.
     Unasked,
-    /// An expression, a component or a fragment among the children.
+    /// An expression that may render something, a component or a fragment among the children.
     Dynamic,
     /// An element that is no plain phrasing element written bare, or one holding more than text.
     Element,
@@ -956,6 +964,79 @@ pub const PLAIN_PHRASING: [&str; 21] = [
     "samp", "small", "span", "strong", "sub", "sup", "var",
 ];
 
+/// The elements [`content_differs`] answers for: ordinary flow and phrasing containers whose
+/// content the parser builds as written, with no rule of its own for their first newline
+/// (`pre`, `textarea`, `listing` drop it), their content model (`select`, `option`,
+/// `optgroup`, `datalist`, a table part, `ruby`), their nesting (`a`, `button`, `form`,
+/// `p` inside phrasing) or their text (raw text, a void element). `p` is kept: its content in
+/// the grammar is plain phrasing, which closes none of it.
+const DIFFERS_IN: [&str; 15] = [
+    "div", "p", "section", "article", "aside", "header", "footer", "main", "nav", "h1", "h2", "h3",
+    "h4", "h5", "h6",
+];
+
+/// Whether `value`, written as `innerHTML` in a `tag`, leaves other content than `markup`
+/// leaves ([`children_markup`]'s answer for the same element), proven
+/// ([`ChildrenMarkup`]'s grammar on both sides): the property's text (`null` clears the
+/// content, `undefined` prints `undefined`, a string as it is; not a number, whose text
+/// JavaScript computes) and `markup` are each text with no `<`, `&`, carriage return, NUL or
+/// byte order mark and bare [`PLAIN_PHRASING`] elements holding only such text, written
+/// exactly as [`children_markup`] writes them (lower case, no white space inside a tag, every
+/// element closed), in an element of [`DIFFERS_IN`] or [`PLAIN_PHRASING`]. The fragment parser
+/// builds those as written, and the text is that tree's only spelling in the grammar, so two
+/// texts leave the same content exactly when they are equal. `None` for anything else (a
+/// boolean, a number, an array, any other markup, another element): no answer. Where the
+/// element itself is (inside a `<select>`, which drops tags) and who else writes its content
+/// (a `ref`) are the caller's to rule out. Linear in the texts.
+pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
+    if !DIFFERS_IN.contains(&tag) && !PLAIN_PHRASING.contains(&tag) {
+        return None;
+    }
+    let text = match value {
+        Const::Null => "",
+        Const::Undefined => "undefined",
+        Const::String(text) => &**text,
+        Const::Number(_) | Const::Bool(_) | Const::Array(_) => return None,
+    };
+    (plain_markup(text) && plain_markup(markup)).then(|| text != markup)
+}
+
+/// Whether `text` is in [`children_markup`]'s grammar ([`content_differs`]): text with no `<`,
+/// `&`, carriage return, NUL or byte order mark, and `<tag>` text `</tag>` for a tag of
+/// [`PLAIN_PHRASING`], no deeper. At most [`MAX_CHILDREN_MARKUP`] bytes. One pass.
+fn plain_markup(text: &str) -> bool {
+    if text.len() > MAX_CHILDREN_MARKUP {
+        return false;
+    }
+    let mut open: Option<&str> = None;
+    let mut rest = text;
+    while let Some(at) = rest.find(['<', '&', '\r', '\0', '\u{feff}']) {
+        solid_kernel::work::tick();
+        if !rest[at..].starts_with('<') {
+            return false;
+        }
+        let tag = &rest[at + 1..];
+        let (closing, tag) = match tag.strip_prefix('/') {
+            Some(tag) => (true, tag),
+            None => (false, tag),
+        };
+        let Some(end) = tag.find('>') else {
+            return false;
+        };
+        let name = &tag[..end];
+        if !PLAIN_PHRASING.contains(&name) {
+            return false;
+        }
+        match (closing, open) {
+            (false, None) => open = Some(name),
+            (true, Some(current)) if current == name => open = None,
+            _ => return false,
+        }
+        rest = &tag[end + 1..];
+    }
+    open.is_none()
+}
+
 /// What `children` (an element's planned JSX children) print (see the module documentation).
 pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
     use crate::PlanNode;
@@ -969,12 +1050,29 @@ pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
         out.push_str(value);
         Ok(())
     }
+    // An expression child: nothing for one that renders nothing, its text for a string the
+    // compiler folds into the markup (`InsertKind::Static`: the template's text, the server's
+    // text), unknown for any other (a number: its text is JavaScript's, not computed here).
+    fn folded(out: &mut String, insert: &crate::Insert) -> Result<(), Unserialized> {
+        if insert.nothing {
+            return Ok(());
+        }
+        match (&insert.kind, &insert.folded) {
+            (crate::InsertKind::Static, Some(crate::StaticValue::String(value)))
+                if !insert.spread =>
+            {
+                text(out, value)
+            }
+            _ => Err(Unserialized::Dynamic),
+        }
+    }
     let mut out = String::new();
     let mut print = || -> Result<(), Unserialized> {
         for child in children {
             solid_kernel::work::tick();
             match child {
                 PlanNode::Text { value, .. } => text(&mut out, value)?,
+                PlanNode::Insert(insert) => folded(&mut out, insert)?,
                 PlanNode::Element(element) => {
                     let plain = PLAIN_PHRASING.contains(&element.tag.as_str())
                         && !element.universal
@@ -994,6 +1092,7 @@ pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
                         solid_kernel::work::tick();
                         match inner {
                             PlanNode::Text { value, .. } => text(&mut out, value)?,
+                            PlanNode::Insert(insert) => folded(&mut out, insert)?,
                             PlanNode::Element(_) => return Err(Unserialized::Element),
                             _ => return Err(Unserialized::Dynamic),
                         }

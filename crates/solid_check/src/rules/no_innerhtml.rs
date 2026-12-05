@@ -2,10 +2,10 @@
 //! name, with its default `allowStatic: true`; the option itself is not read), decided from
 //! facts. Four reports:
 //!
-//! - **Dangerous**: `innerHTML` (or `prop:innerHTML`, the same property) whose value is not
-//!   proven to be text the program writes.
+//! - **Dangerous**: `innerHTML` (or `prop:innerHTML`, the same property) whose value may come
+//!   from elsewhere than the program's own text.
 //! - **Children conflict**: `innerHTML` the server drops for the element's children while the
-//!   browser writes it.
+//!   browser writes it, where the two are proven to leave different content.
 //! - **Not HTML**: a constant that holds no markup, which `textContent` writes the same.
 //! - **`dangerouslySetInnerHTML`**, React's form, which Solid writes as an attribute.
 //!
@@ -19,10 +19,12 @@
 //! `&&`, `||`, `??`, `?:` is known to the constants, or is the result only as no string but `""`
 //! (`c() && "<b/>"`), or reads closed data no code writes (`ICONS.home`, `Calls::data`) or an
 //! array of literals written in place, or is a text too long for the constants to hold).
-//! Everything else is reported: what the constants call dynamic (a prop, a call, an import, a
-//! `let`, a member of an object that is not closed), and what they do not answer
-//! (`Written::Unknown`: an opaque module, a leaf they do not fold). A missed report is worse
-//! than a noisy one.
+//! Reported is what comes from elsewhere ([`Written::Dynamic`]: a prop, a call, an import, a
+//! `let`, a member of an object some code of the module writes with a value from anywhere).
+//! What the facts do not answer is not reported ([`Written::Unknown`], #73 and #65: an opaque
+//! module, a leaf the constants do not fold, the module's own data literal exported or passed
+//! on with no write seen): the value may well be the program's own text, and a report there
+//! would claim an input the facts do not show.
 //!
 //! **A type proves nothing here.** TypeScript's type of the value says what the program claims
 //! of it, not where it comes from: `html as "<i>x</i>"`, `const t: "<i>x</i>" = input` (an
@@ -69,13 +71,22 @@
 //! custom element, a universal renderer, an unplanned element, the platform's own content, an
 //! alias). The two modes then leave what two different writers print: `null` and `""` clear the
 //! children in the browser while the server keeps them (`<div innerHTML=""><b>kid</b></div>`),
-//! `undefined` prints `undefined` there, any other value its text. Not reported where both are
-//! proven to print the same (`Writers::children_markup`, `print::children_markup`): `null` or
-//! `""` beside children that print nothing, or a constant string that is exactly the markup
-//! the JSX children write, in an element of ordinary content
-//! (`<div innerHTML="<b>x</b>"><b>x</b></div>`). A comment or white space across lines are no
-//! JSX children to the server (it writes `innerHTML` there), so neither is reported, and
-//! nothing is to fix. One question per element, whatever the number of attributes.
+//! `undefined` prints `undefined` there, any other value its text. Reported only where the two
+//! are proven to differ (#73): what the server's children print is known
+//! (`Writers::children_markup`: text, bare plain phrasing elements, expressions the compiler
+//! folds into the markup, and `null` or a boolean, which render nothing and which the
+//! browser's `insert` leaves alone), and every value the attribute can hold (a constant, or
+//! each of a choice of constants) leaves other content (`print::content_differs`: a string,
+//! `null` or `undefined`, never a number, whose text JavaScript computes; both in the
+//! children's grammar, in an element of a short list of ordinary ones, and not the same
+//! text), where the element is built as an HTML element where it is written (not inside a
+//! `<select>` or an `<option>`) and no client `ref` or directive on it may write the content
+//! itself. Anything else is silent, the contents may agree: a value from elsewhere, an
+//! expression child or a component (the browser inserts it beside `innerHTML`), nested or
+//! attributed markup, another spelling of the same markup, `<table>`, `<pre>` (whose leading
+//! newline the parser drops), `<option>`. A comment or white space across lines are no JSX
+//! children to the server (it writes `innerHTML` there), so neither is reported, and nothing
+//! is to fix. One question per element, whatever the number of attributes.
 //!
 //! # Not HTML
 //!
@@ -115,8 +126,9 @@ use oxc_ast::ast::{
     JSXElementName, JSXExpression,
 };
 use oxc_span::GetSpan;
+use solid_html::namespace::Namespace;
 use solid_kernel::{Diagnostic, Edit, Suggestion};
-use solid_plan::effective::print::{ChildrenMarkup, MarkupText, markup_text, ordinary_content};
+use solid_plan::effective::print::{ChildrenMarkup, MarkupText, content_differs, markup_text};
 use solid_plan::effective::{ContentKey, ContentWriter, Mode, Reasons, Sink, WritePath};
 use solid_semantic::Needs;
 use solid_semantic::values::{Const, Value};
@@ -136,9 +148,9 @@ const REJECTED: [u32; 1] = [2322];
 
 /// The writers' reasons the plan does not decide an element's content: a spread, a refused
 /// form, a custom element, a universal renderer, an unplanned element, the platform's own
-/// content, another spelling. Not a `ref` (the conflict is between the element's own two
-/// writers, whatever a ref adds), not `MARKUP` (an `innerHTML` makes the server's markup raw),
-/// not `REPEATED` (the conflict is two writers).
+/// content, another spelling. Not a `ref` (`conflict` rules it out itself, on the client), not
+/// `MARKUP` (an `innerHTML` makes the server's markup raw), not `REPEATED` (the conflict is two
+/// writers).
 fn undecided() -> Reasons {
     Reasons::SPREAD_BEFORE
         | Reasons::SPREAD_AFTER
@@ -265,13 +277,14 @@ fn report_accepted(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>, diagn
 }
 
 /// `innerHTML` or `prop:innerHTML` whose value may be a string the program does not write: a
-/// dynamic leaf, or one the facts say nothing of (a security rule reports what it cannot
-/// prove).
+/// leaf whose value comes from elsewhere ([`Written::Dynamic`]). Not where the facts say
+/// nothing of where it comes from ([`Written::Unknown`]: an opaque module, a leaf the
+/// constants do not fold, the module's own data literal whose closure is not decided).
 fn dangerous(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) {
     let Some(value) = expression(attribute) else {
         return;
     };
-    if cx.written(value) == Written::Constant {
+    if !matches!(cx.written(value), Written::Dynamic { .. }) {
         return;
     }
     let diagnostic = cx.diagnostic(attribute.span, DANGEROUS, Vec::new());
@@ -369,6 +382,19 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     if (dom_content.reasons | server_content.reasons).intersects(undecided()) {
         return;
     }
+    // A client's `ref` (or a directive) runs with the element once its attributes are written
+    // and may write the content itself (`el.innerHTML = "<b>kid</b>"`): the contents may agree.
+    if dom_content
+        .reasons
+        .intersects(Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE)
+    {
+        return;
+    }
+    // The parser makes an HTML element of the tag where the template writes it: not inside a
+    // `<select>` or an `<option>`, which drop the tags of what they hold, nor in foreign content.
+    if render.namespace(node, Mode::Dom) != Some(Namespace::Html) {
+        return;
+    }
     // The last child property the browser keeps: what it leaves as the content (a `children`
     // attribute after it is inserted beside it).
     let child_property = |index: usize| {
@@ -418,21 +444,23 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     let Some(value) = attribute.value.as_ref() else {
         return;
     };
-    // Not where both modes are proven to leave the same content: the browser's `innerHTML`
-    // prints what the server's children print.
-    let children = server_writers.children_markup();
-    let agree = match (cx.attribute_value(value), &children) {
-        // `null` and `""` clear the content; the children print nothing.
-        (Value::Known(Const::Null), ChildrenMarkup::Markup(markup)) => markup.is_empty(),
-        // The same markup, where the parser builds the children's tree from it (JSX children
-        // only: a `children` attribute is inserted beside `innerHTML` in the browser).
-        (Value::Known(Const::String(text)), ChildrenMarkup::Markup(markup)) => {
-            *text == **markup
-                && (text.is_empty() || (!found.children_attribute && ordinary_content(tag)))
-        }
-        _ => false,
+    // Only where both modes are proven to leave different content: the server's children
+    // print a known markup (`children_markup`: text, bare plain elements, and expressions that
+    // render nothing, which the browser's `insert` leaves alone), and every value the
+    // browser's `innerHTML` can hold leaves other content (`content_differs`). Anything the
+    // facts do not prove (an expression child, a component, a dynamic value, nested or
+    // attributed markup, an element whose parsing is not ordinary) is silent: the contents may
+    // agree.
+    let ChildrenMarkup::Markup(markup) = server_writers.children_markup() else {
+        return;
     };
-    if agree {
+    let differs = |constant: &Const| content_differs(tag, constant, &markup) == Some(true);
+    let proven = match cx.attribute_value(value) {
+        Value::Known(constant) => differs(&constant),
+        Value::OneOf(constants) => constants.iter().all(differs),
+        Value::Dynamic(_) | Value::Unknown => false,
+    };
+    if !proven {
         return;
     }
     let message = if server_content.children {

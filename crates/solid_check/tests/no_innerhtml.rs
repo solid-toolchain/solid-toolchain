@@ -156,8 +156,12 @@ import { marked } from "marked";
 import { ICON } from "./icons";
 const [c] = createSignal(false);
 const H = "<b>x</b>";
+const TEXT = "plain";
 const ICONS = { home: "<svg/>", away: "<i/>" };
 const DEEP = { nested: { away: "<i/>" } };
+const NESTED = { home: "<svg/>", inner: { on: true }, f() {} };
+const KEPT = { home: "<svg/>" };
+keep(KEPT);
 const ICONS_W = { home: "<svg/>" };
 export const write = (html) => { ICONS_W.home = "" + html; };
 let mutable = "<b>m</b>";
@@ -198,8 +202,49 @@ fn dangerous_values() {
         "<div innerHTML={props.html ?? <b />} />",
         "<i prop:innerHTML={props.html} />",
         "<svg innerHTML={props.html} />",
+        // The module's own data literal passed on: code of the module may write through what
+        // it is given (an alias, a call), so the read is a member of open data, as on main.
+        "<div innerHTML={KEPT.home} />",
+        "<div innerHTML={NESTED.inner} />",
+        "<div innerHTML={c() ? H : KEPT.home} />",
     ] {
         reported(&JSX, jsx, &["dangerous"]);
+    }
+}
+
+/// Review of #73/#65, blockers 1 and 3: an export or an escape never masks a write of the
+/// module, and a numeric key is never spelled by Rust's float formatting. Each module is
+/// reported on main and was silent on 7b34d563; `solid_equiv/tests/no_innerhtml.rs` renders
+/// the caller's markup for each under Solid 2.0.4.
+#[test]
+fn a_write_of_the_module_is_reported_whatever_else_the_data_does() {
+    for source in [
+        // Exported, and written from a prop.
+        "export const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data.body = props.body;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        // Written after the export, the export statement first.
+        "const data = { body: \"<b>initial</b>\" };\nexport { data };\nfunction Sink(props) {\n  data.body = props.body;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        // `Object.assign` from a prop, exported or not.
+        "export const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  Object.assign(data, { body: props.body });\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  Object.assign(data, { body: props.body });\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        // Written through an alias, behind a numeric key JavaScript spells
+        // `1000000000000000.2` (Rust's shortest digits break the tie to `...0.3`).
+        "const data = { 1000000000000000.25: { html: \"<b>initial</b>\" } };\nconst member = data[\"1000000000000000.2\"];\nfunction Sink(props) {\n  member.html = props.html;\n  return <div innerHTML={data[\"1000000000000000.2\"].html} />;\n}\nexport function App() { return <Sink html=\"<i>changed</i>\" />; }\n",
+        // The reverse spelling: a string key, a numeric lookup.
+        "const data = { \"1000000000000000.2\": { html: \"<b>initial</b>\" } };\nconst member = data[1000000000000000.25];\nfunction Sink(props) {\n  member.html = props.html;\n  return <div innerHTML={data[\"1000000000000000.2\"].html} />;\n}\nexport function App() { return <Sink html=\"<i>changed</i>\" />; }\n",
+        // Round 2: exported and written with a primitive made from a prop.
+        "export const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data.body = `${props.body}`;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "export const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data.body = \"\" + props.body;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "export const data = { body: \"\" };\nfunction Sink(props) {\n  data.body += props.body;\n  return <div innerHTML={data.body} />;\n}\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        "const data = { body: \"<b>initial</b>\" };\nfunction Sink(props) {\n  data[\"body\"] = `${props.body}`;\n  return <div innerHTML={data.body} />;\n}\nexport { data };\nexport function App() { return <Sink body=\"<i>from caller</i>\" />; }\n",
+        // Exported and passed on to an alias that is written.
+        "export const data = { inner: { html: \"<b>initial</b>\" } };\nconst member = data.inner;\nfunction Sink(props) {\n  member.html = props.html;\n  return <div innerHTML={data.inner.html} />;\n}\nexport function App() { return <Sink html=\"<i>changed</i>\" />; }\n",
+    ] {
+        let found: Vec<_> = reports(&JSX, source)
+            .into_iter()
+            .map(|(kind, text, _)| (kind, text))
+            .collect();
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+        assert_eq!(found[0].0, "dangerous", "{source}: {found:?}");
     }
 }
 
@@ -217,6 +262,9 @@ fn static_values() {
         "<div innerHTML={ICONS.home} />",
         "<div innerHTML={DEEP.nested.away} />",
         "<div innerHTML={ICONS[props.key]} />",
+        // #65 item 1: per key, a primitive beside a nested object or a function.
+        "<div innerHTML={NESTED.home} />",
+        "<div innerHTML={NESTED[\"home\"]} />",
         // One read of an array of literals written in place (sol-pr20's tuple, with no type).
         "<div innerHTML={[\"<b>x</b>\", \"<i>x</i>\"][0]} />",
         "<div innerHTML={[\"<b>x</b>\", \"<i>x</i>\"][props.i]} />",
@@ -358,13 +406,26 @@ fn a_type_proves_nothing() {
     }
 }
 
-/// A security rule reports what it cannot prove: a value the constants say nothing of.
+/// Where the facts say nothing of where a value comes from (`Written::Unknown`), nothing is
+/// reported (#73, #65): it may well be text the program writes.
 #[test]
-fn what_the_facts_do_not_answer_is_reported() {
-    // An opaque module (`eval`): every value is unknown.
+fn what_the_facts_do_not_answer_is_not_reported() {
+    // An opaque module (`eval`): every value is unknown, a constant's too.
     let opaque =
         format!("{PRELUDE}eval(\"\");\nexport const App = (props) => <div innerHTML={{H}} />;\n");
-    assert_eq!(run(&JSX, &opaque).len(), 1);
+    assert!(run(&JSX, &opaque).is_empty());
+    // The module's own data literal, exported, that the module neither passes on nor writes:
+    // another module may write it, so it stays reported, as on main (review round 2 of
+    // #73/#65).
+    let exported = format!(
+        "{PRELUDE}export const SHARED = {{ home: \"<svg/>\" }};\nexport const App = (props) => <div innerHTML={{SHARED.home}} />;\n"
+    );
+    assert_eq!(run(&JSX, &exported).len(), 1);
+    // Beside a value from elsewhere, still reported.
+    let beside = format!(
+        "{PRELUDE}export const SHARED = {{ home: \"<svg/>\" }};\nexport const App = (props) => <div innerHTML={{c() ? SHARED.home : props.html}} />;\n"
+    );
+    assert_eq!(run(&JSX, &beside).len(), 1);
     // A string written in place is no expression the rule asks about.
     let literal = format!(
         "{PRELUDE}eval(\"\");\nexport const App = (props) => <div innerHTML=\"<b>x</b>\" />;\n"
@@ -415,7 +476,8 @@ fn nothing_typescript_rejects() {
         "export const View = (html: () => string) => <div innerHTML={html}><b>kid</b></div>;\n";
     assert!(run(&rejected, html).is_empty());
     assert!(run(&TSX, html).is_empty());
-    assert_eq!(run(&TYPED, html).len(), 2);
+    // Dangerous; no conflict: what a value from elsewhere prints is not known.
+    assert_eq!(run(&TYPED, html).len(), 1);
     let conflict = "<div innerHTML={H}><b>kid</b></div>";
     silent(&TSX, conflict);
     silent(&rejected, conflict);
@@ -431,16 +493,25 @@ fn nothing_typescript_rejects() {
     reported(&TSX, "<invalidtag innerHTML=\"hello\" />", &["not-html"]);
 }
 
+/// Reported only where the two contents are proven to differ (#73): what the children print is
+/// known (`children_markup`), and every value `innerHTML` can hold leaves other content
+/// (`print::content_differs`).
 #[test]
 fn children_conflicts() {
     for jsx in [
-        "<div innerHTML={props.html}><b>kid</b></div>",
-        "<div innerHTML=\"<b>x</b>\">{props.kid}</div>",
         "<div innerHTML=\"<b>x</b>\">{null}</div>",
+        "<div innerHTML=\"<b>x</b>\">{false}</div>",
+        "<div innerHTML=\"<b>x</b>\">{TEXT}</div>",
         "<div innerHTML={undefined}><b>kid</b></div>",
-        "<div innerHTML=\"<b>x</b>\" children={props.kid} />",
+        "<div innerHTML={undefined}>{null}</div>",
         "<div innerHTML=\"<b>x</b>\" children={null} />",
-        "<div ref={props.ref} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
+        "<div innerHTML=\"<b>x</b>\" children=\"plain\" />",
+        "<div innerHTML={c() ? \"<b>x</b>\" : null}><b>y</b></div>",
+        "<p innerHTML=\"x\">y</p>",
+        "<section innerHTML=\"x\"><b>y</b></section>",
+        "<span innerHTML=\"x\"><b>y</b></span>",
+        // A `ref` elsewhere does not count (the element's own does: below).
+        "<div><i ref={props.ref} /><div innerHTML=\"<b>x</b>\"><b>kid</b></div></div>",
         // The browser drops `textContent` beside JSX children, and writes innerHTML.
         "<div innerHTML=\"<b>x</b>\" textContent=\"t\"><b>kid</b></div>",
         "<div textContent=\"t\" innerHTML=\"<b>x</b>\"><b>kid</b></div>",
@@ -449,33 +520,20 @@ fn children_conflicts() {
         "<div innerHTML=\"\"><b>kid</b></div>",
         "<div innerHTML={null}><b>kid</b></div>",
         "<div innerHTML=\"\">kid</div>",
-        "<div innerHTML={null}>{props.kid}</div>",
-        "<div innerHTML=\"\" children={props.kid} />",
         // Markup that is not what the children write.
         "<div innerHTML=\"<b>x</b>\"><b>y</b></div>",
+        "<div innerHTML=\"<i>x</i>\"><b>x</b></div>",
         "<div innerHTML=\"<b>x</b>\"><b>x</b> </div>",
-        "<div innerHTML=\"<b>x</b>\"><b class=\"c\">x</b></div>",
-        "<div innerHTML=\"<a>x</a>\"><a>x</a></div>",
-        "<div innerHTML=\"<b><i>x</i></b>\"><b><i>x</i></b></div>",
-        "<div innerHTML=\"a &amp; b\">a &amp; b</div>",
-        "<div innerHTML=\"x\">{\"x\"}</div>",
-        // The same markup where the parser does not build it as written, or beside a
-        // `children` attribute (inserted beside innerHTML in the browser).
-        "<table innerHTML=\"<b>x</b>\"><b>x</b></table>",
-        "<div innerHTML=\"<b>x</b>\" children={<b>x</b>} />",
         // Only the last of repeated attributes is the browser's.
         "<div innerHTML=\"<b>x</b>\" innerHTML=\"<i>y</i>\"><b>kid</b></div>",
     ] {
         let found = kinds(&JSX, jsx);
         assert!(found.contains(&"conflict"), "{jsx}: {found:?}");
     }
-    let found = reports(
-        &JSX,
-        &module("<div innerHTML={props.html}><b>kid</b></div>"),
-    );
-    assert_eq!(found[1].1, "innerHTML={props.html}");
+    let found = reports(&JSX, &module("<div innerHTML={H}><b>kid</b></div>"));
+    assert_eq!(found[0].1, "innerHTML={H}");
     // No fix: the children render.
-    assert_eq!(found[1].2, "");
+    assert_eq!(found[0].2, "");
     // One report per element, on the attribute the browser keeps.
     let found = reports(
         &JSX,
@@ -492,6 +550,19 @@ fn children_conflicts() {
 #[test]
 fn contents_that_agree_are_not_conflicts() {
     for jsx in [
+        // #73: `""` and `null` beside children that render nothing, and the same text.
+        "<div innerHTML=\"\">{null}</div>",
+        "<div innerHTML=\"\">{false}</div>",
+        "<div innerHTML=\"\">{true}</div>",
+        "<div innerHTML={null}>{null}</div>",
+        "<div innerHTML=\"\" children={null} />",
+        "<div innerHTML=\"x\">{\"x\"}</div>",
+        "<div innerHTML={7}>7</div>",
+        "<div innerHTML={undefined}>undefined</div>",
+        "<div innerHTML=\"<b>x</b>\"><b>x</b>{null}</div>",
+        // A number the constants fold into a string is spelled as JavaScript spells it: the
+        // even digit of a tie (`format_number`; Rust's own digits give `...0.3`).
+        "<div innerHTML={`${1000000000000000.25}`}>1000000000000000.2</div>",
         // The server writes innerHTML: white space across lines and a comment are no children.
         "<div innerHTML=\"<b>x</b>\">\n</div>",
         "<div innerHTML=\"<b>x</b>\">{/* c */}</div>",
@@ -517,6 +588,65 @@ fn contents_that_agree_are_not_conflicts() {
         "<div {...props} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
         // A component's.
         "<Box innerHTML=\"<b>x</b>\"><b>kid</b></Box>",
+    ] {
+        let found = kinds(&JSX, jsx);
+        assert!(!found.contains(&"conflict"), "{jsx}: {found:?}");
+    }
+}
+
+/// #73: where the facts do not prove what one side prints, the contents may agree, and nothing
+/// is reported (some of these differ at runtime: `solid_equiv/tests/no_innerhtml.rs` records
+/// which).
+#[test]
+fn contents_not_proven_to_differ_are_not_conflicts() {
+    for jsx in [
+        // A value from elsewhere: it may print what the children print.
+        "<div innerHTML={props.html}><b>kid</b></div>",
+        // An expression child, a component, a `children` attribute that renders something:
+        // the browser inserts them beside `innerHTML`.
+        "<div innerHTML=\"<b>x</b>\">{props.kid}</div>",
+        "<div innerHTML={null}>{props.kid}</div>",
+        "<div innerHTML=\"\"><b>kid</b>{props.kid}</div>",
+        "<div innerHTML=\"\">{undefined}</div>",
+        "<div innerHTML=\"\">{c() && \"x\"}</div>",
+        "<div innerHTML=\"<b>x</b>\"><Box>k</Box></div>",
+        "<div innerHTML=\"<b>x</b>\" children={props.kid} />",
+        "<div innerHTML=\"\" children={props.kid} />",
+        "<div innerHTML=\"<b>x</b>\" children={<b>x</b>} />",
+        "<div innerHTML=\"<b>x</b>\" children=\"<b>x</b>\" />",
+        "<div innerHTML={H}>{H}</div>",
+        // Markup outside the grammar both sides are proven in: nested, attributed, another
+        // spelling, an element with parsing rules of its own, a reference.
+        "<div innerHTML=\"<b><i>x</i></b>\"><b><i>x</i></b></div>",
+        "<div innerHTML=\"<b>x</b>\"><b class=\"c\">x</b></div>",
+        "<div innerHTML='<b class=\"a\">x</b>'><b class=\"a\">x</b></div>",
+        "<div innerHTML=\"<b >x</b>\"><b>x</b></div>",
+        "<div innerHTML=\"<a>x</a>\"><a>x</a></div>",
+        "<div innerHTML=\"a &amp; b\">a &amp; b</div>",
+        // An element whose content the parser does not read as ordinary content.
+        "<table innerHTML=\"<b>x</b>\"><b>x</b></table>",
+        // Review of #73, blocker 2: each reported on 7b34d563, and each renders the same tree
+        // in the fresh DOM, the parsed SSR and the hydrated DOM under Solid 2.0.4
+        // (`solid_equiv/tests/no_innerhtml.rs`). The parser drops a `<pre>`'s leading newline
+        // (and a `<textarea>`'s, a `<listing>`'s); a `<select>` drops the tags its options hold;
+        // a number's text is JavaScript's, not Rust's; a `ref` may write the content itself.
+        "<pre innerHTML=\"<b>same</b>\">{\"\\n\"}<b>same</b></pre>",
+        "<pre innerHTML=\"x\">y</pre>",
+        "<listing innerHTML=\"x\">y</listing>",
+        "<select><option innerHTML=\"same\"><span>same</span></option></select>",
+        "<select><div innerHTML=\"same\"><span>same</span></div></select>",
+        "<div innerHTML={1000000000000000.25}>1000000000000000.2</div>",
+        "<div innerHTML={7}>8</div>",
+        "<div innerHTML={0}>{null}</div>",
+        "<div innerHTML=\"0\">{0}</div>",
+        "<div innerHTML=\"<i>html</i>\" ref={el => { el.innerHTML = \"<b>kid</b>\"; }}><b>kid</b></div>",
+        "<div ref={props.ref} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
+        // Genuine conflicts the narrower grammar drops (lost recall, by design).
+        "<div innerHTML=\"\"><b><i>child</i></b></div>",
+        "<div innerHTML=\"<p>html</p>\"><b>child</b></div>",
+        // One outcome prints what the children print; a boolean outcome.
+        "<div innerHTML={c() ? \"<b>y</b>\" : null}><b>y</b></div>",
+        "<div innerHTML={c() && \"<b>a</b>\"}><b>y</b></div>",
     ] {
         let found = kinds(&JSX, jsx);
         assert!(!found.contains(&"conflict"), "{jsx}: {found:?}");
@@ -662,6 +792,18 @@ fn linear() {
         },
         check,
     );
+    // #73: proven conflicts, each element's markup and value compared once.
+    assert_linear(
+        "no-innerhtml: proven conflicts",
+        1_000,
+        |n| {
+            let elements: String = (0..n)
+                .map(|i| format!("<p innerHTML=\"<b>x{i}</b>\">y {i}<i>z</i>{{null}}</p>"))
+                .collect();
+            module(&format!("<div>{elements}</div>"))
+        },
+        check,
+    );
     assert_linear(
         "no-innerhtml: children of one element",
         2_000,
@@ -674,9 +816,10 @@ fn linear() {
         check,
     );
     // A left chain within the depth gate, then past it (the constants opaque, `CheckCx::depth`:
-    // not proven, so reported too). Each prefix's text is kept by node: from n = 10 it is
-    // short enough to be copied whole (#87: the copy is now bounded by the part it adds).
-    for (n, reported) in [(10, 1), (50, 1), (300, 1)] {
+    // nothing is known of where the value comes from, so nothing is reported). Each prefix's
+    // text is kept by node: from n = 10 it is short enough to be copied whole (#87: the copy
+    // is now bounded by the part it adds).
+    for (n, reported) in [(10, 1), (50, 1), (300, 0)] {
         let chain = |n: usize| {
             let chain: String = (0..n).map(|i| format!("\"a{i}\" + ")).collect();
             module(&format!("<div innerHTML={{{chain}props.x}} />"))

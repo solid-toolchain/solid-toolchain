@@ -59,11 +59,12 @@ const ROWS: &[Row] = &[
         tsc: "TS2322 (at the value)",
         reported: &[],
     },
+    // #73: no conflict where the value is not known (it may print what the children print).
     Row {
         name: "conflict",
         code: "export const v = (props: { html: string }) => <div innerHTML={props.html}><b>kid</b></div>;",
         tsc: "none",
-        reported: &[DANGEROUS, CONFLICT],
+        reported: &[DANGEROUS],
     },
     Row {
         name: "conflict_in_place",
