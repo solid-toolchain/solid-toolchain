@@ -391,14 +391,15 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     // Each file's results and its stamp; no file read. With the type layer (D12), the type
     // answers of the two files that ask something too, and the manifest of what their programs
     // read outside the project (#164): a warm run takes them from the cache and never starts
-    // it. Three answers: the app's, and the list's two (`prefer-for` asks `Ask::ArrayMap` with
-    // `Ask::Checked`, #171), the latter kept under the program configs' digest. The cache
+    // it. Five answers: the app's, and the list's four (`prefer-for` asks `Ask::ArrayMap` with
+    // `Ask::Checked`, and `Ask::Declared` at `props` and `items`, #171), the latter kept under
+    // the program configs' digest. The cache
     // directory lies in the project, so that it is tagged a cache (`CACHEDIR.TAG`) matters: the
     // program search skips it, and the pack the first run wrote does not move the key.
     if cfg!(feature = "types") {
         assert!(err.contains("cache unchanged (11 entries)"), "{err}");
         assert!(
-            err.contains("3 from cache") && err.contains("session not started"),
+            err.contains("5 from cache") && err.contains("session not started"),
             "{err}"
         );
     } else {
