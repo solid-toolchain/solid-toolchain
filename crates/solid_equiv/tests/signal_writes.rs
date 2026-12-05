@@ -57,14 +57,23 @@
 //!   `main-fp-disposed-child`); the props premise, an exported component this module renders
 //!   with a constant (`premise-exported-constant-site`; `main-fp-exported-constant-site`).
 //!   Documented in `docs/rules/listing/components-return-once.md` and `reactivity.md`.
-//! - **Never flips, absorbed** (#207, `Calls::range`: every value a signal takes, its literal
-//!   and each write's, is a known primitive literal): a test whose truthiness every value
-//!   settles (`main-fp-reachable-same-truthiness`, `main-fp-changing-same-truthiness`,
+//! - **Never flips, absorbed** (#207 track A, `Calls::range`: every value a signal takes, its
+//!   literal and each write's, is a known primitive literal): a test whose truthiness every
+//!   value settles (`main-fp-reachable-same-truthiness`, `main-fp-changing-same-truthiness`,
 //!   `main-fp-inert-beside-setterless`, `flip-never-*`: silent, equal), a product always `+0`
 //!   (`absorb-*`: silent, equal); a write of the other truthiness, of a value the module does
 //!   not know (`Infinity`, `-1`, an object, a call), reported and stale (`keep-*`).
-//! - **`main`'s reports that are not stale** (`main-fp-*`, to file): a signal that never
-//!   changes (inert) read beside a setterless one, in a snapshot.
+//! - **#207 track B, inert writers** (`inert-*`: silent, no difference): a setter write only in
+//!   a member that a binding nothing uses holds (a getter, `valueOf`, an arrow property, a class
+//!   nothing constructs), in a timer callback cleared by the very next statement (its handle a
+//!   `const` with no other use), or in a run of literal writes ending on the initial value with
+//!   nothing between them; a test or snapshot every leaf of which never changes (`a() > b()`,
+//!   both proven; `main-fp-inert-beside-setterless` and, in a snapshot, which track A leaves
+//!   reported, `main-fp-snap-inert-beside-setterless`). Reported (`kept-*`): a clear on a
+//!   condition, after other code, of another kind, a handle used again; a getter read, a
+//!   `valueOf` converted, a class constructed, a static block; a revert with a `flush()`
+//!   between its writes (the memo sees the intermediate value) or ending elsewhere; an inert
+//!   read beside a changing one.
 //! - **Silent and stale, as on `main`** (follow-ups): a memo's body (`createSignal(true)`'s
 //!   `a() ? b() : 0`, `a() || b()`, an early return `if (!a()) return 0; return b();`: a memo's
 //!   reads are decided by the call graph's walk, before any proof), a source with no write
@@ -113,7 +122,8 @@ enum Shape {
 }
 
 /// A probe: its name, the module's declarations, `App`'s own, the expression `App` uses and
-/// how, the rule asked, whether it reports side A, and whether side A is stale in the DOM.
+/// how, the rule asked, whether it reports side A, and whether side A is stale: side B's DOM
+/// differs, or side B created anew what hydration reused (it re-rendered).
 struct Probe {
     name: &'static str,
     declarations: &'static str,
@@ -271,7 +281,8 @@ setTimeout(() => setS(0));"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        // Every leaf never changes (#207: `s` holds the primitive `0`, so `>` converts nothing).
+        reported: false,
         stale: false,
     },
     Probe {
@@ -2088,10 +2099,423 @@ const p = omit(props, "x");"#,
         reported: true,
         stale: false,
     },
+    // #207: a signal whose every write is inert. A setter write in a member only a binding
+    // nothing uses holds (a getter, `valueOf`, an arrow property, a class nothing constructs:
+    // its constructor, methods and instance fields), a timer cleared by the statement right
+    // after its registration (its handle a `const` with no other use), and a run of literal
+    // writes ending on the initial value with nothing between them (Solid 2.0.4 stages writes
+    // until the flush, reads return the committed value, and a staged write that nets to it
+    // commits nothing): silent, equal. An expression every leaf of which never changes
+    // (invariant, or such a read), `a() && b()` with `b` setterless: silent, equal.
+    Probe {
+        name: "inert-getter-unread",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { get v() { setA(1); return 0; } };"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-valueof-unused",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { valueOf() { setA(1); return 0; } };"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-arrow-member-unused",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { f: () => setA(1) };"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-class-never-constructed",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+class K { x = setA(2); constructor() { setA(1); } get g() { setA(3); return 0; } }"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-snap-getter-unread",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { get v() { setA(1); return 0; } };"#,
+        condition: r#"a()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-cleared-timer",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+clearTimeout(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-cleared-timer-delay",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1), 0);
+clearTimeout(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-cleared-interval",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setInterval(() => setB(1));
+clearInterval(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-cancelled-raf",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = requestAnimationFrame(() => setB(1));
+cancelAnimationFrame(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-snap-cleared-timer",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+clearTimeout(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-reverted",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => { setB(1); setB(0); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-reverted-chain",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => { setB(1); setB(2); setB(0); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-reverted-memo",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const m = createMemo(() => b() * 2);
+setTimeout(() => { setB(1); setB(0); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-snap-reverted",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => { setB(1); setB(0); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-reverted-in-effect",
+        declarations: r#"import { createEffect } from "solid-js";"#,
+        local: r#"const [b, setB] = createSignal(0);
+const m = createMemo(() => b() + 1);
+createEffect(() => m(), () => { setB(1); setB(0); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-reverted-setup",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setB(1);
+setB(0);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-cleared-beside-setterless",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(2);
+const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+clearTimeout(t);"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-all-never-compare",
+        declarations: r#""#,
+        local: r#"const [a] = createSignal(2);
+const [b, setB] = createSignal(1);
+function never() { setB(2); }"#,
+        condition: r#"a() > b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // Three signals that never change, each held in the deferred proof (review of #215,
+    // round 2: every one counts, however many), as an early return and as a snapshot.
+    Probe {
+        name: "inert-three-dormant",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1);
+const [b, setB] = createSignal(2);
+const [c, setC] = createSignal(3);
+function dormant() { setA(10); setB(20); setC(30); }"#,
+        condition: r#"a() + b() + c() > 0"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "inert-snap-three-dormant",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1);
+const [b, setB] = createSignal(2);
+const [c, setC] = createSignal(3);
+function dormant() { setA(10); setB(20); setC(30); }"#,
+        condition: r#"a() + b() + c()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    // ...and what stays reported: a timer cleared only on a condition (never here: stale), a
+    // handle used beyond its clear (cleared all the same: conservative), a clear after other
+    // code or by another kind's function (conservative), a getter read (it runs: before the
+    // read, a write is staged, then committed: stale), a `valueOf` converted, a class
+    // constructed, a static block (it runs where the class is defined), a revert with a
+    // `flush()` between its writes (the flush commits the intermediate value: the memo and the
+    // render effect see it, and the side in place re-renders: stale), a revert that does not end
+    // on the initial value, an inert read beside a read that changes.
+    Probe {
+        name: "kept-cleared-conditionally",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+if (b() > 5) clearTimeout(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-cleared-handle-escapes",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+clearTimeout(t);
+(globalThis as any).handle = t;"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "kept-cleared-after-code",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+console.debug(t);
+clearTimeout(t);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "kept-cleared-other-kind",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+const t = setTimeout(() => setB(1));
+cancelAnimationFrame(t as any);"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        // jsdom's `cancelAnimationFrame` clears a timeout's id too: equal here.
+        stale: false,
+    },
+    Probe {
+        name: "kept-getter-read",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { get v() { setA(1); return 0; } };
+o.v;"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-getter-read-later",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { get v() { setA(1); return 0; } };
+setTimeout(() => o.v);"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-valueof-converted",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+const o = { valueOf() { setA(1); return 0; } };
+setTimeout(() => +o);"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-class-constructed",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+class K { constructor() { setA(1); } }
+setTimeout(() => new K());"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-static-block",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(0);
+class K { static { setTimeout(() => setA(1)); } }"#,
+        condition: r#"a()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-reverted-flush",
+        declarations: r#"import { flush } from "solid-js";"#,
+        local: r#"const [b, setB] = createSignal(0);
+const m = createMemo(() => b() * 2);
+setTimeout(() => { setB(1); flush(); setB(0); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        // The flush commits `1`: the inline side re-renders (its node is created anew).
+        stale: true,
+    },
+    Probe {
+        name: "kept-reverted-not-initial",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => { setB(0); setB(1); });"#,
+        condition: r#"b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-inert-beside-changing",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1);
+function never() { setA(2); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "kept-snap-inert-beside-changing",
+        declarations: r#""#,
+        local: r#"const [a, setA] = createSignal(1);
+function never() { setA(2); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: r#"a() && b()"#,
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
     // `main`'s reports that were not stale (#207): a write that never flips the test's
-    // truthiness (`Calls::range`: every value the signals take is a known literal of one
-    // truthiness), now silent; a signal that never changes read beside one that does not
-    // either, silent in a test for the same reason, still reported in a snapshot.
+    // truthiness (track A, `Calls::range`: every value the signals take is a known literal of
+    // one truthiness), and a signal that never changes read beside one that does not either
+    // (track B, `Slots::never`; track A too in a test), silent in a test and in a snapshot.
     Probe {
         name: "main-fp-reachable-same-truthiness",
         declarations: r#""#,
@@ -2137,7 +2561,7 @@ function never() { setA(2); }"#,
         condition: r#"a() && b()"#,
         shape: Shape::Snapshot,
         rule: REACTIVITY,
-        reported: true,
+        reported: false,
         stale: false,
     },
     // #207, track A: a test whose truthiness never flips whatever values its signals take
@@ -2521,10 +2945,12 @@ fn a_source_changes_only_by_a_write_that_runs() {
         if logs.contains("\"error ") {
             failures.push(format!("{}: logged an error: {logs}", probe.name));
         }
+        // Side B (in place) re-rendered: its DOM differs, or what hydration reused it created
+        // anew (a value it showed and then reverted).
         let stale = result
             .differences
             .iter()
-            .any(|difference| difference.category == "dom");
+            .any(|difference| matches!(difference.category.as_str(), "dom" | "hydration"));
         eprintln!(
             "{}: {:?}",
             probe.name,

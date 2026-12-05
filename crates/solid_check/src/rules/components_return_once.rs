@@ -947,63 +947,19 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         }
     }
 
-    /// Whether `test`, an `if`'s test, is as a whole one direct read of a plain signal that
-    /// is proven never to change ([`solid_semantic::calls::Calls::never`]: no use of its setter
-    /// that can run may write another value, #162, or it has none): `a()`, `!a()`, or
-    /// `a() === literal` / `a() !== literal` (strict: no coercion runs code), through
-    /// parentheses and TypeScript's wrappers. Nothing else is read beside or behind it, so
-    /// the test decides the same way on every run. Only the test as a whole: an operand of a
-    /// larger test keeps the evaluation fact's answer, since a read it decides may change
-    /// (#166).
+    /// Whether `test`, an `if`'s test, never changes as a whole: every leaf it evaluates, on
+    /// any branch, is invariant or a direct read of a plain signal proven never to change
+    /// (`Slots::never`: [`solid_semantic::calls::Calls::never`], no use of its setter that can
+    /// run may write another value, #162, or it has none; holding a primitive literal where it
+    /// is converted): `a()`, `!a()`, `a() === literal`, `a() && b()` with `b` setterless. The
+    /// test decides the same way on every run. An aggregate of every leaf: one leaf's proof
+    /// counts only when every other leaf has one too, so a read that may change beside or
+    /// behind a narrowed one keeps the evaluation fact's answer (#166; research 2.9).
     fn narrowed_read(&self, test: &Expression<'_>) -> bool {
         let cx = self.cx;
-        let mut node = super::unwrap_ts(test);
-        loop {
-            match node {
-                Expression::UnaryExpression(unary)
-                    if unary.operator == UnaryOperator::LogicalNot =>
-                {
-                    node = super::unwrap_ts(&unary.argument);
-                }
-                Expression::BinaryExpression(binary)
-                    if matches!(
-                        binary.operator,
-                        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
-                    ) =>
-                {
-                    let (left, right) = (
-                        super::unwrap_ts(&binary.left),
-                        super::unwrap_ts(&binary.right),
-                    );
-                    node = if primitive_literal(right) {
-                        left
-                    } else if primitive_literal(left) {
-                        right
-                    } else {
-                        return false;
-                    };
-                    break;
-                }
-                _ => break,
-            }
-        }
-        let Expression::CallExpression(call) = node else {
-            return false;
-        };
-        if call.optional || !call.arguments.is_empty() {
-            return false;
-        }
-        let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
-            return false;
-        };
-        let calls = cx.calls();
-        callee
-            .reference_id
-            .get()
-            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
-            .is_some_and(|symbol| {
-                calls.tracked(symbol) == Some(Tracked::Accessor) && calls.never(symbol).is_some()
-            })
+        cx.slots(test)
+            .never
+            .is_some_and(|never| never.holds(cx.calls()))
     }
 
     /// Whether the value of the memo `symbol` changes (`Timing::changes`: its function re-runs
@@ -1688,17 +1644,4 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 
     fn visit_class(&mut self, _: &Class<'a>) {}
-}
-
-/// Whether `node` is a primitive literal written as such: a boolean, a number, a string,
-/// `null`, a big integer (no template: its expressions run).
-fn primitive_literal(node: &Expression<'_>) -> bool {
-    matches!(
-        node,
-        Expression::BooleanLiteral(_)
-            | Expression::NumericLiteral(_)
-            | Expression::StringLiteral(_)
-            | Expression::NullLiteral(_)
-            | Expression::BigIntLiteral(_)
-    )
 }

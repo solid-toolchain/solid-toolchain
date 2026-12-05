@@ -18,7 +18,7 @@ use oxc_semantic::{Scoping, SymbolId};
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::calls::Calls;
-use solid_semantic::evaluation::Reruns;
+use solid_semantic::evaluation::Slots;
 use solid_semantic::imports::Imports;
 use solid_semantic::origins::Origins;
 use solid_semantic::snapshots::{
@@ -84,8 +84,8 @@ impl Sources for CheckCx<'_, '_> {
         CheckCx::calls(self)
     }
 
-    fn reruns(&self, expression: &Expression<'_>) -> Reruns {
-        CheckCx::reruns(self, expression)
+    fn slots(&self, expression: &Expression<'_>) -> Slots {
+        CheckCx::slots(self, expression)
     }
 
     fn written(&self, symbol: SymbolId) -> bool {
