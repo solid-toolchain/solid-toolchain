@@ -25,6 +25,7 @@
 //! And where the reader proves nothing, the plugin compiles otherwise than a reading of the
 //! options it does read would say ([`REFUSED`]; and a config other than the root's
 //! `vite.config.*` loaded, as `vite --config` and Vitest do, where `root_compile` refuses).
+#![cfg(feature = "harness")]
 
 use std::path::{Path, PathBuf};
 
