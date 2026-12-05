@@ -38,7 +38,11 @@ fn known(finding: &fixes::Finding) -> bool {
 /// whether they check the file (`fixes::pragmas`): `<key> ts6=<checks> ts7=<checks>`. Exact: a
 /// new one fails the gate (a rule that relies on TypeScript checking such a file must answer
 /// Unknown there), and so does a listed one that no longer disagrees.
-const KNOWN_PRAGMAS: &[&str] = &[];
+const KNOWN_PRAGMAS: &[&str] = &[
+    // #170 review: `// @ts-nocheck2`, written to disagree. no-destructure answers Unknown on
+    // the pragma there and withholds its fix (the reproduction's contract).
+    "crates/solid_fuzz/fixes/no-destructure-nocheck-digit.tsx ts6=true ts7=false",
+];
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, usize::from)

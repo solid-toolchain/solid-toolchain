@@ -98,8 +98,9 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    Each distinct leading comment region is probed once, followed by a statement a checked file
    rejects. An input on which they disagree is flagged. Examples: `//` then a no-break space
    then `@ts-nocheck` (6 does not check, 7 does), and `@ts-nocheck2` (6 checks, 7 does not).
-   The gate's `KNOWN_PRAGMAS` list is exact (empty today): a new disagreement fails it, because
-   a rule that relies on TypeScript checking such a file must answer Unknown there;
+   The gate's `KNOWN_PRAGMAS` list is exact (one entry today:
+   `fixes/no-destructure-nocheck-digit.tsx`, written to disagree): a new disagreement fails it,
+   because a rule that relies on TypeScript checking such a file must answer Unknown there;
 5. **the directives** (`moved_directive`, under every contract: no compiler output shows what
    a linter or formatter reads): every next-node directive keeps the node it preceded. A
    comment spelled as one (`NEXT_NODE_DIRECTIVES`: `@ts-ignore`, `@ts-expect-error`,
