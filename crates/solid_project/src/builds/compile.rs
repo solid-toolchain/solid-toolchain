@@ -62,7 +62,9 @@
 //!   Start mode server-renders even with `ssr: false` (its client mode): the plugin's generated
 //!   server entry renders the `Document` shell on the server, and prerenders it at build.
 //!   Unknown otherwise (a client app may still load modules on the server).
-//! - **`effectWrapper`**: the `solid` object's (a boolean literal); unknown when absent.
+//! - **`effectWrapper`**: the `solid` object's (a boolean literal); `true` when absent (the
+//!   compiler's default `"effect"`, which the plugin leaves in place); unknown for any other
+//!   value (`null`, a string, a value not written as a literal), and no default fills that in.
 //! - **The server-function directive**: `serverFunctions: true`, or an object literal naming
 //!   no `directive` other than `"use server"`, runs its pass on the modules of its default
 //!   filter (`src/**/*.{jsx,tsx,tsrx,ts,js,mjs,cjs}` under the Vite root, which is the config's
@@ -318,9 +320,15 @@ pub fn compile(path: &str, text: &str) -> Option<Compile> {
         },
         Some(Property::Unknown) => Known::Unknown,
     };
-    render.effect_wrapper = compiler
-        .and_then(|solid| boolean(solid, "effectWrapper", None))
-        .into();
+    // Absent, the compiler's own default (`effectWrapper: "effect"`): bound in an effect.
+    // Anything but a boolean literal (`null`, a string naming another wrapper, a value read
+    // from elsewhere) stays unknown, and nothing fills it in (`crate::config::Config::checks` lays
+    // no default under a config read).
+    render.effect_wrapper = match compiler {
+        None => Some(true),
+        Some(solid) => boolean(solid, "effectWrapper", Some(true)),
+    }
+    .into();
     let runner = (!test_elsewhere(config)).then(|| RenderConfig {
         hydratable: written.flatten().into(),
         ..render.clone()
@@ -423,38 +431,57 @@ pub fn is_code_name(name: &str) -> bool {
 /// `vite` (`'vite'`, `"vite/client"`, `'@solidjs/vite-plugin'`, `'vite-plugin-solid'`,
 /// `'@storybook/solid-vite'`; not `'vitest'` or `'@vitejs/…'`), outside a `///` directive.
 pub fn names_vite(text: &str) -> bool {
+    // One forward pass (a committed bundle may be one long line): each token (a run of
+    // neither quotes nor whitespace) once, and the start of each line once.
     let bytes = text.as_bytes();
     let quote = |byte: u8| matches!(byte, b'"' | b'\'' | b'`');
     let token = |byte: u8| !quote(byte) && !byte.is_ascii_whitespace();
-    memchr::memmem::find_iter(bytes, b"vite").any(|at| {
-        solid_kernel::work::tick();
-        let line = bytes[..at]
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(0, |end| end + 1);
-        if bytes[line..at].trim_ascii_start().starts_with(b"///") {
-            return false;
+    // Whether the line so far is whitespace, and whether it is a `///` directive.
+    let (mut line_start, mut directive) = (true, false);
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\n' {
+            (line_start, directive) = (true, false);
+            index += 1;
+            continue;
         }
-        let end = at + 4;
-        let after = match bytes.get(end) {
-            Some(&byte) if quote(byte) => true,
-            Some(b'/' | b'-') => bytes[end..]
-                .iter()
-                .find(|&&byte| !token(byte))
-                .is_some_and(|&byte| quote(byte)),
-            _ => false,
-        };
-        let before = match at.checked_sub(1).map(|index| bytes[index]) {
-            Some(byte) if quote(byte) => true,
-            Some(b'/' | b'@' | b'-') => bytes[..at]
-                .iter()
-                .rev()
-                .find(|&&byte| !token(byte))
-                .is_some_and(|&byte| quote(byte)),
-            _ => false,
-        };
-        after && before
-    })
+        if line_start && !byte.is_ascii_whitespace() {
+            line_start = false;
+            directive = bytes[index..].starts_with(b"///");
+        }
+        if directive || !token(byte) {
+            index += 1;
+            continue;
+        }
+        solid_kernel::work::tick();
+        let start = index;
+        while index < bytes.len() && token(bytes[index]) {
+            index += 1;
+        }
+        let quoted = start
+            .checked_sub(1)
+            .is_some_and(|before| quote(bytes[before]))
+            && bytes.get(index).is_some_and(|&after| quote(after));
+        if !quoted {
+            continue;
+        }
+        // A segment `vite`: after the token's start or a `/`, `@` or `-`; before its end or a
+        // `/` or `-`.
+        let word = &bytes[start..index];
+        if memchr::memmem::find_iter(word, b"vite").any(|at| {
+            let before = at
+                .checked_sub(1)
+                .is_none_or(|before| matches!(word[before], b'/' | b'@' | b'-'));
+            let after = word
+                .get(at + 4)
+                .is_none_or(|&after| matches!(after, b'/' | b'-'));
+            before && after
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the file at `path` (named `name`) is code that names Vite ([`names_vite`]).

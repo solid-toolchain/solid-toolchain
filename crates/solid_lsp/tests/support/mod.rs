@@ -58,6 +58,21 @@ impl Client {
         )
     }
 
+    /// [`Client::start`] with these workspace folders (the first one the root).
+    pub fn start_folders(roots: &[&Path], options: Value) -> Client {
+        Client::launch(
+            roots,
+            options,
+            &[],
+            json!({ "publishDiagnostics": { "relatedInformation": true } }),
+            json!({
+                "didChangeWatchedFiles": { "dynamicRegistration": true },
+                "workspaceEdit": { "documentChanges": true },
+                "inlayHint": { "refreshSupport": true },
+            }),
+        )
+    }
+
     /// [`Client::start_with`] with these `workspace` client capabilities too.
     pub fn start_capabilities(
         root: &Path,
@@ -66,6 +81,22 @@ impl Client {
         text_document: Value,
         workspace: Value,
     ) -> Client {
+        Client::launch(&[root], options, env, text_document, workspace)
+    }
+
+    fn launch(
+        roots: &[&Path],
+        options: Value,
+        env: &[(&str, &str)],
+        text_document: Value,
+        workspace: Value,
+    ) -> Client {
+        let root = roots[0];
+        let folders: Vec<Value> = roots
+            .iter()
+            .enumerate()
+            .map(|(index, root)| json!({ "uri": uri(root), "name": format!("root{index}") }))
+            .collect();
         // `SOLID_LSP_BENCH_BIN`: another build of the server (`tests/measure.rs` comparing two).
         let binary = std::env::var("SOLID_LSP_BENCH_BIN")
             .unwrap_or_else(|_| env!("CARGO_BIN_EXE_solid-lsp").to_owned());
@@ -125,7 +156,7 @@ impl Client {
             json!({
                 "processId": null,
                 "rootUri": uri(root),
-                "workspaceFolders": [{ "uri": uri(root), "name": "root" }],
+                "workspaceFolders": folders,
                 "initializationOptions": options,
                 "capabilities": {
                     "workspace": workspace,

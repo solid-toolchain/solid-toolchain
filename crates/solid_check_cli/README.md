@@ -96,13 +96,16 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   `solid.generate` says otherwise;
   `hydratable` is `ssr` (a boolean literal, `false` when absent) unless `solid.hydratable`
   says otherwise; `serverRender` is `true` with `ssr: true` or `start`; `effectWrapper` is
-  `solid.effectWrapper`; and with `serverFunctions` (no `filter`, the default directive) the
+  `solid.effectWrapper` (`true` when absent, the compiler's default; unknown for anything but
+  a boolean literal, with no default under it); and with `serverFunctions` (no `filter`, the default directive) the
   modules under `src/` the pass's default filter holds are checked with `"use server"` as the
   directive. A test runner's file keeps only `solid.hydratable` (Vitest compiles
   `hydratable: false`), and nothing where Vitest may read another config (a `vitest.*` file at
   the root, a script running `vitest` with `--config`, `--root` or `--workspace`, `test`
   naming `projects` or `workspace`). A value not written as a literal leaves its field
-  unknown. `--watch` rereads it when a config of Vite or Vitest, a `package.json`, a
+  unknown. What it proves holds for the modules under the root only. A built bundle the walk
+  reads also names Vite: an unignored `dist/` (the app's own `vite build` output not in
+  `.gitignore`), or any committed bundle importing `vite`, turns these settings off. `--watch` rereads it when a config of Vite or Vitest, a `package.json`, a
   workspace's marker, an ignore file or code naming Vite in the project changes, or a
   directory is moved, and checks again only when what it gives changed; not when a directory
   above the root, or the installed plugin, changes.

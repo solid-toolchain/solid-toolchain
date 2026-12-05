@@ -92,7 +92,8 @@ option no rule reads, is shown as a warning and the defaults stand in. Resolutio
 relative imports only); a change rebuilds the resolver and re-resolves every import. What the
 project builds: the settings' `render` fields (`solid-check.json`'s `render` object) and
 `serverDirective` over the file's, both over what the first folder's Vite config proves of
-Solid's compiles (read as `solid-check` reads it: `solid_project::builds::compile`; reread when
+Solid's compiles, for that folder's modules only (another folder's keep the file, the settings
+and the defaults; an unignored `dist/` or other bundle importing `vite` turns it off) (read as `solid-check` reads it: `solid_project::builds::compile`; reread when
 a config of Vite or Vitest, a `package.json`, a workspace's marker, an ignore file or code
 naming Vite in the folder changes, as a second app or a programmatic build withdraws it, and
 checked again only when what it gives changed; not when a directory is moved in whole, a

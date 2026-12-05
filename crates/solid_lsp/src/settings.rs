@@ -220,7 +220,8 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         problems.push(format!("solid.{error}"));
     }
     // What the first root's Vite config proves of Solid's compiles, where the file and the
-    // settings do not say. Whether the server may run with DOM globals installed: the first
+    // settings do not say, for that root's modules only (`Checks::outside`: another workspace
+    // folder's modules keep the file, the settings and the defaults). Whether the server may run with DOM globals installed: the first
     // root's manifests.
     if let Some(root) = roots.first() {
         config.with_vite(Path::new(root));

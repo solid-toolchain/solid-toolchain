@@ -701,11 +701,13 @@ impl Config {
                 .map_or(Known::Unknown, Known::Known),
             ..self.render.0.clone()
         };
-        let (render, runner_render, server_functions) = match &self.vite {
-            None => (set.over(defaults.render), None, None),
+        let (render, runner_render, server_functions, outside) = match &self.vite {
+            None => (set.over(defaults.render), None, None, None),
             Some((directory, compile)) => {
-                let under =
-                    |vite: RenderConfig| set.clone().over(vite).over(defaults.render.clone());
+                // No default under what the config proves: each field it covers is either
+                // proven (its own default modeled, `effectWrapper` absent is `true`) or left
+                // unknown on purpose, which a default must not fill (`effectWrapper: null`).
+                let under = |vite: RenderConfig| set.clone().over(vite);
                 // A test runner's module: what is proven of its compile, or nothing.
                 let runner = compile
                     .runner
@@ -726,6 +728,8 @@ impl Config {
                     under(compile.render.clone()),
                     Some(runner),
                     server_functions,
+                    // A module outside the app: nothing of its config.
+                    Some((directory.clone(), set.clone().over(defaults.render.clone()))),
                 )
             }
         };
@@ -735,6 +739,7 @@ impl Config {
             render,
             runner_render,
             server_functions,
+            outside,
             rules: solid_compile::check::RULES
                 .iter()
                 .filter_map(|check| {
@@ -939,11 +944,39 @@ mod tests {
         let mut config = parse(r#"{ "render": { "hydratable": false } }"#).unwrap();
         config.vite = Some(("/app".to_owned(), vite.clone()));
         let checks = config.checks();
-        // The file over the Vite config, the default effect wrapper under both.
+        // The file over the Vite config, and no default under it: an effect wrapper the
+        // config leaves unknown (`effectWrapper: null`) stays unknown (B1).
         assert_eq!(checks.render.hydratable, Known::Known(false));
         assert_eq!(checks.render.generate, Known::Known(OutputMode::Web));
         assert_eq!(checks.render.server_render, Known::Known(true));
-        assert_eq!(checks.render.effect_wrapper, Known::Known(true));
+        assert_eq!(checks.render.effect_wrapper, Known::Unknown);
+        assert_eq!(
+            checks.render_of("/app/src/a.ts").effect_wrapper,
+            Known::Unknown
+        );
+        assert_eq!(
+            checks.render_of("/app/src/a.test.ts").effect_wrapper,
+            Known::Unknown
+        );
+        // A module outside the app (B2: another workspace folder, `/app2` beside `/app`):
+        // the file and the defaults, nothing of the app's config, test module or not.
+        for path in ["/app2/src/a.ts", "/app2/src/a.test.ts", "/other.ts"] {
+            let outside = checks.render_of(path);
+            assert_eq!(outside.hydratable, Known::Known(false), "{path}");
+            assert_eq!(outside.generate, Known::Unknown, "{path}");
+            assert_eq!(outside.server_render, Known::Unknown, "{path}");
+            assert_eq!(outside.effect_wrapper, Known::Known(true), "{path}");
+            assert_eq!(outside.server_directive, Known::Unknown, "{path}");
+        }
+        assert_eq!(
+            checks.render_of("/app/lib/a.ts").generate,
+            Known::Known(OutputMode::Web)
+        );
+        // With no Vite config read, the default stands.
+        assert_eq!(
+            parse("{}").unwrap().checks().render.effect_wrapper,
+            Known::Known(true)
+        );
         assert_eq!(checks.render.server_directive, Known::Unknown);
         // The server-function pass's modules, and no other.
         let directive = Known::Known(Some("use server".to_owned()));

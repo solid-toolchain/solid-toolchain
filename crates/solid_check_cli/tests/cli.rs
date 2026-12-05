@@ -3349,6 +3349,26 @@ fn a_vite_config_attests_what_solid_compiles() {
     };
     assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 4, 5]));
     std::fs::remove_dir_all(dir).unwrap();
+    // `effectWrapper` (B1): absent, the compiler's default binds the class in an effect (the
+    // `web` row above); `false` writes it once. Any other value (`null`, which Vite compiles
+    // as a plain once-run `className`, or one read from elsewhere) is unknown, and no default
+    // fills it in: the class is not reported, the options the config does prove still are.
+    let class = web
+        .iter()
+        .position(|(file, ..)| file == "src/Class.jsx")
+        .unwrap();
+    let without_class: Vec<_> = (0..web.len()).filter(|&index| index != class).collect();
+    for wrapper in ["false", "null", "options.effectWrapper", "'effect'"] {
+        let dir = attested_project(
+            "h1-effect-wrapper",
+            Some(&format!(
+                "solid({{ serverFunctions: true, solid: {{ effectWrapper: {wrapper} }} }})"
+            )),
+            &[],
+        );
+        assert_eq!(rows(&dir, &[]), pick(&without_class), "{wrapper}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     // Absent, or not proven: silent.
     for (name, plugin, extra) in [
         ("h1-none", None, &[][..]),

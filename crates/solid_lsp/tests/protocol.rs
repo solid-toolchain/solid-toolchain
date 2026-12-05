@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 use support::{Client, Project, apply_edits, codes, uri};
 
@@ -1952,6 +1954,54 @@ fn a_second_vite_app_withdraws_what_the_root_s_config_proves() {
     );
     let published = client.take_published();
     assert_eq!(reported(&published), Some(true), "{published:#?}");
+    client.shutdown();
+}
+
+/// H1, B2: two workspace folders, two Vite apps whose configs differ. The first folder's
+/// config (the one read) proves its own modules' compile and nothing of the second's: there a
+/// class with three outcomes stays silent (its build, `effectWrapper: false`, writes it once),
+/// while the first folder's copy (bound in an effect, nothing hydrating) is reported.
+#[test]
+fn a_workspace_folder_s_vite_config_holds_only_there() {
+    const CLASS: &str = "solid/prefer-structured-class";
+    let view = "// @ts-nocheck\nimport { createSignal } from 'solid-js';\nconst [kind, setKind] = createSignal('a');\nexport function A() { return <div class={`base ${kind() === 'a' ? 'x' : kind() === 'b' ? 'y' : 'z'}`} onClick={() => setKind('b')} />; }\n";
+    let app = |name: &str, wrapper: &str| {
+        let config = format!(
+            "import solid from '@solidjs/vite-plugin';\nexport default {{ plugins: [solid({{ solid: {{ effectWrapper: {wrapper} }} }})] }};\n"
+        );
+        Project::new(
+            name,
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                (
+                    "package.json",
+                    r#"{ "type": "module", "scripts": { "build": "vite build" } }"#,
+                ),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+                ),
+                ("vite.config.mjs", config.as_str()),
+                ("src/view.jsx", view),
+            ],
+        )
+    };
+    let (a, b) = (app("vite-folder-a", "true"), app("vite-folder-b", "false"));
+    let mut client = Client::start_folders(&[&a.root, &b.root], json!({}));
+    let (in_a, in_b) = (a.path("src/view.jsx"), b.path("src/view.jsx"));
+    client.open(&in_a, view);
+    client.open(&in_b, view);
+    client.wait_loaded();
+    let published = client.take_published();
+    let reported = |file: &Path| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&CLASS.to_owned()))
+    };
+    assert_eq!(reported(&in_a), Some(true), "{published:#?}");
+    assert_eq!(reported(&in_b), Some(false), "{published:#?}");
     client.shutdown();
 }
 

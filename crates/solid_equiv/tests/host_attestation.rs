@@ -11,7 +11,8 @@
 //! - `generate`: `web` is a DOM client (`template(`) and a server compile (`ssr(`, no
 //!   `template(`); `dom` is the DOM's in both environments;
 //! - `effectWrapper`: the client binds a dynamic attribute in an effect (`effect(`) exactly when
-//!   it is `true` (the compiler's default where the reader says nothing);
+//!   it is `true` (absent: the compiler's default, `true`); a computed `false` is left unknown,
+//!   and the plugin then compiles no effect, which a default `true` would contradict;
 //! - the server-function pass: a `use server` function under `src/` becomes a client reference
 //!   (`createServerReference`), one outside `src/` is left as written, and one capturing an
 //!   enclosing binding fails the compile in both environments;
@@ -108,7 +109,7 @@ impl Seen {
     }
 }
 
-const CONFIGS: [&str; 11] = [
+const CONFIGS: [&str; 12] = [
     "solid()",
     "solid({ start: true })",
     "solid({ start: true, ssr: true, solid: { hydratable: true } })",
@@ -117,6 +118,11 @@ const CONFIGS: [&str; 11] = [
     "solid({ ssr: true, solid: { hydratable: false } })",
     "solid({ solid: { effectWrapper: false } })",
     "solid({ solid: { effectWrapper: true }, ssr: true })",
+    // Not a boolean literal (B1: a value read from JSON or `loadEnv`, here `false` computed):
+    // left unknown, and the compiler binds nothing in an effect, so the default (`true`) must
+    // not stand in for it. (`null` too: the babel compiler writes a plain `className`, the
+    // native one, this install's, refuses the option.)
+    "solid({ solid: { effectWrapper: !1 } })",
     "solid({ solid: { generate: 'dom' } })",
     "solid({ serverFunctions: true })",
     "solid({ serverFunctions: { directive: 'use server' }, ssr: true })",
@@ -401,9 +407,16 @@ console.log(JSON.stringify(out));
             }
             other => panic!("{plugin}: {other:?}"),
         }
-        // The compiler's default where the reader says nothing (`Checks::default_render`).
-        let effect = render.effect_wrapper.known().copied().unwrap_or(true);
-        assert_eq!(seen.client_effect, effect, "{plugin}: {seen:?}");
+        // Absent, the compiler's default (`effectWrapper: "effect"`): the reader says `true`.
+        // Left unknown, nothing stands in for it (`Config::checks` lays no default under a
+        // config read): here the plugin compiles no effect at all.
+        match render.effect_wrapper.known() {
+            Some(&effect) => assert_eq!(seen.client_effect, effect, "{plugin}: {seen:?}"),
+            None => {
+                assert!(plugin.contains("effectWrapper: !1"), "{plugin}");
+                assert!(!seen.client_effect, "{plugin}: {seen:?}");
+            }
+        }
         assert_eq!(
             read.server_functions, seen.src_extracted,
             "{plugin}: {seen:?}"

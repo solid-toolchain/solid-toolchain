@@ -1675,7 +1675,8 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
     assert_eq!(none.render.generate, Known::Known(OutputMode::Web));
     assert_eq!(none.render.hydratable, Known::Known(false));
     assert_eq!(none.render.server_render, Known::Unknown);
-    assert_eq!(none.render.effect_wrapper, Known::Unknown);
+    // The compiler's default (`effectWrapper: "effect"`), which the plugin leaves in place.
+    assert_eq!(none.render.effect_wrapper, Known::Known(true));
     assert_eq!(runner(&none), Known::Unknown);
     assert!(!none.server_functions);
     let ssr = read(&plugin("{ ssr: true }")).unwrap();
@@ -1694,6 +1695,27 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
     assert_eq!(runner(&written), Known::Known(false));
     assert_eq!(written.render.effect_wrapper, Known::Known(false));
     assert_eq!(written.render.generate, Known::Known(OutputMode::Dom));
+    // `effectWrapper`: absent beside other compiler options, the default; anything but a
+    // boolean literal unknown (`null` turns the wrapper off, a string names another one).
+    for (wrapper, known) in [
+        ("", Known::Known(true)),
+        ("effectWrapper: true", Known::Known(true)),
+        ("effectWrapper: null", Known::Unknown),
+        ("effectWrapper: 'effect'", Known::Unknown),
+        ("effectWrapper: options.effectWrapper", Known::Unknown),
+        ("effectWrapper: env.WRAP === 'yes'", Known::Unknown),
+    ] {
+        assert_eq!(
+            read(&plugin(&format!(
+                "{{ solid: {{ generate: 'dom', {wrapper} }} }}"
+            )))
+            .unwrap()
+            .render
+            .effect_wrapper,
+            known,
+            "{wrapper}"
+        );
+    }
     for (generate, mode) in [
         ("'universal'", Known::Known(OutputMode::Universal)),
         ("'ssr'", Known::Known(OutputMode::Ssr)),
@@ -2125,9 +2147,38 @@ fn the_root_s_vite_config_alone() {
         ("// built with vite", false),
         ("/// <reference types=\"vite/client\" />", false),
         ("const invite = 'invite-only';", false),
+        ("const tag = 'vite@5';", false),
+        (
+            "/// <reference types=\"vite/client\" />\nimport 'vite';",
+            true,
+        ),
+        (
+            "  /// 'vite'\n\t// 'vite-plugin-solid' in a comment, still a token",
+            true,
+        ),
+        ("import a from 'a-vite-b';", true),
+        ("'vite'", true),
+        ("vite'", false),
     ] {
         assert_eq!(names_vite(text), named, "{text}");
     }
+}
+
+/// N-a: a committed bundle on one line (`dist/`, many `__vitePreload`) is read in one pass,
+/// not scanned back to the line's start for each `vite`.
+#[test]
+fn naming_vite_is_linear_on_one_long_line() {
+    use solid_project::builds::compile::names_vite;
+    let bundle = "const a=__vitePreload(()=>import(\"./a-x.js\"),[]),b=\"-vite-x\";".repeat(10_000);
+    let started = std::time::Instant::now();
+    assert!(names_vite(&bundle));
+    assert!(!names_vite(&bundle.replace("-vite-x", "-vitex")));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "{elapsed:?} for {} bytes",
+        bundle.len()
+    );
 }
 
 /// The server-function pass's default filter: `src/**/*.{jsx,tsx,tsrx,ts,js,mjs,cjs}` under the
