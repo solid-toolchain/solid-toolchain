@@ -156,6 +156,7 @@ impl Check for NoWriteInPureComputation {
                 SolidPrimitive::CreateStore => true,
                 SolidPrimitive::CreateSignal => {
                     call.value_first
+                        && !call.spread
                         && match call.arity {
                             Some(0 | 1) => true,
                             Some(2) => plain_options.contains(&node),

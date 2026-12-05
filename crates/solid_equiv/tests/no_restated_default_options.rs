@@ -500,6 +500,24 @@ export const App = function (this: unknown) {
 "#,
         Fixed(5),
     ),
+    // C9 (#77 item 4): a chain of `const` aliases of the import, read where each holds its
+    // value, is the primitive.
+    (
+        "memo-effect-const-aliases",
+        r#"import { createEffect, createMemo, createSignal } from "solid-js";
+import { log } from "solid-equiv";
+const memo = createMemo;
+const derive = (memo);
+const effect = createEffect;
+const [n, setN] = createSignal(1);
+export const App = () => {
+  const double = derive(() => { log("double " + n()); return n() * 2; }, { lazy: false });
+  effect(() => n(), (v) => { log("effect " + v); }, { defer: false, name: "e" });
+  return <button onClick={() => setN(n() + 1)}>{double()}</button>;
+};
+"#,
+        Fixed(2),
+    ),
     // The options argument is the primitive's: an initial value that looks like options.
     (
         "signal-initial-value-object",
@@ -735,6 +753,21 @@ export const App = () => {
 };
 "#,
         differs("lazy: false, ", ""),
+    ),
+    // C9: through a `const` alias, in the development build too.
+    (
+        "dev-const-alias-options",
+        r#"import { createMemo, createSignal } from "solid-js";
+const signal = createSignal;
+const memo = createMemo;
+const [n, setN] = signal(0, { ownedWrite: false });
+export const App = () => {
+  memo(() => { __t("memo " + n()); __w("n"); setN(1); __ok("n"); return n(); }, { lazy: false });
+  return null;
+};
+export const after = () => { setN(2); __t("after " + n()); };
+"#,
+        Fixed(2),
     ),
     // Not the default: an owned write allowed, now refused.
     (

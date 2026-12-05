@@ -911,6 +911,16 @@ fn expected_function_silent() {
     }
 }
 
+/// C9 (#77 items 4 and 5): a chain of `const` aliases read where each holds its value is the
+/// primitive, and a spread array literal's elements count; a `let` alias, an alias read from a
+/// hoisted function, or a spread first argument stay silent.
+#[test]
+fn expected_function_through_const_aliases_and_spread_literals() {
+    let source = "import { createMemo, createEffect } from 'solid-js';\nconst memo = createMemo;\nconst derive = (memo);\nlet late = createMemo;\nexport const a = memo(1 + 1);\nexport const b = derive('x');\nexport const c = late(2);\ncreateEffect(3, ...[() => {}]);\ncreateEffect(4, ...[]);\nexport const d = createMemo(...[5]);\nexport function e() { return memo(6); }";
+    let full = format!("// @ts-nocheck\n{source}");
+    assert_eq!(spans(&full, &unchecked(source)), ["1 + 1", "'x'", "3"]);
+}
+
 #[test]
 fn expected_function_leaves_checked_files_to_typescript() {
     let source = "import { createMemo } from 'solid-js';\nexport const a = createMemo(1 + 1);";

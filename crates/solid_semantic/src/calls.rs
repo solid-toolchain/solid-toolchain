@@ -29,7 +29,10 @@
 //!   subpaths, `solid-js/internal` included; a `find` starting with `.` or `/`, which may match
 //!   the relative imports inside Solid's own packages (`./core/core.js`, `./dev-shared.js`,
 //!   `../core/*.js`); or any regex alias). A call through a local alias is
-//!   a candidate ([`Calls::primitive`] still names it).
+//!   a candidate ([`Calls::primitive`] still names it), which a chain of `const` aliases read
+//!   where each holds its value makes [`PrimitiveCall::aliased`]: the callee's identity, for
+//!   the rules that read only that ([`PrimitiveCall::identified`]), never a proof for the facts
+//!   below.
 //! - **Callback roles** ([`Role`]): a function literal written as the argument itself
 //!   (parentheses aside: no variable, no wrapper, no conditional), at a position whose runtime
 //!   behaviour was verified against the Solid 2.0.4 sources (`@solidjs/signals`' `dev-shared.js`
@@ -113,7 +116,8 @@
 //! - **Rendered `Written`**: a tag (`<Row />`, an ASCII capital, `_` or `$` first, as Solid's
 //!   compiler requires) naming the function's own binding (a function declaration or a
 //!   `const`, never reassigned; not a `let`, a `var` or an alias: those escape), when the host attests Solid's JSX transform ([`Host::solid_jsx`]:
-//!   no `@jsx…` pragma in the file, no alias of `@solidjs/web`). Syntactic: it does not prove
+//!   no `@jsx…` pragma in the file but `@jsxImportSource @solidjs/web`, no alias of
+//!   `@solidjs/web`). Syntactic: it does not prove
 //!   the tag's code runs. **Rendered `No`**: the function does not escape and has a site.
 //! - **Closed data** ([`Calls::data`], FACTS2 D): is a member read of this binding a plain
 //!   data read, where no getter can run and no reactive value can be behind it?
@@ -172,7 +176,8 @@
 //! never plain. `const g = f` with `g` plain makes `g` an alias of `f`, unless `f` is a `var`
 //! that may not hold its value yet where `g`'s initializer reads it (`var g = f; var f = H;`).
 //! Aliases are followed to find a function's sites (so that it does not escape); they never
-//! prove a primitive, a setter or a render site.
+//! prove a primitive (but [`PrimitiveCall::aliased`], through `const` links), a setter or a
+//! render site.
 //!
 //! # Call graph
 //!
@@ -508,8 +513,9 @@ pub struct Host {
     /// `solid-js`, `@solidjs/signals` and `@solidjs/web` resolve, from this module, to Solid
     /// 2.0.4's own packages and entry points, except those in [`Host::redirected`].
     pub solid_resolved: bool,
-    /// The module's JSX is compiled by Solid's transform (a `@jsx…` pragma in the file, or a
-    /// redirected `@solidjs/web`, which the transform's output imports, overrides it).
+    /// The module's JSX is compiled by Solid's transform (a `@jsx…` pragma in the file other
+    /// than `@jsxImportSource @solidjs/web`, or a redirected `@solidjs/web`, which the
+    /// transform's output imports, overrides it: [`Calls::solid_jsx`]).
     pub solid_jsx: bool,
     /// The Solid specifiers the host's aliases send elsewhere: their identity is unknown. Since
     /// Solid's packages import each other, [`Host::aliased`] redirects all or none.
@@ -1278,12 +1284,31 @@ pub struct PrimitiveCall {
     /// directly), the host attests the import resolves to Solid 2.0.4 ([`Host::resolves`]) and
     /// the module is not opaque: the callee is that primitive. Otherwise a candidate only.
     pub proven: bool,
+    /// The callee is a `const` alias of such a callee, through a chain of them (`const effect
+    /// = createEffect; effect(…)`, [`Calls::canonical`]'s chains restricted to `const`): each
+    /// link a plain `const` (one declaration, no write) initialized with the previous link
+    /// itself (parentheses and type assertions aside), each initializer reading a link that
+    /// provably holds its value there, and the callee read where it provably holds its own
+    /// (after its declarator in source order, in its function or a function expression created
+    /// after it; never from a function declaration, which is hoisted: a TDZ error throws
+    /// otherwise, and the call never runs). The callee is then that primitive whenever the call
+    /// runs. Never with [`PrimitiveCall::proven`]: the facts built on that one (callback
+    /// roles, setters, tracked sources) still need the import binding; a rule that reads only
+    /// the callee's identity reads [`PrimitiveCall::identified`].
+    pub aliased: bool,
     pub span: Span,
     /// The function whose body holds the call.
     pub from: FnId,
     /// The arguments as written (a spread counts as one).
     pub arguments: usize,
-    /// The arguments at run time: unknown (`None`) when one is spread.
+    /// An argument is spread: the arguments as written are at their run-time positions only
+    /// without one, whatever [`PrimitiveCall::arity`] says.
+    pub spread: bool,
+    /// The arguments at run time: one per argument written, and a spread array literal's
+    /// elements (`f(...[a, b])` is 2), when it has no hole and each spread it holds is such a
+    /// literal again ([`spread_arity`]); unknown (`None`) when anything else is spread. Known
+    /// with a spread argument, so a reader that indexes the arguments as written asks for no
+    /// spread itself ([`PrimitiveCall::spread`]).
     pub arity: Option<usize>,
     /// Its first argument is missing or provably not a function (a literal, a template, an
     /// object or array literal, a unary or binary operation): `createSignal(v)` makes a plain
@@ -1302,6 +1327,14 @@ pub struct PrimitiveCall {
     pub getter: Option<SymbolId>,
     pub setter: Option<SymbolId>,
     pub result: Option<SymbolId>,
+}
+
+impl PrimitiveCall {
+    /// The callee is that primitive whenever the call runs: [`PrimitiveCall::proven`], or a
+    /// proven `const` alias of it ([`PrimitiveCall::aliased`]).
+    pub fn identified(&self) -> bool {
+        self.proven || self.aliased
+    }
 }
 
 /// One value use of a binding.
@@ -1669,12 +1702,8 @@ impl Calls {
     /// The facts of `program`, resolved through `scoping` (built on this tree), `imports`
     /// ([`Imports::find`]) and what the host attests ([`Host`]).
     pub fn find(program: &Program<'_>, scoping: &Scoping, imports: &Imports, host: Host) -> Self {
-        let pragma = program.comments.iter().any(|comment| {
-            program
-                .source_text
-                .get(comment.span.start as usize..comment.span.end as usize)
-                .is_some_and(|text| text.contains("@jsx"))
-        });
+        let pragma =
+            solid_syntax::comments::other_jsx_runtime(&program.comments, program.source_text);
         let mut walk = Walk {
             scoping,
             imports,
@@ -1865,8 +1894,9 @@ impl Calls {
 
     /// Whether Solid's transform compiles the module's JSX, as the host attests it
     /// ([`Host::solid_jsx`]) and the module does not override it: no `@jsx…` pragma in a
-    /// comment, no redirected `@solidjs/web`. (An opaque module's JSX is still the
-    /// transform's: `eval` changes no compile.)
+    /// comment but `@jsxImportSource @solidjs/web`, Solid's own runtime
+    /// ([`solid_syntax::comments::names_other_jsx`]), and no redirected `@solidjs/web`. (An
+    /// opaque module's JSX is still the transform's: `eval` changes no compile.)
     pub fn solid_jsx(&self) -> bool {
         self.solid_jsx
     }
@@ -2563,6 +2593,8 @@ struct CallRecord {
     arguments: usize,
     /// The index of the first spread argument.
     spread: Option<usize>,
+    /// The arguments at run time ([`PrimitiveCall::arity`]).
+    arity: Option<usize>,
     /// `new`, or a tagged template: never one of Solid's primitives.
     plain: bool,
     /// `new`: the function it runs escapes ([`Escape::Constructed`]).
@@ -2955,6 +2987,41 @@ fn may_run(
         }
     }
     live
+}
+
+/// How many arguments `arguments` passes at run time ([`PrimitiveCall::arity`]): one per
+/// argument written, and the elements of each spread array literal (through parentheses and
+/// type assertions, which do not run), counted again through the array literals spread in it.
+/// `None` when anything else is spread, or when a literal has a hole (`[, a]`: left out, its
+/// value is read through the prototype chain). Spreading an array literal runs
+/// `Array.prototype[Symbol.iterator]`, which the core takes as intact (module documentation).
+/// Linear in the literals spread.
+fn spread_arity(arguments: &[Argument<'_>]) -> Option<usize> {
+    arguments.iter().try_fold(0usize, |count, argument| {
+        solid_kernel::work::tick();
+        match argument {
+            Argument::SpreadElement(spread) => Some(count + spread_length(&spread.argument)?),
+            _ => Some(count + 1),
+        }
+    })
+}
+
+/// How many values spreading `expression` gives, when it is an array literal with no hole
+/// whose own spreads are such literals again ([`spread_arity`]).
+fn spread_length(expression: &Expression<'_>) -> Option<usize> {
+    let Expression::ArrayExpression(array) = strip(expression) else {
+        return None;
+    };
+    array.elements.iter().try_fold(0usize, |count, element| {
+        solid_kernel::work::tick();
+        match element {
+            ArrayExpressionElement::Elision(_) => None,
+            ArrayExpressionElement::SpreadElement(spread) => {
+                Some(count + spread_length(&spread.argument)?)
+            }
+            _ => Some(count + 1),
+        }
+    })
 }
 
 /// An argument that is a primitive literal written as such (a boolean, a number, a string,
@@ -4113,6 +4180,7 @@ impl Walk<'_> {
             callee: callee_kind,
             arguments: arguments.len(),
             spread,
+            arity: spread_arity(arguments),
             plain,
             construct,
             certain: !construct && self.flow.certain(),
@@ -5278,16 +5346,45 @@ impl Walk<'_> {
                 .flatten()
                 .map(|(primitive, package)| (primitive, package, proven(&import.source)))
         };
+        // The same chains restricted to `const` links whose initializer reads a link that holds
+        // its value there ([`PrimitiveCall::aliased`]): a `let` or `var` alias, or one read too
+        // early, ends its chain (at itself, which is no import). Only the chains that end at a
+        // proven primitive's import are kept: nothing else is asked of them.
+        let mut constant_aliases = FxHashMap::default();
+        for raw in &self.uses {
+            solid_kernel::work::tick();
+            if let UseKind::Alias(alias) = raw.used.kind
+                && aliases.get(&alias) == Some(&raw.symbol)
+                && solid(canonical(alias)).is_some_and(|(_, _, proven)| proven)
+                && scoping.symbol_flags(alias).is_const_variable()
+                && ready(raw.symbol, raw.used.from, raw.used.span.start)
+            {
+                constant_aliases.insert(alias, raw.symbol);
+            }
+        }
+        let constant_of = canonical_table(&constant_aliases);
+
         // Proven only when the callee is the import binding itself (an ES import is never
-        // reassigned); through an alias, a candidate.
+        // reassigned); through an alias, a candidate, which a proven `const` chain read where
+        // its callee holds its value makes [`PrimitiveCall::aliased`].
         let mut primitive_of: Vec<Option<(SolidPrimitive, SolidPackage, bool)>> =
             Vec::with_capacity(self.calls.len());
+        let mut aliased_calls: FxHashSet<NodeId> = FxHashSet::default();
         for record in &self.calls {
             solid_kernel::work::tick();
             let primitive = match (&record.callee, record.plain) {
                 (Callee::Symbol(symbol), false) => solid(*symbol).or_else(|| {
-                    solid(canonical(*symbol))
-                        .map(|(primitive, package, _)| (primitive, package, false))
+                    let found = solid(canonical(*symbol))?;
+                    if found.2
+                        && constant_of
+                            .get(symbol)
+                            .and_then(|&end| solid(end))
+                            .is_some_and(|(_, _, proven)| proven)
+                        && ready(*symbol, record.from, record.span.start)
+                    {
+                        aliased_calls.insert(record.node);
+                    }
+                    Some((found.0, found.1, false))
                 }),
                 (Callee::Namespace(primitive, resolved), false) => {
                     primitive.map(|(primitive, package)| (primitive, package, *resolved && !opaque))
@@ -5330,10 +5427,12 @@ impl Walk<'_> {
                         primitive,
                         package,
                         proven,
+                        aliased: aliased_calls.contains(&record.node),
                         span: record.span,
                         from: record.from,
                         arguments: record.arguments,
-                        arity: record.spread.is_none().then_some(record.arguments),
+                        spread: record.spread.is_some(),
+                        arity: record.arity,
                         value_first: record.value_first,
                         callbacks: Vec::new(),
                         literals: Vec::new(),

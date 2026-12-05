@@ -9,11 +9,12 @@
 //! `keyed: true` on `mapArray`; `keyed` on `<For>` (`true`) and `<Show>` (`false`). The rule
 //! reports one where every part of the decision is a fact:
 //!
-//! - **Identity** (`CheckCx::calls`, built with `CheckCx::solid_host`): the call is a proven
-//!   primitive call (`Calls::primitive`: the callee is the import binding itself, from a Solid
-//!   module, with no spread argument), the element a proven Solid component
-//!   (`Calls::component`: a value import of `For`/`Show` from `solid-js` or `@solidjs/web`
-//!   under any local name, or a namespace member). Neither is proven where a bundler alias the
+//! - **Identity** (`CheckCx::calls`, built with `CheckCx::solid_host`): the call is an
+//!   identified primitive call (`Calls::primitive`, `PrimitiveCall::identified`: the callee is
+//!   the import binding itself, from a Solid module, or a chain of `const` aliases of it read
+//!   where each holds its value, `const memo = createMemo`; with no spread argument), the
+//!   element a proven Solid component (`Calls::component`: a value import of `For`/`Show` from
+//!   `solid-js` or `@solidjs/web` under any local name, or a namespace member). Neither is proven where a bundler alias the
 //!   host forwarded may apply to a Solid specifier (a string or regular expression that can
 //!   match one, a custom resolver: sol-pr28-r2 P1). An unbound built-in is left alone: the
 //!   compiler imports it from the configured `moduleName`, which the facts do not carry
@@ -196,10 +197,14 @@ impl Check for NoRestatedDefaultOptions {
         if !triggered {
             return;
         }
+        // The options are found by their index as written: no spread before them.
+        if call.arguments.iter().any(Argument::is_spread) {
+            return;
+        }
         let Some(primitive) = cx
             .calls()
             .primitive(call.node_id())
-            .filter(|primitive| primitive.proven && primitive.arity.is_some())
+            .filter(|primitive| primitive.identified())
             .map(|primitive| primitive.primitive)
         else {
             return;

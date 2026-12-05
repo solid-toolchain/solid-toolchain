@@ -811,6 +811,21 @@ fn checklist_identity_builds_and_coverage() {
         "/** @jsxImportSource preact */\nexport const A = () => <a href=\"javascript:x\">x</a>;",
         &[],
     );
+    // C10a (#92): `@jsxImportSource @solidjs/web` names Solid's own runtime; another pragma
+    // beside it still names another.
+    assert_eq!(
+        reported(
+            &TSX,
+            "/** @jsxImportSource @solidjs/web */\nexport const A = () => <a href=\"javascript:x\">x</a>;"
+        )
+        .len(),
+        1
+    );
+    assert_reports(
+        &TSX,
+        "/** @jsxImportSource @solidjs/web */\n/** @jsx h */\nexport const A = () => <a href=\"javascript:x\">x</a>;",
+        &[],
+    );
     for alias in [
         solid_semantic::host::Alias::Text {
             find: "@solidjs/web".to_owned(),

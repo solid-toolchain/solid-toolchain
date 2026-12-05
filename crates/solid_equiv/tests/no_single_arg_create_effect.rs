@@ -271,7 +271,8 @@ export const App = () => {
         NONE,
         SILENT,
     ),
-    // The false negatives the facts leave (documented): each throws in the client build.
+    // C9 (#77 items 4 and 5): a spread array literal's elements, a chain of `const` aliases
+    // read where each holds its value.
     (
         "a spread of one function",
         r#"import { createEffect } from "solid-js";
@@ -280,7 +281,17 @@ export const App = () => {
   return <p>x</p>;
 };"#,
         CLIENT,
-        SILENT,
+        IN_CLIENT,
+    ),
+    (
+        "a spread of a spread literal and an empty one",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  createEffect(...[...[() => 1]], ...[]/*fill*/);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
     ),
     (
         "a const alias",
@@ -288,6 +299,73 @@ export const App = () => {
 const effect = createEffect;
 export const App = () => {
   effect(() => 1/*fill*/);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "a chain of const aliases",
+        r#"import { createRenderEffect } from "solid-js";
+const a = createRenderEffect;
+const effect = (a);
+export const App = () => {
+  effect(() => 1/*fill*/);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "a signals const alias",
+        r#"import { createEffect } from "@solidjs/signals";
+const effect = createEffect;
+export const App = () => {
+  effect(() => 1/*fill*/);
+  return <p>x</p>;
+};"#,
+        BOTH,
+        EVERYWHERE,
+    ),
+    // The false negatives the facts leave (documented): each throws in the client build.
+    (
+        "a const alias read from a function declaration",
+        r#"import { createEffect } from "solid-js";
+const effect = createEffect;
+export function App() {
+  effect(() => 1/*fill*/);
+  return <p>x</p>;
+}"#,
+        CLIENT,
+        SILENT,
+    ),
+    (
+        "a let alias",
+        r#"import { createEffect } from "solid-js";
+let effect = createEffect;
+export const App = () => {
+  effect(() => 1/*fill*/);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        SILENT,
+    ),
+    (
+        "a spread literal and an unknown spread",
+        r#"import { createEffect } from "solid-js";
+const rest = [];
+export const App = () => {
+  createEffect(...[() => 1], ...rest/*fill*/);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        SILENT,
+    ),
+    (
+        "a spread of a call's array",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  createEffect(...[, () => 1].slice(1)/*fill*/);
   return <p>x</p>;
 };"#,
         CLIENT,
