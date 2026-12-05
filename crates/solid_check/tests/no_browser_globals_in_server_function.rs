@@ -423,3 +423,21 @@ fn not_through_a_redirected_solid() {
         ["document"]
     );
 }
+
+/// A block function's name read outside its block (opus-c5 B3) stops the walk: in strict code
+/// it is block-scoped (an unbound read), and in sloppy code Annex B may not have bound it. The
+/// `document` read after it is not reported (recall lost, never a guess).
+#[test]
+fn a_block_functions_name_read_outside_its_block_stops_the_walk() {
+    assert_eq!(
+        reported(r#"async function f() { "use server"; return document.title; }"#),
+        ["document"]
+    );
+    for source in [
+        r#"async function f() { "use server"; { let x = 1; { function x() {} } } x; return document.title; }"#,
+        r#"async function f() { "use server"; { function x() {} } x; return document.title; }"#,
+        r#"export async function f() { "use server"; { let x = 1; { function x() {} } } x; return document.title; }"#,
+    ] {
+        assert!(reported(source).is_empty(), "{source}");
+    }
+}
