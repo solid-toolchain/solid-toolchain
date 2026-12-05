@@ -1023,15 +1023,66 @@ impl Values {
         self.builtin_asked.borrow().contains(&expression.node_id())
     }
 
+    /// The kinds of values `expression` can be ([`Admits`]; `value` is its [`Values::of`]): its
+    /// candidates' when the constants know them all; a string's (`EMPTY` and `TEXT`) when it
+    /// produces a string whenever it produces a value ([`Values::prefix`]: a template, a `+`
+    /// from a string of known start, a `const` bound to one), only `TEXT` when that known
+    /// start is not empty (`` `javascript:${code}` `` is never falsy, never nullish); else any.
+    /// A start that rests on a built-in a program may replace ([`Values::relies_on_builtins`]:
+    /// `String(1) + x` is a number when `String` returns one) gives nothing. Only a template, a
+    /// `+` or a name asks for a start (nothing else has one beyond its value's), so a member
+    /// read or a call costs nothing more; the starts are kept by node.
+    pub fn kinds(&self, scoping: &Scoping, expression: &Expression<'_>, value: &Value) -> Admits {
+        if let Some(candidates) = value.candidates()
+            && !candidates.is_empty()
+        {
+            return candidates.iter().fold(Admits(0), |kinds, value| {
+                Admits(kinds.0 | Admits::of(value).0)
+            });
+        }
+        let mut inner = expression;
+        loop {
+            inner = match inner {
+                Expression::ParenthesizedExpression(wrapped) => &wrapped.expression,
+                Expression::TSAsExpression(wrapped) => &wrapped.expression,
+                Expression::TSSatisfiesExpression(wrapped) => &wrapped.expression,
+                Expression::TSNonNullExpression(wrapped) => &wrapped.expression,
+                Expression::TSTypeAssertion(wrapped) => &wrapped.expression,
+                _ => break,
+            };
+        }
+        let started = match inner {
+            Expression::TemplateLiteral(_) | Expression::Identifier(_) => true,
+            Expression::BinaryExpression(binary) => binary.operator == BinaryOperator::Addition,
+            _ => false,
+        };
+        if !started {
+            return Admits::ALL;
+        }
+        let Some(start) = self.prefix(scoping, expression) else {
+            return Admits::ALL;
+        };
+        if self.relies_on_builtins(expression) {
+            return Admits::ALL;
+        }
+        if start.is_empty() {
+            Admits(Admits::EMPTY.0 | Admits::TEXT.0)
+        } else {
+            Admits::TEXT
+        }
+    }
+
     /// The operands that can be `expression`'s result (FACTS2 P, result leaves), in source
     /// order: through `&&`, `||`, `??`, `?:`, the comma operator, parentheses and TypeScript
     /// wrappers, each leaf with the kinds of values it can be the result as ([`Admits`]: the
     /// left operand of `&&` only when falsy, of `||` only when truthy, of `??` only when not
-    /// nullish; nested operators narrow further) and its value narrowed to them. A leaf whose
-    /// known candidates are all selected away is dropped (`(read() && "on") && ""`: `"on"` is
-    /// never the result); a branch or right operand the constants decide is never evaluated is
-    /// left out, and so is a left operand they decide is never the result. One walk of the
-    /// operator spine (an explicit stack); each leaf's value is [`Values::of`]'s, kept by node.
+    /// nullish; nested operators narrow further) and its value narrowed to them. A leaf none of
+    /// whose kinds ([`Values::kinds`]) is selected is dropped (`(read() && "on") && ""`: `"on"`
+    /// is never the result; `` `javascript:${code}` && "/" ``: a string of known non-empty
+    /// start is never falsy); a branch or right operand the constants decide is never
+    /// evaluated is left out (a test or a left operand decided by its kinds included), and so
+    /// is a left operand they decide is never the result. One walk of the operator spine (an
+    /// explicit stack); each leaf's value is [`Values::of`]'s, kept by node.
     pub fn leaves(&self, scoping: &Scoping, expression: &Expression<'_>) -> Vec<Leaf> {
         let mut leaves = Vec::new();
         self.each_leaf(scoping, expression, |_, leaf| leaves.push(leaf));
@@ -1072,15 +1123,16 @@ impl Values {
                 }
                 Expression::LogicalExpression(logical) => {
                     let left = self.of(scoping, &logical.left);
-                    let (kept, right) = match logical.operator {
-                        LogicalOperator::And => (Admits::FALSY, left.truthy() != Some(false)),
-                        LogicalOperator::Or => (Admits::TRUTHY, left.truthy() != Some(true)),
-                        LogicalOperator::Coalesce => (
-                            Admits::ALL.without(Admits::NULLISH),
-                            left.candidates()
-                                .is_none_or(|values| values.iter().any(Const::nullish)),
-                        ),
+                    let left = self.kinds(scoping, &logical.left, &left);
+                    // The right operand runs when the left may be of a kind that selects it.
+                    let (kept, selects) = match logical.operator {
+                        LogicalOperator::And => (Admits::FALSY, Admits::TRUTHY),
+                        LogicalOperator::Or => (Admits::TRUTHY, Admits::FALSY),
+                        LogicalOperator::Coalesce => {
+                            (Admits::ALL.without(Admits::NULLISH), Admits::NULLISH)
+                        }
                     };
+                    let right = !left.and(selects).is_empty();
                     // Right first on the stack: the left is popped (and listed) first.
                     if right {
                         pending.push((&logical.right, admits));
@@ -1088,7 +1140,16 @@ impl Values {
                     pending.push((&logical.left, admits.and(kept)));
                 }
                 Expression::ConditionalExpression(conditional) => {
-                    match self.of(scoping, &conditional.test).truthy() {
+                    let test = self.of(scoping, &conditional.test);
+                    let test = self.kinds(scoping, &conditional.test, &test);
+                    let truthy = if test.and(Admits::FALSY).is_empty() {
+                        Some(true)
+                    } else if test.and(Admits::TRUTHY).is_empty() {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    match truthy {
                         Some(true) => pending.push((&conditional.consequent, admits)),
                         Some(false) => pending.push((&conditional.alternate, admits)),
                         None => {
@@ -1099,6 +1160,15 @@ impl Values {
                 }
                 leaf => {
                     let value = self.of(scoping, leaf);
+                    // Never the result when it can be none of those kinds (a string of known
+                    // non-empty start as `&&`'s left operand); asked only where an operator
+                    // selected some kinds away.
+                    if value.candidates().is_none()
+                        && admits != Admits::ALL
+                        && admits.and(self.kinds(scoping, leaf, &value)).is_empty()
+                    {
+                        continue;
+                    }
                     let value = match value.candidates() {
                         Some(candidates) => {
                             let kept: Vec<Const> = candidates

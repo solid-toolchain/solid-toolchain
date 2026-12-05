@@ -1432,7 +1432,7 @@ fn arrays_of_known_items_fold() {
 #[test]
 fn result_leaves_narrow_by_the_operators_around_them() {
     use solid_semantic::values::Admits;
-    let source = "let read = () => 1, x = 1;\nconst OFF = false;\nexport const q1 = (read() && 'on') && '';\nexport const q2 = read() || 'dflt';\nexport const q3 = read() ?? (x ? 'a' : null);\nexport const q4 = OFF && read();\nexport const q5 = (read(), 'last');\nexport const q6 = (x ? 'a' : 0) && 'b';";
+    let source = "let read = () => 1, x = 1;\nconst OFF = false;\nexport const q1 = (read() && 'on') && '';\nexport const q2 = read() || 'dflt';\nexport const q3 = read() ?? (x ? 'a' : null);\nexport const q4 = OFF && read();\nexport const q5 = (read(), 'last');\nexport const q6 = (x ? 'a' : 0) && 'b';\nexport const q7 = `javascript:${read()}` && '/safe';\nexport const q8 = ('javascript:' + read()) || 'dflt';\nexport const q9 = `${read()}` && 'b';\nconst U = `u:${read()}`;\nexport const q10 = (U as string) ?? 'n';\nexport const q11 = `go:${read()}` ? 'a' : 'b';\nexport const q12 = (String(1) + read()) && 'b';";
     let allocator = Allocator::default();
     let document = Document::new(source, "test.tsx");
     let module = solid_syntax::parse(&allocator, &document).unwrap();
@@ -1517,6 +1517,35 @@ fn result_leaves_narrow_by_the_operators_around_them() {
             ("'b'".to_owned(), Admits::ALL)
         ]
     );
+    // A string of known non-empty start (`Values::kinds`) is never falsy, never nullish: never
+    // the result as `&&`'s left operand, and `||`'s or `??`'s right operand never runs (#80).
+    assert_eq!(get("q7"), vec![("'/safe'".to_owned(), Admits::ALL)]);
+    assert_eq!(
+        get("q8"),
+        vec![("'javascript:' + read()".to_owned(), Admits::TRUTHY)]
+    );
+    // A template with an empty start may be `""`.
+    assert_eq!(
+        get("q9"),
+        vec![
+            ("`${read()}`".to_owned(), Admits::FALSY),
+            ("'b'".to_owned(), Admits::ALL)
+        ]
+    );
+    assert_eq!(
+        get("q10"),
+        vec![("U".to_owned(), Admits::ALL.without(Admits::NULLISH))]
+    );
+    // A test of known start: the consequent only.
+    assert_eq!(get("q11"), vec![("'a'".to_owned(), Admits::ALL)]);
+    // A start that rests on a built-in a program may replace (`String`) proves no kind.
+    assert_eq!(
+        get("q12"),
+        vec![
+            ("String(1) + read()".to_owned(), Admits::FALSY),
+            ("'b'".to_owned(), Admits::ALL)
+        ]
+    );
 }
 
 #[test]
@@ -1561,6 +1590,27 @@ fn leaves_and_joins_are_linear() {
                 chain = format!("({chain}) {operator} r()");
             }
             format!("let r = () => 1;\nexport const q = {chain};\n")
+        },
+        ask,
+    );
+    // Known starts on the left of each operator (`Values::kinds`): each left a template, a `+`
+    // over the chain so far or a `const` of one, its start kept by node (#80).
+    scaling::assert_linear(
+        "Values::leaves, known starts beside && / || / ?:",
+        64,
+        |n| {
+            let mut source = String::from("let r = () => 1;\nconst U0 = `u:${r()}`;\n");
+            let mut chain = String::from("U0");
+            for index in 0..n {
+                writeln!(source, "const U{} = `u${{U{index}}}:${{r()}}`;", index + 1).unwrap();
+                chain = match index % 3 {
+                    0 => format!("`t:${{r()}}` && ({chain})"),
+                    1 => format!("(\"p:\" + r() + U{index}) || ({chain})"),
+                    _ => format!("U{index} ? ({chain}) : r()"),
+                };
+            }
+            writeln!(source, "export const q = {chain};").unwrap();
+            source
         },
         ask,
     );

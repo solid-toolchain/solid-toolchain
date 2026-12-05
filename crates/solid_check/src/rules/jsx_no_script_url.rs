@@ -35,7 +35,8 @@
 //!   written, so the element has held the URL (code outside the element is outside the facts).
 //!   An alias reason is allowed only where the spelling is known to land in the sink: a `prop:`
 //!   IDL name the catalog says reflects it, a case variant on an HTML element (which lowercases
-//!   names) in a file TypeScript does not check.
+//!   names) or `xlink:href` on an SVG element (the XLink attribute itself) in a file
+//!   TypeScript does not check.
 //! - **The printed text** (FACTS2 P): a value the compiler folds into the template (the render
 //!   facts' `Text`/`Folded` write) is parsed as markup, where U+0000 becomes U+FFFD
 //!   (`solid_html::url::markup_value`); a value written at run time is each result leaf of the
@@ -54,15 +55,20 @@
 //!
 //! A leaf any of whose values is such a URL is reported (`c ? "javascript:a()" : "/"`): the
 //! program writes it. The message says the browser runs the URL where following it does (a
-//! hyperlink, a form's submission, a frame: `solid_html::url::runs_url`), and that the attribute
-//! holds a URL elsewhere (`cite`, `longdesc`, media sources).
+//! hyperlink, a form's `action`, a frame: `solid_html::url::runs_url`) and the element's own
+//! attributes leave it live (not an `<iframe src>` beside `srcdoc` or `sandbox`, not a form
+//! that may submit with the `dialog` method); that it runs
+//! when the element submits a form to it for a `formaction` (outside a form, in one whose
+//! method is `dialog`, or on a control whose type does not submit, it never does); and that the attribute holds a URL elsewhere (`cite`,
+//! `longdesc`, media sources, and those inert cases).
 //!
 //! # TypeScript (D12)
 //!
 //! Reported only as TypeScript accepts it. In a file TypeScript may check, only the spellings
 //! Solid's JSX types declare as a string (`solid_html::url::typed_url_attribute`: `HREF`,
 //! `formAction`, `xlink:href`, SVG `href` on an element whose type lacks it are TypeScript's
-//! own TS2322), only an attribute written once (a name written twice is TS17001), and through
+//! own TS2322), only an attribute whose name is written once (the same name twice is TS17001;
+//! another spelling of the sink beside it, `prop:href` beside `href`, is the writers'), and through
 //! the type gate (`Ask::Rejected` on TS2322 at the attribute): a value written in place (a
 //! string, a template, a `+` from a string, a conditional of those: TypeScript types it
 //! `string`, which every one of these attributes accepts) is reported unless TypeScript is
@@ -79,8 +85,10 @@
 //! - An imported value the module summaries do not prove constant (`values::Outside`, D8's
 //!   `const` lines: a project host proves an exported `const` folded to a string, which is
 //!   reported as a local one is), and any import outside a project host.
-//! - A spread on the element, two writers of the sink (`href` beside `prop:href`, in either
-//!   order: the DOM and the server keep different ones), a name written twice.
+//! - A spread on the element, two writers of the sink in a mode that keeps both or the other
+//!   (`href` beside `prop:href`: the DOM keeps the property; the server's markup omits it and
+//!   keeps `href`, reported where the markup's namespace is known and the host says a server
+//!   renders), a name written twice.
 //! - The server's markup of an element under a root whose tag does not decide its namespace
 //!   (a component returning `<a href>`): the DOM's template is reported, not the markup.
 //! - A value only a dynamic part decides; a start longer than the constants' bound.
@@ -119,8 +127,15 @@ pub struct JsxNoScriptUrl;
 /// Where following the URL runs it.
 const RUNS: &str = "the browser runs it as script. For security, don't use `javascript:` URLs: use an event handler instead";
 
+/// Where submitting a form with the element runs it (`formaction`): a button outside a form, in
+/// one whose method is `dialog` (which navigates nowhere), or one whose type does not submit,
+/// never does.
+const SUBMITS: &str = "the browser runs it as script when this element submits a form to it. For security, don't use `javascript:` URLs: use an event handler instead";
+
 /// Where the attribute holds the URL without a browser running it from there (`cite`,
-/// `longdesc`, a media source).
+/// `longdesc`, a media source), or where the element's own attributes leave it inert (an
+/// `<iframe src>` beside `srcdoc` or `sandbox`, a `formaction` on a control that does not
+/// submit).
 const STORES: &str = "the attribute holds a URL, and this one is script. Don't use `javascript:` URLs: use a real URL";
 
 /// What TypeScript reports for a JSX attribute it does not accept.
@@ -256,7 +271,18 @@ fn url_sink(namespace: Namespace, tag: &str, name: &str) -> Option<String> {
 /// for the message, and whether following it runs it.
 struct Found {
     sink: String,
-    runs: bool,
+    runs: Runs,
+}
+
+/// What the message says of following the URL ([`runs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runs {
+    /// Following it runs it ([`RUNS`]).
+    Followed,
+    /// Submitting a form with the element runs it ([`SUBMITS`]).
+    Submitted,
+    /// The attribute holds it ([`STORES`]).
+    Held,
 }
 
 fn check(
@@ -289,12 +315,25 @@ fn check(
     let node = element.node_id();
     let reach = cx.reach(element.span);
     let mut found: Option<Found> = None;
+    // Whether a client build renders the element (with another writer winning there).
+    let mut client_renders = false;
+    let server_known = cx.render_config().server_render.known().copied() == Some(true);
     for (build, mode) in builds(cx) {
         if !reach.of(build).may_run() || found.is_some() {
             continue;
         }
         if render.emitted(node, mode) != Some(true) {
             continue;
+        }
+        // An element the client renders without the URL (a mode-kept writer: `prop:href`
+        // beside `href`) holds it only in the server's markup. Report that only where the host
+        // says a server renders: an unknown one may be a client-only project (an ordinary Vite
+        // SPA, whose config the CLI does not read), where the URL is never held.
+        if build == modes::Mode::Server && client_renders && !server_known {
+            continue;
+        }
+        if build == modes::Mode::Client {
+            client_renders = true;
         }
         let Some(namespace) = render.namespace(node, mode) else {
             continue;
@@ -306,7 +345,7 @@ fn check(
             cx, render, element, tag, attribute, name, namespace, mode, unchecked,
         ) {
             found = Some(Found {
-                runs: runs_url(namespace, tag, &sink),
+                runs: runs(element, namespace, tag, &sink),
                 sink,
             });
         }
@@ -317,7 +356,11 @@ fn check(
     let message = format!(
         "A `javascript:` URL in `<{tag} {}>`: {}.",
         found.sink,
-        if found.runs { RUNS } else { STORES }
+        match found.runs {
+            Runs::Followed => RUNS,
+            Runs::Submitted => SUBMITS,
+            Runs::Held => STORES,
+        }
     );
     let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
     if in_place(attribute) {
@@ -325,6 +368,92 @@ fn check(
     } else {
         cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
     }
+}
+
+/// What following the URL in `sink` (a content attribute, lowercase) of `element` does, as far
+/// as the message may say (F2: only what is always true of the code). Where the catalog says
+/// following it runs it (`solid_html::url::runs_url`), the element's own attributes may still
+/// leave it inert:
+///
+/// - `<iframe src>` beside a `srcdoc` (it wins: the frame never loads `src`) or a `sandbox`
+///   (a sandbox without `allow-scripts` runs no `javascript:` URL), in any spelling or value:
+///   held;
+/// - a form submitted with the `dialog` method closes a dialog and navigates nowhere: a
+///   `<form action>` beside a `method`, a `formaction` beside a `formmethod`, that is not
+///   written as a string naming `get` or `post`: held;
+/// - `formaction` runs only when the element submits a form, which needs a form owner and a
+///   type that submits: said as such ([`SUBMITS`]); a `<button>` whose every `type` is a
+///   string other than `submit` (`button`, `reset`), or an `<input>` whose `type` is not
+///   provably `submit` or `image` (none is a text field): held.
+///
+/// Any other doubt says less, never more: the held message is true of every attribute this
+/// rule reports. One pass over the element's attributes, for a report only.
+fn runs(element: &JSXElement<'_>, namespace: Namespace, tag: &str, sink: &str) -> Runs {
+    if !runs_url(namespace, tag, sink) {
+        return Runs::Held;
+    }
+    let iframe = sink == "src";
+    let submits = sink == "formaction";
+    // The attribute that may pick the `dialog` method.
+    let method = match sink {
+        "action" => Some("method"),
+        "formaction" => Some("formmethod"),
+        _ => None,
+    };
+    if !iframe && method.is_none() {
+        return Runs::Followed;
+    }
+    // The `type`s written on the element (lowercase, ASCII white space trimmed), `None` for one
+    // not written as a string.
+    let mut types: Vec<Option<String>> = Vec::new();
+    for item in &element.opening_element.attributes {
+        solid_kernel::work::tick();
+        let JSXAttributeItem::Attribute(attribute) = item else {
+            return Runs::Held;
+        };
+        let word = match &attribute.name {
+            JSXAttributeName::Identifier(name) => name.name.as_str(),
+            JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+        };
+        if iframe && (word.eq_ignore_ascii_case("srcdoc") || word.eq_ignore_ascii_case("sandbox")) {
+            return Runs::Held;
+        }
+        let text = || {
+            literal_text(attribute).map(|text| {
+                text.trim_matches(|c: char| c.is_ascii_whitespace())
+                    .to_ascii_lowercase()
+            })
+        };
+        if method.is_some_and(|method| word.eq_ignore_ascii_case(method))
+            && !text().is_some_and(|text| text == "get" || text == "post")
+        {
+            return Runs::Held;
+        }
+        if submits && word.eq_ignore_ascii_case("type") {
+            types.push(text());
+        }
+    }
+    if !submits {
+        return Runs::Followed;
+    }
+    let submitting = |kinds: &[&str]| {
+        !types.is_empty()
+            && types
+                .iter()
+                .all(|kind| kind.as_deref().is_some_and(|kind| kinds.contains(&kind)))
+    };
+    let held = match tag {
+        // A `<button>`'s missing or invalid type is `submit`.
+        "button" => {
+            !types.is_empty()
+                && types.iter().all(|kind| {
+                    kind.as_deref()
+                        .is_some_and(|kind| kind == "button" || kind == "reset")
+                })
+        }
+        _ => !submitting(&["submit", "image"]),
+    };
+    if held { Runs::Held } else { Runs::Submitted }
 }
 
 /// Whether `attribute`, the URL sink's final writer in `mode` (see the module documentation),
@@ -358,14 +487,27 @@ fn writes_script_url(
     if written.span != attribute.span {
         return false;
     }
-    // A name written twice is TypeScript's TS17001 where it checks the file.
-    if writers.planned.len() > 1 && !unchecked {
+    // A name written twice is TypeScript's TS17001 where it checks the file; another spelling
+    // of the sink beside it (`prop:href` beside `href`) is not, and a mode that keeps this one
+    // (the server's markup omits `prop:`) is the writers' answer.
+    if !unchecked
+        && writers.planned.iter().any(|&other| {
+            other != winner
+                && effective
+                    .attributes
+                    .get(other)
+                    .is_none_or(|other| other.name == name)
+        })
+    {
         return false;
     }
     // A spelling that lands in the sink: a `prop:` IDL name the catalog knows (checked by the
-    // caller), or a case variant on an HTML element in a file TypeScript does not check.
+    // caller); a case variant on an HTML element in a file TypeScript does not check; SVG's
+    // `xlink:href`, which is the XLink sink itself (the parser's foreign attribute, the
+    // runtime's `setAttributeNS`), there too (TypeScript rejects it: TS2322).
     let lands = name.starts_with("prop:")
-        || (namespace == Namespace::Html && !name.contains(':') && unchecked);
+        || (namespace == Namespace::Html && !name.contains(':') && unchecked)
+        || (namespace == Namespace::Svg && name == "xlink:href" && unchecked);
     let mut allowed = Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE;
     if lands {
         allowed |= Reasons::ALIAS;
