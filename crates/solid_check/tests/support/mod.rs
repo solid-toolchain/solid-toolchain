@@ -140,8 +140,18 @@ pub fn check_typed(
     source: &str,
     answer: impl Fn(solid_check::types::Ask, &str) -> solid_check::types::Answer,
 ) -> (Vec<Diagnostic>, Vec<solid_check::types::Pending>) {
+    check_typed_as(rule, source, SourceType::tsx(), answer)
+}
+
+/// [`check_typed`] on a source of the dialect `dialect` (`SourceType::jsx()`: JavaScript).
+pub fn check_typed_as(
+    rule: &str,
+    source: &str,
+    dialect: SourceType,
+    answer: impl Fn(solid_check::types::Ask, &str) -> solid_check::types::Answer,
+) -> (Vec<Diagnostic>, Vec<solid_check::types::Pending>) {
     let allocator = Allocator::default();
-    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+    let module = solid_syntax::parse_source(&allocator, source, dialect)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
     let render = dom_render();

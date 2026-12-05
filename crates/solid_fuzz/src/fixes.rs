@@ -1802,15 +1802,17 @@ pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding
     (stats, findings)
 }
 
-/// Whether TypeScript checks `case`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`)
-/// that does not turn the check off (`@ts-nocheck` anywhere: a superset of the pragma, so a
-/// file left out may be one TypeScript checks, never the reverse).
+/// Whether the type half compares `case`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`)
+/// that does not open with the canonical `// @ts-nocheck` line, which every TypeScript reads.
+/// Any other spelling (`// @ts-nocheck2`, `//\u{a0}@ts-nocheck`: one TypeScript version's
+/// pragma and not another's) is left to the type half's TypeScript, which checks the original
+/// and the fixed source alike.
 pub fn type_checked(case: &Case) -> bool {
     let name = &case.input.filename;
     [".ts", ".tsx", ".mts", ".cts"]
         .iter()
         .any(|extension| name.ends_with(extension))
-        && !case.input.source.contains("@ts-nocheck")
+        && !case.input.source.starts_with("// @ts-nocheck\n")
 }
 
 /// The inputs of `cases` on which TypeScript 6's and 7's pragma scanners disagree

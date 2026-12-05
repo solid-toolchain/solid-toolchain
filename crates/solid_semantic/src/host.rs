@@ -48,8 +48,13 @@ impl TypeScope {
     }
 
     /// What the file alone decides of [`TypeScope::of`] (its last leading pragma, its
-    /// dialect): `None` for JavaScript with no pragma, which the host's answer decides.
+    /// dialect): `None` for JavaScript with no pragma, which the host's answer decides;
+    /// [`TypeScope::Unknown`] where a comment spelled like a pragma, not canonically, may be
+    /// read by one TypeScript version and not another ([`crate::pragmas::ambiguous`]).
     pub fn of_file(program: &Program<'_>) -> Option<TypeScope> {
+        if crate::pragmas::ambiguous(program) {
+            return Some(TypeScope::Unknown);
+        }
         match crate::pragmas::ts_check(program) {
             Some(true) => Some(TypeScope::Checked),
             Some(false) => Some(TypeScope::Unchecked),

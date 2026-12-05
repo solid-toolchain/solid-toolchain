@@ -38,7 +38,11 @@ fn known(finding: &fixes::Finding) -> bool {
 /// whether they check the file (`fixes::pragmas`): `<key> ts6=<checks> ts7=<checks>`. Exact: a
 /// new one fails the gate (a rule that relies on TypeScript checking such a file must answer
 /// Unknown there), and so does a listed one that no longer disagrees.
-const KNOWN_PRAGMAS: &[&str] = &[];
+const KNOWN_PRAGMAS: &[&str] = &[
+    // #170 review: `// @ts-nocheck2`, written to disagree. no-destructure answers Unknown on
+    // the pragma there and withholds its fix (the reproduction's contract).
+    "crates/solid_fuzz/fixes/no-destructure-nocheck-digit.tsx ts6=true ts7=false",
+];
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, usize::from)
@@ -2552,4 +2556,114 @@ fn a_host_fix_that_changes_more_than_its_import_fails() {
     let other = rewritten(&case, &offer, "isEqual as equalFn", "untrack as equalFn");
     assert!(runtime(&case, &other).is_some(), "another function");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #170: the reproductions whose locals TypeScript narrows where the fix's property read would
+/// not be (a handler, an aliased condition, a type): `solid/no-destructure` (and
+/// `solid/reactivity`, which never had the gap) offer no fix there. The old fixes are in the type
+/// half's probe below; the gate runs whatever the rules offer on these files.
+const NARROWED: &[&str] = &[
+    "fixes/no-destructure-narrowed-in-closure.tsx",
+    "fixes/no-destructure-aliased-condition.tsx",
+    "fixes/no-destructure-typeof-in-type.tsx",
+    "fixes/no-destructure-member-narrowed-in-closure.tsx",
+    "fixes/reactivity-narrowed-in-closure.tsx",
+    // The pre-PR review's: an assertion given a condition, an optional call, a destructured
+    // discriminant or an `in` test; a test before a loop's own (a `do`'s body, a `for`'s
+    // initializer); an assignment under the source, before or after the destructuring; a
+    // destructured discriminant; a pragma TypeScript 7 reads and 6 does not.
+    "fixes/no-destructure-assertion-condition.tsx",
+    "fixes/no-destructure-loop-test.tsx",
+    "fixes/no-destructure-assigned-source.tsx",
+    "fixes/no-destructure-nocheck-digit.tsx",
+    // The round 2 review's: a `for…of`/`for…in` head's write (TS2339, TS2551), a prop written
+    // under `// @ts-nocheck`, and a write through an alias of a props member (both render
+    // "after" where the original rendered "before").
+    "fixes/no-destructure-for-head.tsx",
+    "fixes/no-destructure-write-nocheck.tsx",
+    "fixes/no-destructure-write-alias.tsx",
+];
+
+#[test]
+fn a_narrowing_the_fix_would_lose_gets_no_fix() {
+    for path in NARROWED {
+        let source =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .expect("the reproduction");
+        for rule in ["solid/no-destructure", "solid/reactivity"] {
+            let offers = fixes::offers(&case(&source), &fixes::fix_tasks(), &fixes::one_rule(rule));
+            assert!(
+                offers.is_empty(),
+                "{path}: {rule} {:?}",
+                offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// #171 round 2 review: a binding the facts prove an array may be sparse (`rows.length = 2`):
+/// `.map` skips the hole, `<For>` renders a row for it. `solid/prefer-for` reports it, and
+/// offers `<For>` only over a dense array made where it is written.
+#[test]
+fn a_sparse_array_gets_no_for() {
+    let path = "fixes/prefer-for-sparse-binding.tsx";
+    let source =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+            .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/prefer-for"),
+    );
+    assert!(
+        offers.is_empty(),
+        "{path}: {:?}",
+        offers.iter().map(|offer| &offer.fix).collect::<Vec<_>>()
+    );
+}
+
+/// #170: the type half runs under `noUncheckedIndexedAccess`, with `strictNullChecks` and
+/// without, so it sees what a lost narrowing does: the fix `solid/no-destructure` used to offer
+/// on an index signature's member is rejected only under `noUncheckedIndexedAccess` (TS18048),
+/// and a fix accepted with `strictNullChecks` but rejected without is rejected too.
+#[test]
+#[ignore = "runs the type half's Node script (`pnpm install`): CI's solid-equiv job"]
+fn the_type_half_sees_a_lost_narrowing() {
+    let source = "export function Indexed(props: { labels: Record<string, string> }) {\n  const { title } = props.labels;\n  if (!title) return null;\n  return <b onClick={() => console.log(title.length)}>{title}</b>;\n}\n";
+    let old_fix = "export function Indexed(props: { labels: Record<string, string> }) {\n  if (!props.labels.title) return null;\n  return <b onClick={() => console.log(props.labels.title.length)}>{props.labels.title}</b>;\n}\n";
+    let indexed = case(source);
+    let answers = fixes::typecheck(&[(&indexed, vec![old_fix.to_owned()])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.starts_with("TS18048 ")),
+        "{answers:?}"
+    );
+    // Accepted with `strictNullChecks`, rejected without it (an `undefined` discriminant
+    // narrows nothing there): only the second configuration sees it, and says so.
+    let original = "export const n = 1;\n";
+    let fixed = "type A = { k: undefined; a: number } | { k: string; b: number };\nexport function f(x: A) {\n  return x.k === undefined ? x.a : x.b;\n}\n";
+    let answers = fixes::typecheck(&[(&case(original), vec![fixed.to_owned()])]);
+    assert!(
+        matches!(&answers[0][0], fixes::Typed::Rejected(error) if error.ends_with("strictNullChecks off)")),
+        "{answers:?}"
+    );
+}
+
+/// #170 review: a `this is` predicate on a props object proven not a union narrows it, so
+/// `components-return-once` offers no `<Show>` whose child reads what it narrowed (the
+/// fragment, which keeps the conditional, stays), however many aliases the test reads first.
+#[test]
+fn a_predicate_on_union_free_props_gets_no_show() {
+    let path = "fixes/components-return-once-predicate.tsx";
+    let source =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+            .expect("the reproduction");
+    let offers = fixes::offers(
+        &case(&source),
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/components-return-once"),
+    );
+    assert!(!offers.is_empty(), "the fragment's fix stays");
+    for offer in &offers {
+        assert!(!offer.fix.contains("<Show>"), "{}", offer.apply(&source));
+    }
 }

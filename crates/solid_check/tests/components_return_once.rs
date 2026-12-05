@@ -1323,3 +1323,28 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
     );
     assert_none(RULE, &source);
 }
+
+/// #170 review: a `this is` method of a props object proven not a union narrows it (to the
+/// intersection with the guard's type), so a `<Show>` whose child reads the props loses that
+/// narrowing; nine aliases read first do not hide it. Untyped props (`any`) have no guard: the
+/// `<Show>` of `!props.post() ? … : props.post().title` above stays.
+#[test]
+fn a_this_guard_on_props_proven_not_a_union_keeps_the_fragment() {
+    let aliases: String = (0..9)
+        .map(|i| format!("const c{i} = Math.random() > 0.01;\n"))
+        .collect();
+    let source = format!(
+        "{aliases}interface Props {{\n  flag: boolean;\n  inbox: {{ value: string | number }};\n  ready(): this is {{ inbox: {{ value: string }} }};\n}}\nexport function View(props: Props) {{\n  return props.flag && c0 && c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && props.ready() ? <b>{{props.inbox.value.toUpperCase()}}</b> : <i />;\n}}\n"
+    );
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let fixes: Vec<&str> = diagnostics[0]
+        .suggestions
+        .iter()
+        .map(|suggestion| suggestion.message.as_str())
+        .collect();
+    assert!(
+        !fixes.is_empty() && fixes.iter().all(|fix| !fix.contains("<Show>")),
+        "{fixes:?}"
+    );
+}

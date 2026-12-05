@@ -334,6 +334,53 @@ impl Origins {
         }
     }
 
+    /// Whether `expression`'s value is a dense array (every index below its length present)
+    /// made where it is written, as its syntax alone proves (through parentheses and
+    /// TypeScript's wrappers, which keep the value: no type is trusted, no binding followed):
+    ///
+    /// - an array literal without a hole (`[a, , b]` has one); a spread is iterated, and each
+    ///   value it yields is stored, so it leaves none;
+    /// - `Array.from(…)`, `Object.keys/values/entries(…)` of the globals; `Array(…)`,
+    ///   `new Array(…)` or `Array.of(…)` with no spread and not one argument (`Array(3)` is three
+    ///   holes, and `Array.of(x)` is not told apart from it);
+    /// - one of [`Origins::is_array`]'s array methods but `concat` (whose arguments may hold
+    ///   holes) called on a dense array: `filter`, `flat`, `flatMap`, `toSorted`, `toReversed`,
+    ///   `toSpliced` and `with` leave none, the others keep the receiver's.
+    ///
+    /// What a rule needs where `.map` (which skips a hole) and a renderer that visits every
+    /// index (Solid's `<For>`) must agree. The realm's built-ins are intact.
+    pub fn dense_array(scoping: &Scoping, expression: &Expression<'_>) -> bool {
+        let Some(expression) = without_array_assertions(expression) else {
+            return false;
+        };
+        if let Some(built) = Self::built_array(scoping, expression) {
+            return match built {
+                BuiltArray::Literal(array) => !array
+                    .elements
+                    .iter()
+                    .any(|element| matches!(element, ArrayExpressionElement::Elision(_))),
+                BuiltArray::Values(arguments) => {
+                    arguments.len() != 1 && !arguments.iter().any(Argument::is_spread)
+                }
+                BuiltArray::Keys(_) | BuiltArray::Read(_) => true,
+            };
+        }
+        let Expression::CallExpression(call) = expression else {
+            return false;
+        };
+        match &call.callee {
+            Expression::StaticMemberExpression(member)
+                if !call.optional
+                    && !member.optional
+                    && member.property.name != "concat"
+                    && ARRAY_RESULTS.contains(&member.property.name.as_str()) =>
+            {
+                Self::dense_array(scoping, &member.object)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `expression`'s value is known to be an array (see the module documentation):
     /// an array literal; `Array.from(…)`, `Array.of(…)`, `Array(n)`, `new Array(n)`,
     /// `Object.keys/values/entries(…)` of the globals; `filter`, `map`, `slice`, `concat`,
@@ -688,6 +735,33 @@ fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'
             Expression::TSAsExpression(inner) => &inner.expression,
             Expression::TSTypeAssertion(inner) => &inner.expression,
             _ => return expression,
+        };
+    }
+}
+
+/// `expression` without parentheses, `satisfies` and `!`, and through an assertion only to an
+/// array type (or `as const` of an array literal): `None` past any other assertion (`as Bag`,
+/// `as any`), whose receiver TypeScript then types as something `For` may not accept.
+fn without_array_assertions<'b, 'a>(
+    mut expression: &'b Expression<'a>,
+) -> Option<&'b Expression<'a>> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner)
+                if asserts_array(&inner.type_annotation, &inner.expression) =>
+            {
+                &inner.expression
+            }
+            Expression::TSTypeAssertion(inner)
+                if asserts_array(&inner.type_annotation, &inner.expression) =>
+            {
+                &inner.expression
+            }
+            Expression::TSAsExpression(_) | Expression::TSTypeAssertion(_) => return None,
+            _ => return Some(expression),
         };
     }
 }

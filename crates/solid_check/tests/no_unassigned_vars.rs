@@ -236,6 +236,17 @@ use(a, b, c, d, e, f, g, h, i, j, k);";
     assert_eq!(jsx(js), ["b", "c"]);
     assert_eq!(jsx(&format!("// @ts-nocheck\n{js}")), ["a", "b", "c"]);
     assert!(jsx(&format!("// @ts-check\n{js}")).is_empty());
+    // #170 round 2 review: prose after a canonical `// @ts-nocheck` changes nothing (round 2
+    // read it as an unknowable coverage and dropped the report); a malformed directive line
+    // makes it unknowable: silent.
+    let component = "export function View() { let value; return <b>{value}</b>; }";
+    assert_eq!(
+        tsx(&format!(
+            "// @ts-nocheck\n// Documentation mentions ts-check here.\n{component}"
+        )),
+        ["value"]
+    );
+    assert!(tsx(&format!("// @ts-nocheck2\n{component}")).is_empty());
 }
 
 #[test]

@@ -462,3 +462,241 @@ export function App() {{ return <Child label={{data[\"1000000000000000.2\"].labe
         );
     }
 }
+
+/// #170: TypeScript keeps a local's narrowing inside a function created after it, and through an
+/// aliased condition; a property read written in its place is narrowed only in the function
+/// that tests it, and never through an alias. So the fix is withheld where a use it replaces
+/// would lose a narrowing (`tsc` would fail on the fixed file), and where a use sits in a type
+/// (`typeof local`). Every source here type-checks as written.
+const NARROWED: &[&str] = &[
+    // A test of the component's code, a use in a handler.
+    "export function A({ first }: { first: string | number }) {\n  if (typeof first !== \"string\") return null;\n  return <b onClick={() => console.log(first.toUpperCase())}>{first}</b>;\n}",
+    "export function B({ first }: { first?: string }) {\n  if (!first) return null;\n  return <b onClick={() => console.log(first.length)}>{first}</b>;\n}",
+    "function assertStr(x: unknown): asserts x is string {\n  if (typeof x !== \"string\") throw new Error(\"no\");\n}\nexport function H({ first }: { first: string | number }) {\n  assertStr(first);\n  return <b onClick={() => console.log(first.toUpperCase())}>{first}</b>;\n}",
+    "export function K({ first }: { first: Date | string }) {\n  return <i>{first instanceof Date && <b onClick={() => console.log(first.getTime())}>x</b>}{String(first)}</i>;\n}",
+    "type P = { kind: \"n\"; value: number } | { kind: \"s\"; value: string };\nexport function M({ kind, value }: P) {\n  switch (kind) {\n    case \"n\":\n      return <b onClick={() => console.log(value.toFixed(1))}>{value}</b>;\n  }\n  return <i>{value}</i>;\n}",
+    // An aliased condition: lost inline too.
+    "export function E({ first }: { first: string | number }) {\n  const isStr = typeof first === \"string\";\n  return <b>{isStr ? first.toUpperCase() : null}</b>;\n}",
+    "export function Pa({ first }: { first: string | number }) {\n  return <b onClick={() => { const ok = typeof first === \"string\"; if (ok) console.log(first.toUpperCase()); }}>{first}</b>;\n}",
+    // A test in a handler, a use in a function inside it.
+    "export function J({ first }: { first: string | number }) {\n  return <b onClick={() => { if (typeof first === \"string\") setTimeout(() => console.log(first.toUpperCase())); }}>{first}</b>;\n}",
+    // `typeof local` in a type.
+    "export function C({ first }: { first: string | undefined }) {\n  let copy: typeof first = undefined;\n  copy = first;\n  return <b>{first}{copy}</b>;\n}",
+    // A prop's value destructured: the local narrowed, a sibling of a narrowed local, the
+    // value narrowed before it was read, an index signature's member.
+    "export function D(props: { inbox: { a: string | number } }) {\n  const { a } = props.inbox;\n  if (typeof a !== \"string\") return null;\n  return <b onClick={() => console.log(a.toUpperCase())}>{a}</b>;\n}",
+    "type U = { kind: \"n\"; value: number } | { kind: \"s\"; value: string };\nexport function N(props: { inbox: U }) {\n  const { kind, value } = props.inbox;\n  if (kind !== \"n\") return null;\n  return <b onClick={() => console.log(value.toFixed(1))}>{value}</b>;\n}",
+    "export function F(props: { inbox?: { a: string } }) {\n  if (!props.inbox) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a.length)}>{a}</b>;\n}",
+    "type Q = { kind: \"a\"; inbox: { a: string } } | { kind: \"b\"; inbox: { a: number } };\nexport function L(props: Q) {\n  if (props.kind !== \"a\") return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a.toUpperCase())}>{a}</b>;\n}",
+    "export function O(props: { labels: Record<string, string> }) {\n  const { title } = props.labels;\n  if (!title) return null;\n  return <b onClick={() => console.log(title.length)}>{title}</b>;\n}",
+    // The pre-PR review's (crates/solid_fuzz/fixes/no-destructure-*.tsx). An assertion given
+    // a condition, called optionally, given a destructured discriminant's comparison, an `in`
+    // test.
+    "function assert(ok: unknown): asserts ok {\n  if (!ok) throw new Error();\n}\nexport function V({ value }: { value: string | number }) {\n  assert(typeof value === \"string\");\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "function assertString(v: unknown): asserts v is string {\n  if (typeof v !== \"string\") throw new Error();\n}\nconst maybe: ((v: unknown) => asserts v is string) | undefined = assertString;\nexport function V({ value }: { value: string | number }) {\n  maybe?.(value);\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "function assert(ok: unknown): asserts ok {\n  if (!ok) throw new Error();\n}\ntype U = { kind: \"s\"; value: string } | { kind: \"n\"; value: number };\nexport function V(props: { inbox: U }) {\n  const { kind, value } = props.inbox;\n  assert(kind === \"s\");\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "function assert(ok: unknown): asserts ok {\n  if (!ok) throw new Error();\n}\nexport function V(props: { inbox: { value: { s: string } | { n: number } } }) {\n  const { value } = props.inbox;\n  assert(\"s\" in value);\n  return <b onClick={() => console.log(value.s.length)}>{value.s}</b>;\n}",
+    // A test before the loop's own in source order: a `do`'s body, a `for`'s initializer.
+    "export function V({ value }: { value: string | number }) {\n  do {\n    if (typeof value !== \"string\") break;\n    return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n  } while (Math.random() > 0.5);\n  return <b>{value}</b>;\n}",
+    "export function V({ value }: { value: string | number }) {\n  for (const text = typeof value === \"string\" ? () => value.toUpperCase() : () => \"\"; Math.random() > 0.5; ) {\n    return <b>{text()}{value}</b>;\n  }\n  return <b>{value}</b>;\n}",
+    // An assignment under the source, before or after the destructuring.
+    "export function V(props: { inbox: { value: string } | { value: number }; replacement: { value: string } }) {\n  props.inbox = props.replacement;\n  const { value } = props.inbox;\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    "export function V(props: { inbox: { value: string } | { value: number } }) {\n  if (typeof props.inbox.value !== \"string\") return null;\n  const { value } = props.inbox;\n  props.inbox = { value: 42 };\n  return <b>{value.toUpperCase()}</b>;\n}",
+    // A destructured discriminant narrows the object it was taken from.
+    "type U = { kind: \"s\"; value: string } | { kind: \"n\"; value: number };\nexport function V({ item }: { item: U }) {\n  const { kind } = item;\n  if (kind !== \"s\") return null;\n  return <b onClick={() => console.log(item.value.toUpperCase())}>{item.value}</b>;\n}",
+    "type U = { kind: \"s\"; value: string } | { kind: \"n\"; value: number };\nexport function V(props: { inbox: U }) {\n  const { kind } = props.inbox;\n  if (kind !== \"s\") return null;\n  const { value } = props.inbox;\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+    // A `this is` predicate on props proven not a union.
+    "interface P { inbox: { value: string | number }; ready(): this is { inbox: { value: string } } }\nexport function V(props: P) {\n  if (!props.ready()) return null;\n  const { value } = props.inbox;\n  return <b onClick={() => console.log(value.toUpperCase())}>{value}</b>;\n}",
+];
+
+#[test]
+fn a_narrowing_the_fix_would_lose_withholds_it() {
+    for source in NARROWED {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_narrowing_the_fix_keeps_leaves_it() {
+    for (source, fixed_source) in [
+        // Narrowed in place, or in the handler that uses it.
+        (
+            "export function I({ first }: { first: string | number }) {\n  return <b>{typeof first === \"string\" ? first.toUpperCase() : first}</b>;\n}",
+            "export function I(props: { first: string | number }) {\n  return <b>{typeof props.first === \"string\" ? props.first.toUpperCase() : props.first}</b>;\n}",
+        ),
+        (
+            "export function J({ first }: { first: string | number }) {\n  return <b onClick={() => { if (typeof first === \"string\") console.log(first.toUpperCase()); }}>{first}</b>;\n}",
+            "export function J(props: { first: string | number }) {\n  return <b onClick={() => { if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}>{props.first}</b>;\n}",
+        ),
+        // A test of another prop, the props' type proven not a union.
+        (
+            "export function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a)}>{a}</b>;\n}",
+            "export function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  return <b onClick={() => console.log(props.inbox.a)}>{props.inbox.a}</b>;\n}",
+        ),
+    ] {
+        assert_eq!(fixed(RULE, source), fixed_source);
+    }
+    // A file TypeScript does not check: nothing to keep.
+    let source = format!("// @ts-nocheck\n{}", NARROWED[0]);
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+    // A pragma TypeScript versions read apart (6 checks the file, 7 does not; 6 does not, 7
+    // does): as in a checked file.
+    for pragma in [
+        "// @ts-nocheck2",
+        "//\u{a0}@ts-nocheck",
+        "// @ts-nochec\u{212a}",
+    ] {
+        let source = format!("{pragma}\n{}", NARROWED[0]);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}
+
+/// #170's cost: what the tests narrow is read once per fix. A test inside another (a
+/// left-nested `&&` chain of n, `?:` tests inside an `if`'s) is read with it, not again; each
+/// `const`'s initializer once, and a chain of n `const`s each reading the one before is followed
+/// once per test that reads it, at most `ALIASES` deep; n tests and n uses in handlers cost a
+/// lookup each. Linear work.
+#[test]
+fn the_narrowing_costs_linear_work() {
+    let nested = |n: usize| {
+        let chain = (0..n).fold("first".to_owned(), |test, i| format!("({test} && x{i})"));
+        let declared: String = (0..n)
+            .map(|i| format!("const x{i} = props0 + {i};\n"))
+            .collect();
+        format!(
+            "const props0 = 1;\n{declared}export function A({{ first }}: {{ first: string }}) {{\n  if ({chain}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n"
+        )
+    };
+    let aliases = |n: usize| {
+        let consts: String = (0..n)
+            .map(|i| {
+                let before = if i == 0 {
+                    "first".to_owned()
+                } else {
+                    format!("c{}", i - 1)
+                };
+                format!("  const c{i} = {before} !== \"\";\n")
+            })
+            .collect();
+        let tests: String = (0..n)
+            .map(|i| format!("  if (c{i}) console.log({i});\n"))
+            .collect();
+        format!(
+            "export function A({{ first }}: {{ first: string }}) {{\n{consts}{tests}  return <b>{{first}}</b>;\n}}\n"
+        )
+    };
+    let handlers = |n: usize| {
+        let tests: String = (0..n)
+            .map(|i| format!("  if (globalThis.n === {i}) console.log({i});\n"))
+            .collect();
+        let uses: String = (0..n)
+            .map(|i| format!("<i onClick={{() => console.log(first, {i})}}>{{first}}</i>"))
+            .collect();
+        format!(
+            "export function A({{ first }}: {{ first: string }}) {{\n{tests}  return <b>{uses}</b>;\n}}\n"
+        )
+    };
+    // #170 review: n aliases of one comma-separated declaration, all read by one test: each
+    // found by binary search (the statement, then its declarator), not a scan per alias.
+    let comma = |n: usize| {
+        let declared: Vec<String> = (0..n)
+            .map(|i| format!("c{i} = Math.random() > 0.5"))
+            .collect();
+        let test: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+        format!(
+            "const {};\nexport function A({{ first }}: {{ first: string }}) {{\n  if ({}) console.log(1);\n  return <b>{{first}}</b>;\n}}\n",
+            declared.join(", "),
+            test.join(" && ")
+        )
+    };
+    let measure = |source: &String| check(RULE, source).len();
+    support::scaling::assert_linear("narrowing: a nested test of n", 16, nested, measure);
+    support::scaling::assert_linear("narrowing: n aliases in a chain", 64, aliases, measure);
+    support::scaling::assert_linear("narrowing: n tests, n handlers", 64, handlers, measure);
+    support::scaling::assert_linear(
+        "narrowing: n aliases of one declaration",
+        64,
+        comma,
+        measure,
+    );
+    // Each gets its fix or not as the narrowing says: `first` is narrowed by the nested test
+    // (no use in a function), through the aliases (withheld), and not at all in `handlers`.
+    for (source, fixes) in [
+        (nested(3), 1),
+        (aliases(3), 0),
+        (handlers(3), 1),
+        (comma(3), 1),
+    ] {
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
+    }
+}
+
+/// #170 round 2 review: a write the moved reads could see withholds the fix in every file,
+/// checked or not (`// @ts-nocheck`, `.jsx`): any member written (an assignment of any kind,
+/// `++`/`--`, a destructuring assignment, a `for…of`/`for…in` head), since the object may be
+/// the props, a props member or an alias of either; a `delete`; a props object's binding
+/// written. TypeScript narrows by what is assigned (the `for…of` head below made
+/// `value.toUpperCase()` a TS2339 after the fix), and the moved read sees the new value (SSR
+/// rendered `<b>BEFORE</b>`, then threw after the fix).
+#[test]
+fn a_write_the_reads_could_see_withholds_the_fix() {
+    let writes = [
+        // The review's reproducer: a `for…of` head writes the prop.
+        "export function View(props: { inbox: { value: string } | { value: number } }) {\n  if (typeof props.inbox.value !== \"string\") return null;\n  const { value } = props.inbox;\n  for (props.inbox of [{ value: 42 }]) {\n    return <b>{value.toUpperCase()}</b>;\n  }\n  return <b>{value}</b>;\n}",
+        // A `for…in` head writes a member that narrows a number-or-string property.
+        "export function View(props: { inbox: { value: string | number; key: string } }) {\n  const { value } = props.inbox;\n  for (props.inbox.key in { a: 1 }) {\n    return <b>{value}</b>;\n  }\n  return <b>{value}</b>;\n}",
+        // A direct write, before or after the destructuring.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  props.inbox = { value: \"after\" };\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  props.inbox.value = \"after\";\n  return <b>{value}</b>;\n}",
+        // Through an alias of a props member.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  const alias = props.inbox;\n  alias.value = \"after\";\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  const box = props;\n  box.inbox[\"value\"] = \"after\";\n  return <b>{value}</b>;\n}",
+        // A compound assignment, an update, a destructuring assignment, a `delete`.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  props.inbox.value += \"!\";\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string; n: number } }) {\n  const { value } = props.inbox;\n  props.inbox.n++;\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  ({ value: props.inbox.value } = { value: \"after\" });\n  return <b>{value}</b>;\n}",
+        "export function View(props: { inbox: { value?: string } }) {\n  const { value } = props.inbox;\n  delete props.inbox.value;\n  return <b>{value}</b>;\n}",
+        // In a handler.
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  return <b onClick={() => { props.inbox.value = \"after\"; }}>{value}</b>;\n}",
+        // The parameter form: a member of a destructured local written, or any member.
+        "export function View({ value }: { value: { text: string } }) {\n  value.text = \"after\";\n  return <b>{value.text}</b>;\n}",
+        "const box = { n: 0 };\nexport function View({ value }: { value: string }) {\n  box.n++;\n  return <b>{value}</b>;\n}",
+    ];
+    for source in writes {
+        for header in ["", "// @ts-nocheck\n"] {
+            let source = format!("{header}{source}");
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        }
+    }
+    // JavaScript, no types.
+    for source in [
+        "export function View(props) {\n  const { value } = props.inbox;\n  for (props.inbox of [{ value: 42 }]) {}\n  return <b>{value}</b>;\n}",
+        "export function View(props) {\n  const { value } = props.inbox;\n  const alias = props.inbox;\n  alias.value = \"after\";\n  return <b>{value}</b>;\n}",
+    ] {
+        let diagnostics = check_in(RULE, source, false, solid_kernel::SourceType::jsx());
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // Controls: writes to plain locals only, and a declaration in a loop head, keep the fix.
+    for source in [
+        "export function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  let n = 0;\n  n += 1;\n  for (const x of [1]) n = x;\n  return <b>{value}{n}</b>;\n}",
+        "export function View({ value }: { value: string }) {\n  let count = 0;\n  count++;\n  return <b>{value}{count}</b>;\n}",
+    ] {
+        for header in ["", "// @ts-nocheck\n"] {
+            let source = format!("{header}{source}");
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+        }
+    }
+}

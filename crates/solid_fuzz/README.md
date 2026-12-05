@@ -77,15 +77,17 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    once more with no props), which must find no other difference. Under a first-render
    contract that declares `after_events`, the DOM the events leave (every handler run on the
    first render's state, the runtime's updates applied) is compared too;
-4. **the types**: where the input is a TypeScript file TypeScript checks (`.ts`, `.tsx`, no
-   `@ts-nocheck`), every configuration that accepts the original accepts the fixed source too
+4. **the types**: where the input is a TypeScript file (`.ts`, `.tsx`; not one opening with
+   the canonical `// @ts-nocheck` line: any other spelling, which TypeScript versions may read
+   apart, is left to the type half's TypeScript), every configuration that accepts the original accepts the fixed source too
    (`Failure::Types`: its first diagnostic and the configuration). `typecheck.cjs` runs four
    configurations, each in its own worker thread:
    - TypeScript 6.0.3 (`typescript`, in process) and 7.0.2 (`typescript7`, the native `tsc` on
      scratch files), both pinned in `packages/compiler`'s devDependencies;
    - each with `strictNullChecks` on and off;
-   - all under `strict`, Solid 2.0.4's JSX types and `jsxImportSource: "@solidjs/web"`, each
-     file a module of its own.
+   - all under `strict` and `noUncheckedIndexedAccess` (#170: a narrowing a fix loses on an
+     index signature's member shows only there), Solid 2.0.4's JSX types and
+     `jsxImportSource: "@solidjs/web"`, each file a module of its own.
 
    A fix to a file every configuration already rejects is not compared (most of the fuzzer's
    modules and the rule tests' untyped `props`). The reproductions in `fixes/` are written to
@@ -96,8 +98,9 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    Each distinct leading comment region is probed once, followed by a statement a checked file
    rejects. An input on which they disagree is flagged. Examples: `//` then a no-break space
    then `@ts-nocheck` (6 does not check, 7 does), and `@ts-nocheck2` (6 checks, 7 does not).
-   The gate's `KNOWN_PRAGMAS` list is exact (empty today): a new disagreement fails it, because
-   a rule that relies on TypeScript checking such a file must answer Unknown there;
+   The gate's `KNOWN_PRAGMAS` list is exact (one entry today:
+   `fixes/no-destructure-nocheck-digit.tsx`, written to disagree): a new disagreement fails it,
+   because a rule that relies on TypeScript checking such a file must answer Unknown there;
 5. **the directives** (`moved_directive`, under every contract: no compiler output shows what
    a linter or formatter reads): every next-node directive keeps the node it preceded. A
    comment spelled as one (`NEXT_NODE_DIRECTIVES`: `@ts-ignore`, `@ts-expect-error`,
@@ -288,6 +291,25 @@ half before and passes after (the rule offers the fragment alone there):
   TS18048, TS2339), `components-return-once-default-union.tsx` (B3: a default parameter of a
   union type: TS2339), `components-return-once-this-guard.tsx` (S1: a `this is` method guard,
   `props.shape.isCircle()`: TS2339).
+
+### Fixed findings (#170, #171: the round 2 review)
+
+Each a reproduction in `fixes/` that fails the gate before (on `5e6b1e0e`) and is offered no
+fix after:
+
+- `no-destructure-for-head.tsx`: a `for…of` head writing the prop (`for (props.inbox of …)`)
+  and a `for…in` head writing a member narrowed the property read the fix wrote: TS2339,
+  TS2551.
+- `no-destructure-write-nocheck.tsx` (under `// @ts-nocheck`) and
+  `no-destructure-write-alias.tsx` (`const alias = props.inbox; alias.value = …`): the moved
+  read rendered `<b>after</b>` where the local rendered `<b>before</b>`. `no-destructure` now
+  withholds its fix wherever the component writes a member, deletes, or writes a props binding,
+  in every file.
+- `prefer-for-sparse-binding.tsx`: a `const` holding an array literal made sparse
+  (`rows.length = 2`): `.map` skipped the hole, `<For>` rendered a row for it. `prefer-for` now
+  fixes only a dense array made where it is written (`Origins::dense_array`); a type-only
+  proof is reported without a fix (the type layer's reproductions, which this gate cannot
+  answer, are `solid_check`'s tests: `types.rs`, `prefer_for_type_only_proofs_report_without_a_fix`).
 
 ### Fixed findings (#146)
 

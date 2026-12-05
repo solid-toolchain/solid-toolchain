@@ -1,7 +1,8 @@
 //! The pack: entries survive a flush and a reopen; corrupt, truncated and other-version packs
 //! read as empty and are replaced; a flush merges what another writer flushed meanwhile; the
 //! size bound evicts the least recently used; concurrent writers never leave a pack that does
-//! not read, and every entry read is one that was written under its key.
+//! not read, and every entry read is one that was written under its key; a cache directory it
+//! creates is tagged a cache.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -235,5 +236,35 @@ fn projects_get_their_own_pack() {
         thread.join().unwrap();
     }
     assert_eq!(cache.len(), 800);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cache directory the cache creates is tagged a cache (`CACHEDIR.TAG`, with the
+/// specification's signature), so the type layer's program search skips it: in a project, the
+/// pack would otherwise change the key of the answers kept in it. One that already exists is
+/// left as it is (it may hold the user's other files).
+#[test]
+fn a_cache_directory_it_creates_is_tagged() {
+    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    let dir = scratch("tag");
+    let created = dir.join("project").join(".cache");
+    let cache = DiskCache::open(created.join("p.pack"), 1 << 20);
+    cache.put(1, value(1, 8));
+    assert!(cache.flush().unwrap().written);
+    let tag = std::fs::read(created.join("CACHEDIR.TAG")).unwrap();
+    assert!(
+        tag.starts_with(SIGNATURE),
+        "{}",
+        String::from_utf8_lossy(&tag)
+    );
+    // Only the cache's own directory, not the parents created with it.
+    assert!(!dir.join("project").join("CACHEDIR.TAG").exists());
+
+    let existing = dir.join("existing");
+    std::fs::create_dir_all(&existing).unwrap();
+    let cache = DiskCache::open(existing.join("p.pack"), 1 << 20);
+    cache.put(1, value(1, 8));
+    assert!(cache.flush().unwrap().written);
+    assert!(!existing.join("CACHEDIR.TAG").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

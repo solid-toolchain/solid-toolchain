@@ -54,6 +54,33 @@
 //! written (`onPick is not a function`); a local used as a tag (`<Icon />`), which the server
 //! build would call as a method (`props.Icon({...})`).
 //!
+//! Nor where a use would lose what TypeScript narrowed (#170), in a file it may check: a local
+//! keeps its narrowing inside a function created after the test and through an aliased
+//! condition (`const ok = typeof a === "string"`), a property read neither. So no fix where a
+//! use the fix replaces sits in a function (a handler, a callback) inside the one whose test
+//! narrowed the local, a sibling of the same destructuring, or (for a prop's value) what the
+//! access reads (`if (!props.inbox) return null;` before `const { a } = props.inbox`); where an
+//! aliased condition narrowed it; nor where a use is `typeof local` in a type (`typeof
+//! props.key` names the property's declared type). The tests are those the narrowing fact of
+//! `components-return-once` reads (`narrowing::Narrowing`): an `if`, loop or `?:` test (a test
+//! within a `do`'s body or a `for`'s initializer too), a `switch`, a logical operator's left,
+//! and whatever is given to a call made as a statement, an optional one too (an assertion
+//! function's: `assert(typeof a === "string")`), with the `const`s they read followed (an
+//! aliased condition, a destructured discriminant: `const { kind } = item`). Where that evidence
+//! is uncertain the fix is withheld: a `const` not found where it is looked for, and a pragma
+//! TypeScript versions read apart (`solid_semantic::pragmas::ambiguous`: whether TypeScript
+//! checks the file is unknowable).
+//!
+//! Nor, in any file (checked, unchecked or `// @ts-nocheck`), where the component writes
+//! anything the moved reads could see: a member written in any way (`=`, a compound
+//! assignment, `++`/`--`, a destructuring assignment's target, a `for…in`/`for…of` head:
+//! `for (props.inbox of list)`), since the object may be the props, a props member or an alias
+//! of either (`const box = props.inbox; box.value = …`); a `delete`; a props object's binding
+//! written (`props = other`); a replaced local written. TypeScript narrows a reference by what
+//! is assigned to it, and the read moved to the use sees the new value where the local kept
+//! the old one. Any member write withholds the fix, an unrelated object's too (`ref.current =
+//! el`): a cost in fixes for a rule with no alias tracking.
+//!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
 //! what destructuring props does.
@@ -67,8 +94,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::evaluation::static_chain;
 
+use super::narrowing::{self, Alias, Narrowing, Path, Root};
 use super::tracked::read_beyond_once;
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
+use crate::types::TypeScope;
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
 pub struct NoDestructure;
@@ -119,6 +148,7 @@ struct Member<'b, 'a> {
     declaration: &'b VariableDeclaration<'a>,
     pattern: &'b BindingPattern<'a>,
     /// The value as written (`props.inbox`), its root and the root's name.
+    init: &'b Expression<'a>,
     source: &'a str,
     root: SymbolId,
     root_name: &'b str,
@@ -323,6 +353,7 @@ impl<'a> Scan<'_, '_, 'a> {
                             statement,
                             declaration,
                             pattern: &declarator.id,
+                            init,
                             source: self.cx.text(init),
                             root: symbol,
                             root_name: root.name.as_str(),
@@ -333,12 +364,17 @@ impl<'a> Scan<'_, '_, 'a> {
             }
         }
         if !members.is_empty() {
-            self.members(component, &members);
+            self.members(component, &members, &props);
         }
     }
 
     /// The prop values destructured whose locals the JSX reads where the compiler tracks it.
-    fn members(&mut self, component: ComponentFn<'_, 'a>, members: &[Member<'_, 'a>]) {
+    fn members(
+        &mut self,
+        component: ComponentFn<'_, 'a>,
+        members: &[Member<'_, 'a>],
+        objects: &FxHashSet<SymbolId>,
+    ) {
         // Each local: its member, and the pattern it is bound by.
         let mut locals: FxHashMap<SymbolId, usize> = FxHashMap::default();
         for (index, member) in members.iter().enumerate() {
@@ -399,7 +435,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 "Destructuring `{source}` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `{name}` keeps the member read then, and never sees a new `{source}` from the parent nor a member replaced on it. Read the member where it is used{read}",
                 source = member.source
             );
-            let fix = self.member_fix(component, member);
+            let fix = self.member_fix(component, member, objects);
             self.found.push((member.pattern.span(), message, fix));
         }
     }
@@ -409,11 +445,18 @@ impl<'a> Scan<'_, '_, 'a> {
         &self,
         component: ComponentFn<'_, 'a>,
         member: &Member<'_, 'a>,
+        objects: &FxHashSet<SymbolId>,
     ) -> Option<Suggestion> {
-        if member.declaration.declarations.len() != 1 || self.reads_arguments(component) {
+        if member.declaration.declarations.len() != 1
+            || self.reads_arguments(component)
+            || self.coverage_unknowable()
+        {
             return None;
         }
         let mut accesses: FxHashMap<SymbolId, (String, bool)> = FxHashMap::default();
+        // What each local's access reads, as a reference TypeScript narrows (`props.inbox.a`).
+        let mut replaced: FxHashMap<SymbolId, Path<'a>> = FxHashMap::default();
+        let source = narrowing::path(self.cx, member.init);
         match member.pattern {
             BindingPattern::ObjectPattern(pattern) => {
                 if pattern.rest.is_some() {
@@ -426,10 +469,13 @@ impl<'a> Scan<'_, '_, 'a> {
                     let key = static_key(&property.key)?;
                     let access = member_access(key);
                     let plain = access.starts_with('.');
-                    accesses.insert(
-                        local.symbol_id.get()?,
-                        (format!("{}{access}", member.source), plain),
-                    );
+                    let symbol = local.symbol_id.get()?;
+                    accesses.insert(symbol, (format!("{}{access}", member.source), plain));
+                    if let Some(source) = &source {
+                        let mut path = source.clone();
+                        path.members.push(key);
+                        replaced.insert(symbol, path);
+                    }
                 }
             }
             // `const [first] = props.tags` iterates the value: `props.tags[0]` is the same read
@@ -438,11 +484,16 @@ impl<'a> Scan<'_, '_, 'a> {
             // prop's member) nor a type question prove a prop's member an array: no fix.
             _ => return None,
         }
-        let scoping = &self.cx.facts.scoping;
-        let mut uses = Uses::new(scoping, &accesses);
+        let props = narrowing::union_free_props(self.cx, component, false);
+        let narrow = Narrow::of(self.cx, component, &props, &accesses);
+        let mut uses = Uses::new(self.cx, &accesses, narrow);
         uses.root = Some((member.root_name, member.root));
+        uses.props = Some(objects);
         component.visit(&mut uses);
-        if uses.refused || !uses.complete(&accesses) {
+        if uses.refused
+            || !uses.complete(&accesses)
+            || uses.narrowing_lost(|symbol| replaced.get(&symbol), source.is_none())
+        {
             return None;
         }
         let mut edits = uses.edits;
@@ -464,6 +515,13 @@ impl<'a> Scan<'_, '_, 'a> {
                 .is_none_or(|scope| self.cx.reads_arguments().contains(&scope))
     }
 
+    /// Whether a pragma TypeScript versions may read apart leaves unknowable whether
+    /// TypeScript checks the file (`solid_semantic::pragmas::ambiguous`): what it narrows, which
+    /// the fixes keep, is unknowable too, so no fix.
+    fn coverage_unknowable(&self) -> bool {
+        self.cx.file_type_scope() == Some(TypeScope::Unknown)
+    }
+
     /// The parameter rewritten to `props` and every use of its locals to a property access.
     fn fix(
         &self,
@@ -474,10 +532,10 @@ impl<'a> Scan<'_, '_, 'a> {
         if parameter.initializer.is_some()
             || pattern.rest.is_some()
             || self.reads_arguments(component)
+            || self.coverage_unknowable()
         {
             return None;
         }
-        let scoping = &self.cx.facts.scoping;
         // Each local's symbol, and the access it becomes.
         let mut accesses: FxHashMap<SymbolId, (String, bool)> = FxHashMap::default();
         for property in &pattern.properties {
@@ -500,10 +558,17 @@ impl<'a> Scan<'_, '_, 'a> {
             };
             accesses.insert(local.symbol_id.get()?, (access, plain));
         }
-        let mut uses = Uses::new(scoping, &accesses);
+        let none = narrowing::Props::default();
+        let narrow = Narrow::of(self.cx, component, &none, &accesses);
+        let mut uses = Uses::new(self.cx, &accesses, narrow);
         uses.check_props = true;
         component.visit(&mut uses);
-        if uses.refused || uses.spells_props || !uses.complete(&accesses) {
+        // `props` is no binding before the fix: only what the locals were narrowed by is lost.
+        if uses.refused
+            || uses.spells_props
+            || !uses.complete(&accesses)
+            || uses.narrowing_lost(|_| None, false)
+        {
             return None;
         }
         let mut edits = uses.edits;
@@ -539,7 +604,7 @@ fn statement_removal(source: &str, span: Span) -> Span {
 
 /// The uses of destructured locals in a component, as the edits that turn them into property
 /// accesses; refused when one is not a plain read.
-struct Uses<'s> {
+struct Uses<'s, 'c, 'a> {
     scoping: &'s oxc_semantic::Scoping,
     locals: &'s FxHashMap<SymbolId, (String, bool)>,
     edits: Vec<Edit>,
@@ -555,17 +620,132 @@ struct Uses<'s> {
     callees: FxHashSet<ReferenceId>,
     /// The functions around the walk: the component's own is the first.
     functions: u32,
+    /// The type queries around the walk (`typeof local` written in a type).
+    types: u32,
+    /// What TypeScript narrows in the component; `None` in a file it does not check.
+    narrow: Option<Narrow<'s, 'c, 'a>>,
+    /// The props objects (the root the replaced reads start at, and what Solid derives from
+    /// it), whose binding a write replaces.
+    props: Option<&'s FxHashSet<SymbolId>>,
     scopes: Scopes,
     refused: bool,
 }
 
-impl<'s> Uses<'s> {
-    fn new(
-        scoping: &'s oxc_semantic::Scoping,
+/// What TypeScript narrows in a component (#170), for [`Uses::narrowing_lost`]. A local is a
+/// `const` (or a parameter never assigned), whose narrowing TypeScript keeps inside a function
+/// created after it and through an aliased condition (`const ok = typeof a === "string"`); the
+/// property read written in its place is narrowed only in the function that tests it, and never
+/// through an alias. The tests ([`Narrowing`], the evidence `components-return-once` reads too)
+/// are the walk's: an `if`, loop or `?:` test, a `switch`'s discriminant or a case's test, a
+/// logical operator's left, and a reference given to a call made as a statement or holding the
+/// method it calls (an assertion function's, `asserts this`: every argument but a function, of
+/// any shape, `assert(typeof a === "string")`, an optional call's too). Each is read whole, once:
+/// a test within the one last read is that one's. A `const` a test reads is followed
+/// ([`narrowing::alias`]: an aliased condition, a destructured discriminant), the locals the fix
+/// replaces excepted (their own narrowing is the walk's). Uncertain evidence withholds the fix:
+/// a `const` not found. A write the reads could see withholds it in any file, whatever this
+/// finds ([`Uses`]' `refused`).
+struct Narrow<'s, 'c, 'a> {
+    cx: &'s CheckCx<'c, 'a>,
+    props: &'s narrowing::Props,
+    /// The locals the fix replaces: never followed as an alias.
+    locals: &'s FxHashMap<SymbolId, (String, bool)>,
+    /// The component's own statements, where a `const` a test reads before the walk reaches it
+    /// is looked for ([`narrowing::alias`]), then the module's.
+    body: &'s [Statement<'a>],
+    /// What the tests of the component's own code narrow: lost in every function in it.
+    outer: Narrowing<'s, 'c, 'a>,
+    /// What the tests of the functions in it narrow: lost in the functions inside those.
+    inner: Narrowing<'s, 'c, 'a>,
+    /// What each `const` the walk met narrows by itself, and the names it reads, as a test
+    /// reading it follows them ([`Alias::Narrows`]).
+    consts: FxHashMap<SymbolId, (Vec<Path<'a>>, Vec<SymbolId>)>,
+    /// The span of the test last read (a test within it is that one's: a loop's test is read
+    /// before its body or initializer, which may hold tests of their own), and the end of the
+    /// `const`'s initializer being walked.
+    test: (u32, u32),
+    const_end: u32,
+    /// A test read a `const` whose initializer was not found: anything may be narrowed.
+    unknown: bool,
+    /// Each use replaced: its local, and the functions around it.
+    uses: Vec<(SymbolId, u32)>,
+}
+
+impl<'s, 'c, 'a> Narrow<'s, 'c, 'a> {
+    /// `None` in a file TypeScript does not check (its pragma or its dialect): nothing to keep.
+    fn of(
+        cx: &'s CheckCx<'c, 'a>,
+        component: ComponentFn<'s, 'a>,
+        props: &'s narrowing::Props,
         locals: &'s FxHashMap<SymbolId, (String, bool)>,
+    ) -> Option<Self> {
+        (cx.file_type_scope() != Some(TypeScope::Unchecked)).then(|| Self {
+            cx,
+            props,
+            locals,
+            body: component.statements(),
+            outer: Narrowing::new(cx, props),
+            inner: Narrowing::new(cx, props),
+            consts: FxHashMap::default(),
+            test: (0, 0),
+            const_end: 0,
+            unknown: false,
+            uses: Vec::new(),
+        })
+    }
+
+    /// `test`, in `functions` functions (the component's own: 1), unless it lies in the test
+    /// last read.
+    fn test(&mut self, test: &Expression<'a>, functions: u32) {
+        let span = test.span();
+        if self.test.0 <= span.start && span.end <= self.test.1 {
+            return;
+        }
+        self.test = (span.start, span.end);
+        let (cx, body, consts, locals) = (self.cx, self.body, &self.consts, self.locals);
+        let module = &cx.module.program.body[..];
+        let lookup = |symbol: SymbolId| {
+            if locals.contains_key(&symbol) {
+                return Alias::None;
+            }
+            match consts.get(&symbol) {
+                Some((paths, reads)) => Alias::Narrows { paths, reads },
+                None => narrowing::alias(cx, body, module, symbol),
+            }
+        };
+        let narrowing = if functions <= 1 {
+            &mut self.outer
+        } else {
+            &mut self.inner
+        };
+        if !narrowing.test(test, &lookup) {
+            self.unknown = true;
+        }
+    }
+
+    /// A `const` `symbol` initialized to `init`: what a test reading it narrows by itself, and
+    /// the names it reads ([`Narrowing::narrows`]), followed when a test reads it. Not within
+    /// another one's initializer (each initializer is read once: such a `const` is looked for
+    /// as any other, and found nowhere).
+    fn constant(&mut self, symbol: SymbolId, init: &Expression<'a>) {
+        let span = init.span();
+        if span.start < self.const_end {
+            return;
+        }
+        self.const_end = span.end;
+        let narrows = Narrowing::new(self.cx, self.props).narrows(init);
+        self.consts.insert(symbol, narrows);
+    }
+}
+
+impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
+    fn new(
+        cx: &'s CheckCx<'c, 'a>,
+        locals: &'s FxHashMap<SymbolId, (String, bool)>,
+        narrow: Option<Narrow<'s, 'c, 'a>>,
     ) -> Self {
         Self {
-            scoping,
+            scoping: &cx.facts.scoping,
             locals,
             edits: Vec::new(),
             shorthands: FxHashSet::default(),
@@ -574,9 +754,66 @@ impl<'s> Uses<'s> {
             root: None,
             callees: FxHashSet::default(),
             functions: 0,
+            types: 0,
+            narrow,
+            props: None,
             scopes: Scopes::default(),
             refused: false,
         }
+    }
+
+    /// A use of `symbol` replaced here.
+    fn used(&mut self, symbol: SymbolId) {
+        if let Some(narrow) = &mut self.narrow {
+            narrow.uses.push((symbol, self.functions));
+        }
+    }
+
+    fn tested(&mut self, test: &Expression<'a>) {
+        let functions = self.functions;
+        if let Some(narrow) = &mut self.narrow {
+            narrow.test(test, functions);
+        }
+    }
+
+    /// Whether a use replaced reads, where it is, a narrowing the local had and the access
+    /// does not (#170): one narrowed through an aliased condition, anywhere; one narrowed by a
+    /// test of a function around the use's own (the component's code, for a use in a handler
+    /// or a callback). Read on the local ([`narrowing::Narrowed::reads`]: a sibling of a
+    /// narrowed local of the same destructuring too), and on what the access reads
+    /// (`replaced`: `props.inbox.a`, which a test of `props.inbox` narrowed where the
+    /// destructuring read it). `unplaced`: what an access reads is not known. Never in a file
+    /// TypeScript does not check.
+    fn narrowing_lost<'r>(
+        &self,
+        replaced: impl Fn(SymbolId) -> Option<&'r Path<'a>>,
+        unplaced: bool,
+    ) -> bool
+    where
+        'a: 'r,
+    {
+        let Some(narrow) = &self.narrow else {
+            return false;
+        };
+        if narrow.unknown {
+            return true;
+        }
+        let cx = narrow.cx;
+        narrow.uses.iter().any(|&(symbol, functions)| {
+            solid_kernel::work::tick();
+            let local = Path {
+                root: Root::Symbol(symbol),
+                members: Vec::new(),
+            };
+            let access = replaced(symbol);
+            let reads = |narrowed: &narrowing::Narrowed<'a>| {
+                narrowed.reads(cx, &local) || access.is_some_and(|path| narrowed.reads(cx, path))
+            };
+            reads(&narrow.outer.aliased)
+                || reads(&narrow.inner.aliased)
+                || (functions > 1 && (unplaced || reads(&narrow.outer.narrowed)))
+                || (functions > 2 && reads(&narrow.inner.narrowed))
+        })
     }
 
     fn local(
@@ -624,7 +861,7 @@ impl<'s> Uses<'s> {
     }
 }
 
-impl<'a> Visit<'a> for Uses<'_> {
+impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
@@ -664,6 +901,9 @@ impl<'a> Visit<'a> for Uses<'_> {
             let replacement = format!("{}: {access}", value.name);
             self.shorthands.insert(reference);
             self.edits.push(Edit::new(property.span, replacement));
+            if let Some(symbol) = self.scoping.get_reference(reference).symbol_id() {
+                self.used(symbol);
+            }
             return;
         }
         walk::walk_object_property(self, property);
@@ -674,15 +914,35 @@ impl<'a> Visit<'a> for Uses<'_> {
         if self.check_props && identifier.name == "props" && local.is_none() {
             self.spells_props = true;
         }
+        // A props object's binding written (`props = other`, `for (props of list)`): the reads
+        // moved to the uses would read another object.
+        if let Some(props) = self.props
+            && let Some(reference) = identifier.reference_id.get()
+            && let reference = self.scoping.get_reference(reference)
+            && reference.is_write()
+            && reference
+                .symbol_id()
+                .is_some_and(|symbol| props.contains(&symbol))
+        {
+            self.refused = true;
+        }
         let Some((reference, (access, _))) = local else {
             return;
         };
         if self.shorthands.contains(&reference) {
             return;
         }
-        if self.scoping.get_reference(reference).is_write() || !self.root_in_reach() {
+        // `typeof local` in a type: `typeof props.key` may type otherwise (the property's
+        // declared type, not the local's; an index's under `noUncheckedIndexedAccess`).
+        if self.scoping.get_reference(reference).is_write()
+            || !self.root_in_reach()
+            || self.types > 0
+        {
             self.refused = true;
             return;
+        }
+        if let Some(symbol) = self.scoping.get_reference(reference).symbol_id() {
+            self.used(symbol);
         }
         let access = if self.callees.contains(&reference) {
             format!("(0, {access})")
@@ -709,6 +969,120 @@ impl<'a> Visit<'a> for Uses<'_> {
         walk::walk_call_expression(self, call);
     }
 
+    fn visit_ts_type_query(&mut self, query: &TSTypeQuery<'a>) {
+        self.types += 1;
+        walk::walk_ts_type_query(self, query);
+        self.types -= 1;
+    }
+
+    // The tests TypeScript narrows by ([`Narrow`]), each before its walk.
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.tested(&statement.test);
+        walk::walk_if_statement(self, statement);
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.tested(&statement.test);
+        walk::walk_while_statement(self, statement);
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        // Its body runs before its test, but a `continue` there reaches the test first.
+        self.tested(&statement.test);
+        walk::walk_do_while_statement(self, statement);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(test) = &statement.test {
+            self.tested(test);
+        }
+        walk::walk_for_statement(self, statement);
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.tested(&statement.discriminant);
+        walk::walk_switch_statement(self, statement);
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        if let Some(test) = &case.test {
+            self.tested(test);
+        }
+        walk::walk_switch_case(self, case);
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.tested(&conditional.test);
+        walk::walk_conditional_expression(self, conditional);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        self.tested(&logical.left);
+        walk::walk_logical_expression(self, logical);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        // An assertion function narrows what it is given (`assert(x)`, `assert(typeof x ===
+        // "string")`, `assertString?.(x)`), an `asserts this` method its object (`x.check()`):
+        // every argument but a function, and the callee's object, read as tests.
+        if self.narrow.is_some()
+            && let Some(call) = statement_call(&statement.expression)
+        {
+            if let Some(member) = unwrap_ts(&call.callee).as_member_expression() {
+                self.tested(member.object());
+            }
+            for argument in &call.arguments {
+                if let Some(argument) = argument.as_expression()
+                    && !matches!(
+                        unwrap_ts(argument),
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    )
+                {
+                    self.tested(argument);
+                }
+            }
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    // A write the fix's reads could see (#170): any member written (an assignment of any kind,
+    // `++`/`--`, a destructuring assignment's or a `for…in`/`for…of` head's target), since
+    // the object may be the props, a props member or an alias of either (`const box =
+    // props.inbox; box.value = …`), and TypeScript narrows a reference by what it assigns. In
+    // every file, checked or not: the write also changes what the moved read sees.
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if !matches!(
+            target,
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(_)
+        ) {
+            self.refused = true;
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == UnaryOperator::Delete {
+            self.refused = true;
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(narrow) = &mut self.narrow
+            && let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+            && self.scoping.symbol_flags(symbol).is_const_variable()
+            && let Some(init) = &declarator.init
+            && !matches!(
+                init.without_parentheses(),
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            )
+        {
+            narrow.constant(symbol, init);
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
         self.callee(&tagged.tag);
         walk::walk_tagged_template_expression(self, tagged);
@@ -733,5 +1107,18 @@ impl<'a> Visit<'a> for Uses<'_> {
             self.refused = true;
         }
         walk::walk_jsx_member_expression_object(self, object);
+    }
+}
+
+/// The call an expression statement makes, through parentheses, type syntax and an optional
+/// chain (`assert(x)`, `assertString?.(x)`, `(x.check)()`).
+fn statement_call<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b CallExpression<'a>> {
+    match unwrap_ts(expression) {
+        Expression::CallExpression(call) => Some(call),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::CallExpression(call) => Some(call),
+            _ => None,
+        },
+        _ => None,
     }
 }

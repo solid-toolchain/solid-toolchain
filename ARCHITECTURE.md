@@ -611,7 +611,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
   `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in
   a function of the component's own (a handler: with the prop absent, the error names the
-  callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61). It owns destructuring props; `solid/reactivity` the reads bound whole
+  callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61).
+  No fix, in any file, where the component writes what a moved read could see: any member
+  written (an assignment of any kind, `++`/`--`, a destructuring assignment's or a
+  `for…in`/`for…of` head's target), a `delete`, a props object's binding or a replaced local
+  written; nor where TypeScript's narrowing of a local would be lost, or whether TypeScript
+  checks the file is unknowable (a pragma its versions read apart) (#170). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
 - `solid/no-innerhtml` (security): on a native element a web renderer lays out, `innerHTML`
   (or `prop:innerHTML`) whose value is not proven to be text the program writes (the text
@@ -736,12 +741,15 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over a receiver proven an array (`Origins::is_array`, or the type layer's
-  `Ask::ArrayMap`; unknown: silent), but not a plain list (evaluating
+  `Ask::ArrayMap`; unknown: silent; either only where TypeScript checks the module, #171,
+  unless the receiver is a dense array the facts prove, `Origins::dense_array`), but not a plain list (evaluating
   it subscribes to nothing, and its mutation re-runs nothing; a literal of constants, or a
   `const` holding one: `Origins::constant_array`; a fresh array the built-ins make from values
   that read nothing, `Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`:
   `Origins::built_array`, the evaluation fact; Solid 2.0.4 runs each row of such a `.map`
-  once, as `<For>` does); fixed to `<For each>` when `For` is the
+  once, as `<For>` does); fixed to `<For each>` only over a dense array made where it is
+  written (an array literal without a hole, `Array.from`, `Object.keys`/`values`/`entries`, an
+  array method of one: no type trusted, no binding followed), when `For` is the
   built-in there (imported by the same fix when unbound, so TypeScript resolves it:
   `CheckCx::built_ins_for_fix`), for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor). No fix inside JSX a user
@@ -2768,7 +2776,14 @@ compiles of a module still share an entry).
   knows of the TypeScript programs that hold it (`Host::programs`). A rule that leaves checked
   files to TypeScript reads `Unknown` as checked (`TypeScope::may_be_checked`): it reports
   only what TypeScript would not, whatever the answer. `Unchecked` is a proof, so it is
-  answered only where no program can check the file. The host's answer comes from
+  answered only where no program can check the file. A leading comment that is, as a whole, a
+  directive line naming `@ts-check`/`@ts-nocheck` not spelled canonically (`// @ts-nocheck2`,
+  `//\u{a0}@ts-check`: `solid_semantic::pragmas::ambiguous`) may be read by TypeScript 6 and
+  not 7, or the reverse, so whether TypeScript checks the file is unknowable: every rule
+  declaring `Needs::COVERAGE` is silent there (`solid_check::run_typed`, `no-accessor-as-prop`
+  alike), neither reporting nor asking the host, and no fix resting on narrowing or a type
+  answer is offered. Prose that mentions a pragma is no directive line and never changes the
+  coverage. The host's answer comes from
   `Resolver::js_programs` (`solid_resolve::programs`): every JSON-ish file of the workspace
   `tsc -p` may open (any `*.json`/`*.jsonc`/`*.json5`, any `tsconfig*`/`jsconfig*` file) (`NodeResolver::set_workspace`: `solid-check`'s root, the language server's
   folders, the Vite workspace root through the compiler's `setConfigRoots`), searched from the
@@ -2874,6 +2889,20 @@ compiles of a module still share an entry).
     unknown. The program's own semantics decide, so a config tsc reads differently than the
     coverage's search does (`checkJs: false` over a package base's `true`, an option in the
     wrong case) is answered as tsc answers.
+  - Coverage as the premise of a typed answer (#171): a report or fix granted on what the
+    declared types say of a value needs those types to be TypeScript's check of what runs:
+    `prefer-for` on `Ask::ArrayMap` (or an array-typed assertion) reports, and never fixes,
+    and only with `Ask::Checked` asked with it (yes: a project holds the module and checks it,
+    no `noCheck`, `checkJs` for JavaScript; never asked under `// @ts-nocheck` or a pragma
+    TypeScript 6 and 7 read apart, `pragmas::ambiguous`): a value declared `string[]` may come
+    through a local function, a cast, an ambient declaration, `JSON.parse` or an unchecked
+    caller, so its `<For>` fix rests on the facts alone (`Origins::dense_array`: a dense array
+    made where it is written). Left alone on purpose, since no answer of theirs grants a fix
+    that changes behavior: `Ask::Accessor` (`reactivity` reports a
+    read once, no fix), `Ask::Any` (`event-handlers`: whether TypeScript checks a spread
+    element's attributes, a coverage question itself), `Ask::Rejected` (what TypeScript reports:
+    an unchecked file reports nothing, answered no by design), and the host's link and build
+    questions (never the type layer's).
   - `Ask::Rejected(Codes)` (`Question::rejected`; two forms on `CheckCx`, chosen by what the
     rule proved: the non-gate `report_unless_rejected` reports on no and unknown, for a value
     form proven accepted; the gate `report_where_accepted` reports only on no, unasked in a file

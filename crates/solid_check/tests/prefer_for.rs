@@ -5,11 +5,11 @@ use support::*;
 
 const RULE: &str = "solid/prefer-for";
 
-/// The rule with a type layer that answers [`Ask::ArrayMap`] yes: every receiver typed an
-/// array.
+/// The rule with a type layer that answers [`Ask::ArrayMap`] yes, every receiver typed an
+/// array, and [`Ask::Checked`] (asked with it, #171) yes.
 fn arrays(source: &str) -> Vec<Diagnostic> {
     check_typed(RULE, source, |ask, _| {
-        assert_eq!(ask, Ask::ArrayMap);
+        assert!(matches!(ask, Ask::ArrayMap | Ask::Checked), "{ask:?}");
         Answer::Yes
     })
     .0
@@ -35,43 +35,42 @@ fn fixed_array(source: &str) -> String {
 
 #[test]
 fn map_child() {
-    let source = "function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }";
+    let source = "function List(props) { return <ul>{[...props.items].map((item) => <li>{item.name}</li>)}</ul>; }";
     assert_eq!(
         spans(source, &arrays(source)),
-        ["props.items.map((item) => <li>{item.name}</li>)"]
+        ["[...props.items].map((item) => <li>{item.name}</li>)"]
     );
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nfunction List(props) { return <ul><For each={props.items}>{(item) => <li>{item.name}</li>}</For></ul>; }"
+        "import { For } from \"solid-js\";\nfunction List(props) { return <ul><For each={[...props.items]}>{(item) => <li>{item.name}</li>}</For></ul>; }"
     );
 }
 
 #[test]
 fn optional_chain_and_function_callback() {
-    let source =
-        "export const a = <ul>{items()?.map(function (item) { return <li>{item}</li>; })}</ul>;";
+    let source = "export const a = (props) => <ul>{Array.from(props.items())?.map(function (item) { return <li>{item}</li>; })}</ul>;";
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nexport const a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
+        "import { For } from \"solid-js\";\nexport const a = (props) => <ul><For each={Array.from(props.items())}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
     );
 }
 
 #[test]
 fn with_an_index() {
-    let source = "export const a = <ol>{rows.map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
+    let source = "export const a = (props) => <ol>{[...props.rows].map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
     let diagnostics = arrays(source);
     assert!(diagnostics[0].message.contains("`i` becomes `i()`"));
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nexport const a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
+        "import { For } from \"solid-js\";\nexport const a = (props) => <ol><For each={[...props.rows]}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
     );
 }
 
 #[test]
 fn without_a_parameter() {
     assert_eq!(
-        fixed_array("let C = (props) => <ol>{props.data.map(() => <li />)}</ol>;"),
-        "import { For } from \"solid-js\";\nlet C = (props) => <ol><For each={props.data}>{() => <li />}</For></ol>;"
+        fixed_array("let C = (props) => <ol>{[...props.data].map(() => <li />)}</ol>;"),
+        "import { For } from \"solid-js\";\nlet C = (props) => <ol><For each={[...props.data]}>{() => <li />}</For></ol>;"
     );
 }
 
@@ -80,11 +79,11 @@ fn reported_without_a_fix() {
     for source in [
         // A rest, `.map`'s array, an index pattern, default or write, `arguments`.
         "let C = (props) => <ol>{props.data.map((...args) => <li>{args[0].text}</li>)}</ol>;",
-        "const a = <ol>{rows.map((row, i, all) => <li>{all.length}</li>)}</ol>;",
-        "const a = <ol>{rows.map((row, [i]) => <li>{i}</li>)}</ol>;",
-        "const a = <ol>{rows.map((row, i = 0) => <li>{i}</li>)}</ol>;",
-        "const a = <ol>{rows.map((row, i) => <li>{(i += 1)}</li>)}</ol>;",
-        "const a = <ol>{rows.map(function (row) { return <li>{arguments[1]}</li>; })}</ol>;",
+        "const a = (props) => <ol>{props.rows.map((row, i, all) => <li>{all.length}</li>)}</ol>;",
+        "const a = (props) => <ol>{props.rows.map((row, [i]) => <li>{i}</li>)}</ol>;",
+        "const a = (props) => <ol>{props.rows.map((row, i = 0) => <li>{i}</li>)}</ol>;",
+        "const a = (props) => <ol>{props.rows.map((row, i) => <li>{(i += 1)}</li>)}</ol>;",
+        "const a = (props) => <ol>{props.rows.map(function (row) { return <li>{arguments[1]}</li>; })}</ol>;",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
@@ -96,19 +95,18 @@ fn reported_without_a_fix() {
 #[test]
 fn for_not_the_built_in_no_fix() {
     for source in [
-        "import { For } from './my-for';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
-        "function A(props) { const For = props.for; return <ul>{rows.map((row) => <li>{row}</li>)}</ul>; }",
+        "import { For } from './my-for';\nconst a = (props) => <ul>{props.rows.map((row) => <li>{row}</li>)}</ul>;",
+        "function A(props) { const For = props.for; return <ul>{props.rows.map((row) => <li>{row}</li>)}</ul>; }",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
     // A type named `For` at the top level: the import the fix would add redeclares it.
-    let source = "import type { For } from './types';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;";
+    let source = "import type { For } from './types';\nconst a = (props) => <ul>{props.rows.map((row) => <li>{row}</li>)}</ul>;";
     assert!(arrays(source)[0].suggestions.is_empty(), "{source}");
     // Solid's own `For` is the built-in.
-    let source =
-        "import { For } from 'solid-js';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;";
+    let source = "import { For } from 'solid-js';\nconst a = (props) => <ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul>;";
     assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
 }
 
@@ -120,19 +118,19 @@ fn for_not_the_built_in_no_fix() {
 #[test]
 fn inside_a_user_component_no_fix() {
     for source in [
-        "function A(props) { return <Card>{rows.map((row) => <li>{row}</li>)}</Card>; }",
-        "function A(props) { return <Card>x<ul>{rows.map((row) => <li>{row}</li>)}</ul></Card>; }",
-        "function A(props) { return <Card footer={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
-        "function A(props) { return <ui.Card>{rows.map((row) => <li>{row}</li>)}</ui.Card>; }",
-        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><Card>{rows.map((row) => <li>{row}</li>)}</Card></Show>; }",
+        "function A(props) { return <Card>{props.rows.map((row) => <li>{row}</li>)}</Card>; }",
+        "function A(props) { return <Card>x<ul>{props.rows.map((row) => <li>{row}</li>)}</ul></Card>; }",
+        "function A(props) { return <Card footer={<ul>{props.rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        "function A(props) { return <ui.Card>{props.rows.map((row) => <li>{row}</li>)}</ui.Card>; }",
+        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><Card>{props.rows.map((row) => <li>{row}</li>)}</Card></Show>; }",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
     for source in [
-        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><ul>{rows.map((row) => <li>{row}</li>)}</ul></Show>; }",
-        "export function A(props) { return <><Card /><ul>{rows.map((row) => <li>{row}</li>)}</ul></>; }",
+        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul></Show>; }",
+        "export function A(props) { return <><Card /><ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul></>; }",
     ] {
         assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
     }
@@ -201,7 +199,7 @@ fn a_deep_member_chain_does_not_overflow_a_worker() {
         16_500
     };
     let source = format!(
-        "export const e = <div>{{props{}.map((v) => <i>{{v}}</i>)}}</div>;",
+        "export const e = (props) => <div>{{props{}.map((v) => <i>{{v}}</i>)}}</div>;",
         ".a".repeat(size)
     );
     let count = std::thread::Builder::new()
@@ -221,7 +219,7 @@ fn a_receiver_not_proven_an_array_is_not_reported() {
     for source in [
         "export function List(props) { return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>; }",
         "export function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }",
-        "export const a = <ul>{items()?.map((item) => <li>{item}</li>)}</ul>;",
+        "export function List(props) { return <ul>{props.items()?.map((item) => <li>{item}</li>)}</ul>; }",
     ] {
         // No type layer: unknown, nothing.
         assert_none(RULE, source);
@@ -232,26 +230,45 @@ fn a_receiver_not_proven_an_array_is_not_reported() {
             check_typed(RULE, &source, |_, _| Answer::No).0.is_empty(),
             "{source}"
         );
-        // Typed an array: reported, with the fix.
+        // Typed an array: reported, without a fix (#171: a declared type is no proof of
+        // what runs, nor of a dense array).
         let typed = arrays(&source);
         assert_eq!(typed.len(), 1, "{source}");
-        assert_eq!(typed[0].suggestions.len(), 1, "{source}");
+        assert!(typed[0].suggestions.is_empty(), "{source}");
     }
 }
 
-/// Controls for L2: receivers the facts prove arrays are reported with the fix, unasked.
+/// Controls for L2: receivers the facts prove dense arrays are reported with the fix, unasked;
+/// arrays the facts prove but not dense ones (a binding, which code may make sparse:
+/// `rows.length = 1`), without it (#171).
 #[test]
 fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
+    for source in [
+        "function A() { const ROWS = [{ id: first() }]; return <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>; }",
+        "export const a = <ul>{(rows() as string[]).map((row) => <li>{row}</li>)}</ul>;",
+        "export const a = <ul>{Array(count()).map((row) => <li>{row}</li>)}</ul>;",
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, |_, _| {
+            panic!("asked about a proven array: {source}")
+        });
+        assert!(pending.is_empty(), "{source}");
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
     for (source, each) in [
         // An array literal whose items are not constants.
         (
             "export const a = <ul>{[first(), second()].map((item) => <li>{item}</li>)}</ul>;",
             "[first(), second()]",
         ),
-        // A `const` holding one, mapped to elements that read a signal.
+        // A spread leaves no hole, whatever it iterates.
         (
-            "function A() { const ROWS = [{ id: first() }]; return <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>; }",
-            "ROWS",
+            "export const a = <ul>{[...rows()].map((item) => <li>{item}</li>)}</ul>;",
+            "[...rows()]",
+        ),
+        (
+            "export const a = <ul>{[...rows()].filter(Boolean).map((item) => <li>{item}</li>)}</ul>;",
+            "[...rows()].filter(Boolean)",
         ),
         // `Array.from` and an array method's result.
         (
@@ -273,14 +290,17 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
     }
 }
 
-/// Control for L2: a `createSignal<T[]>` accessor's `.map` is reported with the fix where the
-/// type layer proves the array (asked at the `map` token).
+/// Control for L2: a `createSignal<T[]>` accessor's `.map` is reported where the type layer
+/// proves the array (asked at the `map` token), without a fix: a declared type proves no dense
+/// array (#171).
 #[test]
-fn a_typed_signal_array_is_reported_with_the_fix() {
+fn a_typed_signal_array_is_reported_without_the_fix() {
     let source = "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((row) => <li>{row}</li>)}</ul>; }";
     assert_none(RULE, source);
     let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
-        assert_eq!((ask, token), (Ask::ArrayMap, "map"));
+        if ask != Ask::Checked {
+            assert_eq!((ask, token), (Ask::ArrayMap, "map"));
+        }
         Answer::Yes
     });
     assert_eq!(pending.len(), 1);
@@ -288,10 +308,7 @@ fn a_typed_signal_array_is_reported_with_the_fix() {
         spans(source, &diagnostics),
         ["rows().map((row) => <li>{row}</li>)"]
     );
-    assert_eq!(
-        diagnostics[0].suggestions[0].apply(source),
-        "import { createSignal, For } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul><For each={rows()}>{(row) => <li>{row}</li>}</For></ul>; }"
-    );
+    assert!(diagnostics[0].suggestions.is_empty());
 }
 
 /// #118: inside a component of this module that inserts the prop in place (read once, as a
@@ -301,61 +318,61 @@ fn a_typed_signal_array_is_reported_with_the_fix() {
 fn inside_a_component_that_inserts_in_place_fix() {
     let fixed = |source: &str| arrays(source)[0].suggestions.len();
     for source in [
-        "function Box(props) { return <div class={props.class}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "const Box = (props) => <section><h1>{props.title}</h1>{props.children}</section>;\nexport function A() { return <Box title=\"t\">x<ul>{rows.map((row) => <li>{row}</li>)}</ul></Box>; }",
+        "function Box(props) { return <div class={props.class}>{props.children}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
+        "const Box = (props) => <section><h1>{props.title}</h1>{props.children}</section>;\nexport function A(props) { return <Box title=\"t\">x<ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul></Box>; }",
         // An attribute's prop, inserted in place.
-        "function Card(props) { return <div><header>{props.header}</header>{props.children}</div>; }\nexport function A() { return <Card header={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        "function Card(props) { return <div><header>{props.header}</header>{props.children}</div>; }\nexport function A(props) { return <Card header={<ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul>} />; }",
         // Never read: nothing is created either way.
-        "function Empty(props) { return <hr />; }\nexport function A() { return <Empty>{rows.map((row) => <li>{row}</li>)}</Empty>; }",
+        "function Empty(props) { return <hr />; }\nexport function A(props) { return <Empty>{[...props.rows].map((row) => <li>{row}</li>)}</Empty>; }",
         // Through another component proven in place, declared later.
-        "function Outer(props) { return <Inner>{props.children}</Inner>; }\nexport function A() { return <Outer>{rows.map((row) => <li>{row}</li>)}</Outer>; }\nfunction Inner(props) { return <main>{props.children}</main>; }",
+        "function Outer(props) { return <Inner>{props.children}</Inner>; }\nexport function A(props) { return <Outer>{[...props.rows].map((row) => <li>{row}</li>)}</Outer>; }\nfunction Inner(props) { return <main>{props.children}</main>; }",
         // A fragment or a built-in's children on the way to the native parent.
-        "import { Show } from 'solid-js';\nfunction Box(props) { return <><Show when={props.on}><div>{props.children}</div></Show></>; }\nexport function A() { return <Box on>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "import { Show } from 'solid-js';\nfunction Box(props) { return <><Show when={props.on}><div>{props.children}</div></Show></>; }\nexport function A(props) { return <Box on>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
         // A nested `function` has `arguments` of its own; a local named `arguments` is no alias.
-        "function Box(props) { function log() { return arguments.length; } return <div onClick={log}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props: { children: any }) { return <div>{props.children as any}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { function log() { return arguments.length; } return <div onClick={log}>{props.children}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props: { children: any }) { return <div>{props.children as any}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
     ] {
         assert_eq!(fixed(source), 1, "{source}");
     }
     for source in [
         // Read without inserting, or read elsewhere too.
-        "function Peek(props) { const c = props.children; return <div />; }\nexport function A() { return <Peek>{rows.map((row) => <li>{row}</li>)}</Peek>; }",
-        "function Box(props) { return <div>{props.children}{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { createEffect(() => props.children); return <div>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const c = children(() => props.children); return <div>{c()}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div>{props.on ? props.children : null}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div title={props.children} />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div onClick={() => props.children}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Peek(props) { const c = props.children; return <div />; }\nexport function A(props) { return <Peek>{props.rows.map((row) => <li>{row}</li>)}</Peek>; }",
+        "function Box(props) { return <div>{props.children}{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { createEffect(() => props.children); return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const c = children(() => props.children); return <div>{c()}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div>{props.on ? props.children : null}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div title={props.children} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div onClick={() => props.children}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // The component returns its children (read when it runs), or a fragment holds them.
-        "function Box(props) { return props.children; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <>{props.children}</>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return props.children; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <>{props.children}</>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // JSX not returned.
-        "function Box(props) { const el = <div>{props.children}</div>; return <span />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const el = <div>{props.children}</div>; return <span />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // The props object escapes, is destructured, spread or written.
-        "function Box(props) { log(props); return <div>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box({ children }) { return <div>{children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div {...props}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { props.x = 1; return <div>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { log(props); return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box({ children }) { return <div>{children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div {...props}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { props.x = 1; return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // Through a component not proven, or imported.
-        "function Outer(props) { return <Card>{props.children}</Card>; }\nexport function A() { return <Outer>{rows.map((row) => <li>{row}</li>)}</Outer>; }",
-        "import { Box } from './box';\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Outer(props) { return <Card>{props.children}</Card>; }\nexport function A(props) { return <Outer>{props.rows.map((row) => <li>{row}</li>)}</Outer>; }",
+        "import { Box } from './box';\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // The tag spreads, or the binding may hold another function.
-        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(p) { return <Box {...p}>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "let Box = (props) => <div>{props.children}</div>;\nBox = other;\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(p) { return <Box {...p}>{p.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "let Box = (props) => <div>{props.children}</div>;\nBox = other;\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // Proven for `children`, but the list is in another prop it reads elsewhere.
-        "function Card(props) { return <div title={props.header}>{props.children}</div>; }\nexport function A() { return <Card header={<ul>{rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        "function Card(props) { return <div title={props.header}>{props.children}</div>; }\nexport function A(props) { return <Card header={<ul>{props.rows.map((row) => <li>{row}</li>)}</ul>} />; }",
         // Inside a proven component, but also inside one that is not.
-        "function Box(props) { return <div>{props.children}</div>; }\nexport function A() { return <Card><Box>{rows.map((row) => <li>{row}</li>)}</Box></Card>; }",
+        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(props) { return <Card><Box>{props.rows.map((row) => <li>{row}</li>)}</Box></Card>; }",
         // #135 B1: `arguments[0]` is the props object, read another way (also through an
         // arrow inside, an alias, a destructuring, a `function` expression bound to a `const`).
-        "function Box(props) { return <div title={String(arguments[0].children)} />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const p = arguments[0]; return <div title={String(p.children)}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const [p] = arguments; return <div title={String(p.children)} />; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "const Box = function (props) { return <div title={String(arguments[0].children)} />; };\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const f = () => arguments[0].children; return <div title={String(f())}>{props.children}</div>; }\nexport function A() { return <Box>{rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div title={String(arguments[0].children)} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const p = arguments[0]; return <div title={String(p.children)}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const [p] = arguments; return <div title={String(p.children)} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "const Box = function (props) { return <div title={String(arguments[0].children)} />; };\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const f = () => arguments[0].children; return <div title={String(f())}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
         // A cycle.
-        "function P(props) { return <Q>{props.children}</Q>; }\nfunction Q(props) { return <P>{props.children}</P>; }\nexport function A() { return <P>{rows.map((row) => <li>{row}</li>)}</P>; }",
+        "function P(props) { return <Q>{props.children}</Q>; }\nfunction Q(props) { return <P>{props.children}</P>; }\nexport function A(props) { return <P>{props.rows.map((row) => <li>{row}</li>)}</P>; }",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
