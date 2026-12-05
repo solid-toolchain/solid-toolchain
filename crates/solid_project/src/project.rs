@@ -2586,11 +2586,14 @@ impl<R: Resolver> Project<R> {
                     .iter()
                     .any(|question| !state.types.answers.contains_key(question));
             let checked = type_layer::asks_checked(&questions).then_some(self.types.checked_epoch);
+            let verify =
+                type_layer::verify_list(checks.pending.iter().chain(&checks.cross_pending));
             batch.requests.push(TypeRequest {
                 file,
                 path,
                 text: Arc::from(text),
                 questions,
+                verify,
                 because: if missing { Vec::new() } else { because },
                 revision: state.revision,
                 because_ids,

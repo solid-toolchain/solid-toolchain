@@ -640,3 +640,31 @@ export function App(props) {{
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
 }
+
+/// #188 (research T3): a canonical `// @ts-check` makes TypeScript check a JavaScript file
+/// whatever the project's `checkJs`, so `Ask::Checked` (which reads only the projects') is not
+/// asked there; without the pragma, or in a TypeScript file, it is.
+#[test]
+fn a_canonical_ts_check_pragma_is_not_asked_again() {
+    let body = "/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <ul>{rows.map((r) => <li>{r}</li>)}</ul>;\n";
+    let asked = |source: &str, dialect| {
+        let (diagnostics, pending) = check_typed_as(RULE, source, dialect, |_, _| Answer::Yes);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let mut asks: Vec<Ask> = pending
+            .iter()
+            .flat_map(|case| case.questions.iter().map(|question| question.ask))
+            .collect();
+        asks.sort();
+        asks
+    };
+    let jsx = solid_kernel::SourceType::jsx();
+    assert_eq!(
+        asked(&format!("// @ts-check\n{body}"), jsx),
+        [Ask::ArrayMap]
+    );
+    assert_eq!(asked(body, jsx), [Ask::ArrayMap, Ask::Checked]);
+    assert_eq!(
+        asked(body, solid_kernel::SourceType::tsx()),
+        [Ask::ArrayMap, Ask::Checked]
+    );
+}

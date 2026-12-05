@@ -2340,7 +2340,30 @@ answered by tsrs linked into the binary.
     identifier or member name) is `any` (`getTypesAtPositions`, the `any` flag): TypeScript
     then checks none of the element's attributes. Another type: no; no type: unknown.
   - `Ask::Checked` and `Ask::Rejected`: the coverage questions (*Host facts*, *Coverage
-    through the type layer*).
+    through the type layer*). `Ask::Reported` (research T2): `Ask::Rejected` with no code
+    filter, the gate `CheckCx::report_where_unreported` (silence tier: never repeats a
+    TypeScript error, whatever its code). `Ask::Checked` is not asked where the file's own
+    canonical `// @ts-check` decides it (`CheckCx::checked_unless_pragma`, T3, #188).
+  - **Fix gates and `Ask::Verify`** (research 2.3, T1 and T4). A case's suggestion may hang on
+    questions of its own (`Pending::gate`): offered only when each answers yes, withheld
+    otherwise and with no type layer; the diagnostic keeps its own outcome. A rule marks a fix
+    `Suggestion::verified` (`solid_kernel`); the runner (`solid_check::run_typed`) clears the
+    mark and gates it on `Ask::Verify` (the key hashes the edits) in a file TypeScript may
+    check, offers it unasked in one it does not, and withholds it where TypeScript versions may
+    read the pragmas apart. The oracle answers it last, and only where a case reports that
+    suggestion under the file's other answers (`Pending::offers`, from the request's
+    `TypeRequest::verify`): it layers the edited text over the snapshot (`updateSnapshot`, a
+    `layer` file system, released after) and compares, in every program judging the file
+    (`Ask::Rejected`'s), the edited text's semantic diagnostics with the original's as a
+    multiset of (code, message with its chain, anchor): the anchor is a start outside the
+    edits (the original's moved by them) or the edit it starts in, so an error the fix moves is
+    not new and one it makes elsewhere with the same text as one it removes is. tsrs lists a
+    file's diagnostics by position and merges only exact repeats (same position, text and
+    related information). Clean in every program, all of them asked: yes; new in one: no;
+    otherwise unknown. It decides that a fix type-checks under TypeScript 7, never that it
+    behaves the same (the rule's proof); a fix clean under 7 and rejected under 6 is the fix
+    gate's to catch. An edit drops the file's verdicts (`carry`). Cost: one snapshot and one
+    semantic-diagnostics request per program for each verified fix a case shows.
   <!-- imports:begin -->
   - `Ask::MissingExport` (a **gate**) and `Ask::ExportedBy(module)` (rule: imports), asked of
     no type layer (it answers unknown), at an imported name's token: whether the import of the

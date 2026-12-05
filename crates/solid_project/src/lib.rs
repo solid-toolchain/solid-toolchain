@@ -43,7 +43,7 @@ pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting, TypeScope};
 pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};
 pub use store::{Checks, Observer};
-pub use types::{TypeBatch, TypeOracle, TypeReply, TypeRequest};
+pub use types::{TypeBatch, TypeOracle, TypeReply, TypeRequest, Verify};
 
 /// The files under `directory`, read from the disk (`node_modules` and `.git` skipped, links
 /// not followed), for a directory created or moved in: its events may not name them. inotify

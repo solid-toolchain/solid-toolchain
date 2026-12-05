@@ -26,10 +26,7 @@ impl CheckCx<'_, '_> {
             "{} reads the coverage without Needs::COVERAGE",
             self.rule
         );
-        *self.shared.types.type_scope.get_or_init(|| {
-            self.file_type_scope()
-                .unwrap_or_else(|| self.options.host.programs())
-        })
+        self.shared.type_scope(&self.module.program, self.options)
     }
 
     /// What the module alone decides of [`CheckCx::type_scope`] (its pragma, its dialect:
@@ -42,6 +39,19 @@ impl CheckCx<'_, '_> {
 }
 
 impl Shared {
+    /// [`CheckCx::type_scope`] of `program` (the module these facts are of), computed on first
+    /// use.
+    pub(crate) fn type_scope(
+        &self,
+        program: &Program<'_>,
+        options: &solid_semantic::AnalysisOptions<'_>,
+    ) -> types::TypeScope {
+        *self.types.type_scope.get_or_init(|| {
+            self.file_type_scope(program)
+                .unwrap_or_else(|| options.host.programs())
+        })
+    }
+
     /// What `program` (the module these facts are of) alone decides of its coverage
     /// ([`types::TypeScope::of_file`]), computed on first use: the slot
     /// [`CheckCx::file_type_scope`] reads.
@@ -64,6 +74,18 @@ impl CheckCx<'_, '_> {
     /// host's search of the workspace's configs: ask only for a finding.
     pub fn checked_question(&self) -> Option<Question> {
         (self.types && self.type_scope() == TypeScope::Unknown).then(Question::checked)
+    }
+
+    /// [`Question::checked`], unless the module's own pragma decides it (research T3, #188): a
+    /// canonical `// @ts-check` TypeScript versions read alike makes TypeScript check the file
+    /// whatever the project's `checkJs`, so the type layer is not asked (it reads only the
+    /// projects' options). `None` then: the file is checked. For a rule whose report rests on
+    /// TypeScript checking the file, asked beside the question the report hangs on.
+    pub fn checked_unless_pragma(&self) -> Option<Question> {
+        let program = &self.module.program;
+        let decided = !solid_semantic::pragmas::ambiguous(program)
+            && solid_semantic::pragmas::ts_check(program) == Some(true);
+        (!decided).then(Question::checked)
     }
 
     /// Reports `diagnostic` only where TypeScript does not check the file (D12: a rule reports
@@ -133,6 +155,29 @@ impl CheckCx<'_, '_> {
             && self.types
         {
             self.ask(vec![question], None, Some(diagnostic), None);
+        }
+    }
+
+    /// The **gate** form of [`types::Ask::Reported`] (research T2): reports `diagnostic` only
+    /// where TypeScript is known to report nothing starting in `span`, whatever the code, so a
+    /// rule never repeats a TypeScript error without keeping its own list of codes. In a file
+    /// TypeScript does not check ([`TypeScope::Unchecked`]) at once, unasked; elsewhere only
+    /// when the type layer answers no, so with no type layer, or an unknown answer, nothing.
+    /// Silence tier: an unrelated error in the span hides a true report (the spans are tokens or
+    /// single attributes). For a rule declaring [`crate::Needs::TYPES`] (nothing otherwise) and
+    /// [`crate::Needs::COVERAGE`]. Nothing in server-only code.
+    pub fn report_where_unreported(&mut self, span: Span, diagnostic: Diagnostic) {
+        if self.type_scope() == TypeScope::Unchecked {
+            self.push_reported(diagnostic);
+            return;
+        }
+        if self.types {
+            self.ask(
+                vec![Question::new(types::Ask::Reported, span)],
+                None,
+                Some(diagnostic),
+                None,
+            );
         }
     }
 

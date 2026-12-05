@@ -397,14 +397,23 @@ function F() { const value = hooks.useValue(); return <p>{value}</p>; }"#;
 #[test]
 fn settling_known_answers_keeps_every_outcome() {
     use solid_check::types::{Pending, Question};
-    use solid_kernel::{Diagnostic, Span};
-    let diagnostic = |code| vec![Diagnostic::error(code, Span::new(0, 1), code)];
+    use solid_kernel::{Diagnostic, Edit, Span, Suggestion};
+    // Each outcome's diagnostic carries a fix, which some cases gate on questions of its own
+    // (research T4: `Pending::gate`).
+    let fix = Suggestion::new("fix", vec![Edit::new(Span::new(0, 1), "x")]);
+    let other_fix = Suggestion::new("other", vec![Edit::new(Span::new(0, 1), "y")]);
+    let diagnostic = |code| {
+        let mut diagnostic = Diagnostic::error(code, Span::new(0, 1), code);
+        diagnostic.suggestions = vec![fix.clone(), other_fix.clone()];
+        vec![diagnostic]
+    };
     // Several diagnostics hanging on the same questions (`CheckCx::ask_shared`).
     let shared = vec![
         Diagnostic::error("yes", Span::new(0, 1), "yes"),
-        Diagnostic::error("yes", Span::new(2, 3), "yes, again"),
+        Diagnostic::error("yes", Span::new(2, 3), "yes, again").with_suggestion(Some(fix.clone())),
     ];
-    let shapes: [&[Ask]; 4] = [
+    let shapes: [&[Ask]; 5] = [
+        &[],
         &[Ask::Accessor],
         &[Ask::Accessor, Ask::Accessor],
         &[Ask::Accessor, Ask::AcceptsFunction],
@@ -417,50 +426,94 @@ fn settling_known_answers_keeps_every_outcome() {
             .enumerate()
             .map(|(index, ask)| Question::new(*ask, Span::new(index as u32, index as u32 + 1)))
             .collect();
+        // A fix gate's own question, at the next index.
+        let verify = Question::new(
+            Ask::Verify(7),
+            Span::new(questions.len() as u32, questions.len() as u32 + 1),
+        );
+        // No gate; a question of its own; one of the case's; both; and two gated fixes.
+        let gates: Vec<Vec<(Suggestion, Vec<Question>)>> = vec![
+            Vec::new(),
+            vec![(fix.clone(), vec![verify])],
+            questions
+                .first()
+                .map(|first| vec![(fix.clone(), vec![*first])])
+                .unwrap_or_default(),
+            questions
+                .first()
+                .map(|first| vec![(fix.clone(), vec![*first, verify])])
+                .unwrap_or_default(),
+            questions
+                .last()
+                .map(|last| {
+                    vec![
+                        (fix.clone(), vec![verify]),
+                        (other_fix.clone(), vec![*last]),
+                    ]
+                })
+                .unwrap_or_default(),
+        ];
         for (yes, no, unknown) in [
             (diagnostic("yes"), Vec::new(), Vec::new()),
             (diagnostic("yes"), diagnostic("no"), diagnostic("unknown")),
             (Vec::new(), diagnostic("no"), diagnostic("unknown")),
             (shared.clone(), Vec::new(), Vec::new()),
+            (diagnostic("all"), diagnostic("all"), diagnostic("all")),
         ] {
-            let case = Pending {
-                questions: questions.clone(),
-                yes,
-                no,
-                unknown,
-            };
-            // Every question known (one of three answers) or not (None), then every answer to
-            // the rest.
-            let options = 4usize.pow(questions.len() as u32);
-            for pick in 0..options {
-                let known: Vec<Option<Answer>> = (0..questions.len())
-                    .map(|index| {
-                        let digit = pick / 4usize.pow(index as u32) % 4;
-                        answers.get(digit).copied()
-                    })
-                    .collect();
-                let index = |question: &Question| question.span.start as usize;
-                let settled = case.settle(|question| known[index(question)]);
-                for rest in 0..3usize.pow(questions.len() as u32) {
-                    let other = |question: &Question| {
-                        answers[rest / 3usize.pow(index(question) as u32) % 3]
-                    };
-                    let all =
-                        |question: &Question| known[index(question)].unwrap_or(other(question));
-                    let expected = case.resolve(all).to_vec();
-                    let got = match &settled {
-                        solid_check::types::Settled::Decided(found) => found.clone(),
-                        solid_check::types::Settled::Open(left) => {
-                            assert!(!left.questions.is_empty());
-                            assert!(
-                                left.questions
-                                    .iter()
-                                    .all(|question| known[index(question)].is_none())
-                            );
-                            left.resolve(other).to_vec()
+            for gated in &gates {
+                let mut case =
+                    Pending::new(questions.clone(), yes.clone(), no.clone(), unknown.clone());
+                for (fix, questions) in gated {
+                    case.gate(fix.clone(), questions.clone());
+                }
+                if case.questions.is_empty() {
+                    continue;
+                }
+                let count = case.questions.len();
+                // Every question known (one of three answers) or not (None), then every answer
+                // to the rest.
+                let options = 4usize.pow(count as u32);
+                for pick in 0..options {
+                    let known: Vec<Option<Answer>> = (0..count)
+                        .map(|index| {
+                            let digit = pick / 4usize.pow(index as u32) % 4;
+                            answers.get(digit).copied()
+                        })
+                        .collect();
+                    let index = |question: &Question| question.span.start as usize;
+                    let settled = case.settle(|question| known[index(question)]);
+                    for rest in 0..3usize.pow(count as u32) {
+                        let other = |question: &Question| {
+                            answers[rest / 3usize.pow(index(question) as u32) % 3]
+                        };
+                        let all =
+                            |question: &Question| known[index(question)].unwrap_or(other(question));
+                        let expected = case.resolve(all).to_vec();
+                        let got = match &settled {
+                            solid_check::types::Settled::Decided(found) => found.clone(),
+                            solid_check::types::Settled::Open(left) => {
+                                assert!(!left.questions.is_empty());
+                                assert!(
+                                    left.questions
+                                        .iter()
+                                        .all(|question| known[index(question)].is_none())
+                                );
+                                left.resolve(other).to_vec()
+                            }
+                        };
+                        assert_eq!(got, expected, "{shape:?} {gated:?} known {known:?}");
+                        // A gated fix shows only where each of its questions answers yes.
+                        for (gated_fix, gate) in gated {
+                            if gate.iter().any(|question| all(question) != Answer::Yes) {
+                                assert!(
+                                    expected
+                                        .iter()
+                                        .all(|found| !found.suggestions.contains(gated_fix)),
+                                    "{shape:?} {gated:?}"
+                                );
+                            }
                         }
-                    };
-                    assert_eq!(got, expected, "{shape:?} known {known:?}");
+                    }
                 }
             }
         }

@@ -59,9 +59,14 @@ their declarations where the object prints the very text the string prints.
   file TypeScript may check, not into a property csstype declares (the value leaves the index
   signature's type).
 - **String → object**: the declarations of `style_declarations`, every name a known or custom
-  property (in a file TypeScript may check, only names csstype types with any string), at least
-  one; not beside a spread, not under `MARKUP`, not over a comment, not a template with a
-  substitution. The object prints the string's own text: the DOM's compiled code is the same,
+  property, at least one; not beside a spread, not under `MARKUP`, not over a comment, not a
+  template with a substitution. In a file TypeScript may check, a name csstype types with only
+  keywords (`position`, `fill-rule`, `mask-type`) may reject the value, which only TypeScript
+  tells: the fix is then `Suggestion::verified` (research 2.3, T1; #69 item 2), offered only
+  where the type layer types the edited file and finds no semantic diagnostic the original
+  lacks (`Ask::Verify`): `position: fixed` is fixed, `position: fixd` (TS2322) is not, and with
+  no type layer (`--no-types`) or no answer neither is. The type decides only that the fix
+  type-checks; what it renders is the printed text's proof. The object prints the string's own text: the DOM's compiled code is the same,
   byte for byte, and the server's markup too (`style="color:red;"`, whose `;` the server keeps
   and an object does not print, is reported without a fix: under `[style="color:red;"]
   { display: none }` the fix would show the element after SSR and hydration).
@@ -124,7 +129,12 @@ section the output mode is unknown and the rule is silent):
 All are style strings on native elements. The corpus's 17 unfixed: 1 ends with a `;` the object
 would not print (kobalte's `style="height: 2rem;"`), 14 name a keyword-only
 property in a `.tsx` (`position` 4, `fill-rule` 2, `mask-type` 8: csstype takes no plain string
-there), 1 is a template with a substitution, 1 is under `MARKUP` (the module renders `<Dynamic>`). No camelCase key is reported on
+there), 1 is a template with a substitution, 1 is under `MARKUP` (the module renders
+`<Dynamic>`). With the type layer (the typed binary, same configuration), 4 of the 14 are verified
+and fixed (`position` 2 in solid-primitives' `scroll/dev`, `fill-rule` 2 in solid-start's
+`bun-logo.tsx`; 4 overlays, 0 breaks); the other 10 have a second refusal (`mask-type` 8 under an
+`<svg {...props}>` whose spread may replace its children, `position` 2 in strings ending with a
+`;`). No camelCase key is reported on
 the corpus without a type layer: every key there is in a file TypeScript may check, where it
 reports them itself.
 

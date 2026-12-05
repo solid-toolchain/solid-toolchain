@@ -150,6 +150,7 @@ mod tests {
                             span,
                             replacement: "<p".into(),
                         }],
+                        verify: false,
                     });
                     diagnostic
                 })

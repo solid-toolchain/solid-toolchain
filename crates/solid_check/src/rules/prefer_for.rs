@@ -68,7 +68,8 @@
 //! holding one, `Array(n)`, an array-typed assertion, ...), unasked; otherwise when the type
 //! layer (ARCHITECTURE.md D12) answers that the `.map` is the standard library's `Array` (or
 //! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token) and that a project checks
-//! the module (`Ask::Checked`, asked with it: no `noCheck`, `checkJs` for JavaScript). Without a
+//! the module (`Ask::Checked`, asked with it: no `noCheck`, `checkJs` for JavaScript; not asked
+//! where the module's own canonical `// @ts-check` decides it, #188). Without a
 //! type layer, in a file TypeScript does not check, or one whose coverage is unknowable, such a
 //! receiver is not reported (`props.items.map(...)`, `items().map(...)`: a miss, never a broken
 //! fix).
@@ -147,12 +148,11 @@ impl Check for PreferFor {
             if cx.origins().is_array(&cx.facts.scoping, array) {
                 cx.report(diagnostic.span, diagnostic.message, Vec::new());
             } else {
-                cx.ask(
-                    vec![Question::new(Ask::ArrayMap, method), Question::checked()],
-                    Some(diagnostic),
-                    None,
-                    None,
-                );
+                // The module's own `// @ts-check` decides that TypeScript checks it (#188).
+                let questions = std::iter::once(Question::new(Ask::ArrayMap, method))
+                    .chain(cx.checked_unless_pragma())
+                    .collect();
+                cx.ask(questions, Some(diagnostic), None, None);
             }
         };
         let Some(body) = callback_for(cx, array, callback) else {

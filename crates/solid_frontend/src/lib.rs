@@ -403,6 +403,7 @@ fn settle(
             .iter()
             .flat_map(|&index| suggestions[index].edits.iter().cloned())
             .collect(),
+        verify: false,
     };
     if loads_with(language, source, &together) {
         for &index in group {

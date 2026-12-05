@@ -146,11 +146,56 @@ pub struct TypeRequest {
     /// reply to an older one).
     pub(crate) revision: u64,
     pub(crate) because_ids: Vec<FileId>,
+    /// The edits each of the file's [`Ask::Verify`] questions applies, with the cases gating a
+    /// suggestion on it, in the order of `questions` ([`Verify`]).
+    pub verify: Vec<Verify>,
     /// For a file that asks [`Ask::Checked`]: [`TypeState::checked_epoch`] when planned (a
     /// reply planned before an edit that can move a file into or out of a program is
     /// provisional), and the disk cache key's membership part ([`crate::Project`]'s
     /// `checked_key`), as of the plan.
     pub(crate) checked: Option<(u64, Option<u128>)>,
+}
+
+/// An [`Ask::Verify`] question of a [`TypeRequest`] (research 2.3, T1): the edits of the
+/// suggestion it verifies, so the oracle can type the edited text (an overlay of the file in a
+/// snapshot of its own), and the file's cases gating a suggestion on it: the oracle answers it
+/// unknown, without typing anything, when none of them reports that suggestion under the
+/// request's other answers ([`solid_check::types::Pending::offers`]).
+#[derive(Clone, Debug)]
+pub struct Verify {
+    pub question: Question,
+    pub edits: Vec<solid_kernel::Edit>,
+    pub cases: Vec<solid_check::types::Pending>,
+}
+
+/// The [`Verify`] list of `cases`' questions: one per [`Ask::Verify`] question, sorted by it.
+pub(crate) fn verify_list<'c>(
+    cases: impl Iterator<Item = &'c solid_check::types::Pending>,
+) -> Vec<Verify> {
+    let mut list: Vec<Verify> = Vec::new();
+    for case in cases {
+        for gate in &case.fixes {
+            for question in &gate.questions {
+                if !matches!(question.ask, Ask::Verify(_)) {
+                    continue;
+                }
+                match list.iter_mut().find(|verify| verify.question == *question) {
+                    Some(verify) => {
+                        if !verify.cases.contains(case) {
+                            verify.cases.push(case.clone());
+                        }
+                    }
+                    None => list.push(Verify {
+                        question: *question,
+                        edits: gate.suggestion.edits.clone(),
+                        cases: vec![case.clone()],
+                    }),
+                }
+            }
+        }
+    }
+    list.sort_by_key(|verify| verify.question);
+    list
 }
 
 /// The notice a live host (`solid-check --watch`, the language server) prints once when a
@@ -293,6 +338,9 @@ pub(crate) fn carry(old: &str, new: &str, answers: &Answers) -> Answers {
     let delta = new.len() as i64 - old.len() as i64;
     answers
         .iter()
+        // An edited text's typing depends on the whole file: an edit anywhere may make a fix
+        // break, so no verdict survives one.
+        .filter(|(question, _)| !matches!(question.ask, Ask::Verify(_)))
         .filter_map(|(question, answer)| {
             let span = question.span;
             let span = if span.end <= prefix {
@@ -407,9 +455,10 @@ pub(crate) fn asks_checked(questions: &[Question]) -> bool {
         .any(|question| reads_programs(question.ask))
 }
 
-/// Whether an answer to `ask` depends on the programs holding the file ([`asks_checked`]).
+/// Whether an answer to `ask` depends on the programs holding the file ([`asks_checked`]): the
+/// membership ([`Ask::Checked`]) or their diagnostics ([`Ask::reads_diagnostics`]).
 pub(crate) fn reads_programs(ask: Ask) -> bool {
-    matches!(ask, Ask::Checked | Ask::Rejected(_))
+    ask == Ask::Checked || ask.reads_diagnostics()
 }
 
 /// The disk-cache key of a file's answers: see the module documentation.

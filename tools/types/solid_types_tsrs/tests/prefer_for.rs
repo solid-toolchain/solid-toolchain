@@ -70,15 +70,15 @@ const ROWS: &[Row] = &[
         fast: &[],
         typed: &[],
     },
-    // `// @ts-check` JavaScript, in a project without `checkJs`: `Ask::Checked` asks whether a
-    // project checks it (`checkJs` for JavaScript), and none does, so not reported either (a
-    // miss, never a wrong report).
+    // `// @ts-check` JavaScript, in a project without `checkJs`: the file's own canonical pragma
+    // makes TypeScript check it, so `Ask::Checked` (which reads only the projects' `checkJs`) is
+    // not asked (#188, research T3): reported on the `ArrayMap` answer, as in TypeScript.
     Row {
         name: "jsdoc_checked",
         extension: "jsx",
         text: "// @ts-check\nimport { Show } from \"solid-js\";\n/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <Show when={rows}><ul>{rows.map((r) => <li>{r}</li>)}</ul></Show>;\n",
         fast: &[],
-        typed: &[],
+        typed: &["rows.map((r) => <li>{r}</li>)"],
     },
 ];
 

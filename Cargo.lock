@@ -2089,6 +2089,7 @@ dependencies = [
  "solid_plan",
  "solid_semantic",
  "solid_syntax",
+ "xxhash-rust",
 ]
 
 [[package]]
