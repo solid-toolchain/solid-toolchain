@@ -400,10 +400,60 @@ fn closed_data_core() {
             "const o = { child: { on: true } };\nconst alias = o.child;",
             None,
         ),
-        // Conservative: a chain passed on is judged by its depth, not its keys (`o.a` is a
-        // primitive, but the literal holds an object at that depth).
+        // Per key (#65 item 1): a chain passed on that reads a primitive is closed, though the
+        // literal holds an object at that depth; one that reads the object is not.
         (
             "const o = { a: 'x', inner: { on: true } };\nconst v = o.a;",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o['a'];",
+            Some(false),
+        ),
+        (
+            "const o = { list: ['x', { on: true }] };\nconst v = o.list[0];",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o.inner.on;",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o.missing;",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\no.a.toUpperCase();",
+            Some(false),
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o.inner;",
+            None,
+        ),
+        (
+            "const o = { a: 'x', list: [{ on: true }] };\nconst v = o.list[0];",
+            None,
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\nconst v = o[k];",
+            None,
+        ),
+        (
+            "const o = { a: 'x', inner: { on: true } };\no.inner.toString();",
+            None,
+        ),
+        // The same key twice: the last wins, and either may be the object.
+        (
+            "const o = { a: { on: true }, a: 'x' };\nconst v = o.a;",
+            None,
+        ),
+        (
+            "const o = { a: 'x', a: { on: true } };\nconst v = o.a;",
+            None,
+        ),
+        // A use before the declaration (a hoisted function): the depth rule.
+        (
+            "function f() { return o.a; }\nconst o = { a: 'x', inner: { on: true } };",
             None,
         ),
         (
@@ -444,8 +494,10 @@ fn closed_data_core() {
 
 /// PR #68 review, finding 1: a function is an object at any depth. A literal that holds one
 /// (an arrow, a function expression, a method; frozen or not, in an array or an object) keeps
-/// its plain member reads, and declines every chain passed on or called: whoever receives the
-/// function, or its `prototype`, can define a getter on it.
+/// its plain member reads, and declines every chain passed on or called that reaches it or
+/// goes through it: whoever receives the function, or its `prototype`, can define a getter
+/// on it. A chain whose static keys lead to a primitive beside it is closed (#65 item 1,
+/// #65's PR #68 follow-up 2).
 #[test]
 fn a_function_valued_member_passed_on_opens_the_data() {
     let closed: &[&str] = &[
@@ -460,6 +512,11 @@ void o.f;",
 void o[0].x;",
         // No function: a chain below the deepest object hands out a primitive.
         "const o = { a: 'x', inner: { k: 'v' } };
+const v = o.inner.k;",
+        // Per key: a primitive beside a function.
+        "const o = { label: 'x', f() {} };
+const v = o.label;",
+        "const o = { label: 'x', inner: { f: () => 1, k: 'v' } };
 const v = o.inner.k;",
     ];
     for source in closed {
@@ -496,7 +553,9 @@ const e = <button onClick={o.f} />;",
         "const o = { f() {} };
 export default o.f;",
         "const o = { label: 'x', f() {} };
-const v = o.label;",
+const v = o[label];",
+        "const o = { label: 'x', inner: { f: () => 1 } };
+const v = o.inner;",
     ];
     for source in declined {
         assert!(

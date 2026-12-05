@@ -1724,6 +1724,59 @@ fn long_member_chains_are_linear() {
     });
 }
 
+/// #65 item 1, cost: closed data per key. A data literal of n keys beside n nested objects, n
+/// chains passed on each reading a primitive (all closed), and a literal nested n deep read
+/// past the bound of followed keys: the index is built once in the literal's own pass, each
+/// chain followed once, at most `MAX_KEY_PATH` keys. Counted work, never timed.
+#[test]
+fn closed_data_per_key_is_linear() {
+    fn closed(module: &Parsed, name: &str) -> bool {
+        let calls = Calls::find(
+            module.program,
+            &module.scoping,
+            &module.imports,
+            Host::SOLID,
+        );
+        let symbol = module
+            .scoping
+            .symbol_ids()
+            .find(|&symbol| module.scoping.symbol_name(symbol) == name)
+            .unwrap();
+        is_closed(&calls, symbol)
+    }
+    scaling::assert_linear(
+        "Calls::find, closed data per key",
+        1_000,
+        |n| {
+            let keys: String = (0..n)
+                .map(|i| format!("k{i}: 'v', o{i}: {{ on: true, f() {{}} }}, "))
+                .collect();
+            let reads: String = (0..n)
+                .map(|i| format!("use(o.k{i}, o.o{i}.on);\n"))
+                .collect();
+            parsed(format!("const o = {{ {keys} }};\n{reads}export {{}};"))
+        },
+        |module| assert!(closed(module, "o")),
+    );
+    deep(|| {
+        scaling::assert_linear(
+            "Calls::find, a deep data literal read past the followed keys",
+            1_000,
+            |depth| {
+                let open = "{ a: 'v', b: ".repeat(depth);
+                let close = " }".repeat(depth);
+                let chain = ".b".repeat(depth);
+                parsed(format!(
+                    "const o = {open}1{close};\nuse(o{chain});\nexport {{}};"
+                ))
+            },
+            |module| {
+                closed(module, "o");
+            },
+        );
+    });
+}
+
 // ---- Review round 5: the confident surface ----------------------------------------------------
 //
 // Each reproducer of review round 4 (`rev3-pr36.md`) answers correctly or unknown.

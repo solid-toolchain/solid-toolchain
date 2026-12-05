@@ -469,7 +469,8 @@ impl SinkWriters<'_> {
 impl Writers {
     /// What the element's planned JSX children print (`print::children_markup`: the markup
     /// they write in every mode when the parser reads it back as them, the empty string when
-    /// none renders; a promoted `children` attribute is an expression among them: unknown),
+    /// none renders; a promoted `children` attribute is an expression among them: unknown
+    /// unless it renders nothing, `children={null}`),
     /// for an element with a content property (a child property or a `children` attribute, in
     /// any spelling);
     /// [`Unserialized::Unasked`](super::print::Unserialized::Unasked) for any other. Built with the

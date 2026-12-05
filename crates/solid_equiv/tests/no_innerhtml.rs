@@ -8,16 +8,22 @@
 //!   not write (the props, a `let` and a closed-looking object another function writes, both set
 //!   at load): a reported value lets it into the fresh DOM, the server's markup and the hydrated
 //!   DOM (a `prop:` only into the DOMs), a silent one (constants, `&&` of a constant, closed
-//!   data, an array of literals) renders only what the module writes. sol-pr20-r2 1: every way
+//!   data, an array of literals, #65's per-key reads) renders only what the module writes;
+//!   the module's own data passed on with no write seen is silent, also where the code it is
+//!   passed to writes the payload (a recorded miss); sol-pr20-r2 1: every way
 //!   to give that payload a literal type (an assertion, an annotation over `any`, a function
 //!   typed to return a literal, a generic, an overload, an enum, `as const`, `satisfies`, a
 //!   JSDoc cast) is reported and delivers it, in every run;
 //! - **children conflict**: a reported element's content differs between the DOM and the
-//!   server's markup (what a hydrating client keeps); each silent probe's agrees (a comment or
-//!   white space across lines is no child to the server; a `children` attribute before
-//!   `innerHTML`; `innerHTML={false}`; sol-pr20-r2 7: the same markup as the children write,
-//!   `""` or `null` beside children that print nothing), and `""` or `null` beside children
-//!   that print is a conflict (the browser clears them);
+//!   server's markup (what a hydrating client keeps); the silent probes that agree do (a
+//!   comment or white space across lines is no child to the server; a `children` attribute
+//!   before `innerHTML`; `innerHTML={false}`; sol-pr20-r2 7: the same markup as the children
+//!   write, `""` or `null` beside children that print nothing; #73: `""` beside `{null}`,
+//!   booleans, `{undefined}`, nested, attributed or respelled markup, a component), and `""` or
+//!   `null` beside children that print is a conflict (the browser clears them). #73: a
+//!   conflict is reported only where the facts prove the contents differ, so the silent probes
+//!   that differ at runtime (a dynamic value or child, `{undefined}`, a choice with one
+//!   agreeing outcome) are recorded misses, never reports;
 //! - **not HTML**: each fix (`textContent`), run as a pair with the source as written, differs
 //!   nowhere (DOM, SSR, hydratable SSR, hydration); each fix the rule refuses, applied by hand,
 //!   differs (a reference the parser decodes, a carriage return, a falsy value a hydratable
@@ -273,6 +279,18 @@ const PROBES: &[Probe] = &[
     probe("<div innerHTML={ICONS.home} />", &[], Payload(false)),
     probe("<div innerHTML={ICONS[props.key]} />", &[], Payload(false)),
     probe("<div innerHTML={DEEP.nested.away} />", &[], Payload(false)),
+    // #65 item 1: closed per key. A nested object or a function beside the key read does not
+    // decline it: the read hands out a primitive.
+    probe("<div innerHTML={NESTED.home} />", &[], Payload(false)),
+    probe("<div innerHTML={NESTED[\"home\"]} />", &[], Payload(false)),
+    probe("<div innerHTML={NESTED.list[0]} />", &[], Payload(false)),
+    probe("<div innerHTML={WITH_FN.label} />", &[], Payload(false)),
+    // The module's own literal whose closure the facts do not decide (passed on, exported):
+    // where its text comes from is not proven, so nothing is reported, also where the code it
+    // is passed to writes outside text into it (a miss: the write is not the module's to see).
+    probe("<div innerHTML={KEPT.home} />", &[], Payload(false)),
+    probe("<div innerHTML={SHARED.home} />", &[], Payload(false)),
+    probe("<div innerHTML={TAINTED.home} />", &[], Payload(true)),
     probe(
         "<div innerHTML={[\"<b>x</b>\", \"<i>x</i>\"][props.index]} />",
         &[],
@@ -283,13 +301,21 @@ const PROBES: &[Probe] = &[
     probe("<div innerHTML />", &[], Payload(false)),
     probe("<div innerHTML={null} />", &[], Payload(false)),
     // ---- Children conflicts -----------------------------------------------------------------
+    // Not reported where what either side prints is not proven: a dynamic value (the server's
+    // children may print it), an expression child (the browser inserts it after `innerHTML`;
+    // the two differ here only by escaping, and agree for text with no markup).
     probe(
         "<div innerHTML={props.html}><b>kid</b></div>",
-        &["dangerous", "conflict"],
+        &["dangerous"],
         Differ(true),
     ),
     probe(
         "<div innerHTML=\"<b>x</b>\">{props.kid}</div>",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\">{TEXT}</div>",
         &["conflict"],
         Differ(true),
     ),
@@ -310,6 +336,11 @@ const PROBES: &[Probe] = &[
     ),
     probe(
         "<div innerHTML=\"<b>x</b>\" children={props.kid} />",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\" children=\"plain\" />",
         &["conflict"],
         Differ(true),
     ),
@@ -350,15 +381,87 @@ const PROBES: &[Probe] = &[
         Differ(true),
     ),
     probe("<div innerHTML=\"\">kid</div>", &["conflict"], Differ(true)),
-    probe(
-        "<div innerHTML={null}>{props.kid}</div>",
-        &["conflict"],
-        Differ(true),
-    ),
+    probe("<div innerHTML={null}>{props.kid}</div>", &[], Differ(true)),
     probe("<div innerHTML=\"\">{0}</div>", &["conflict"], Differ(true)),
     probe(
         "<div innerHTML=\"\" children={props.kid} />",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"\"><b>kid</b>{props.kid}</div>",
+        &[],
+        Differ(true),
+    ),
+    // #73: proven different contents, recovered: a value of text or plain markup, children
+    // that print text, plain elements and nothing (`null`, booleans: `insert` leaves the
+    // content alone), each outcome of a choice.
+    probe(
+        "<div innerHTML=\"x\">y</div>",
+        &["conflict", "not-html"],
+        Differ(true),
+    ),
+    probe(
+        "<pre innerHTML=\"x\">y</pre>",
+        &["conflict", "not-html"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML={7}>8</div>",
+        &["conflict", "not-html"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<i>x</i>\"><b>x</b></div>",
         &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML={0}>{null}</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML={undefined}>{null}</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\">{false}</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\">{true}</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML={c() ? \"<b>x</b>\" : null}><b>y</b></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    // The browser throws here (`insert`'s marker is gone with the template's children).
+    probe(
+        "<div innerHTML=\"<b>x</b>\">{null}<b>y</b></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    // Not proven: one outcome prints the children's markup; `undefined` is a binding; the
+    // markup the browser throws on is the same.
+    probe(
+        "<div innerHTML={c() ? \"<b>y</b>\" : null}><b>y</b></div>",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\">{undefined}</div>",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>y</b>\">{null}<b>y</b></div>",
+        &[],
         Differ(true),
     ),
     // Markup that is not exactly what the children write.
@@ -374,7 +477,7 @@ const PROBES: &[Probe] = &[
     ),
     probe(
         "<div innerHTML=\"<b>x</b>\" children={<b>x</b>} />",
-        &["conflict"],
+        &[],
         Differ(true),
     ),
     // Agreeing contents (sol-pr20: no self-closing fix, the whitespace is no child here).
@@ -435,10 +538,79 @@ const PROBES: &[Probe] = &[
     // `""` and `null` beside children that print nothing.
     probe("<div innerHTML=\"\">{\"\"}</div>", &[], Differ(false)),
     probe("<div innerHTML={null}>{\"\"}</div>", &[], Differ(false)),
-    // Reported though the contents agree: the facts do not say what an expression prints.
+    // #73: no longer reported where the contents agree but the facts did not prove it, and
+    // wherever they are not proven to differ.
+    probe("<div innerHTML=\"\">{null}</div>", &[], Differ(false)),
+    probe("<div innerHTML=\"\">{undefined}</div>", &[], Differ(false)),
+    probe("<div innerHTML=\"\">{false}</div>", &[], Differ(false)),
+    probe("<div innerHTML=\"\">{true}</div>", &[], Differ(false)),
+    probe("<div innerHTML=\"\">{[]}</div>", &[], Differ(false)),
     probe(
-        "<div innerHTML=\"\">{null}</div>",
-        &["conflict"],
+        "<div innerHTML=\"\">{c() && \"x\"}</div>",
+        &[],
+        Differ(false),
+    ),
+    probe("<div innerHTML=\"\" children={null} />", &[], Differ(false)),
+    probe(
+        "<div innerHTML=\"\" children={false} />",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML={c() ? \"\" : null}>{null}</div>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\"><b>x</b>{null}</div>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\"><b>{null}x</b></div>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"plain\">plain{null}</div>",
+        &["not-html"],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"x\">{\"x\"}</div>",
+        &["not-html"],
+        Differ(false),
+    ),
+    probe("<div innerHTML={7}>7</div>", &["not-html"], Differ(false)),
+    probe(
+        "<div innerHTML={undefined}>undefined</div>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"<b><i>x</i></b>\"><b><i>x</i></b></div>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML='<b class=\"a\">x</b>'><b class=\"a\">x</b></div>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"<b >x</b>\"><b>x</b></div>",
+        &[],
+        Differ(false),
+    ),
+    probe("<div innerHTML={H}>{H}</div>", &[], Differ(false)),
+    probe(
+        "<div innerHTML=\"<b>x</b>\" children=\"<b>x</b>\" />",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\"><Box>k</Box></div>",
+        &[],
         Differ(false),
     ),
     // Not the rule's: a client property is the client's alone, by design.
@@ -497,7 +669,7 @@ const PROBES: &[Probe] = &[
     // Reported, no fix: another content writer (its rename would change what renders).
     probe(
         "<p innerHTML=\"Hello\" children={props.kid} />",
-        &["not-html", "conflict"],
+        &["not-html"],
         RefusedFixDiffers("innerHTML=\"Hello\"", "textContent=\"Hello\""),
     ),
     // sol-pr20-r2 4: a ref that sees which property is set. On the element, its value written
@@ -564,6 +736,15 @@ const TEXT = "plain";
 const ICONS = { home: "<svg></svg>", away: "<i></i>" };
 const DEEP = { nested: { away: "<i>away</i>" } };
 const ICONS_W = { home: "<svg></svg>" };
+const NESTED = { home: "<svg></svg>", inner: { on: true }, list: ["<i>0</i>", { x: 1 }] };
+const WITH_FN = { label: "<i>label</i>", f() { return 1; } };
+const keep = (o) => o;
+const KEPT = { home: "<svg></svg>" };
+keep(KEPT);
+export const SHARED = { home: "<svg></svg>" };
+const taint = (o, html) => { o.home = html; };
+const TAINTED = { home: "<svg></svg>" };
+taint(TAINTED, PWN);
 const write = (html) => { ICONS_W.home = "" + html; };
 write(PWN);
 let mutable = "<b>m</b>";

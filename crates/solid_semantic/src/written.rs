@@ -39,7 +39,9 @@
 //!     operand is, by these same rules, a constant: the text is made of texts the module
 //!     writes;
 //! - [`Written::Dynamic`] with the first other leaf (its span) and its [`Source`] (a parameter, a
-//!   member read, a call, an import, a `let`...): the constants do not know its value. It says
+//!   member read, a call, an import, a `let`...): the constants do not know its value. A `+`
+//!   or a template the constants call dynamic is looked into: the first such operand is the
+//!   leaf (`ICONS.home + H` is a constant, `H + props.html` is `props.html`'s). It says
 //!   where the value comes from, not that it varies (`f()` may always return the same text).
 //!   An operand of a `+` or a template the constants do not fold is looked at too, so a text
 //!   too long to hold never hides the dynamic operand beside it (`LONG + read()`);
@@ -48,8 +50,11 @@
 //!   nesting past the depth gate: every answer but that of literals and of `+`, templates and
 //!   result operators over them), or one leaf is not folded
 //!   ([`Unwritten::Unfolded`], its span: a read that can only throw, a `const` whose
-//!   initializer is not folded). Not a proof of anything: a rule that must not miss treats it
-//!   as it treats `Dynamic`.
+//!   initializer is not folded), or one leaf reads the module's own data literal that the call
+//!   graph neither proves closed nor shows written ([`Unwritten::Unclosed`], its span:
+//!   [`Calls::data`] is `Unknown` because the binding is exported or passed on, and no member
+//!   write of a value that may come from elsewhere is seen). Not a proof of anything either
+//!   way: neither that the value is the module's text nor that it comes from elsewhere.
 //!
 //! Cost: one walk of the operator spine (the constants' own, kept by node), per leaf that
 //! is a member read one walk up its chain of objects (and once over an array literal's
@@ -61,7 +66,7 @@ use oxc_ast::ast::{ArrayExpressionElement, BinaryOperator, Expression};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 
-use crate::calls::{Calls, Closed, Data};
+use crate::calls::{Calls, Closed, Data, Undecided};
 use crate::values::{Admits, Source, Value, Values};
 
 /// Whether every string an expression can produce is one the program writes (see the module
@@ -85,6 +90,11 @@ pub enum Unwritten {
     Opaque,
     /// The first leaf (its span) the constants do not fold, which is no text written in place.
     Unfolded { span: Span },
+    /// The first leaf (its span) that reads, through static or computed members, a `const`
+    /// bound to a data literal of the module whose closure the call graph does not decide
+    /// ([`Calls::data`]: `Unknown(Exported)` or `Unknown(Escapes)`): the literal's text unless
+    /// code the module does not show writes it.
+    Unclosed { span: Span },
 }
 
 /// What `expression` writes (see the module documentation).
@@ -96,6 +106,7 @@ pub fn written(
 ) -> Written {
     let mut dynamic: Option<(Span, Source)> = None;
     let mut unfolded: Option<Span> = None;
+    let mut unclosed: Option<Span> = None;
     // The expressions whose result leaves are still to read: the expression, then the operands
     // of each `+` or template the constants do not fold.
     let mut pending: Vec<&Expression<'_>> = vec![expression];
@@ -113,11 +124,18 @@ pub fn written(
                 _ if leaf.admits.and(Admits::TEXT).is_empty()
                     && leaf.admits.and(Admits::OTHER).is_empty() => {}
                 Value::Unknown => parts.push(leaf_expression),
-                Value::Dynamic(source) => {
-                    if !(source == Source::Member && closed_read(calls, scoping, leaf_expression)) {
-                        dynamic = Some((leaf.span, source));
+                // A `+` or a template: its operands say where its text comes from.
+                Value::Dynamic(_) if concatenation(leaf_expression) => parts.push(leaf_expression),
+                Value::Dynamic(Source::Member) => {
+                    match member_read(calls, scoping, leaf_expression) {
+                        Read::Closed => {}
+                        Read::Unclosed => {
+                            unclosed.get_or_insert(leaf.span);
+                        }
+                        Read::Other => dynamic = Some((leaf.span, Source::Member)),
                     }
                 }
+                Value::Dynamic(source) => dynamic = Some((leaf.span, source)),
             }
         });
         for part in parts.drain(..) {
@@ -135,11 +153,32 @@ pub fn written(
             }
         }
     }
-    match (dynamic, unfolded) {
-        (Some((span, source)), _) => Written::Dynamic { span, source },
-        (None, Some(_)) if values.opaque() => Written::Unknown(Unwritten::Opaque),
-        (None, Some(span)) => Written::Unknown(Unwritten::Unfolded { span }),
-        (None, None) => Written::Constant,
+    match (dynamic, unfolded, unclosed) {
+        (Some((span, source)), _, _) => Written::Dynamic { span, source },
+        (None, Some(_), _) if values.opaque() => Written::Unknown(Unwritten::Opaque),
+        (None, Some(span), _) => Written::Unknown(Unwritten::Unfolded { span }),
+        (None, None, Some(span)) => Written::Unknown(Unwritten::Unclosed { span }),
+        (None, None, None) => Written::Constant,
+    }
+}
+
+/// A `+` or a template with substitutions, through parentheses and TypeScript wrappers.
+fn concatenation(expression: &Expression<'_>) -> bool {
+    let mut current = expression;
+    loop {
+        solid_kernel::work::tick();
+        current = match current {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            Expression::BinaryExpression(binary) => {
+                return binary.operator == BinaryOperator::Addition;
+            }
+            Expression::TemplateLiteral(template) => return !template.expressions.is_empty(),
+            _ => return false,
+        };
     }
 }
 
@@ -198,9 +237,21 @@ fn unfolded_part<'e, 'a>(
     }
 }
 
+/// What a member read leaf reads ([`member_read`]).
+enum Read {
+    /// Closed data, or one member of an array of literals written in place.
+    Closed,
+    /// A `const` data literal whose closure the call graph does not decide
+    /// ([`Unwritten::Unclosed`]).
+    Unclosed,
+    Other,
+}
+
 /// A chain of member reads rooted at a binding the call graph proves closed and never written,
-/// or one member read of an array literal of literals written in place.
-fn closed_read(calls: &Calls, scoping: &Scoping, expression: &Expression<'_>) -> bool {
+/// or one member read of an array literal of literals written in place ([`Read::Closed`]);
+/// rooted at a data literal whose closure is not decided ([`Read::Unclosed`]).
+fn member_read(calls: &Calls, scoping: &Scoping, expression: &Expression<'_>) -> Read {
+    let closed = |closed: bool| if closed { Read::Closed } else { Read::Other };
     let mut current = expression;
     let mut members = 0usize;
     loop {
@@ -222,17 +273,18 @@ fn closed_read(calls: &Calls, scoping: &Scoping, expression: &Expression<'_>) ->
             Expression::Identifier(identifier) if members > 0 => {
                 let Some(symbol) = scoping.get_reference(identifier.reference_id()).symbol_id()
                 else {
-                    return false;
+                    return Read::Other;
                 };
-                return matches!(
-                    calls.data(symbol),
-                    Data::Closed(Closed { written: false, .. })
-                );
+                return match calls.data(symbol) {
+                    Data::Closed(Closed { written: false, .. }) => Read::Closed,
+                    Data::Unknown(Undecided::Exported | Undecided::Escapes(_)) => Read::Unclosed,
+                    _ => Read::Other,
+                };
             }
             // One read of an array of literals written in place: an element, `undefined`, or
             // what `Array.prototype` gives every array.
             Expression::ArrayExpression(array) if members == 1 => {
-                return array.elements.iter().all(|element| {
+                return closed(array.elements.iter().all(|element| {
                     solid_kernel::work::tick();
                     match element {
                         ArrayExpressionElement::StringLiteral(_)
@@ -244,9 +296,9 @@ fn closed_read(calls: &Calls, scoping: &Scoping, expression: &Expression<'_>) ->
                         }
                         _ => false,
                     }
-                });
+                }));
             }
-            _ => return false,
+            _ => return Read::Other,
         };
     }
 }

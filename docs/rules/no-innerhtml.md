@@ -14,8 +14,9 @@ the render facts' content writers and fates (`Writers::of(Sink::Content)`, `kept
 <div innerHTML={html as "<i>trusted</i>"} />      // dangerous: a type proves nothing
 import { ICON } from "./icons"; <i innerHTML={ICON} />  // dangerous: another module's value
 <div innerHTML={props.html}><b>kid</b></div>      // dangerous + conflict: SSR drops innerHTML
-<div innerHTML="<b>x</b>" children={props.kid} /> // conflict: SSR writes only the `children`
+<div innerHTML="<b>x</b>" children={null} />      // conflict: SSR writes only the `children`
 <div innerHTML=""><b>kid</b></div>                // conflict: the browser clears the children
+<div innerHTML="<b>x</b>">{null}</div>            // conflict: the browser keeps innerHTML
 <p innerHTML="Hello" />                           // not HTML; fix: textContent="Hello"
 <div dangerouslySetInnerHTML={{ __html: H }} />   // React's form (where TypeScript accepts it)
 
@@ -24,11 +25,16 @@ const H = "<b>x</b>"; <div innerHTML={H} />       // a constant
 <div innerHTML={c() ? "<b>a</b>" : "<i>b</i>"} /> // every value a constant
 <div innerHTML={c() && "<b>a</b>"} />             // `&&` gives its left side only when falsy
 <div innerHTML={ICONS.home} />                    // closed data no code writes (Calls::data)
+<div innerHTML={NESTED.home} />                   // per key, beside `inner: {}` or `f() {}` (#65)
+<div innerHTML={KEPT.home} />  // keep(KEPT)      // the module's literal, closure not decided
 <div innerHTML={(["<b>x</b>", "<i>x</i>"] as const)[0]} />  // an array of literals, read once
 <div innerHTML="<b>x</b>">{/* c */}</div>         // no conflict: a comment is no child to SSR
 <div innerHTML="<b>x</b>">
 </div>                                            // no conflict: nor is white space across lines
 <div innerHTML="<b>x</b>"><b>x</b></div>          // no conflict: both print the same markup
+<div innerHTML="">{null}</div>                    // no conflict: both print nothing (#73)
+<div innerHTML={props.html}><b>kid</b></div>      // dangerous only: the value may print the kid
+<div innerHTML="<b><i>x</i></b>"><b><i>x</i></b></div>  // not proven to differ: nested
 <div children={null} innerHTML="<b>kept</b>" />   // no conflict: both modes keep innerHTML
 <div innerHTML={html} />  // html: () => string   // TypeScript's TS2322
 <Box innerHTML={props.html} />                    // a component's prop
@@ -50,10 +56,15 @@ every string it can produce is one the program writes (`CheckCx::written` is `Co
   place, or a `const` bound to one), and a `+` or template of such. Its operands are read too,
   so a long text hides no dynamic operand beside it (`LONG + read()` is reported).
 
-Everything else is reported: what the constants call dynamic (a prop, a call, an import, a
-`let`, a member of data another function writes, JSX) and what they do not answer
-(`Written::Unknown`, with its reason: an opaque module, a leaf they do not fold). This is a
-security rule: a missed report is worse than a noisy one.
+What comes from elsewhere is reported (`Written::Dynamic`): a prop, a call, an import, a `let`,
+a member of data some code of the module writes with a value from anywhere, JSX. What the
+facts do not answer is not (`Written::Unknown`, #73 and #65): an opaque module (a classic
+script, `eval`, nesting past the depth gate), a leaf the constants do not fold, and a member of
+the module's own `const` data literal that is exported or passed on with no write seen
+(`Unwritten::Unclosed`: `Calls::data` is `Unknown(Exported | Escapes)`). The value may be the
+program's own text there, and a report would claim an input the facts do not show. Policy:
+zero false positives, an unknown stays silent; the price is a miss where the facts are blind
+(below).
 
 ### A type proves nothing
 
@@ -82,10 +93,11 @@ tsconfig `paths` alias every host maps to the same file; any other import is rep
 
 | Question | Fact |
 | --- | --- |
-| Is every string the value can produce written by the program? | `CheckCx::written` (`solid_semantic::written`: `Values::each_leaf`, `Calls::data`, `Values::long_text`), `Unknown` with its reason |
+| Is every string the value can produce written by the program, or may one come from elsewhere? | `CheckCx::written` (`solid_semantic::written`: `Values::each_leaf`, `Calls::data` per key, `Values::long_text`), `Unknown` with its reason (silent) |
 | Does TypeScript reject the attribute? | `Ask::Rejected` (TS2322 anywhere in the attribute: at the name, or at the value for `() => string`), as a gate (`report_where_accepted`) or, for a string written in place, not (`report_unless_rejected`) |
 | Which content writers does each mode keep, and drop? | `Writers::of(Sink::Content)`: `planned`, `kept`, `children`, `reasons` |
-| What do the JSX children print? | `Writers::children_markup` (`print::children_markup`: text and bare plain phrasing elements, or the reason nothing is known) |
+| What do the JSX children print? | `Writers::children_markup` (`print::children_markup`: text, bare plain phrasing elements, folded expressions, `null` and booleans; or the reason nothing is known) |
+| Does the value leave other content than the children? | `print::content_differs` (both in the children's grammar, in ordinary content: different text) |
 | Does a constant written as HTML leave what `textContent` leaves? | `print::markup_text`; `print::ordinary_content` for the element |
 | Is the DOM's write final, whatever the module does first? | `Effective::content`, `EffectiveAttr::is_final` (`Fate::Final`: a compile-time value, no `ref`, spread or custom element anywhere in the module) |
 | What does the attribute hold? | `CheckCx::attribute_value` (the constants; a string's references decoded) |
@@ -126,11 +138,20 @@ two modes then leave what two different writers print: `null` and `""` clear the
 the browser while the server keeps them, `undefined` prints `undefined` there, any other value
 its text. No fix: only the author knows which content is meant.
 
-Not reported where both are proven to print the same (`Writers::children_markup`): `null` or
-`""` beside children that print nothing, or a constant string that is exactly the markup the
-JSX children write (text with no `<` or `&`, and bare `span`, `b`, `i`, `em`, `strong`, `code`
-and the like holding only text), in an element of ordinary content. One question per element:
-with n `innerHTML` attributes on it, the last the browser keeps is the one reported.
+Reported only where the two are proven to differ (#73). What the server's children print is
+known (`Writers::children_markup`): text with no `<` or `&`, bare `span`, `b`, `i`, `em`,
+`strong`, `code` and the like holding only text, expressions the compiler folds into the
+markup (`{0}`, `{TEXT}`, `children="plain"`: the template's text, which `innerHTML` replaces),
+and `null` or a boolean (`{null}`, `children={false}`: they render nothing, and `insert`
+leaves the content as it is). Every value the attribute can hold is a constant (or each of a
+choice of constants) whose text (`null` none, `undefined` and numbers as JavaScript prints
+them) is in the same grammar, in an element of ordinary content, and not the children's text
+(`print::content_differs`): the fragment parser builds that grammar as written, and it has one
+spelling per tree. Everything else is silent, as the contents may agree: a value from
+elsewhere (it may print the kid), an expression child or a component (the browser inserts it
+beside `innerHTML`; the two then differ only by escaping, and agree for text), nested or
+attributed markup, another spelling (`<b >x</b>`), `<table>`. One question per element: with n
+`innerHTML` attributes on it, the last the browser keeps is the one reported.
 
 This compiler's server writes `innerHTML` beside a comment or white space across lines (they are
 no JSX children to it), so sol-pr20's whitespace case is no conflict here.
@@ -160,14 +181,17 @@ table; a void element's content is dropped by the server. The migration is the a
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/no_innerhtml.rs`: 113 probes under Solid 2.0.4 (DOM, SSR, hydratable
-SSR, hydration), 93 observations and 20 pairs, all held. A payload routed through every source
+`crates/solid_equiv/tests/no_innerhtml.rs`: 156 probes under Solid 2.0.4 (DOM, SSR, hydratable
+SSR, hydration), 136 observations and 20 pairs, all held. A payload routed through every source
 the module does not write (the props, a `let` and data another function writes, both set at
 load) reaches the fresh DOM, the server's markup and the hydrated DOM exactly where "dangerous"
 is reported, under every literal type above (`.tsx` probes) and beside a text too long for the
 constants; every reported conflict's DOM and server markup differ (`""` and `null` beside
-children that print among them), and the silent shapes' agree (the same markup as the children
-write, in five shapes); each `textContent` fix runs as a pair with no difference, and each
+children that print among them, `{null}`, `{false}`, `{TEXT}`, `children="plain"` beside markup,
+`0` and `undefined` beside `{null}`, a choice of constants), the silent shapes that agree do
+(the same markup, `""` beside `{null}`, `{undefined}`, `{false}`, `{[]}`, nested or attributed
+or respelled markup, `{H}`, a component), and the silent shapes that differ are recorded as
+misses (a dynamic value or child, `{undefined}`, a choice with one agreeing outcome); each `textContent` fix runs as a pair with no difference, and each
 refused one, applied by hand, differs (`&amp;`, `""`, `0`, `\r\n`, `<table>`, another content
 writer, and the five `ref` and spread observers); React's form is the `[object Object]`
 attribute in every run.
@@ -176,7 +200,7 @@ attribute in every run.
 
 | Input | solid-check |
 | --- | ---: |
-| in-repo inputs (`checks.golden`, compile checks, no type layer) | 23 (21 dangerous in unchecked `.js`/`.jsx` fixtures, 1 conflict, 1 not HTML beside a spread) |
+| in-repo inputs (`checks.golden`, compile checks, no type layer) | 8 (7 dangerous in unchecked `.js`/`.jsx` fixtures, 1 not HTML beside a spread) |
 | corpus (8 repositories, 5,384 files), typed and untyped | 0: no `node_modules`, so TypeScript has no Solid JSX types and every gate is unknown |
 | the corpus's 11 files with `innerHTML`, typed, Solid 2.0.4's types linked | 11 dangerous |
 
@@ -187,19 +211,26 @@ The 11 corpus reports by hand: 10 are props, remote data or a `children` prop (`
 `PatchVirtualDevStyles.tsx`, the function's own source text: static in fact, but no fact proves
 a call's result). The twelfth site, a markup string literal, is silent.
 
-Of the in-repo reports, 14 are new with this revision: the Babel plugin's
-`conditionalExpressions` fixture in its seven copies, a classic script (opaque to the
-constants) whose `innerHTML={state.dynamic ? <Comp /> : <Comp />}` and
-`innerHTML={state.dynamic ?? <Comp />}` are not proven to be text the program writes. Two
-conflicts in a `.tsx` probe are gone: with no type layer nothing is reported in a file
-TypeScript may check.
+#73/#65 removed 15 in-repo reports: the Babel plugin's `conditionalExpressions` fixture in its
+seven copies, a classic script (opaque to the constants), whose
+`innerHTML={state.dynamic ? <Comp /> : <Comp />}` (always JSX) and
+`innerHTML={state.dynamic ?? <Comp />}` (a global's member: a miss) the facts say nothing of;
+and the conflict of `innerHTML={props.html}` beside `text` (the value may be `text`). The
+corpus count did not move (398).
 
 ## Not reported (false negatives by design)
 
-Follow-ups: #73 (and #66 item 1, #65 item 1, #53).
+Follow-ups: #73 (and #66 item 1, #53).
 
 - `innerHTML` set through a spread (`{...{ innerHTML: x }}`), a `ref`, or a component's prop.
 - `allowStatic: false` (report every `innerHTML`).
+- What the facts do not answer (#73, #65): any value in an opaque module (a classic script,
+  `eval`, past the depth gate), even a prop; a `const` the constants do not fold; a member of the
+  module's own data literal that is exported or passed on, also where the code it is passed to
+  writes outside text into it (`taint(TAINTED)`, a probe).
+- A conflict the facts do not prove: a value from elsewhere, an expression child or a
+  component, `{undefined}`, nested or attributed markup, a choice one of whose outcomes agrees,
+  an element whose content is not ordinary (#66 item 1: the content row of `print`).
 - In a file TypeScript may check, anything with no type layer but a string written in place
   (the compile's own checks, the Vite plugin), or where TypeScript reports TS2322 in the
   attribute, even inside its value.
@@ -210,15 +241,11 @@ Follow-ups: #73 (and #66 item 1, #65 item 1, #53).
 - "Not HTML" for a string with `<` or `&` that parses as text anyway (`a < b`), a falsy value,
   booleans and `null`, a `<table>`, `<select>`, `<template>`, raw text, void or custom element.
 
-## Reported though harmless (false positives by design)
+## Reported though it may be harmless
 
-- An imported `const`, a literal-typed prop, a call that always returns the same text: not
-  proven by the constants (above).
-- A value in an opaque module (a classic script, `eval`) or past the depth gate that is no
-  literal, and a `const` the constants do not fold that is no text written in place.
-- A conflict whose two contents agree in a way the facts do not prove: `innerHTML=""` beside
-  `{null}` (an expression: the facts do not say what it prints), the same markup written with
-  nested or attributed elements.
+- An imported `const` the module summaries do not prove, a literal-typed prop, a call that
+  always returns the same text: their text comes from another module, a caller or a call
+  (above), which the rule cannot tell from outside text.
 
 ## Cost
 

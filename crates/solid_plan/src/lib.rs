@@ -1019,6 +1019,10 @@ pub struct Insert {
     /// operands, sequences, assignments, arrays and TypeScript wrappers. A spread child always
     /// can.
     pub renders_nodes: bool,
+    /// The value is a `null` or boolean literal (through parentheses and TypeScript wrappers):
+    /// it renders nothing in any mode (`insert` leaves the element's content as it is, the
+    /// server prints no text for it), whatever its place among the children.
+    pub nothing: bool,
     /// How the value is inserted when it is a hole.
     pub hole: Hole,
 }

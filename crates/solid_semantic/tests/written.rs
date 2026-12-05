@@ -16,6 +16,10 @@ const PRELUDE: &str = r#"import { imported } from "./elsewhere";
 const H = "<b>x</b>";
 const ICONS = { home: "<svg/>", away: "<i/>" };
 const DEEP = { nested: { away: "<i/>" } };
+const NESTED = { home: "<svg/>", inner: { on: true }, f() {} };
+export const SHARED = { home: "<svg/>" };
+const KEPT = { home: "<svg/>" };
+keep(KEPT);
 const WRITTEN = { home: "<svg/>" };
 export const write = (html) => { WRITTEN.home = "" + html; };
 let mutable = "<b>m</b>";
@@ -86,6 +90,12 @@ fn constants_and_closed_data_are_written_text() {
         "ICONS.home",
         "ICONS[props.key]",
         "DEEP.nested.away",
+        // Per key (#65 item 1): a primitive beside a nested object or a function.
+        "NESTED.home",
+        "NESTED[\"home\"]",
+        // A `+` or a template is made of what its operands write.
+        "ICONS.home + H",
+        "`<p>${ICONS.home}</p>`",
         "(ICONS).home",
         "ICONS.home as string",
         "null",
@@ -112,7 +122,8 @@ fn other_sources_are_dynamic() {
         ("H + props.html", Source::Member),
         ("`<p>${props.html}</p>`", Source::Member),
         ("c", Source::Parameter),
-        ("DEEP.nested", Source::Member),
+        // A dynamic leaf beside the module's own data not proven closed.
+        ("c ? DEEP.nested : props.html", Source::Member),
         // An array literal holding anything else, or read deeper than once.
         ("[\"<b>x</b>\", props.html][0]", Source::Member),
         ("[\"<b>x</b>\", ...props.list][0]", Source::Member),
@@ -185,6 +196,32 @@ fn what_the_constants_do_not_answer_is_unknown_with_its_reason() {
         "{:?}",
         of_source(&early)
     );
+}
+
+/// The module's own data literal whose closure the call graph does not decide (exported, passed
+/// on, or a chain handing out one of its objects): neither its text nor another's, proven.
+#[test]
+fn the_modules_own_data_not_proven_closed_is_unknown() {
+    for expression in [
+        "DEEP.nested",
+        "NESTED.inner",
+        "NESTED.f",
+        "SHARED.home",
+        "KEPT.home",
+        "c ? H : KEPT.home",
+        "KEPT.home + H",
+    ] {
+        assert!(
+            matches!(of(expression), Written::Unknown(Unwritten::Unclosed { .. })),
+            "{expression}: {:?}",
+            of(expression)
+        );
+    }
+    // The first such leaf.
+    let Written::Unknown(Unwritten::Unclosed { span }) = of("c ? KEPT.home : SHARED.home") else {
+        panic!("unclosed");
+    };
+    assert_eq!(span.end - span.start, "KEPT.home".len() as u32);
 }
 
 /// A string literal one byte past what the constants hold.
