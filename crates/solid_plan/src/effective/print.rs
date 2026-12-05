@@ -982,12 +982,15 @@ const DIFFERS_IN: [&str; 15] = [
 /// JavaScript computes) and `markup` are each text with no `<`, `&`, carriage return, NUL or
 /// byte order mark and bare [`PLAIN_PHRASING`] elements holding only such text, written
 /// exactly as [`children_markup`] writes them (lower case, no white space inside a tag, every
-/// element closed), in an element of [`DIFFERS_IN`] or [`PLAIN_PHRASING`]. The fragment parser
-/// builds those as written, and the text is that tree's only spelling in the grammar, so two
-/// texts leave the same content exactly when they are equal. `None` for anything else (a
-/// boolean, a number, an array, any other markup, another element): no answer. Where the
-/// element itself is (inside a `<select>`, which drops tags) and who else writes its content
-/// (a `ref`) are the caller's to rule out. Linear in the texts.
+/// element closed), in an element of [`DIFFERS_IN`] or [`PLAIN_PHRASING`]; the verdict is the
+/// content oracle's (`solid_html::content::same_tree`: both parsed in the element, the trees
+/// compared). The fragment parser builds those as written, in that element and in the server's
+/// markup where the element is, and the text is that tree's only spelling in the grammar, so
+/// the oracle answers there exactly as the texts' equality would, never `Unknown`. `None` for
+/// anything else (a boolean, a number, an array, any other markup, another element): no
+/// answer. Where the element itself is (inside a `<select>`, which drops tags) and who else
+/// writes its content (a `ref`) are the caller's to rule out. Linear in the texts (the grammar
+/// first, then two parses of at most `MAX_TEXT` bytes).
 pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
     if !DIFFERS_IN.contains(&tag) && !PLAIN_PHRASING.contains(&tag) {
         return None;
@@ -998,7 +1001,14 @@ pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
         Const::String(text) => &**text,
         Const::Number(_) | Const::Bool(_) | Const::Array(_) => return None,
     };
-    (plain_markup(text) && plain_markup(markup)).then(|| text != markup)
+    if !(plain_markup(text) && plain_markup(markup)) {
+        return None;
+    }
+    match solid_html::content::same_tree(solid_html::content::Context::html(tag), text, markup) {
+        solid_html::content::Tree::Same => Some(false),
+        solid_html::content::Tree::Differs => Some(true),
+        solid_html::content::Tree::Unknown(_) => None,
+    }
 }
 
 /// Whether `text` is in [`children_markup`]'s grammar ([`content_differs`]): text with no `<`,
