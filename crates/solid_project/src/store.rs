@@ -725,6 +725,7 @@ pub(crate) fn exported(fact: &Fact) -> Option<solid_semantic::values::Exported> 
         Fact::Constant(Constant::Environment) => Exported::Environment,
         Fact::Constant(constant) => Exported::Constant(constant.value()?),
         Fact::InPlace(keys) => Exported::InPlace(keys.clone()),
+        Fact::IsServer => Exported::IsServer,
     })
 }
 

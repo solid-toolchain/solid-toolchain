@@ -248,6 +248,65 @@ fn an_imported_environment_read_is_constant_per_build() {
     assert_eq!(reported(&p, "/src/app.jsx"), Vec::<String>::new());
 }
 
+/// C3 (b): `isServer` of `@solidjs/web` re-exported by named re-exports, renamed or not, reads
+/// as the import itself (per build); a star, a declaration file, a `"use server"` module, a
+/// local `const` of it or another package's `isServer` proves nothing.
+#[test]
+fn a_reexported_is_server_reads_as_the_import() {
+    use solid_semantic::values::Exported;
+    let imported = |files: &[(&str, &str)], name: &str| {
+        let p = project(files);
+        let app = p.graph().file("/src/app.jsx").expect("the app");
+        p.imported(app, "./env.js", name)
+    };
+    let app = (
+        "/src/app.jsx",
+        "import { onServer } from './env.js';\nexport const x = onServer;\n",
+    );
+    for env in [
+        "export { isServer as onServer } from '@solidjs/web';\n",
+        "import { isServer } from '@solidjs/web';\nexport { isServer as onServer };\n",
+        "export { onServer } from './inner.js';\n",
+    ] {
+        let found = imported(
+            &[
+                ("/src/env.js", env),
+                (
+                    "/src/inner.js",
+                    "export { isServer as onServer } from '@solidjs/web';\n",
+                ),
+                app,
+            ],
+            "onServer",
+        );
+        assert_eq!(found, Some(Exported::IsServer), "{env}");
+    }
+    for env in [
+        "export * from '@solidjs/web';\nexport const onServer = 1;\n",
+        "import { isServer } from '@solidjs/web';\nexport const onServer = isServer;\n",
+        "export { isServer as onServer } from 'solid-js';\n",
+        "export { isDev as onServer } from '@solidjs/web';\n",
+        "'use server';\nexport { isServer as onServer } from '@solidjs/web';\n",
+        "export { onServer } from './cycle.js';\n",
+    ] {
+        let found = imported(
+            &[
+                ("/src/env.js", env),
+                ("/src/cycle.js", "export { onServer } from './env.js';\n"),
+                app,
+            ],
+            "onServer",
+        );
+        assert_ne!(found, Some(Exported::IsServer), "{env}");
+    }
+    // A star alone: not followed.
+    let found = imported(
+        &[("/src/env.js", "export * from '@solidjs/web';\n"), app],
+        "isServer",
+    );
+    assert_eq!(found, None);
+}
+
 const LINK: &str = "import { HREF } from './links.js';
 export const Link = () => <a href={HREF}>go</a>;
 ";

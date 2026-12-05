@@ -61,10 +61,15 @@ what guarantees a check is read-only.
 - `CheckCx::modes()` and `CheckCx::reach(span)` (FACTS.md M, `src/cx/modes.rs`): whether a
   node runs in the client build and in the server build, `Reach { client, server }`, each
   `Run::{Runs, Never, Unknown(Why)}` (`solid_semantic::modes`): conditions folded by the
-  constants with `isServer` (from `@solidjs/web`) bound per build and `window`/`document`
+  constants with `isServer` (from `@solidjs/web`, by name, through its namespace, or
+  re-exported as the host proves) bound per build, `import.meta.env.SSR`/`DEV`/`PROD` only as
+  the host attests Vite (`RenderConfig::vite_env`, `CheckCx::meta_env`), and `window`/`document`
   objects in the client build, abrupt completions per build, unreferenced function declarations;
   `Unknown` with its reason (`Data`, `Environment`, `Entangled`, `Builtins`, `TooDeep`). Ranges,
-  binary search; above the depth gate `TooDeep`. Built for the first consumer that needs an
+  binary search; above the depth gate `TooDeep`. `Never` too in a build where every site of a
+  function that does not escape never runs (`CheckCx::called`, `solid_semantic::called`: a
+  worklist over the call graph, built only where a mode answer is `Never`; recursion, cycles
+  and directives that cross builds claim nothing). Built for the first consumer that needs an
   answer, never before: `no-write-in-pure-computation` asks last, of a write it would report
   (a write the client build never runs). `no-invalid-server-capture` hands the pass's check
   `CheckCx::pass_modes` (`cx/server.rs`) instead, which it asks at its first capture (the

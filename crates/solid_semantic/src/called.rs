@@ -1,0 +1,260 @@
+//! Mode reachability through the call graph (research C3 (a)): in which build a function of the
+//! module is proven never to run, because every way it can run is a site of this module that
+//! never runs in that build.
+//!
+//! **Question.** For a function and a build: is it never run there?
+//!
+//! **Answer.** Per function, per build, `never` or nothing claimed. [`Called::reach`] composes
+//! it with the mode facts ([`crate::modes`]): a node in the body of a function never run in a
+//! build is [`Run::Never`] there; every other answer is the mode facts' own, so `Runs` keeps its
+//! meaning ("runs whenever its function's body runs to it") and nothing but `Never` is added.
+//!
+//! # The confident core
+//!
+//! A function is never run in a build when:
+//!
+//! - **every way it runs is a site of this module**: it does not escape ([`FnInfo::escape`]:
+//!   not exported, not passed to a function or used as a callback but in a role Solid's own
+//!   primitive gives it without exposing it, not read as a member (`.call`, `.apply`,
+//!   `.bind`), not stored in an object, not reassigned, not constructed, not `async` or a
+//!   generator), in a module that is not opaque (no `eval`, no `with`, no classic script: there
+//!   `arguments.callee` and `f.caller` could hand a function out unnamed; a module whose text
+//!   says `callee` at all is not read either);
+//! - **and each of those sites never runs there**: the mode facts answer [`Run::Never`] for it
+//!   in that build, or it is written in a function (at any depth) already proven never run
+//!   there. A function with no site at all, not escaping, is never run.
+//!
+//! The proof is inductive, on a worklist (no recursion): a function joins once its last site
+//! is ruled out, and rules out the sites written in its own body and in every function it
+//! holds. A site inside the function itself (recursion), or a cycle of functions calling one
+//! another, is never ruled out by the functions of the cycle: such a function is proven only
+//! if the mode facts rule out its sites in the cycle themselves. Every other function claims
+//! nothing.
+//!
+//! **What crosses builds.** A server function (a `"use server"` directive, or the host's own
+//! directive) runs in the server build when the client calls it, and a `"use client"`
+//! component is run by the other side's renderer: a module whose text holds any such directive
+//! is not read (nothing claimed). Where the host's directive is not known (a pass may extract
+//! functions under any directive the project names), a module with any directive but
+//! `"use strict"`, on the program or on a function's body, is not read either.
+//!
+//! **The head of a function** (`async function name`, an arrow's own start) is created where
+//! it is written: an offset there takes the answer of the function holding it
+//! ([`Modes::in_body`]).
+//!
+//! # Cost
+//!
+//! Read only for a module where the mode facts answer [`Run::Never`] somewhere (no other site
+//! can be ruled out), once per module: per build, one pass over the functions and their sites,
+//! each function and each site visited once. Kept only where it claims more than the mode facts
+//! do at a function's creation; a query is then a binary search ([`Calls::enclosing`]) and one
+//! look-up.
+
+use oxc_ast::AstKind;
+use oxc_ast::ast::{FunctionBody, Program};
+use oxc_ast_visit::{Visit, walk};
+
+use crate::calls::{Calls, FnId, FnInfo, FunctionKind};
+use crate::host::Known;
+use crate::modes::{Mode, Modes, Reach, Run};
+
+/// Which functions are proven never run, per build (see the module documentation).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Called {
+    /// By function: bit 0 never run in the client build, bit 1 in the server build.
+    never: Vec<u8>,
+}
+
+/// The texts that keep a module out (see the module documentation): a directive whose
+/// function runs across builds, and `callee`.
+const CROSSING: [&str; 3] = ["use server", "use client", "callee"];
+
+const BUILDS: [(u8, Mode); 2] = [(1, Mode::Client), (2, Mode::Server)];
+
+/// Whether `info`'s every way to run is one of its sites.
+fn closed(info: &FnInfo) -> bool {
+    info.kind == FunctionKind::Function && info.escape.is_none() && info.node.is_some()
+}
+
+/// Whether `program` holds a directive but `"use strict"`, on itself or on a function's body
+/// (one walk; the caller's depth gate bounds its nesting).
+fn foreign_directive(program: &Program<'_>) -> bool {
+    struct Find {
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Find {
+        fn enter_node(&mut self, _: AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+        fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+            if self.found {
+                return;
+            }
+            self.found = body
+                .directives
+                .iter()
+                .any(|entry| entry.directive != "use strict");
+            walk::walk_function_body(self, body);
+        }
+    }
+    if program
+        .directives
+        .iter()
+        .any(|entry| entry.directive != "use strict")
+    {
+        return true;
+    }
+    let mut find = Find { found: false };
+    find.visit_program(program);
+    find.found
+}
+
+impl Called {
+    /// The functions of `calls` proven never run, on `modes` (both `program`'s), `directive`
+    /// the host's server-function directive (`None`: no pass runs on the module). `None` when
+    /// nothing can be: an opaque module, a module the mode facts rule nothing out in, or one
+    /// holding a directive that crosses builds.
+    pub fn find(
+        program: &Program<'_>,
+        modes: &Modes,
+        calls: &Calls,
+        directive: Known<Option<&str>>,
+    ) -> Option<Called> {
+        let source = program.source_text;
+        if calls.opaque() || !modes.any_never() || CROSSING.iter().any(|text| source.contains(text))
+        {
+            return None;
+        }
+        let crossing = match directive {
+            Known::Known(Some(directive)) => source.contains(directive),
+            Known::Known(None) => false,
+            Known::Unknown => foreign_directive(program),
+        };
+        if crossing {
+            return None;
+        }
+        let functions = calls.functions();
+        let count = functions.len();
+        // The functions each one holds, by parent (offsets into `held`).
+        let mut held_at = vec![0u32; count + 1];
+        for info in functions {
+            if let Some(parent) = info.parent {
+                held_at[parent.index() + 1] += 1;
+            }
+        }
+        for index in 0..count {
+            held_at[index + 1] += held_at[index];
+        }
+        let mut held = vec![FnId::MODULE; functions.len().saturating_sub(1)];
+        let mut fill = held_at.clone();
+        for id in calls.ids() {
+            if let Some(parent) = calls.get(id).parent {
+                held[fill[parent.index()] as usize] = id;
+                fill[parent.index()] += 1;
+            }
+        }
+        let mut never = vec![0u8; count];
+        for (bit, mode) in BUILDS {
+            let open = |site: &crate::calls::Site| modes.of(site.span).of(mode) != Run::Never;
+            // The sites not yet ruled out, for each function whose every way to run is one.
+            let mut pending = vec![0u32; count];
+            let mut work = Vec::new();
+            for id in calls.ids() {
+                solid_kernel::work::tick();
+                if !closed(calls.get(id)) {
+                    continue;
+                }
+                let left = calls.sites(id).iter().filter(|site| open(site)).count() as u32;
+                pending[id.index()] = left;
+                if left == 0 {
+                    work.push(id);
+                }
+            }
+            let mut stack = Vec::new();
+            while let Some(id) = work.pop() {
+                stack.push(id);
+                // It, and every function it holds, never runs: their sites are ruled out.
+                while let Some(function) = stack.pop() {
+                    solid_kernel::work::tick();
+                    if never[function.index()] & bit != 0 {
+                        continue;
+                    }
+                    never[function.index()] |= bit;
+                    for site in calls.sites_from(function) {
+                        solid_kernel::work::tick();
+                        let to = site.to.index();
+                        if open(site) && closed(calls.get(site.to)) && never[to] & bit == 0 {
+                            pending[to] -= 1;
+                            if pending[to] == 0 {
+                                work.push(site.to);
+                            }
+                        }
+                    }
+                    let range =
+                        held_at[function.index()] as usize..held_at[function.index() + 1] as usize;
+                    stack.extend_from_slice(&held[range]);
+                }
+            }
+        }
+        // A claim the mode facts already make where the function is created adds nothing
+        // (its body is `Never` there too): dropped, which leaves the mode facts' own answer.
+        // With none left, nothing is kept, and a query costs no look-up.
+        let mut any = false;
+        for id in calls.ids() {
+            let bits = &mut never[id.index()];
+            if *bits == 0 {
+                continue;
+            }
+            solid_kernel::work::tick();
+            let created = modes.at(calls.get(id).span.start);
+            for (bit, mode) in BUILDS {
+                if created.of(mode) == Run::Never {
+                    *bits &= !bit;
+                }
+            }
+            any |= *bits != 0;
+        }
+        any.then_some(Called { never })
+    }
+
+    /// Whether the function `id` is proven never run in the build `mode`.
+    pub fn never(&self, id: FnId, mode: Mode) -> bool {
+        let bit = match mode {
+            Mode::Client => 1,
+            Mode::Server => 2,
+        };
+        self.never
+            .get(id.index())
+            .is_some_and(|bits| bits & bit != 0)
+    }
+
+    /// `reach`, the mode facts' answer at `offset` ([`Modes::at`]), with each build in which
+    /// the function holding `offset` is proven never run answered [`Run::Never`].
+    pub fn reach(&self, modes: &Modes, calls: &Calls, offset: u32, reach: Reach) -> Reach {
+        let mut id = calls.enclosing(offset);
+        // In a function's head: created where it is written, by the function holding it.
+        loop {
+            let info = calls.get(id);
+            match info.parent {
+                Some(parent)
+                    if info.kind == FunctionKind::Function
+                        && !modes.in_body(info.span.start, offset) =>
+                {
+                    id = parent;
+                }
+                _ => break,
+            }
+        }
+        let run = |mode: Mode, run: Run| {
+            if self.never(id, mode) {
+                Run::Never
+            } else {
+                run
+            }
+        };
+        Reach {
+            client: run(Mode::Client, reach.client),
+            server: run(Mode::Server, reach.server),
+        }
+    }
+}
