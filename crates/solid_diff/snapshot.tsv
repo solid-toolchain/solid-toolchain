@@ -1342,6 +1342,8 @@ config/server-fn-bad-env	crates/solid_diff/probes/server-fn-eval-indirect.ts	af6
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-eval-optional.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-merge-namespace.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-merge-type.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-module-default-function.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-module-default-identifier.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
@@ -1486,6 +1488,8 @@ config/server-fn-no-filename	crates/solid_diff/probes/server-fn-eval-indirect.ts
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-eval-optional.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-merge-namespace.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-merge-type.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-module-default-function.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-module-default-identifier.ts	af64724c8602eb6e - - - - 662681c8ab630d58
@@ -1630,6 +1634,8 @@ config/server-fn-no-mode	crates/solid_diff/probes/server-fn-eval-indirect.ts	af6
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-eval-optional.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-merge-namespace.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-merge-type.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-module-default-function.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-module-default-identifier.ts	af64724c8602eb6e - - - - 93a0167b928667bb
@@ -76636,6 +76642,8 @@ lazy	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - 
 lazy	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 lazy	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 lazy	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+lazy	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+lazy	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 lazy	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 lazy	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 lazy	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
@@ -78138,6 +78146,8 @@ lazy/source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b79
 lazy/source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
@@ -88550,6 +88560,8 @@ server-fn/client	crates/solid_diff/probes/server-fn-eval-indirect.ts	9d6f3182e4a
 server-fn/client	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/client	crates/solid_diff/probes/server-fn-eval-optional.ts	86907ba716186672 - - - b2607c6f97cf2e76 -
 server-fn/client	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/client	crates/solid_diff/probes/server-fn-merge-namespace.ts	bd02feb0c5573c98 - - - ccf6e765c7645b07 -
+server-fn/client	crates/solid_diff/probes/server-fn-merge-type.ts	88bf5d7ffbc93d66 - - - b39bfecf26d09003 -
 server-fn/client	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/client	crates/solid_diff/probes/server-fn-module-default-function.ts	50f23ad309416652 - - - 8d460147b84a6a5c -
 server-fn/client	crates/solid_diff/probes/server-fn-module-default-identifier.ts	94ebea1d65ee97b6 - - - 6d3b853a422cfc1a -
@@ -88694,6 +88706,8 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-eval-indirect.ts	562270a
 server-fn/client-dev	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/client-dev	crates/solid_diff/probes/server-fn-eval-optional.ts	191dd7b9aa5217db - - - b2607c6f97cf2e76 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/client-dev	crates/solid_diff/probes/server-fn-merge-namespace.ts	37cd6d4c73d1f0d0 - - - ccf6e765c7645b07 -
+server-fn/client-dev	crates/solid_diff/probes/server-fn-merge-type.ts	977ee93db5a0710a - - - b39bfecf26d09003 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/client-dev	crates/solid_diff/probes/server-fn-module-default-function.ts	5e8aeba5bf2c7c95 - - - 8d460147b84a6a5c -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-module-default-identifier.ts	f9e6bf62929c2deb - - - 6d3b853a422cfc1a -
@@ -88838,6 +88852,8 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval-optional.ts	86907ba716186672 b027715c82d30dd3 - - b2607c6f97cf2e76 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-merge-namespace.ts	bd02feb0c5573c98 b4fbc4a6b053cd29 - - ccf6e765c7645b07 -
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-merge-type.ts	88bf5d7ffbc93d66 567b2c166d0f1a8c - - b39bfecf26d09003 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-module-default-function.ts	50f23ad309416652 5d249d00e24ed6ff - - 8d460147b84a6a5c -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-module-default-identifier.ts	94ebea1d65ee97b6 cea06f9c6084ecb4 - - 6d3b853a422cfc1a -
@@ -88982,6 +88998,8 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval-indirect.ts	2b0
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval-optional.ts	d2b6c1d33c558bca - - - b2607c6f97cf2e76 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-merge-namespace.ts	25a01f7e2ecc7a2a - - - ccf6e765c7645b07 -
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-merge-type.ts	4cf0bc69270bb2b5 - - - b39bfecf26d09003 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-module-default-function.ts	5961f592bb2a0789 - - - 8d460147b84a6a5c -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-module-default-identifier.ts	6af075b6b8a1a43a - - - 6d3b853a422cfc1a -
@@ -89126,6 +89144,8 @@ server-fn/server	crates/solid_diff/probes/server-fn-eval-indirect.ts	8e3722440c0
 server-fn/server	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/server	crates/solid_diff/probes/server-fn-eval-optional.ts	e803f87a005cc6dc - - - b2607c6f97cf2e76 -
 server-fn/server	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/server	crates/solid_diff/probes/server-fn-merge-namespace.ts	f930ba3dfdd02a56 - - - ccf6e765c7645b07 -
+server-fn/server	crates/solid_diff/probes/server-fn-merge-type.ts	64862c18fbb2eda3 - - - b39bfecf26d09003 -
 server-fn/server	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/server	crates/solid_diff/probes/server-fn-module-default-function.ts	7699dc83d5f60fb9 - - - 8d460147b84a6a5c -
 server-fn/server	crates/solid_diff/probes/server-fn-module-default-identifier.ts	373526c60f8dcd48 - - - 6d3b853a422cfc1a -
@@ -89270,6 +89290,8 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-eval-indirect.ts	8f8084c
 server-fn/server-dev	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/server-dev	crates/solid_diff/probes/server-fn-eval-optional.ts	71f483b647387cd5 - - - b2607c6f97cf2e76 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/server-dev	crates/solid_diff/probes/server-fn-merge-namespace.ts	f2d010954dacad86 - - - ccf6e765c7645b07 -
+server-fn/server-dev	crates/solid_diff/probes/server-fn-merge-type.ts	515e9792b7b90bb7 - - - b39bfecf26d09003 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/server-dev	crates/solid_diff/probes/server-fn-module-default-function.ts	81af68d01ded093c - - - 8d460147b84a6a5c -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-module-default-identifier.ts	759af0b4232b647d - - - 6d3b853a422cfc1a -
@@ -89414,6 +89436,8 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	8e37224
 server-fn/source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1c4aa3d65c37b02b
 server-fn/source-map	crates/solid_diff/probes/server-fn-eval-optional.ts	e803f87a005cc6dc 6044cd5d4a54a0cc - - b2607c6f97cf2e76 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-eval.ts	af64724c8602eb6e - - - - 468ebf3a61f83ff7
+server-fn/source-map	crates/solid_diff/probes/server-fn-merge-namespace.ts	f930ba3dfdd02a56 0cf2f09a04cf5961 - - ccf6e765c7645b07 -
+server-fn/source-map	crates/solid_diff/probes/server-fn-merge-type.ts	64862c18fbb2eda3 67b595c89a48902c - - b39bfecf26d09003 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-module-cycle.ts	af64724c8602eb6e - - - - 27def440afe76825
 server-fn/source-map	crates/solid_diff/probes/server-fn-module-default-function.ts	7699dc83d5f60fb9 bfd29c0aea3cd58f - - 8d460147b84a6a5c -
 server-fn/source-map	crates/solid_diff/probes/server-fn-module-default-identifier.ts	373526c60f8dcd48 140bccec1423bb36 - - 6d3b853a422cfc1a -
@@ -90682,6 +90706,8 @@ source-names	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a
 source-names	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 source-names	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 source-names	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+source-names	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+source-names	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 source-names	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 source-names	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 source-names	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
@@ -92103,6 +92129,8 @@ source-names/cwd-root	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee
 source-names/cwd-root	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
@@ -93524,6 +93552,8 @@ source-names/no-filename	crates/solid_diff/probes/server-fn-eval-indirect.ts	540
 source-names/no-filename	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
@@ -94945,6 +94975,8 @@ source-names/no-locations	crates/solid_diff/probes/server-fn-eval-indirect.ts	54
 source-names/no-locations	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
@@ -96366,6 +96398,8 @@ source-names/source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406
 source-names/source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	7224304c1fcba739 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-eval-optional.ts	7a021470aef83e8d - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-eval.ts	59d75413592fef37 - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-merge-namespace.ts	15d7bbfe15902618 - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-merge-type.ts	eb77159692c08fe1 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-module-cycle.ts	2606f87abb0ccd11 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-module-default-function.ts	de0615028f72dd9b - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-module-default-identifier.ts	98bad52d13f0dc01 - - - - -
