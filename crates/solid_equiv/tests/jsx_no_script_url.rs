@@ -158,6 +158,28 @@ const PROBES: &[Probe] = &[
         r#"let on = false; const Inner = () => <a href={on && "javascript:void(0)"}>x</a>;"#,
         Safe,
     ),
+    // A string of known non-empty start is truthy: `&&` gives its right operand, `||` the
+    // string itself (#80, opus-pr19-r2 3).
+    probe(
+        r#"let code = "void(0)"; const write = () => { code = "void(0)"; }; const Inner = () => <a href={`javascript:${code}` && "/safe"}>x</a>;"#,
+        Safe,
+    ),
+    probe(
+        r#"let code = "void(0)"; const write = () => { code = "void(0)"; }; const Inner = () => <a href={("javascript:" + code) && "/safe"}>x</a>;"#,
+        Safe,
+    ),
+    probe(
+        r#"let code = "void(0)"; const write = () => { code = "void(0)"; }; const U = `javascript:${code}`; const Inner = () => <a href={U ? "/safe" : "javascript:void(0)"}>x</a>;"#,
+        Safe,
+    ),
+    probe(
+        r#"let code = "void(0)"; const write = () => { code = "void(0)"; }; const Inner = () => <a href={`javascript:${code}` || "/safe"}>x</a>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"let code = "void(0)"; const write = () => { code = "void(0)"; }; const Inner = () => <a href={`javascript:${code}` ?? "/safe"}>x</a>;"#,
+        Reported(1),
+    ),
     // A `let` nothing writes: the compiler folds it into the template (the render facts' write).
     probe(
         r#"let code = "javascript:void(0)"; const Inner = () => <a href={code}>x</a>;"#,
@@ -194,6 +216,16 @@ const PROBES: &[Probe] = &[
         r#"const Inner = () => <div><q cite="javascript:void(0)">q</q></div>;"#,
         Reported(1),
     ),
+    // Inert where the element's own attributes say so, but the attribute holds the URL (the
+    // message says only that: #80, opus-pr19-r2 7).
+    probe(
+        r#"const Inner = () => <div><iframe src="javascript:void(0)" srcdoc="<p>x</p>" /></div>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => <div><button type="button" formaction="javascript:void(0)">b</button><input formaction="javascript:void(0)" /></div>;"#,
+        Reported(2),
+    ),
     probe(
         r#"const Inner = () => <a prop:href="javascript:void(0)">x</a>;"#,
         Reported(1),
@@ -220,6 +252,25 @@ const PROBES: &[Probe] = &[
     ),
     probe(
         r#"const Inner = () => <div><use href="javascript:void(0)" /></div>;"#,
+        Safe,
+    ),
+    // SVG's `xlink:href` (a spelling TypeScript rejects; here unchecked): the XLink sink, in
+    // the template, the server's markup and a value written at run time (#80).
+    probe(
+        r#"const Inner = () => <div><svg><a xlink:href="javascript:void(0)" /></svg></div>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"let code = "void(0)"; const write = () => { code = "void(0)"; }; const Inner = () => <div><svg><a xlink:href={`javascript:${code}`} /></svg></div>;"#,
+        Reported(1),
+    ),
+    // Beside `href`, which a browser follows first: silent (the attribute still holds it).
+    probe(
+        r#"const Inner = () => <div><svg><a href="/" xlink:href="javascript:void(0)" /></svg></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <div><a xlink:href="javascript:void(0)">x</a></div>;"#,
         Safe,
     ),
     probe(
@@ -268,6 +319,11 @@ const PROBES: &[Probe] = &[
     probe(
         r#"const Inner = () => <a prop:href="javascript:void(0)" href="/">x</a>;"#,
         Missed,
+    ),
+    // Under a root whose tag decides the server's markup: the server keeps `href` (#80).
+    probe(
+        r#"const Inner = () => <div><a href="javascript:void(0)" prop:href="/">x</a></div>;"#,
+        Reported(1),
     ),
     // sol §3: a safe `href` written at run time beside the property: the fresh DOM and the
     // server's markup hold `/`, the hydrating client keeps the property's URL.
@@ -424,7 +480,12 @@ const __scan = (label) => {
   if (typeof document === "undefined") return;
   const found = [];
   for (const element of document.querySelectorAll("*")) {
-    const values = [...element.attributes].map((attribute) => [attribute.name, attribute.value]);
+    // `xlink:href` is the XLink sink only in the XLink namespace (the parser's foreign
+    // attribute, `setAttributeNS`); `setAttribute("xlink:href")` makes another attribute.
+    const values = [...element.attributes].map((attribute) => [
+      attribute.name === "xlink:href" && attribute.namespaceURI !== "http://www.w3.org/1999/xlink" ? "xlink:href (no namespace)" : attribute.name,
+      attribute.value,
+    ]);
     // A browser's `formAction` setter writes the attribute; jsdom keeps an expando.
     if (Object.prototype.hasOwnProperty.call(element, "formAction")) values.push(["formaction", String(element.formAction)]);
     for (const [name, value] of values) {

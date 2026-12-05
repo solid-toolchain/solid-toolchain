@@ -250,6 +250,50 @@ fn computed_values() {
         assert_reports(&TSX, source, &[]);
         assert_reports(&TYPED, source, &[span]);
     }
+    // A result leaf that may be one, through `||`, `??` (a known start is never falsy, never
+    // nullish: the right operand never runs).
+    for (source, span) in [
+        (
+            r#"declare const code: string; export const A = () => <a href={`javascript:${code}` || "/safe"}>x</a>;"#,
+            r#"href={`javascript:${code}` || "/safe"}"#,
+        ),
+        (
+            r#"declare const code: string; export const A = () => <a href={("javascript:" + code) ?? "/safe"}>x</a>;"#,
+            r#"href={("javascript:" + code) ?? "/safe"}"#,
+        ),
+    ] {
+        assert_reports(&TSX, source, &[]);
+        assert_reports(&TYPED, source, &[span]);
+        assert_reports(
+            &JSX,
+            &source.replace(
+                "declare const code: string; ",
+                "let code = \"x\"; code = \"y\"; ",
+            ),
+            &[span],
+        );
+    }
+    // Never the result (#80, opus-pr19-r2 3): a string of known non-empty start is truthy, so
+    // `&&` gives its right operand; a test of known start takes the consequent.
+    for source in [
+        r#"declare const code: string; export const A = () => <a href={`javascript:${code}` && "/safe"}>x</a>;"#,
+        r#"declare const code: string; export const A = () => <a href={("javascript:" + code) && "/safe"}>x</a>;"#,
+        r#"declare const code: string; const U = `javascript:${code}`; export const A = () => <a href={U && "/safe"}>x</a>;"#,
+        r#"declare const code: string; export const A = () => <a href={`javascript:${code}` ? "/safe" : "javascript:x"}>x</a>;"#,
+        r#"declare const code: string; export const A = () => <a href={"/" || `javascript:${code}`}>x</a>;"#,
+    ] {
+        for setup in [&TSX, &TYPED] {
+            assert_reports(setup, source, &[]);
+        }
+        assert_reports(
+            &JSX,
+            &source.replace(
+                "declare const code: string; ",
+                "let code = \"x\"; code = \"y\"; ",
+            ),
+            &[],
+        );
+    }
     // Values the constants do not know, or whose known part decides nothing.
     for source in [
         r#"declare const code: string; export const A = () => <a href={code}>x</a>;"#,
@@ -338,8 +382,22 @@ fn typescript_spellings_and_duplicates() {
             r#"export const A = () => <a href="/" href="javascript:x">x</a>;"#,
             Some(r#"href="javascript:x""#),
         ),
+        // SVG's `xlink:href` is the XLink attribute itself (#80).
         (
             r#"export const A = () => <svg><use xlink:href="javascript:x" /></svg>;"#,
+            Some(r#"xlink:href="javascript:x""#),
+        ),
+        (
+            r#"export const A = () => <div><svg><a xlink:href="javascript:x" /></svg></div>;"#,
+            Some(r#"xlink:href="javascript:x""#),
+        ),
+        // Beside `href`, which a browser follows first; on an HTML element, no URL.
+        (
+            r#"export const A = () => <div><svg><a href="/" xlink:href="javascript:x" /></svg></div>;"#,
+            None,
+        ),
+        (
+            r#"export const A = () => <div><a xlink:href="javascript:x">x</a></div>;"#,
             None,
         ),
         (
@@ -386,6 +444,28 @@ fn writers() {
     ] {
         assert_silent(source);
     }
+    // A mode that keeps it (#80): the server's markup omits `prop:` and keeps `href`, under a
+    // root whose tag decides the markup's namespace; two names, no TS17001.
+    let kept = r#"export const A = () => <div><a href="javascript:x" prop:href="/">x</a></div>;"#;
+    for setup in [&TSX, &TYPED, &JSX] {
+        assert_reports(setup, kept, &[r#"href="javascript:x""#]);
+    }
+    let no_server = RenderConfig {
+        server_render: Known::Known(false),
+        ..dom_render()
+    };
+    assert_eq!(run_under(&TSX, Some(&no_server), kept).len(), 0);
+    // The same name twice is TS17001, whichever mode keeps which.
+    assert_reports(
+        &TSX,
+        r#"export const A = () => <div><a href="/" href="javascript:x">x</a></div>;"#,
+        &[],
+    );
+    assert_reports(
+        &JSX,
+        r#"export const A = () => <div><a href="/" href="javascript:x">x</a></div>;"#,
+        &[r#"href="javascript:x""#],
+    );
     // A ref runs after the attributes are written.
     assert_reports(
         &TSX,
@@ -519,6 +599,79 @@ fn messages() {
         ]
     );
     assert!(diagnostics.iter().all(|d| d.severity == Severity::Error));
+    // The element's own attributes may leave a URL that runs when followed inert (#80,
+    // opus-pr19-r2 7): `srcdoc` wins over `src`, a sandbox without `allow-scripts` runs no
+    // `javascript:` URL, and `formaction` runs only when the element submits a form (outside
+    // one it never does), with a type that submits.
+    const RUNS: &str = "the browser runs it as script. For security, don't use `javascript:` URLs: use an event handler instead.";
+    const SUBMITS: &str = "the browser runs it as script when this element submits a form to it. For security, don't use `javascript:` URLs: use an event handler instead.";
+    const HELD: &str = "the attribute holds a URL, and this one is script. Don't use `javascript:` URLs: use a real URL.";
+    for (source, said) in [
+        (r#"<iframe src="javascript:x" />"#, RUNS),
+        (r#"<iframe src="javascript:x" srcdoc="<p>x</p>" />"#, HELD),
+        (r#"<iframe srcdoc="" src="javascript:x" />"#, HELD),
+        (
+            r#"<iframe src="javascript:x" sandbox="allow-scripts" />"#,
+            HELD,
+        ),
+        (r#"<form action="javascript:x" />"#, RUNS),
+        (r#"<form method="POST" action="javascript:x" />"#, RUNS),
+        (r#"<form method="dialog" action="javascript:x" />"#, HELD),
+        (r#"<form method={"get"} action="javascript:x" />"#, RUNS),
+        (
+            r#"<button formmethod="dialog" formaction="javascript:x">b</button>"#,
+            HELD,
+        ),
+        (
+            r#"<button formmethod="get" formaction="javascript:x">b</button>"#,
+            SUBMITS,
+        ),
+        (
+            r#"<form><button formaction="javascript:x">b</button></form>"#,
+            SUBMITS,
+        ),
+        (r#"<button formaction="javascript:x">b</button>"#, SUBMITS),
+        (
+            r#"<button type="submit" formaction="javascript:x">b</button>"#,
+            SUBMITS,
+        ),
+        (
+            r#"<button type="menu" formaction="javascript:x">b</button>"#,
+            SUBMITS,
+        ),
+        (
+            r#"<button type=" Button " formaction="javascript:x">b</button>"#,
+            HELD,
+        ),
+        (
+            r#"<button type="reset" formaction="javascript:x">b</button>"#,
+            HELD,
+        ),
+        (
+            r#"<input type="submit" formaction="javascript:x" />"#,
+            SUBMITS,
+        ),
+        (
+            r#"<input type="IMAGE" formaction="javascript:x" />"#,
+            SUBMITS,
+        ),
+        (r#"<input formaction="javascript:x" />"#, HELD),
+        (r#"<input type="text" formaction="javascript:x" />"#, HELD),
+    ] {
+        let source = format!("export const A = () => <div>{source}</div>;");
+        let diagnostics = run(&TSX, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(
+            diagnostics[0].message.ends_with(said),
+            "{source}: {}",
+            diagnostics[0].message
+        );
+    }
+    // A `type` not written as a string: the conditional message.
+    let source = r#"declare const t: "button" | "submit"; export const A = () => <div><button type={t} formaction="javascript:x">b</button></div>;"#;
+    let diagnostics = run(&TSX, source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].message.ends_with(SUBMITS));
 }
 
 /// Linear in the elements, the attributes, a concatenation's operands and the `const`s a value

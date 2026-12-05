@@ -19,8 +19,12 @@ const S = "java"; <a href={`${S}script:x`}>       // reported: the constants fol
 <a prop:href={"\0javascript:x"}>                  // reported: a property keeps U+0000, the URL parser strips it
 <form action=…> <button formaction=…> <iframe src=…> <q cite=…> <svg><use href=…/></svg>
 let s = "javascript:x"; <a href={s}>              // reported: the compiler folds a `let` nothing writes
+<a href={`javascript:${code}` || "/"}>            // reported: a known start is truthy, `||` keeps it
+<div><a href="javascript:x" prop:href="/"></div>  // reported: the server's markup omits `prop:` and keeps `href`
+<svg><a xlink:href="javascript:x"/></svg>         // reported where TypeScript does not check the file (TS2322 otherwise)
 
 // Not reported:
+<a href={`javascript:${code}` && "/"}>            // a known start is truthy: `&&` gives `/`
 <a href={"\0javascript:x"}>                       // markup turns U+0000 into U+FFFD
 <a href="java&Tab;script:x">                      // the compiler does not decode `&Tab;`
 <a href=" java\tscript:x">                        // a JSX string holds no escapes: a backslash
@@ -29,7 +33,7 @@ let s = "javascript:x"; <a href={s}>              // reported: the compiler fold
 <svg><iframe src="javascript:x"/></svg>           // an SVG `iframe`: no URL
 <div><use href="javascript:x"/></div>             // an HTML `use`: no URL
 <a href="javascript:x" {...rest}>                 // a spread may replace it
-<a href="javascript:x" prop:href="/">             // two writers: the DOM and the server keep different ones
+<a href="javascript:x" prop:href="/">             // the DOM keeps the property; the server's markup of a root is not judged
 if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // neither build renders it
 <a href={String("javascript:x")}>                 // a replaceable built-in proves nothing
 <Link to="javascript:x" />                        // a component's prop (not a fact yet)
@@ -80,14 +84,34 @@ Reported only where TypeScript accepts the attribute, or does not check the file
   is known to accept it, so with no type layer nothing there (`"javascript:x" as unknown as
   number` is TypeScript's error, not the rule's).
 - In a file TypeScript does not check (`// @ts-nocheck`, JavaScript the coverage fact says no
-  program checks), every spelling that lands in the sink (a case variant on an HTML element).
+  program checks), every spelling that lands in the sink (a case variant on an HTML element,
+  `xlink:href` on an SVG element: the parser's foreign attribute and the runtime's
+  `setAttributeNS` both write the XLink attribute, which a browser follows on an SVG `<a>`
+  when no `href` is there).
+- `tools/types/solid_types_tsrs/tests/jsx_no_script_url.rs` holds the rule to TypeScript's own
+  verdicts (the typed probe): each row's `tsc` column, and the rule's report beside it, under
+  the real type layer.
+
+## The message
+
+What the message says is always true of the code (F2): that the browser runs the URL where
+following it does (`<a href>`, `<area href>`, `<form action>`, SVG's `<a>`, an `<iframe src>`);
+for `formaction`, that it runs when the element submits a form to it (outside a form, or in
+one whose method is `dialog`, it never does);
+and that the attribute holds a URL, which is script, everywhere else: `cite`, `longdesc`,
+media sources, an `<iframe src>` beside `srcdoc` (which wins) or `sandbox` (no script runs
+without `allow-scripts`), a `<button type="button">` or `"reset"`, an `<input>` whose `type`
+is not `submit` or `image`, a form that may submit with the `dialog` method (a `method` or
+`formmethod` not written as `get` or `post`), which navigates nowhere. Any doubt says less,
+never more.
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 73 probes with this compiler and
+`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 85 probes with this compiler and
 renders them with Solid 2.0.4 in jsdom: the fresh DOM, the server's markup as the parser builds
 it (the hydrating client's container before hydration) and the hydrated DOM. Every attribute is
-read with its element's `namespaceURI` and parsed by Node's `URL`: a reported probe holds a
+read with its element's `namespaceURI` (an `xlink:href` with its own: the XLink attribute, or
+another one) and parsed by Node's `URL`: a reported probe holds a
 `javascript:` URL in a URL sink in at least one run; a silent safe probe in none; a silent missed
 probe (a documented false negative) in one. The reviews' reproducers and the implementer
 checklist's probes are among them.
@@ -102,8 +126,10 @@ checklist's probes are among them.
   host (the CLI, the language server) reads an exported `const` folded to a string from the
   declaring module's summary (D8's `const` lines, `values::Outside`) and reports
   `import { U } from "./urls"; <a href={U} />` where `U` is `"javascript:…"`.
-- A spread on the element; two writers of the sink (`href` beside `prop:href`, either order);
-  a value written at run time beside a property (the hydrating client keeps the property's).
+- A spread on the element; two writers of the sink in a mode that keeps both or the other
+  (`href` beside `prop:href` in the DOM: the property wins; the server's markup omits it and
+  keeps `href`, which is reported where the markup's namespace is known); a value written at
+  run time beside a property (the hydrating client keeps the property's).
 - The server's markup of a root whose tag does not decide its namespace (an `isServer`-only
   `<a href>` returned as a root).
 - A value whose scheme only a dynamic part decides; a fold that rests on a replaceable
