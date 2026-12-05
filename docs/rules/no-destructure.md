@@ -32,7 +32,10 @@ a path strictly above some local's path:
   and a rest of it.
 - A value is mapped to its path through aliases and the body's top-level destructuring.
   Through a computed key, a private field or an array or object literal, the path stops at the
-  keys it shows, so it is above more paths.
+  keys it shows, so it is above more paths. An object literal's spread (`{ ...props.inbox }`)
+  copies the value's members, not the value: handing the literal on hands on what is below
+  `inbox`, as a native element's spread does (`mutate({ ...props.inbox })` withholds the fix
+  of `inbox.value.text`, not of `inbox.value`).
 
 These positions count as handing a value on:
 - an argument of a call or `new`, including spreads, `.call`, `.apply` and `Reflect.apply`;
@@ -46,8 +49,8 @@ These positions count as handing a value on:
   `handleEvent` runs with `this` the object);
 - each member of a native element's spread, which sets it as a handler, a `ref` or an
   attribute: `<button {...props.inbox} />` hands on what is below `inbox` (above
-  `inbox.value.text`, not `inbox.value`), and `<button {...{ onClick: props.inbox }} />` hands
-  on `inbox`;
+  `inbox.value.text`, not `inbox.value`), as does `<button {...{ ...props.inbox }} />`, and
+  `<button {...{ onClick: props.inbox }} />` hands on `inbox`;
 - an array spread, a `for…of`, an array pattern (each runs the value's iterator), an `await`
   (its `then`), a `using` declaration (its disposer);
 - a conversion: a template literal's part, an operand of `+`, `-`, `<`, `==` and the other
@@ -56,7 +59,9 @@ These positions count as handing a value on:
   `in`, both sides of `instanceof` (`C[Symbol.hasInstance](x)` runs with `this` `C`, given
   `x`), either side of a compound assignment, and a computed key: a member's
   (`table[props.inbox]`), an object literal's or method's (`{ [props.inbox]: 1 }`), a
-  pattern's (`const { [props.inbox]: x } = t`), a class member's;
+  pattern's (`const { [props.inbox]: x } = t`), a class member's, and a dynamic `import()`'s
+  specifier (`import(props.inbox)` runs `inbox.toString` with `this` `inbox`; its options are
+  only read: `with`, then the attributes' own members, each a string or the import rejects);
 - a value returned (from a function of the component's own), yielded, thrown, stored, or bound
   anywhere but the body's own top-level declarations.
 

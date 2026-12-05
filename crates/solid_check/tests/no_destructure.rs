@@ -958,3 +958,82 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
         "import { merge } from 'solid-js';\nfunction Mailbox(_props) {\n  const props = merge({ inbox: {} }, _props);\n  return <p>{props.inbox.value}</p>;\n}"
     );
 }
+
+/// #200: a dynamic `import()` converts its specifier to a string (`inbox.toString`, `this`
+/// `inbox`): above a local, it withholds the fix. An object literal's spread copies the value's
+/// members, not the value: handing the literal on hands on what is below the value, as a native
+/// element's spread does, so it withholds a deeper local's fix and keeps the member's own.
+#[test]
+fn an_import_specifier_and_an_object_spread_hand_on_what_they_reach() {
+    // The suggestion counts of the report on `{ value }` (shallow, `inbox.value`) and on
+    // `{ text }` (deep, `inbox.value.text`), each in a component of its own.
+    let counts = |code: &str| -> [usize; 2] {
+        let one = |local: &str, from: &str| {
+            let name = &local[2..local.len() - 2];
+            let source = format!(
+                "function Mailbox(props) {{\n  const {local} = {from};\n  {code}\n  return <p>{{{name}}}</p>;\n}}"
+            );
+            let diagnostics = check(RULE, &source);
+            let at: Vec<_> = diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    &source[diagnostic.span.start as usize..diagnostic.span.end as usize] == local
+                })
+                .collect();
+            assert_eq!(at.len(), 1, "{source}\n{diagnostics:#?}");
+            at[0].suggestions.len()
+        };
+        [
+            one("{ value }", "props.inbox"),
+            one("{ text }", "props.inbox.value"),
+        ]
+    };
+    for (code, expected) in [
+        // The specifier, above both locals; the member's own value, above the deep one only.
+        ("const load = () => import(props.inbox);", [0, 0]),
+        (
+            "const load = () => import(flag ? props.inbox : './x');",
+            [0, 0],
+        ),
+        ("const load = () => import(props);", [0, 0]),
+        ("const load = () => import(props.inbox.value);", [1, 0]),
+        ("const load = () => import(props.inbox.value.text);", [1, 1]),
+        ("const load = () => import(props.other);", [1, 1]),
+        // The options are only read: `with`, then the attributes' own members.
+        ("const load = () => import('./x', props.inbox);", [1, 1]),
+        // An object literal's spread: the members of `inbox`, above `text`, not `value`.
+        ("const done = mutate({ ...props.inbox });", [1, 0]),
+        ("const done = mutate({ a: 1, ...props.inbox });", [1, 0]),
+        (
+            "const done = mutate({ ...(flag ? props.inbox : {}) });",
+            [1, 0],
+        ),
+        ("const done = mutate({ ...{ ...props.inbox } });", [1, 0]),
+        ("const done = mutate({ ...props.inbox.value });", [1, 1]),
+        ("const done = mutate({ ...props });", [0, 0]),
+        // A value held whole beside the spread, or a spread whose path a key hides: as before.
+        (
+            "const done = mutate({ ...props.other, box: props.inbox });",
+            [0, 0],
+        ),
+        ("const done = mutate({ ...{ a: props.inbox } });", [0, 0]),
+        ("const done = mutate({ ...[props.inbox] });", [0, 0]),
+        ("const done = mutate({ ...props.inbox[key] });", [0, 0]),
+        ("const done = mutate({ ...props[key] });", [0, 0]),
+        // Bound first: the binding stands for the value, as before.
+        (
+            "const copy = { ...props.inbox }; const done = mutate(copy);",
+            [0, 0],
+        ),
+        // A native element's spread of a spread: the members of `inbox`, as its own spread.
+        ("const view = <button {...{ ...props.inbox }} />;", [1, 0]),
+        ("const view = <button {...props.inbox} />;", [1, 0]),
+        (
+            "const view = <button {...{ onClick: props.inbox }} />;",
+            [0, 0],
+        ),
+        ("const view = <Editor {...{ ...props.inbox }} />;", [1, 0]),
+    ] {
+        assert_eq!(counts(code), expected, "{code}");
+    }
+}

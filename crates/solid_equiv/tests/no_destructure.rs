@@ -163,6 +163,66 @@ export const App = () => <Mailbox inbox={INBOX} />;
 "#,
         differs: true,
     },
+    // A dynamic `import()`'s specifier converted to a string (#200): `toString` runs with
+    // `this` the prop's value, before the import starts.
+    Probe {
+        name: "import-specifier",
+        once: r#"const INBOX = { value: "before", toString() { this.value = "after"; return "data:text/javascript,"; } };
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const loading = import(props.inbox).catch(() => null);
+  return <p>{value}</p>;
+}
+export const App = () => <Mailbox inbox={INBOX} />;
+"#,
+        fixed: r#"const INBOX = { value: "before", toString() { this.value = "after"; return "data:text/javascript,"; } };
+function Mailbox(props) {
+  const loading = import(props.inbox).catch(() => null);
+  return <p>{props.inbox.value}</p>;
+}
+export const App = () => <Mailbox inbox={INBOX} />;
+"#,
+        differs: true,
+    },
+    // An object literal's spread hands on the value's members (#200): a member of the prop's
+    // value mutated, above a deeper local.
+    Probe {
+        name: "object-spread-deep",
+        once: r#"const INBOX = { value: { text: "before" } };
+function mutate(copy) { copy.value.text = "after"; }
+function Mailbox(props) {
+  const { text } = props.inbox.value;
+  const done = mutate({ ...props.inbox });
+  return <p>{text}</p>;
+}
+export const App = () => <Mailbox inbox={INBOX} />;
+"#,
+        fixed: r#"const INBOX = { value: { text: "before" } };
+function mutate(copy) { copy.value.text = "after"; }
+function Mailbox(props) {
+  const done = mutate({ ...props.inbox });
+  return <p>{props.inbox.value.text}</p>;
+}
+export const App = () => <Mailbox inbox={INBOX} />;
+"#,
+        differs: true,
+    },
+    // The same spread, the member's own local: the code gets the object the moved read returns
+    // (it cannot reach `inbox` itself), so the fix is offered and renders the same.
+    Probe {
+        name: "object-spread-own",
+        once: r#"const INBOX = { value: { text: "before" } };
+function mutate(copy) { copy.value.text = "after"; copy.value = { text: "replaced" }; }
+function Mailbox(props) {
+  const { value } = props.inbox;
+  const done = mutate({ ...props.inbox });
+  return <p>{value.text}</p>;
+}
+export const App = () => <Mailbox inbox={INBOX} />;
+"#,
+        fixed: FIX,
+        differs: false,
+    },
     // The local's own value handed on: the code mutates the object the moved read returns too.
     // The fix is offered and renders the same.
     Probe {
