@@ -156,4 +156,16 @@ exported `A` do not.
 - A literal's value that is a constant proven by the evaluation fact (`value: CONFIG.box`) is
   trusted as the same object at every read.
 
-**Recall lost.** RECALL
+**Recall lost.** The delta gate against `121f0709` (corpus, in-repo inputs and rule-test
+literals, composition matrix) changes 234 rows, every one a lost `solid/no-destructure` fix: no
+report changes, no fix is gained or changed.
+- The corpus: 92 parameter fixes (tanstack-solid 67, solid-devtools 22, solid-start 2,
+  ark-solid 1), all components rendered from outside their module whose locals are converted
+  or handed on (`` `sdt_icon_${id}` ``, `<ErrorComponent error={error} />`,
+  `children + ";…"`). Most of these values are strings, but no fact proves it, and a type does
+  not count here. No member fix in the corpus.
+- The in-repo inputs: 1 member fix in the conformance suite (`search-results.bench.tsx`) and
+  2 in `crates/solid_fuzz/fixes`, each a component whose render sites are not this module's
+  literal tags.
+- The rule-test literals: 139 rows (53 member, 86 parameter, each source as `.tsx`,
+  `.nocheck.tsx` and `.jsx`), the runtime probes above among them.
