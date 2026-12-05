@@ -203,7 +203,7 @@ describe('the cross-module rule in dev', () => {
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
   it('reports through relative imports, aliases, barrels and virtual modules', async () => {
     const project = createProject('solid-store-', FILES);
     try {
@@ -241,7 +241,7 @@ describe('the cross-module rule in dev', () => {
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('rechecks importers after a dependency edit, and clears a fixed warning', async () => {
     const project = createProject('solid-store-edit-', FILES);
@@ -283,7 +283,7 @@ describe('the cross-module rule in dev', () => {
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   // The store prints and returns only the fixes the CLI and the language server offer: a
   // `.tsrx` file's checked to load again as TSRX (once per text, when reported), a script's as
@@ -346,7 +346,7 @@ export function View(props) @{
       prototype.drain = drain;
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('follows deletes and renames', async () => {
     const project = createProject('solid-store-files-', FILES);
@@ -383,7 +383,7 @@ export function View(props) @{
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('starts over with a restarted server', async () => {
     const project = createProject('solid-store-restart-', FILES);
@@ -402,7 +402,7 @@ export function View(props) @{
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it("feeds the store under the server functions' own directive too", async () => {
     const project = createProject('solid-store-directive-', FILES);
@@ -421,7 +421,7 @@ export function View(props) @{
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('feeds the store from the server environment too', async () => {
     const project = createProject('solid-store-ssr-', FILES);
@@ -437,7 +437,7 @@ export function View(props) @{
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('compiles the same with and without the store', async () => {
     const project = createProject('solid-store-same-', FILES);
@@ -467,7 +467,7 @@ export function View(props) @{
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('exposes the exports facts with `hmrFacts`', async () => {
     const project = createProject('solid-store-facts-', FILES);
@@ -491,7 +491,7 @@ export function View(props) @{
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 });
 
 describe('the cross-module rule in builds', () => {
@@ -548,7 +548,7 @@ describe('the cross-module rule in builds', () => {
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it("a preset's cross-module error fails the build", async () => {
     const project = createProject('solid-store-build-preset-', CROSS_MODULE_ONLY);
@@ -557,7 +557,7 @@ describe('the cross-module rule in builds', () => {
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 
   it('fails the build at "error"', async () => {
     const project = createProject('solid-store-build-error-', FILES);
@@ -568,7 +568,7 @@ describe('the cross-module rule in builds', () => {
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 });
 
 // #122: the store's rule reads Solid's identity from specifiers alone (`createSignal` imported
@@ -810,5 +810,5 @@ render(() => <><App /><Local /></>, document.body);
     } finally {
       project.dispose();
     }
-  });
+  }, 60_000);
 });

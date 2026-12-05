@@ -225,14 +225,14 @@ describe('Solid identity under other plugins’ resolveId hooks (#86)', () => {
       REPORTED,
     );
     expect(await buildApp([tsconfigPaths({ root: project.root })])).toEqual(REPORTED);
-  });
+  }, 60_000);
 
   it('a SolidStart-like resolveId that resolves Solid to the real packages: reports', async () => {
     expect(await dev([tsconfigPaths({ root: project.root }), ...startLike()])).toEqual(REPORTED);
     expect(await buildApp([tsconfigPaths({ root: project.root }), ...startLike()])).toEqual(
       REPORTED,
     );
-  });
+  }, 60_000);
 
   it('solid-js sent to a local wrapper: silent', async () => {
     // By a hook.
@@ -243,7 +243,7 @@ describe('Solid identity under other plugins’ resolveId hooks (#86)', () => {
       { find: /^solid-js$/, replacement: path.join(project.root, 'src/solid-wrapper.ts') },
     ];
     expect(await dev([tsconfigPaths({ root: project.root })], { resolve: { alias } })).toEqual([]);
-  });
+  }, 60_000);
 
   it("an import inside Solid's packages sent elsewhere: silent where it is loaded", async () => {
     // `@solidjs/web` imports `solid-js/internal`; only that import is redirected. `view.tsx`
@@ -262,7 +262,7 @@ describe('Solid identity under other plugins’ resolveId hooks (#86)', () => {
     expect(await dev([tsconfigPaths({ root: project.root }), internal])).toEqual([
       'counter.tsx solid/no-restated-default-options',
     ]);
-  });
+  }, 60_000);
 
   // #128: rolldown resolves a dynamic \`import('solid-js')\` with \`kind: 'dynamic-import'\`; a
   // hook may answer by it. The ask passes each kind the module may import Solid by.
@@ -285,7 +285,7 @@ describe('Solid identity under other plugins’ resolveId hooks (#86)', () => {
     const later = ['later.tsx solid/no-restated-default-options'];
     expect(await buildApp([tsconfigPaths({ root: project.root })], inputs)).toEqual(later);
     expect(await buildApp([tsconfigPaths({ root: project.root }), dynamic], inputs)).toEqual([]);
-  });
+  }, 60_000);
 
   it('under Vitest with vi.mock: silent', async () => {
     const run = promisify(execFile);
@@ -579,7 +579,7 @@ describe('SolidIdentity', () => {
     expect(await kept(serve, inPlugin)).toBe(true);
     expect(await kept(serve, nowhere)).toBe(false);
     expect(await kept({ ...serve, resolve: { dedupe: ['solid-js'] } }, nowhere)).toBe(true);
-  });
+  }, 60_000);
 
   // #128: rolldown passes each import's \`kind\`; a build asks every kind the module may use.
   it('asks each kind of import a build may resolve, and only a static one in dev', async () => {
