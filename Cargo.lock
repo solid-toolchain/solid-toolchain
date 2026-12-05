@@ -2248,11 +2248,13 @@ dependencies = [
  "oxc_span 0.161.0",
  "oxc_syntax 0.161.0",
  "serde_json",
+ "solid_check",
  "solid_compile",
  "solid_diff",
  "solid_equiv",
  "solid_kernel",
  "solid_project",
+ "solid_resolve",
  "solid_syntax",
  "solidjs-compiler",
 ]

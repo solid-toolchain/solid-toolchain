@@ -18,7 +18,9 @@ Harness (dev-only). Above `solid_diff` and `solid_equiv`; nothing depends on it.
 
 - **Depends on** (all behind the default `harness` feature): `solid_diff`, `solid_equiv` (the
   fix check's runtime half), `solidjs-compiler` (the binding's `check`), `solid_compile`,
-  `solid_kernel`, `solid_syntax`. Without `harness` only the generator builds.
+  `solid_check` (`solid/imports`' table, for the host-only fixes' contract), `solid_kernel`,
+  `solid_syntax`. Without `harness` only the generator builds. Tests also use `solid_project`
+  and `solid_resolve` (the project host).
 - **Used by:** none.
 
 ## Key types and entry points
@@ -27,7 +29,8 @@ Harness (dev-only). Above `solid_diff` and `solid_equiv`; nothing depends on it.
   `--iterations`, `--start`, `--threads`, `--mode`, `--all-tasks`, `--out`, `--print`).
 - `generate::module`, `generate::mutate`: `src/generate.rs`; `properties`:
   `src/properties.rs`; `run`, `Config`, `Mode`, `gate_tasks`, `seeds`: `src/check.rs`.
-- `fixes` (`src/fixes.rs`): `Contract`, `DECLARED`, `offers`, `check_offer`, `run_pairs`,
+- `fixes` (`src/fixes.rs`): `Contract`, `DECLARED`, `Renames` (`Imports`: the host-only
+  fixes' imports read as meant), `offers`, `check_offer`, `run_pairs`,
   `typecheck` and `type_checked` (the type half, `typecheck.cjs`), `check`, `minimize`, the
   inputs (`rule_test_cases`, `golden_cases`, `fuzz_cases`,
   `corpus_cases`, `dir_cases`); `solid-fuzz --fixes`.
@@ -125,6 +128,41 @@ behaviour with the renamed attribute read as the listener for the rule's event (
 attribute; `no-innerhtml`'s `textContent` the same behaviour (its only fix: React's
 `dangerouslySetInnerHTML` is reported, never migrated).
 
+**The host-only fixes** (#138). `solid/imports`' moves and `solid/removed-api`'s `isEqual as
+equalFn` are offered only by a project host that answers the link facts of installed packages
+(`Ask::MissingExport`, `Ask::ExportedBy`, `Ask::Renamed`), so `tests/fixes.rs`'
+`host_only_fixes_keep_their_contract` runs them on a fixture project: `host/` (a `package.json`
+and `src/*.jsx`, JavaScript no TypeScript program checks, where the rules report), copied
+outside the repository with a `.git` of its own and `node_modules` linked to the workspace's
+installed Solid 2.0.4 packages (`solid-js`, `@solidjs/web`, `@solidjs/signals`: `pnpm install
+--frozen-lockfile`, offline in CI). The project (`solid_project` over `NodeResolver`, the
+packages loaded as `solid-check` loads them) must offer exactly the fixes `HOST_OFFERS` lists,
+under the browser conditions and the node ones, so a fix that stops being offered fails. Each,
+applied as the project applies it (`Suggestion::apply`):
+
+1. the project, checking the fixed source, reports the rule less;
+2. the static half (compiles in every web task, no directive moved);
+3. the runtime half under their contract, the same behaviour with the import the original does
+   not link read as meant (`Renames::Imports`, `solid_equiv::FixRename::imports`): on the
+   original's side the touched specifier's name is the export of the module eslint-plugin-solid's
+   table places it in (`solid_check::preferred_source`), or 1.x's `equalFn` is `isEqual`
+   (`REMOVED_API_RENAMES`), by the rule's table, never the edit's text; every pair must render
+   and be compared;
+4. the types: with its `@ts-nocheck` removed, as `.tsx` (the type half's `typecheck.cjs`), the
+   original is rejected for a missing export (TS2305, TS2724), the fixed source accepted (or
+   rejected only for a name the project still reports, the other of two broken names), and the
+   source with every fix applied, a pass at a time, accepted.
+
+`a_host_fix_that_changes_more_than_its_import_fails` holds the mutants: a fix that also
+changes what renders, drops the specifier, moves a name the other module does not export, or
+binds another function to the local name fails, and so does the right fix with nothing read as
+meant (the runner loads the unlinked original with the binding `undefined`).
+
+Not covered there: the `--fix` of several host fixes at once (each is applied alone, and the
+two-name fixture's both one pass at a time); the type half runs TypeScript 6 only (the gate's
+`typecheck.cjs`); and a use the rules leave silent (a binding used only in a component's
+children) gets no fix to check.
+
 A rule not in `DECLARED` gets the strictest contract, so a new rule is gated by default. Inputs
 that are no valid program (most are the fuzzer's: a mutation that does not parse, an import
 beside a declaration of the same name) are left out. At run time a scenario the original fails on
@@ -181,9 +219,10 @@ web build's run shows a difference):
   jsdom rewrites out of the attribute at a later CSSOM write (where a browser keeps it) is
   missed on both sides, or seen on one side only (a false failure). A browser-grade CSS parser
   would close both.
-- Rules whose fixes only a project host offers (`solid/imports`, `solid/removed-api`'s
-  `equalFn`) never offer them through the binding's `check`, so the gate does not reach them:
-  `solid_equiv/tests/imports.rs` and `removed_api.rs` hold those fixes.
+- The fixes only a project host offers (`solid/imports`, `solid/removed-api`'s `equalFn`)
+  are reached on the fixture project only (`host/`, below), not on the gate's other inputs
+  (the binding's `check` never offers them); `solid_equiv/tests/imports.rs` and
+  `removed_api.rs` also run them as ES modules under Node's own loader (that a fix links).
 - A user's `data-hk` attribute is left out with the runtime's hydration keys, and a function's
   text (`fn.toString()`) reads as `[function]` (fable-pr50).
 
@@ -323,7 +362,7 @@ generated and mutated).
 `tests/fixed.rs`: the properties of fixed findings' probes (in `solid_diff/probes`), which the
 gate's iterations need not reach.
 The fix check: `cargo test -p solid_fuzz --release --test fixes -- --include-ignored` (Node and
-`pnpm install` for the runtime and type halves; CI's `solid-equiv` job). On a shared 8-core
+`pnpm install` for the runtime and type halves and the host fixture's packages; CI's `solid-equiv` job). On a shared 8-core
 machine the gate (`every_fix_keeps_its_contract`) takes 30 to 35 s. About 12 s of that is the
 type half, whose four configurations run in parallel and take about 2 s longer than TypeScript 6
 alone; the pragma probe adds about 1 s. Without `--include-ignored` only its static probes run.

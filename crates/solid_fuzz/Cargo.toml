@@ -18,6 +18,7 @@ harness = [
   "dep:solidjs-compiler",
   "dep:serde_json",
   "dep:solid_compile",
+  "dep:solid_check",
   "dep:solid_kernel",
   "dep:solid_syntax",
   "dep:oxc_allocator",
@@ -37,6 +38,8 @@ solidjs-compiler = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # Span independence compiles through the pipeline directly.
 solid_compile = { workspace = true, optional = true }
+# The host-only fixes' meaning (`fix_renames`): `solid/imports`' table.
+solid_check = { workspace = true, optional = true }
 solid_kernel = { workspace = true, optional = true }
 solid_syntax = { workspace = true, optional = true }
 oxc_allocator = { workspace = true, optional = true }
@@ -53,7 +56,9 @@ path = "src/main.rs"
 required-features = ["harness"]
 
 [dev-dependencies]
-# #134's runtime probe: the project offers the fix across modules (`tests/fixes.rs`).
+# #134's runtime probe: the project offers the fix across modules (`tests/fixes.rs`); #138's
+# host-only fixes, over the installed packages (`solid_resolve`).
 solid_project = { workspace = true }
+solid_resolve = { workspace = true }
 # The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
 solid_kernel = { workspace = true, features = ["count-work"] }
