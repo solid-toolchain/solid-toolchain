@@ -445,16 +445,27 @@ fn writers() {
         assert_silent(source);
     }
     // A mode that keeps it (#80): the server's markup omits `prop:` and keeps `href`, under a
-    // root whose tag decides the markup's namespace; two names, no TS17001.
+    // root whose tag decides the markup's namespace; two names, no TS17001. Only where the
+    // host says a server renders: the DOM sets the property before the link is inserted, so a
+    // client-only project (or one whose server render is unknown) never holds the URL.
     let kept = r#"export const A = () => <div><a href="javascript:x" prop:href="/">x</a></div>;"#;
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..dom_render()
+    };
     for setup in [&TSX, &TYPED, &JSX] {
-        assert_reports(setup, kept, &[r#"href="javascript:x""#]);
+        assert_eq!(
+            spans(kept, &run_under(setup, Some(&server), kept)),
+            [r#"href="javascript:x""#],
+        );
+        assert_reports(setup, kept, &[]);
     }
     let no_server = RenderConfig {
         server_render: Known::Known(false),
         ..dom_render()
     };
     assert_eq!(run_under(&TSX, Some(&no_server), kept).len(), 0);
+    assert_eq!(run_under(&TSX, Some(&RenderConfig::UNKNOWN), kept).len(), 0);
     // The same name twice is TS17001, whichever mode keeps which.
     assert_reports(
         &TSX,

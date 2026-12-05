@@ -87,7 +87,8 @@
 //!   reported as a local one is), and any import outside a project host.
 //! - A spread on the element, two writers of the sink in a mode that keeps both or the other
 //!   (`href` beside `prop:href`: the DOM keeps the property; the server's markup omits it and
-//!   keeps `href`, reported where the markup's namespace is known), a name written twice.
+//!   keeps `href`, reported where the markup's namespace is known and the host says a server
+//!   renders), a name written twice.
 //! - The server's markup of an element under a root whose tag does not decide its namespace
 //!   (a component returning `<a href>`): the DOM's template is reported, not the markup.
 //! - A value only a dynamic part decides; a start longer than the constants' bound.
@@ -314,12 +315,25 @@ fn check(
     let node = element.node_id();
     let reach = cx.reach(element.span);
     let mut found: Option<Found> = None;
+    // Whether a client build renders the element (with another writer winning there).
+    let mut client_renders = false;
+    let server_known = cx.render_config().server_render.known().copied() == Some(true);
     for (build, mode) in builds(cx) {
         if !reach.of(build).may_run() || found.is_some() {
             continue;
         }
         if render.emitted(node, mode) != Some(true) {
             continue;
+        }
+        // An element the client renders without the URL (a mode-kept writer: `prop:href`
+        // beside `href`) holds it only in the server's markup. Report that only where the host
+        // says a server renders: an unknown one may be a client-only project (an ordinary Vite
+        // SPA, whose config the CLI does not read), where the URL is never held.
+        if build == modes::Mode::Server && client_renders && !server_known {
+            continue;
+        }
+        if build == modes::Mode::Client {
+            client_renders = true;
         }
         let Some(namespace) = render.namespace(node, mode) else {
             continue;

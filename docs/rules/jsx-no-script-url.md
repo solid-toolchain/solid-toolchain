@@ -20,7 +20,7 @@ const S = "java"; <a href={`${S}script:x`}>       // reported: the constants fol
 <form action=…> <button formaction=…> <iframe src=…> <q cite=…> <svg><use href=…/></svg>
 let s = "javascript:x"; <a href={s}>              // reported: the compiler folds a `let` nothing writes
 <a href={`javascript:${code}` || "/"}>            // reported: a known start is truthy, `||` keeps it
-<div><a href="javascript:x" prop:href="/"></div>  // reported: the server's markup omits `prop:` and keeps `href`
+<div><a href="javascript:x" prop:href="/"></div>  // reported where the host says a server renders: its markup omits `prop:` and keeps `href`
 <svg><a xlink:href="javascript:x"/></svg>         // reported where TypeScript does not check the file (TS2322 otherwise)
 
 // Not reported:
@@ -128,7 +128,8 @@ checklist's probes are among them.
   `import { U } from "./urls"; <a href={U} />` where `U` is `"javascript:…"`.
 - A spread on the element; two writers of the sink in a mode that keeps both or the other
   (`href` beside `prop:href` in the DOM: the property wins; the server's markup omits it and
-  keeps `href`, which is reported where the markup's namespace is known); a value written at
+  keeps `href`, which is reported where the markup's namespace is known and the host says a
+  server renders: in a client-only project the URL is never held); a value written at
   run time beside a property (the hydrating client keeps the property's).
 - The server's markup of a root whose tag does not decide its namespace (an `isServer`-only
   `<a href>` returned as a root).

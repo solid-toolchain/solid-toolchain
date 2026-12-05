@@ -102,12 +102,15 @@ const ROWS: &[Row] = &[
         tsc: "none",
         reported: &[RUNS],
     },
-    // The server's markup omits `prop:` and keeps `href`; two names, no TS17001.
+    // The server's markup omits `prop:` and keeps `href`; two names, no TS17001. The probe's
+    // host leaves the server render unknown (a client-only project would never hold the URL:
+    // the DOM sets the property before inserting the link), so the rule is silent here; a
+    // known server render reports it (`writers` in solid_check's tests).
     Row {
         name: "prop_beside",
         jsx: r#"<div><a href="javascript:void(0)" prop:href="/">x</a></div>"#,
         tsc: "none",
-        reported: &[RUNS],
+        reported: &[],
     },
     Row {
         name: "duplicate",
