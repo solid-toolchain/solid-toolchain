@@ -39,8 +39,6 @@ export async function f() { "use server"; if (!isServer) return 1; return docume
         r#"export async function f(x) { "use server"; switch (x) { case document.title: return 1; } return 2; }"#,
         r#"export async function f() { "use server"; const d = document as any; return d; }"#,
         // #88: an operand evaluated before anything that may stop the body.
-        r#"export async function f() { "use server"; return typeof document.title; }"#,
-        r#"export async function f() { "use server"; delete document.title; return 1; }"#,
         r#"export async function f() { "use server"; if (document.title) return 1; return 2; }"#,
         r#"export async function f(x) { "use server"; return x === document.title; }"#,
         r#"export async function f() { "use server"; return `${document.title}`; }"#,
@@ -52,6 +50,14 @@ export async function f() { "use server"; if (!isServer) return 1; return docume
         r#"export async function f() { "use server"; { const a = 1; } if (false) { const b = 2; } else { const c = 3; } return document.title; }"#,
     ] {
         assert_eq!(reported(source), ["document"], "{source}");
+    }
+    // The operand of `typeof` or `delete` is not judged, as before #88: reporting it is a
+    // separate change (it adds reports).
+    for source in [
+        r#"export async function f() { "use server"; return typeof document.title; }"#,
+        r#"export async function f() { "use server"; delete document.title; return 1; }"#,
+    ] {
+        assert_eq!(reported(source), Vec::<&str>::new(), "{source}");
     }
     // Only the first read of a body can run: it throws.
     let source = r#"export async function f() { "use server"; const t = document.title; document.body; return document.cookie; }"#;

@@ -35,8 +35,6 @@ export async function f() { "use server"; if (!isServer) return 1; return docume
     r#"export async function f(x) { "use server"; switch (x) { case document.title: return 1; } return 2; }"#,
     r#"export const f = async () => { "use server"; const OFF = false; if (OFF) return 1; return document.title; };"#,
     // #88: an operand evaluated before anything that may stop the body.
-    r#"export async function f() { "use server"; return typeof document.title; }"#,
-    r#"export async function f() { "use server"; delete document.title; return 1; }"#,
     r#"export async function f() { "use server"; if (document.title) return 1; return 2; }"#,
     r#"export async function f(x) { "use server"; return x === document.title; }"#,
     r#"export async function f() { "use server"; return `${document.title}`; }"#,

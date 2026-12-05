@@ -45,7 +45,7 @@ The rule reports only where the host says both premises hold; otherwise it is si
 | --- | --- |
 | Is this function's body what the server runs? | The pass's own sites under the host's directive (`server::extracted`, the slot `CheckCx::server_functions`): a declaration, expression or block-bodied arrow whose directive prologue holds the directive; not a method or an accessor; not nested in another; nothing where the host does not attest a pass (`RenderConfig::server_directive`) |
 | Is `document` the global? | Scoping: a reference with no symbol, read (a write such as `document = x` is not; `typeof document` looks nothing up) |
-| Does nothing before it stop the body? | Normal completion from the body's start (`solid_semantic::completion`): the read is the body's first evaluation not proven to complete normally. Proven: literals, function and arrow expressions, declarations of plain identifiers, `typeof`, `void`, `!`, `===`/`!==`, array and object literals without spread, `await` of a primitive literal, reads of parameters, `var`s, functions, `let`/`const` already declared and Solid's own imports, and a branch the mode facts decide. Not: a call (`await Promise.reject(1)`, a helper that throws), a member read, `await` of anything else (`await new Promise(() => {})`), a conversion, a loop, `try`, a `switch` past its first test, a branch on runtime data, an earlier `document` read |
+| Does nothing before it stop the body? | Normal completion from the body's start (`solid_semantic::completion`): the read is the body's first evaluation not proven to complete normally. Proven: literals, function and arrow expressions, declarations of plain identifiers, `typeof` of a binding, `void`, `!`, `===`/`!==`, array and object literals without spread, `await` of a primitive literal, reads of parameters, `var`s, functions, `let`/`const` already declared and Solid's own imports, and a branch the mode facts decide. Not: a call (`await Promise.reject(1)`, a helper that throws), a member read, `await` of anything else (`await new Promise(() => {})`), a conversion, a loop, `try`, a `switch` past its first test, `typeof` of anything but a name and `delete` (their operand is not judged), a branch on runtime data, an earlier `document` read |
 | Does it run in the server build? | The mode facts (`CheckCx::reach`): `Run::Runs` only. Where the function is created, and every condition on the way: `typeof document` guards, `process.env`, request data are `Unknown`; code after an `isServer` exit (`@solidjs/web`) is `Never` |
 | Is there no DOM shim? | The host's `server_installs_dom` (above); in the module: no reference to `global`, `globalThis` or `require`, no side-effect import, no import of a DOM installer, no `import()` |
 | Is it TypeScript's? | The gate (`Ask::Rejected` on TS2304, TS2349, TS2351, TS2552, TS2584 at the token): only where TypeScript is known to accept the token, or does not check the file |
@@ -95,9 +95,9 @@ the token. The gate asks those codes there and reports only on a "no".
 `crates/solid_equiv/tests/no_browser_globals_in_server_function.rs`: each probe compiled by
 `transformDirectives` in server mode, bundled for Node, looked up in Solid 2.0.4's registry
 (`@solidjs/web/server-functions`) and called, in production and development, with the realm's
-built-ins intact and replaced (`runner/captures.cjs`). The 18 reported probes throw
-`ReferenceError: document is not defined` in all 4 runs (`typeof document.title`,
-`delete document.title` and a read after a proven prefix among them). The 21 silent probes, the
+built-ins intact and replaced (`runner/captures.cjs`). The 16 reported probes throw
+`ReferenceError: document is not defined` in all 4 runs (a read after a proven prefix among
+them). The operand of `typeof` or `delete` is not judged (`typeof document.title` stays silent). The 21 silent probes, the
 review's reproducers among them, run to completion in all 4 runs. The 6 probes whose read
 follows a prefix that never completes (#88: `await Promise.reject(1)`, a helper that throws, a
 `throw`, a TDZ read, a missing global, a member of `undefined`) end with that prefix's error in

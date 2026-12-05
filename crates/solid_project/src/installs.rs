@@ -34,7 +34,7 @@ const DEPENDENCY_FIELDS: [&str; 4] = [
 ];
 
 /// Command-line options that load a module before the entry point (Node's, Bun's, Deno's).
-const PRELOADS: [&str; 7] = [
+const PRELOADS: [&str; 8] = [
     "--require",
     "-r ",
     "--import",
@@ -42,6 +42,8 @@ const PRELOADS: [&str; 7] = [
     "--loader",
     "--experimental-loader",
     "NODE_OPTIONS",
+    // An env file may set `NODE_OPTIONS` (Node's `--env-file`, `--env-file-if-exists`).
+    "--env-file",
 ];
 
 /// See the module documentation.
@@ -66,6 +68,9 @@ pub fn server_installs_dom(root: &Path) -> Option<bool> {
         }
         installs |= file_names(&directory.join("bunfig.toml"), "preload");
         installs |= file_names(&directory.join(".npmrc"), "node-options");
+        // Bun loads `.env` itself, and a script may pass it to Node: `NODE_OPTIONS` there may
+        // preload a module.
+        installs |= file_names(&directory.join(".env"), "NODE_OPTIONS");
     }
     Some(installs)
 }
@@ -161,6 +166,12 @@ mod tests {
             ),
             ("app/bunfig.toml", "preload = [\"./dom.ts\"]"),
             ("app/.npmrc", "node-options=--require ./dom.js"),
+            // An env file may set `NODE_OPTIONS`: Node's `--env-file`, and Bun's own `.env`.
+            (
+                "app/package.json",
+                r#"{ "scripts": { "start": "node --env-file=.env dist/server.js" } }"#,
+            ),
+            ("app/.env", "NODE_OPTIONS=--import ./dom-shim.js"),
             // Above the root: Node resolves through every ancestor's `node_modules`.
             ("package.json", r#"{ "dependencies": { "linkedom": "1" } }"#),
         ] {

@@ -335,26 +335,21 @@ impl Walk<'_, '_> {
                 Ok(())
             }
             Expression::UnaryExpression(unary) => match unary.operator {
-                // `typeof` of a binding or a value: the read, then no conversion. Of a name no
-                // binding declares it throws nothing where the global is missing, but where it
-                // exists it may be an accessor the global object runs: unproven.
+                // `typeof` of a binding: the read, then no conversion. Of a name no binding
+                // declares it throws nothing where the global is missing, but where it exists
+                // it may be an accessor the global object runs: unproven. Any other operand
+                // (`typeof document.title`) stops the walk unjudged, as the rule did before
+                // this fact: reporting through it adds reports, a separate change.
                 UnaryOperator::Typeof => match unary.argument.get_inner_expression() {
                     Expression::Identifier(identifier) => match self.identifier(identifier) {
                         Err(Stop::Global(_)) => Err(Stop::Unproven),
                         step => step,
                     },
-                    argument => self.expression(argument),
+                    _ => Err(Stop::Unproven),
                 },
                 UnaryOperator::Void | UnaryOperator::LogicalNot => self.expression(&unary.argument),
-                // The operand is evaluated, then converted (`valueOf`) or deleted.
-                UnaryOperator::Delete => {
-                    if let Some(member) =
-                        unary.argument.get_inner_expression().as_member_expression()
-                    {
-                        self.expression(member.object())?;
-                    }
-                    Err(Stop::Unproven)
-                }
+                // `delete`: stops the walk unjudged, as `typeof` of a member does.
+                UnaryOperator::Delete => Err(Stop::Unproven),
                 _ => {
                     self.expression(&unary.argument)?;
                     Err(Stop::Unproven)
