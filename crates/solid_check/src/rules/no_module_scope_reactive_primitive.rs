@@ -41,11 +41,18 @@
 //!   between is not proven to run (a dead branch, a handler, a detached cycle). The value
 //!   written is a parameter or a member read (`CheckCx::value`'s source: a component's props),
 //!   never a constant, a call (`a()`, a helper returning it), a function (an updater may
-//!   return the current value) or anything else the facts do not trace.
+//!   return the current value) or anything else the facts do not trace. A read of `props.key`
+//!   on the component's props parameter whose every render site this module shows, each
+//!   passing there one primitive the constants know or nothing (research C1,
+//!   `CheckCx::parameter_member_value`), is that constant: the same decision as
+//!   `setA("seen")`, silent (the state moves from its initial value once; no request's data
+//!   reaches another).
 //!
 //! Premise (stated, not proven): in an SSR compile, the exported function holding the tag is
 //! rendered by the server for each request (a project host proves it: above); and a
-//! component's props can differ between requests.
+//! component's props can differ between requests, unless C1 proves the key one constant at
+//! every site (an exported, passed-on or `<Dynamic>`-rendered component's sites are unseen:
+//! the premise stays).
 //!
 //! Silent elsewhere, by design: writes in event handlers, refs, effects, timers, nested
 //! functions, exported components (another module renders them), components two tags below
@@ -77,7 +84,7 @@ use solid_semantic::calls::{
 };
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::Run;
-use solid_semantic::values::Source;
+use solid_semantic::values::{Source, Value};
 
 use crate::{Check, CheckCx, Loads};
 
@@ -202,15 +209,37 @@ fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> Option<Span> {
         .min_by_key(|span| (span.start, span.end))
 }
 
-/// Whether the value written can differ between requests: one the facts trace to a parameter
-/// or a member read (a component's props: the premise), never a constant, a call (`a()`, a
-/// helper returning it: the current value), a function (an updater, which may return the
-/// current value) or anything else the facts do not trace.
+/// Whether the value written can differ between requests: one the facts trace ([`written`]) to
+/// a parameter or a member read (a component's props: the premise), never a constant, a call
+/// (`a()`, a helper returning it: the current value), a function (an updater, which may return
+/// the current value) or anything else the facts do not trace.
 fn varies(cx: &CheckCx<'_, '_>, argument: &Expression<'_>) -> bool {
     matches!(
-        cx.value(argument.without_parentheses()).source(),
+        written(cx, argument.without_parentheses()).source(),
         Some(Source::Parameter | Source::Member)
     )
+}
+
+/// The value `argument` writes: [`CheckCx::value`]'s, except for `props.key` read on a
+/// component's props parameter itself whose every render site this module shows and passes
+/// there one primitive the constants know, or nothing ([`CheckCx::parameter_member_value`],
+/// research C1): that constant, as if written in place (`setA("seen")`). Asked only of a
+/// member read, after the cheaper checks.
+fn written(cx: &CheckCx<'_, '_>, argument: &Expression<'_>) -> Value {
+    let value = cx.value(argument);
+    if value.source() == Some(Source::Member)
+        && let Expression::StaticMemberExpression(member) = argument
+        && !member.optional
+        && let Expression::Identifier(object) = member.object.without_parentheses()
+        && let Some(symbol) = object
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+        && let Some(constant) = cx.parameter_member_value(symbol, member.property.name.as_str())
+    {
+        return Value::Known(constant);
+    }
+    value
 }
 
 /// The creations among `writes` written with one argument that can differ between requests

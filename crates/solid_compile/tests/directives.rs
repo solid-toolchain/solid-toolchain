@@ -289,13 +289,14 @@ fn both_typescript_builds(source: &str) -> [String; 2] {
     })
 }
 
-/// A type skipped to find a function is no reason to remove any other value of its name: a
+/// A type sharing a value's name (one merged symbol, the type first) changes nothing about the
+/// value's removal (#219): the client removes it as it removes the same value with no type. A
 /// `let` a client function writes keeps its binding (gone, the write throws a ReferenceError),
-/// though not its value; a class whose static block runs, a `const` whose initializer does,
-/// stay whole. Each stays in both builds.
+/// though not its value; a class and a `const` only a server function reads go, whatever their
+/// initializers do, as they go with no type. The server build keeps each.
 #[test]
-fn a_value_named_as_a_type_before_it_stays_in_the_client_build() {
-    for (source, kept) in [
+fn a_value_named_as_a_type_before_it_goes_as_without_the_type() {
+    for (typed, untyped, kept, client_keeps) in [
         (
             r#"import { db } from "./db.server";
 type query = () => string;
@@ -303,7 +304,13 @@ let query: query = () => db.run();
 export async function list() { "use server"; return query(); }
 export function reset() { query = () => "client"; }
 "#,
+            r#"import { db } from "./db.server";
+let query: () => string = () => db.run();
+export async function list() { "use server"; return query(); }
+export function reset() { query = () => "client"; }
+"#,
             "let query",
+            Some(["let query: query;", "let query: () => string;"]),
         ),
         (
             r#"interface Helper { value: string }
@@ -313,24 +320,43 @@ class Helper {
 }
 export async function create() { "use server"; return new Helper(); }
 "#,
+            r#"class Helper {
+  value = "";
+  static { globalThis.dispatchEvent(new Event("ready")); }
+}
+export async function create() { "use server"; return new Helper(); }
+"#,
             "class Helper",
+            None,
         ),
         (
             r#"type token = number;
 const token: token = globalThis.dispatchEvent(new Event("ready")) ? 1 : 0;
 export async function fetchToken() { "use server"; return token; }
 "#,
+            r#"const token: number = globalThis.dispatchEvent(new Event("ready")) ? 1 : 0;
+export async function fetchToken() { "use server"; return token; }
+"#,
             "const token",
+            None,
         ),
     ] {
-        let [server, client] = both_typescript_builds(source);
+        let [server, client] = both_typescript_builds(typed);
+        let [_, untyped_client] = both_typescript_builds(untyped);
         assert!(server.contains(kept), "{server}");
-        assert!(client.contains(kept), "{client}");
-        // The written `let` keeps its binding, not its server-only value.
-        if kept == "let query" {
-            assert!(client.contains("let query: query;"), "{client}");
-            assert!(!client.contains("./db.server"), "{client}");
+        match client_keeps {
+            // The written `let` keeps its binding, not its server-only value.
+            Some([binding, untyped_binding]) => {
+                assert!(client.contains(binding), "{client}");
+                assert!(untyped_client.contains(untyped_binding), "{untyped_client}");
+                assert!(!client.contains("./db.server"), "{client}");
+            }
+            None => {
+                assert!(!client.contains(kept), "{client}");
+                assert!(!untyped_client.contains(kept), "{untyped_client}");
+            }
         }
+        assert!(!client.contains("dispatchEvent"), "{client}");
     }
 }
 

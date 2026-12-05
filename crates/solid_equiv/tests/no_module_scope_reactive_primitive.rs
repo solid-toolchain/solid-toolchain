@@ -22,7 +22,7 @@ use solid_semantic::host::{Build, Host, Known, RenderConfig};
 
 const RULE: &str = "solid/no-module-scope-reactive-primitive";
 
-const HEAD: &str = "import { createSignal, createStore, createEffect, Show } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\n";
+const HEAD: &str = "import { createSignal, createStore, createEffect, Show, merge } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\n";
 
 /// `(name, state, writer's body, app, leaks, reported)`: the module is `HEAD`, the state, a
 /// `Reader` printing it, `Child` (its body the writer's), then the app.
@@ -38,6 +38,9 @@ type Probe = (
 const SIGNAL: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => a();";
 const STORE: &str =
     "const [s, setS] = createStore({ name: \"none\" });\nconst read = () => s.name;";
+const CONST_SIGNAL: &str =
+    "const [a, setA] = createSignal(\"none\");\nconst read = () => a();\nconst K = \"seen\";";
+const OBJECT_SIGNAL: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => (typeof a() === \"object\" ? \"object\" : a());";
 const APP: &str =
     "export function App(props) { return <div><Reader /><Child v={props.v} /></div>; }";
 
@@ -228,16 +231,42 @@ const PROBES: &[Probe] = &[
         true,
         false,
     ),
-    // A constant prop still leaks (PR #121 review, B1): the first request reads the initial
-    // value, every later one what an earlier request wrote. Per-prop constancy proves one value
-    // per render, not that nothing is written: this rule never asks it.
+    (
+        "constant at three sites (not followed)",
+        CONST_SIGNAL,
+        "setA(\"seen\");",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} /></div>; }",
+        true,
+        false,
+    ),
+    (
+        "constant undefined (not followed)",
+        SIGNAL,
+        "setA(undefined);",
+        APP,
+        true,
+        false,
+    ),
+    // Research C1: a prop every render site this module shows passes as one primitive the
+    // constants know (absent: `undefined`) is that constant at every read of every request, so
+    // the write is `setA("seen")`'s: the state moves from its initial value once, and no
+    // request's data reaches another (PR #121 review, B1, the premise #81 names). Silent by the
+    // same design; each renders exactly what its literal twin renders (`TWINS`).
     (
         "a constant prop at the one site",
         SIGNAL,
         "setA(props.v);",
         "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
         true,
+        false,
+    ),
+    (
+        "one constant at three sites (a string, a literal, a const)",
+        CONST_SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} /></div>; }",
         true,
+        false,
     ),
     (
         "a prop no tag passes (undefined)",
@@ -245,8 +274,17 @@ const PROBES: &[Probe] = &[
         "setA(props.w);",
         APP,
         true,
-        true,
+        false,
     ),
+    (
+        "a key Object.prototype holds, passed at the site",
+        SIGNAL,
+        "setA(props.toString);",
+        "export function App(props) { return <div><Reader /><Child toString=\"seen\" /></div>; }",
+        true,
+        false,
+    ),
+    // Still reported: the sites do not prove one primitive, and each leaks.
     (
         "two sites, two constants",
         SIGNAL,
@@ -254,6 +292,83 @@ const PROBES: &[Probe] = &[
         "export function App(props) { return <div><Reader /><Child v=\"a\" /><Child v=\"b\" /></div>; }",
         true,
         true,
+    ),
+    (
+        "a constant and a request's value",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /><Child v={props.v} /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "a constant before the caller's props spread",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" {...props} /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "an object literal: a new object each render",
+        OBJECT_SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v={{ n: 1 }} /></div>; }",
+        true,
+        true,
+    ),
+    // Exported too: another module's tags may pass a request's value (`Unproven::Sites`).
+    (
+        "a constant prop, the component exported too (sites unseen)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }\nexport { Child };",
+        true,
+        true,
+    ),
+    // A constant prop read through an operator or a `merge`: not `props.v` itself, reported as
+    // before (a miss of C1's, never a report added).
+    (
+        "a constant prop plus one",
+        SIGNAL,
+        "setA(props.v + 1);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "a constant prop through a merged default",
+        SIGNAL,
+        "const p = merge({ v: \"default\" }, props); setA(p.v);",
+        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "a value isServer chooses (not folded)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v={isServer ? \"seen\" : \"client\"} /></div>; }",
+        true,
+        true,
+    ),
+];
+
+/// Each props probe the rule leaves silent by research C1, with the literal write it stands
+/// for: both render the same two requests and the same fresh one, in every environment.
+const TWINS: &[(&str, &str)] = &[
+    ("a constant prop at the one site", "constant (not followed)"),
+    (
+        "one constant at three sites (a string, a literal, a const)",
+        "constant at three sites (not followed)",
+    ),
+    (
+        "a prop no tag passes (undefined)",
+        "constant undefined (not followed)",
+    ),
+    (
+        "a key Object.prototype holds, passed at the site",
+        "constant (not followed)",
     ),
 ];
 
@@ -359,6 +474,25 @@ fn reports_are_leaks_across_two_requests() {
         }
         if *reports && !leaked {
             failures.push(format!("{name} ({}): reported, no leak", result["env"]));
+        }
+    }
+    // Each silent props probe renders what its literal twin renders: the same constant written,
+    // the same two requests, the same fresh one.
+    let rendered = |name: &str, env: &str| {
+        results
+            .iter()
+            .find(|result| result["key"] == name && result["env"] == env)
+            .map(|result| (result["shared"].clone(), result["fresh"].clone()))
+            .unwrap_or_else(|| panic!("{name} ({env}): no result"))
+    };
+    for (props, literal) in TWINS {
+        for (env, _) in ENVIRONMENTS {
+            let (ours, twin) = (rendered(props, env), rendered(literal, env));
+            if ours != twin {
+                failures.push(format!(
+                    "{props} ({env}): renders {ours:?}, its literal twin {literal} {twin:?}"
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

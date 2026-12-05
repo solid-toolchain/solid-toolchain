@@ -42,9 +42,9 @@ pub struct DceFacts {
     /// How each removable declaration goes, keyed by the node `Scoping` records as declaring
     /// a symbol. A declaring node that is not here (a parameter, a catch binding) stays.
     pub declarations: FxHashMap<NodeId, Removal>,
-    /// Interfaces and type aliases: declaring nodes with nothing to remove. A function of the
-    /// same name (one merged symbol, whose first declaration a type may be) is still a
-    /// [`Removal::Function`]; any other value beside a type stays.
+    /// Interfaces and type aliases: declaring nodes with nothing to remove. The value of the
+    /// same name (one merged symbol, whose first declaration a type may be) goes or stays as
+    /// its own declaration says, as if the type were not there (#219).
     pub types: FxHashSet<NodeId>,
     /// Names the module exports; a top-level binding with one of them stays.
     pub exported: FxHashSet<String>,
