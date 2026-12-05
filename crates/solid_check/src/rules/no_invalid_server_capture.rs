@@ -22,6 +22,11 @@
 //! still fails the build, so it is reported; a capture the pass proves dead (`if (false)`) is
 //! not, even where an imported `false` rules out the whole server function.
 //!
+//! **Not on `.tsrx`.** Vite's server-function step runs on a `.tsrx` module after Solid's
+//! compile, on each build's output, which the rule does not see (the compile drops an attribute
+//! that folds to `false`, server function and all; an SSR build drops event handlers): the
+//! slot is empty there (`CheckCx::server_captures`), and the rule silent.
+//!
 //! **The host's directive.** The rule reads the directive the host's server-function pass
 //! extracts on the module (`serverDirective`, `ServerOptions::extracted`): Vite's
 //! `serverFunctions.directive` where its filter admits the module, and nothing where the pass

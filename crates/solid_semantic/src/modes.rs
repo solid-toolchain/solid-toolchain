@@ -261,7 +261,7 @@ pub enum Mode {
 }
 
 /// The module's mode reachability (see the module documentation).
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Modes {
     /// Where each answer starts, sorted; the first at 0.
     starts: Vec<u32>,

@@ -438,6 +438,39 @@ fn a_tsrx_file_that_does_not_lower_is_its_error() {
     assert!(p.summary_error(file).is_some());
 }
 
+/// The server-function pass's capture check stays silent on `.tsrx` (#169): Vite's server-function
+/// step runs on Solid's compiled output there, not on the module the rules read. Solid's compile
+/// drops an attribute whose value folds to `false`, so the first module holds no server function
+/// in either build and the pass accepts it, as it accepts the method directive in the second;
+/// a capture the pass does reject (the third) is not reported either, since the check cannot
+/// tell the two apart without the compile's output.
+#[test]
+fn server_function_captures_are_silent_on_tsrx() {
+    let p = checked(&[
+        (
+            "/src/folded.tsrx",
+            "export function C(props) @{\n  const x = props.a;\n  <div data-a={false && (async () => { \"use server\"; return x; })}>go</div>\n}\n",
+        ),
+        (
+            "/src/method.tsrx",
+            "export function C(props) @{\n  <div data-a={false && { async m() { \"use server\"; return 1; } }}>go</div>\n}\n",
+        ),
+        (
+            "/src/handler.tsrx",
+            "export function C(props) @{\n  const x = props.a;\n  <button onClick={async () => { \"use server\"; return x; }}>go</button>\n}\n",
+        ),
+    ]);
+    for path in ["/src/folded.tsrx", "/src/method.tsrx", "/src/handler.tsrx"] {
+        let server: Vec<_> = reported(&p, path)
+            .into_iter()
+            .filter(|(rule, _)| {
+                rule == "solid/no-invalid-server-capture" || rule == "solid/valid-use-server"
+            })
+            .collect();
+        assert!(server.is_empty(), "{path}: {server:?}");
+    }
+}
+
 // ---- every `.tsrx` input of the repository --------------------------------------------------
 
 fn tsrx_inputs() -> Vec<(String, String)> {

@@ -2,11 +2,11 @@
 
 ## check-readme
 
-| `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not a type-only reference, not a named function expression's own name | none |
+| `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not in a `.tsrx` module (the pass runs on its compiled output there), not a type-only reference, not a named function expression's own name | none |
 
 ## check-readme-decisions
 
-| `no-invalid-server-capture` | which functions are extracted, what they capture | — | the server-function pass's own capture check and gate (`server::invalid_captures`), scoping, its dead-code proof (`CheckCx::pass_modes`: the mode facts without the project's constants) |
+| `no-invalid-server-capture` | which functions are extracted, what they capture | — | the server-function pass's own capture check and gate (`server::invalid_captures`), scoping, its dead-code proof (`CheckCx::pass_modes`: the mode facts without the project's constants); silent on `.tsrx` |
 
 ## check-readme-facts
 
@@ -26,7 +26,8 @@
   eligibility, gate and literal directive, the directive the host's pass extracts
   (`serverDirective`: Vite's `serverFunctions.directive` where its filter admits the module,
   `false` elsewhere; `solid-check.json`'s for the CLI and the LSP, `"use server"` by default),
-  nothing where no pass runs. The method error stays `solid/valid-use-server`'s. The JSX
+  nothing where no pass runs, nothing on a `.tsrx` module (Vite's pass runs on its compiled
+  output there). The method error stays `solid/valid-use-server`'s. The JSX
   transform never runs that pass and `transformDirectives` runs no rules; in Vite the pass
   rejects a capturing module before the JSX compile's rules see it: one report per channel. No
   fix.
