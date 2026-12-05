@@ -526,6 +526,15 @@ fn children_conflicts() {
         "<div innerHTML=\"<b>x</b>\"><b>x</b> </div>",
         // Only the last of repeated attributes is the browser's.
         "<div innerHTML=\"<b>x</b>\" innerHTML=\"<i>y</i>\"><b>kid</b></div>",
+        // C8: any value, as the content oracle parses it, against children in their grammar
+        // (a block, an attribute, a tag's case, an unclosed tag, a decoded reference).
+        "<div innerHTML=\"<p>html</p>\"><b>child</b></div>",
+        "<div innerHTML='<b class=\"a\">x</b>'><b>x</b></div>",
+        "<div innerHTML=\"<B>x</B>\"><b>y</b></div>",
+        "<div innerHTML=\"<b>x\"><b>x</b> y</div>",
+        "<div innerHTML=\"a &amp; b\">a b</div>",
+        "<p innerHTML=\"<b><i>x</i></b>\"><b>x</b></p>",
+        "<span innerHTML=\"<div>x</div>\">x</span>",
     ] {
         let found = kinds(&JSX, jsx);
         assert!(found.contains(&"conflict"), "{jsx}: {found:?}");
@@ -588,6 +597,12 @@ fn contents_that_agree_are_not_conflicts() {
         "<div {...props} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
         // A component's.
         "<Box innerHTML=\"<b>x</b>\"><b>kid</b></Box>",
+        // C8: another spelling of the children's tree is the same tree (the oracle's `Same`).
+        "<div innerHTML=\"<b >x</b>\"><b>x</b></div>",
+        "<div innerHTML=\"<B>x</B>\"><b>x</b></div>",
+        "<div innerHTML=\"<b>x\"><b>x</b></div>",
+        "<div innerHTML={\"&#120;\"}>x</div>",
+        "<div innerHTML=\"a&gt;b\">a&gt;b</div>",
     ] {
         let found = kinds(&JSX, jsx);
         assert!(!found.contains(&"conflict"), "{jsx}: {found:?}");
@@ -620,7 +635,6 @@ fn contents_not_proven_to_differ_are_not_conflicts() {
         "<div innerHTML=\"<b><i>x</i></b>\"><b><i>x</i></b></div>",
         "<div innerHTML=\"<b>x</b>\"><b class=\"c\">x</b></div>",
         "<div innerHTML='<b class=\"a\">x</b>'><b class=\"a\">x</b></div>",
-        "<div innerHTML=\"<b >x</b>\"><b>x</b></div>",
         "<div innerHTML=\"<a>x</a>\"><a>x</a></div>",
         "<div innerHTML=\"a &amp; b\">a &amp; b</div>",
         // An element whose content the parser does not read as ordinary content.
@@ -641,9 +655,26 @@ fn contents_not_proven_to_differ_are_not_conflicts() {
         "<div innerHTML=\"0\">{0}</div>",
         "<div innerHTML=\"<i>html</i>\" ref={el => { el.innerHTML = \"<b>kid</b>\"; }}><b>kid</b></div>",
         "<div ref={props.ref} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
-        // Genuine conflicts the narrower grammar drops (lost recall, by design).
+        // Genuine conflicts the children's grammar drops (lost recall, by design).
         "<div innerHTML=\"\"><b><i>child</i></b></div>",
-        "<div innerHTML=\"<p>html</p>\"><b>child</b></div>",
+        "<div innerHTML=\"x\"><p>y</p></div>",
+        // C8: a value the content oracle does not decide (its `Unknown`): an element the
+        // parsers do not build alike, foster parenting, a `<p` beside a `<table`, HTML in
+        // foreign content, a NUL.
+        "<div innerHTML=\"<select><option>x</option></select>\">x</div>",
+        "<div innerHTML=\"<noscript>x</noscript>\">y</div>",
+        "<div innerHTML=\"<my-el>x</my-el>\">x</div>",
+        "<div innerHTML=\"<table>x</table>\">x</div>",
+        "<div innerHTML=\"<p>a<table></table>\">a</div>",
+        "<div innerHTML=\"<svg><foreignObject><div>x</div></foreignObject></svg>\">x</div>",
+        "<div innerHTML={\"x\\0\"}>x</div>",
+        // A comment, which may be all that differs.
+        "<div innerHTML=\"<b>x</b><!---->\"><b>x</b></div>",
+        "<div innerHTML=\"<!-- c -->y\">x</div>",
+        // The element in foreign content: not an HTML element.
+        "<svg><foreignObject innerHTML=\"<b>x</b>\"><b>y</b></foreignObject></svg>",
+        "<svg><g innerHTML=\"<b>x</b>\"><b>y</b></g></svg>",
+        "<math><mi innerHTML=\"<b>x</b>\"><b>y</b></mi></math>",
         // One outcome prints what the children print; a boolean outcome.
         "<div innerHTML={c() ? \"<b>y</b>\" : null}><b>y</b></div>",
         "<div innerHTML={c() && \"<b>a</b>\"}><b>y</b></div>",

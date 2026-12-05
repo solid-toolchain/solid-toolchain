@@ -16,6 +16,7 @@ import { ICON } from "./icons"; <i innerHTML={ICON} />  // dangerous: another mo
 <div innerHTML="<b>x</b>" children={null} />      // conflict: SSR writes only the `children`
 <div innerHTML=""><b>kid</b></div>                // conflict: the browser clears the children
 <div innerHTML="<b>x</b>">{null}</div>            // conflict: the browser keeps innerHTML
+<div innerHTML="<p>html</p>"><b>kid</b></div>     // conflict: another tree (the content oracle)
 <p innerHTML="Hello" />                           // not HTML; fix: textContent="Hello"
 <div innerHTML={DATA.body} />  // keep(DATA), or DATA.body = props.body, exported or not: dangerous
 <div dangerouslySetInnerHTML={{ __html: H }} />   // React's form (where TypeScript accepts it)
@@ -32,9 +33,11 @@ const H = "<b>x</b>"; <div innerHTML={H} />       // a constant
 <div innerHTML="<b>x</b>">
 </div>                                            // no conflict: nor is white space across lines
 <div innerHTML="<b>x</b>"><b>x</b></div>          // no conflict: both print the same markup
+<div innerHTML="<B >x</B>"><b>x</b></div>         // no conflict: another spelling, the same tree
 <div innerHTML="">{null}</div>                    // no conflict: both print nothing (#73)
 <div innerHTML={props.html}><b>kid</b></div>      // dangerous only: the value may print the kid
-<div innerHTML="<b><i>x</i></b>"><b><i>x</i></b></div>  // not proven to differ: nested
+<div innerHTML="<b><i>x</i></b>"><b><i>x</i></b></div>  // not proven to differ: nested children
+<div innerHTML="<table>x</table>">x</div>         // not proven: the oracle's Unknown (fostering)
 <div children={null} innerHTML="<b>kept</b>" />   // no conflict: both modes keep innerHTML
 <div innerHTML={html} />  // html: () => string   // TypeScript's TS2322
 <Box innerHTML={props.html} />                    // a component's prop
@@ -100,7 +103,7 @@ tsconfig `paths` alias every host maps to the same file; any other import is rep
 | Does TypeScript reject the attribute? | `Ask::Rejected` (TS2322 anywhere in the attribute: at the name, or at the value for `() => string`), as a gate (`report_where_accepted`) or, for a string written in place, not (`report_unless_rejected`) |
 | Which content writers does each mode keep, and drop? | `Writers::of(Sink::Content)`: `planned`, `kept`, `children`, `reasons` |
 | What do the JSX children print? | `Writers::children_markup` (`print::children_markup`: text, bare plain phrasing elements, folded expressions, `null` and booleans; or the reason nothing is known) |
-| Does the value leave other content than the children? | `print::content_differs` (both in the children's grammar, in ordinary content: different text) |
+| Does the value leave other content than the children? | `print::content_differs` (the children in their grammar, in ordinary content; the value as `solid_html::content::same_tree` parses it, its `Differs` alone) |
 | Does a constant written as HTML leave what `textContent` leaves? | `print::markup_text`; `print::ordinary_content` for the element |
 | Is the DOM's write final, whatever the module does first? | `Effective::content`, `EffectiveAttr::is_final` (`Fate::Final`: a compile-time value, no `ref`, spread or custom element anywhere in the module) |
 | What does the attribute hold? | `CheckCx::attribute_value` (the constants; a string's references decoded) |
@@ -147,14 +150,22 @@ known (`Writers::children_markup`): text with no `<` or `&`, bare `span`, `b`, `
 markup (`{0}`, `{TEXT}`, `children="plain"`: the template's text, which `innerHTML` replaces),
 and `null` or a boolean (`{null}`, `children={false}`: they render nothing, and `insert`
 leaves the content as it is). Every value the attribute can hold is a constant (or each of a
-choice of constants) whose text (`null` none, `undefined` and numbers as JavaScript prints
-them) is in the same grammar, in an element of ordinary content, and not the children's text
-(`print::content_differs`): the fragment parser builds that grammar as written, and it has one
-spelling per tree. Everything else is silent, as the contents may agree: a value from
-elsewhere (it may print the kid), an expression child or a component (the browser inserts it
-beside `innerHTML`; the two then differ only by escaping, and agree for text), nested or
-attributed markup, another spelling (`<b >x</b>`), `<table>`. One question per element: with n
-`innerHTML` attributes on it, the last the browser keeps is the one reported.
+choice of constants) whose text (`null` none, `undefined` as JavaScript prints it; not a
+number) leaves another tree than those children (`print::content_differs`), as the content
+oracle proves it (`solid_html::content::same_tree`, C8): the value parsed as the browser's
+`innerHTML` setter parses it in the element, whatever markup it holds, against the children's
+markup, which in an element of ordinary content the server's markup builds in place as the
+fragment parser builds it, the two trees compared node by node, in every document the element
+may belong to. Only the oracle's `Differs` is reported: its `Same` (another spelling of the
+children's tree, `<B >x</B>`, `<b>x` beside `<b>x</b>`, `{"&#120;"}` beside `x`) and its
+`Unknown` (a select's family, a custom element, `<noscript>`, foster parenting, a `<p` beside a
+`<table`, HTML kept in foreign content, a NUL, a deep or long parse) are silent, and so is a
+value that may hold a comment (`<!--`, `</ x>`), which may be all that differs and shows
+nothing. Everything else is silent, as the contents may agree: a value from elsewhere (it may
+print the kid), an expression child or a component (the browser inserts it beside
+`innerHTML`; the two then differ only by escaping, and agree for text), nested or attributed
+children, `<table>`, `<pre>`. One question per element: with n `innerHTML` attributes on it,
+the last the browser keeps is the one reported.
 
 This compiler's server writes `innerHTML` beside a comment or white space across lines (they are
 no JSX children to it), so sol-pr20's whitespace case is no conflict here.
@@ -184,8 +195,8 @@ table; a void element's content is dropped by the server. The migration is the a
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/no_innerhtml.rs`: 156 probes under Solid 2.0.4 (DOM, SSR, hydratable
-SSR, hydration), 136 observations and 20 pairs, all held. A payload routed through every source
+`crates/solid_equiv/tests/no_innerhtml.rs`: 193 probes under Solid 2.0.4 (DOM, SSR, hydratable
+SSR, hydration), 193 observations with 20 pairs, all held. A payload routed through every source
 the module does not write (the props, a `let` and data another function writes, both set at
 load) reaches the fresh DOM, the server's markup and the hydrated DOM exactly where "dangerous"
 is reported, under every literal type above (`.tsx` probes) and beside a text too long for the
@@ -193,7 +204,9 @@ constants; every reported conflict's DOM and server markup differ (`""` and `nul
 children that print among them, `{null}`, `{false}`, `{TEXT}`, `children="plain"` beside markup,
 `0` and `undefined` beside `{null}`, a choice of constants), the silent shapes that agree do
 (the same markup, `""` beside `{null}`, `{undefined}`, `{false}`, `{[]}`, nested or attributed
-or respelled markup, `{H}`, a component), and the silent shapes that differ are recorded as
+or respelled markup, `{H}`, a component; C8: the content oracle's `Same`), every C8 conflict
+(a block, an attribute, a tag's case, an unclosed tag, a decoded reference, nesting, two spaces
+against one, SVG in the value) differs, and the silent shapes that differ are recorded as
 misses (a dynamic value or child, `{undefined}`, a choice with one agreeing outcome); each `textContent` fix runs as a pair with no difference, and each
 refused one, applied by hand, differs (`&amp;`, `""`, `0`, `\r\n`, `<table>`, another content
 writer, and the five `ref` and spread observers); React's form is the `[object Object]`

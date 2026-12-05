@@ -571,14 +571,115 @@ const PROBES: &[Probe] = &[
         &[],
         Differ(false),
     ),
-    // Genuine conflicts the narrower grammar drops (lost recall, by design).
+    // Genuine conflicts the children's grammar drops (lost recall, by design).
     probe(
         "<div innerHTML=\"\"><b><i>child</i></b></div>",
         &[],
         Differ(true),
     ),
     probe(
+        "<div innerHTML=\"x\"><p>y</p></div>",
+        &["not-html"],
+        Differ(true),
+    ),
+    // C8: the value as the content oracle parses it, against children in their grammar. Its
+    // `Differs` is reported (a block, an attribute, a tag's case, an unclosed tag, a decoded
+    // reference, nesting)...
+    probe(
         "<div innerHTML=\"<p>html</p>\"><b>child</b></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML='<b class=\"a\">x</b>'><b>x</b></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<B>x</B>\"><b>y</b></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x\"><b>x</b> y</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"a &amp; b\">a b</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<p innerHTML=\"<b><i>x</i></b>\"><b>x</b></p>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<span innerHTML=\"<div>x</div>\">x</span>",
+        &["conflict"],
+        Differ(true),
+    ),
+    // White space is text of the tree (a `white-space: pre` shows it, `textContent` reads it):
+    // two spaces against one differ; JSX text across lines is one space, the same.
+    probe(
+        "<div innerHTML=\"a  b\">a b</div>",
+        &["conflict", "not-html"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"a b\">a\n  b</div>",
+        &["not-html"],
+        Differ(false),
+    ),
+    // Foreign content in the value: another tree.
+    probe(
+        "<div innerHTML=\"<svg><title>x</title></svg>\">x</div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    // `innerText` beside `innerHTML`: the last child property the browser keeps decides (after
+    // it, `innerText` is the browser's last: not the rule's, a recorded miss).
+    probe(
+        "<div innerText=\"t\" innerHTML=\"<b>x</b>\"><b>kid</b></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<b>x</b>\" innerText=\"t\"><b>kid</b></div>",
+        &[],
+        Differ(true),
+    ),
+    // ...its `Same` is silent (another spelling of the children's tree)...
+    probe(
+        "<div innerHTML=\"<B>x</B>\"><b>x</b></div>",
+        &[],
+        Differ(false),
+    ),
+    probe("<div innerHTML=\"<b>x\"><b>x</b></div>", &[], Differ(false)),
+    probe("<div innerHTML={\"&#120;\"}>x</div>", &[], Differ(false)),
+    // A value that may hold a comment is not answered: a comment may be all that differs, which
+    // shows nothing (this harness, as hydration's markers, counts no comment).
+    probe(
+        "<div innerHTML=\"<b>x</b><!---->\"><b>x</b></div>",
+        &[],
+        Differ(false),
+    ),
+    probe("<div innerHTML=\"<!-- c -->y\">x</div>", &[], Differ(true)),
+    // ...and so is its `Unknown` (an element the parsers do not build alike, foster parenting,
+    // `<noscript>`), whatever the runtime shows.
+    probe(
+        "<div innerHTML=\"<select><option>x</option></select>\">x</div>",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<table>x</table>\">x</div>",
+        &[],
+        Differ(true),
+    ),
+    probe(
+        "<div innerHTML=\"<noscript>x</noscript>\">y</div>",
         &[],
         Differ(true),
     ),

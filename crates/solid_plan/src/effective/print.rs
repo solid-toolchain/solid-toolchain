@@ -964,33 +964,46 @@ pub const PLAIN_PHRASING: [&str; 21] = [
     "samp", "small", "span", "strong", "sub", "sup", "var",
 ];
 
-/// The elements [`content_differs`] answers for: ordinary flow and phrasing containers whose
-/// content the parser builds as written, with no rule of its own for their first newline
-/// (`pre`, `textarea`, `listing` drop it), their content model (`select`, `option`,
-/// `optgroup`, `datalist`, a table part, `ruby`), their nesting (`a`, `button`, `form`,
-/// `p` inside phrasing) or their text (raw text, a void element). `p` is kept: its content in
-/// the grammar is plain phrasing, which closes none of it.
+/// The elements [`content_differs`] answers for: ordinary flow and phrasing containers in which
+/// the server's markup of [`children_markup`]'s grammar is parsed in place as the fragment parser
+/// parses it in the element, with no rule of its own for their first newline (`pre`,
+/// `textarea`, `listing` drop it after their start tag, which a fragment does not hold), their
+/// content model (`select`, `option`, `optgroup`, `datalist`, a table part, `ruby`), their
+/// nesting (`a`, `button`, `form`, `p` inside phrasing) or their text (raw text, `plaintext`, a
+/// void element). `p` is kept: its content in the grammar is plain phrasing, which closes none
+/// of it.
 const DIFFERS_IN: [&str; 15] = [
     "div", "p", "section", "article", "aside", "header", "footer", "main", "nav", "h1", "h2", "h3",
     "h4", "h5", "h6",
 ];
 
 /// Whether `value`, written as `innerHTML` in a `tag`, leaves other content than `markup`
-/// leaves ([`children_markup`]'s answer for the same element), proven
-/// ([`ChildrenMarkup`]'s grammar on both sides): the property's text (`null` clears the
-/// content, `undefined` prints `undefined`, a string as it is; not a number, whose text
-/// JavaScript computes) and `markup` are each text with no `<`, `&`, carriage return, NUL or
-/// byte order mark and bare [`PLAIN_PHRASING`] elements holding only such text, written
-/// exactly as [`children_markup`] writes them (lower case, no white space inside a tag, every
-/// element closed), in an element of [`DIFFERS_IN`] or [`PLAIN_PHRASING`]; the verdict is the
-/// content oracle's (`solid_html::content::same_tree`: both parsed in the element, the trees
-/// compared). The fragment parser builds those as written, in that element and in the server's
-/// markup where the element is, and the text is that tree's only spelling in the grammar, so
-/// the oracle answers there exactly as the texts' equality would, never `Unknown`. `None` for
-/// anything else (a boolean, a number, an array, any other markup, another element): no
-/// answer. Where the element itself is (inside a `<select>`, which drops tags) and who else
+/// leaves ([`children_markup`]'s answer for the same element), as the content oracle proves it
+/// (`solid_html::content::same_tree`: both parsed as the content of an HTML `tag`, the trees
+/// compared). The two sides:
+///
+/// - The property's text (`null` clears the content, `undefined` prints `undefined`, a string as
+///   it is; not a number, whose text JavaScript computes, nor a boolean or an array) is what the
+///   browser's `innerHTML` setter parses with the fragment parser in the element: the oracle's
+///   own question, whatever markup it holds (another spelling of the children's tree, a
+///   reference, an unclosed or attributed tag, a block), in every document the element may
+///   belong to.
+/// - `markup` is what the server's markup holds in the element, which the document parser
+///   reads in place: in [`children_markup`]'s grammar (text with no `<`, `&`, carriage return,
+///   NUL or byte order mark, and bare [`PLAIN_PHRASING`] elements holding only such text, one
+///   level deep, every element closed) in an element of [`DIFFERS_IN`] or [`PLAIN_PHRASING`],
+///   that parse builds what the fragment parser builds from it in the element (no implied end
+///   tag, scope or content model touches it, nor the element's ancestors), so the oracle's
+///   parse of it stands for the server's.
+///
+/// `Some(true)` only on the oracle's [`Differs`](solid_html::content::Tree::Differs),
+/// `Some(false)` on its `Same`; `None` for anything else (a value of another type, `markup`
+/// outside the grammar, another element, a value that may hold a comment, which may be all
+/// that differs, an answer the oracle does not prove: an element the
+/// parsers do not build alike, a `<p` beside a `<table`, a long or deep parse...). Where the
+/// element itself is (inside a `<select>`, which drops tags; in foreign content) and who else
 /// writes its content (a `ref`) are the caller's to rule out. Linear in the texts (the grammar
-/// first, then two parses of at most `MAX_TEXT` bytes).
+/// check, then the oracle's two parses, each bounded by a budget linear in its text).
 pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
     if !DIFFERS_IN.contains(&tag) && !PLAIN_PHRASING.contains(&tag) {
         return None;
@@ -1001,7 +1014,7 @@ pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
         Const::String(text) => &**text,
         Const::Number(_) | Const::Bool(_) | Const::Array(_) => return None,
     };
-    if !(plain_markup(text) && plain_markup(markup)) {
+    if !plain_markup(markup) || may_comment(text) {
         return None;
     }
     match solid_html::content::same_tree(solid_html::content::Context::html(tag), text, markup) {
@@ -1009,6 +1022,21 @@ pub fn content_differs(tag: &str, value: &Const, markup: &str) -> Option<bool> {
         solid_html::content::Tree::Differs => Some(true),
         solid_html::content::Tree::Unknown(_) => None,
     }
+}
+
+/// Whether the tokenizer may make a comment of `text`: a `<!` (a comment, a bogus one, a
+/// doctype the tree builder drops) or a `</` followed by neither an ASCII letter nor `>` (a bogus
+/// comment). [`content_differs`] gives no answer there: the children's markup holds none, and a
+/// tree that differs from theirs by a comment alone shows the same content (the runtime harness
+/// and a hydrating client's markers count no comment). One pass.
+fn may_comment(text: &str) -> bool {
+    text.contains("<!")
+        || text.match_indices("</").any(|(at, _)| {
+            text[at + 2..]
+                .chars()
+                .next()
+                .is_some_and(|next| !next.is_ascii_alphabetic() && next != '>')
+        })
 }
 
 /// Whether `text` is in [`children_markup`]'s grammar ([`content_differs`]): text with no `<`,

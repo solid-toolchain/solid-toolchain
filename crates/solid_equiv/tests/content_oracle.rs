@@ -843,6 +843,26 @@ const ROWS: &[Row] = &[
     ),
     ("html", "script", "a</script>b", "a</script >b", DIFFERS),
     ("html", "title", "a</title>b", "a&lt;/title>b", SAME),
+    // `solid/no-innerhtml`'s conflicts (C8 consumer): an `innerHTML` value against the JSX
+    // children's markup (`print::children_markup`'s grammar) in the element.
+    ("html", "div", "<p>html</p>", "<b>child</b>", DIFFERS),
+    ("html", "div", "<b class=\"a\">x</b>", "<b>x</b>", DIFFERS),
+    ("html", "div", "<B>x</B>", "<b>y</b>", DIFFERS),
+    ("html", "div", "<b>x", "<b>x</b> y", DIFFERS),
+    ("html", "div", "a &amp; b", "a b", DIFFERS),
+    ("html", "div", "<b>x</b><!---->", "<b>x</b>", DIFFERS),
+    ("html", "p", "<b><i>x</i></b>", "<b>x</b>", DIFFERS),
+    ("html", "span", "<div>x</div>", "x", DIFFERS),
+    ("html", "h1", "<h2>x</h2>", "x", DIFFERS),
+    ("html", "div", "<b>x", "<b>x</b>", SAME),
+    ("html", "div", "&#120;", "x", SAME),
+    (
+        "html",
+        "p",
+        "<SPAN>a</SPAN> <I >b</i>",
+        "<span>a</span> <i>b</i>",
+        SAME,
+    ),
 ];
 
 /// Rows too long or too many to write out: nesting around the oracle's bound and Blink's cap,

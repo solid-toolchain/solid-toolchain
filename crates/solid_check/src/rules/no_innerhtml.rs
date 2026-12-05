@@ -76,16 +76,23 @@
 //! (`Writers::children_markup`: text, bare plain phrasing elements, expressions the compiler
 //! folds into the markup, and `null` or a boolean, which render nothing and which the
 //! browser's `insert` leaves alone), and every value the attribute can hold (a constant, or
-//! each of a choice of constants) leaves other content (`print::content_differs`: a string,
-//! `null` or `undefined`, never a number, whose text JavaScript computes; both in the
-//! children's grammar, in an element of a short list of ordinary ones, and not the same
-//! text), where the element is built as an HTML element where it is written (not inside a
-//! `<select>` or an `<option>`) and no client `ref` or directive on it may write the content
-//! itself. Anything else is silent, the contents may agree: a value from elsewhere, an
-//! expression child or a component (the browser inserts it beside `innerHTML`), nested or
-//! attributed markup, another spelling of the same markup, `<table>`, `<pre>` (whose leading
-//! newline the parser drops), `<option>`. A comment or white space across lines are no JSX
-//! children to the server (it writes `innerHTML` there), so neither is reported, and nothing
+//! each of a choice of constants) leaves another tree than those children
+//! (`print::content_differs`: a string, `null` or `undefined`, never a number, whose text
+//! JavaScript computes; the children in their grammar, in an element of a short list of
+//! ordinary ones, where the server's markup parses in place as in a fragment), as the content
+//! oracle proves it (`solid_html::content::same_tree`, C8: the value parsed as the browser's
+//! `innerHTML` setter parses it in the element, in every document the element may belong to,
+//! and the trees compared node by node), where the element is built as an HTML element where
+//! it is written (not inside a `<select>` or an `<option>`) and no client `ref` or directive on
+//! it may write the content itself. The rule reports on the oracle's `Differs` alone: its
+//! `Same` (another spelling of the children's tree, `<B>x</B>` or `&#120;`) and its `Unknown`
+//! (an element the parsers do not build alike, a `<p` beside a `<table`, foster parenting, a
+//! deep or long parse) are silent, as is a value that may hold a comment (a comment may be all
+//! that differs, which shows nothing). Anything else is silent too, the contents may agree: a
+//! value from elsewhere, an expression child or a component (the browser inserts it beside
+//! `innerHTML`), nested or attributed children, `<table>`, `<pre>` (whose leading newline the
+//! parser drops), `<option>`. A comment or white space across lines are no JSX children to the
+//! server (it writes `innerHTML` there), so neither is reported, and nothing
 //! is to fix. One question per element, whatever the number of attributes.
 //!
 //! # Not HTML
@@ -447,9 +454,10 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     // Only where both modes are proven to leave different content: the server's children
     // print a known markup (`children_markup`: text, bare plain elements, and expressions that
     // render nothing, which the browser's `insert` leaves alone), and every value the
-    // browser's `innerHTML` can hold leaves other content (`content_differs`). Anything the
-    // facts do not prove (an expression child, a component, a dynamic value, nested or
-    // attributed markup, an element whose parsing is not ordinary) is silent: the contents may
+    // browser's `innerHTML` can hold leaves another tree (`content_differs`: the content
+    // oracle's `Differs`, never its `Unknown`). Anything the facts do not prove (an expression
+    // child, a component, a dynamic value, nested or attributed children, an element whose
+    // parsing is not ordinary, a value the oracle does not decide) is silent: the contents may
     // agree.
     let ChildrenMarkup::Markup(markup) = server_writers.children_markup() else {
         return;

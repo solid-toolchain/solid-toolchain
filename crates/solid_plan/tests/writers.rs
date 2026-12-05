@@ -868,8 +868,9 @@ fn what_the_children_print() {
 }
 
 /// Whether a constant written as `innerHTML` leaves other content than the children's markup
-/// (`print::content_differs`, #73): proven only where both are in the children's grammar,
-/// in an element of ordinary content. Runtime agreement: `solid_equiv/tests/no_innerhtml.rs`.
+/// (`print::content_differs`, #73, C8): the value as the content oracle parses it, whatever
+/// markup it holds; the children in their grammar, in an element of ordinary content. Runtime
+/// agreement: `solid_equiv/tests/no_innerhtml.rs`.
 #[test]
 fn whether_innerhtml_leaves_other_content() {
     use solid_plan::effective::print::content_differs;
@@ -888,18 +889,55 @@ fn whether_innerhtml_leaves_other_content() {
         (string("x"), "y", Some(true)),
         (string("a > b"), "a", Some(true)),
         (Const::Undefined, "", Some(true)),
-        // Another spelling of the same tree, or markup the grammar does not hold: no answer.
-        (string("<b >x</b>"), "<b>x</b>", None),
-        (string("<B>x</B>"), "<b>x</b>", None),
-        (string("<b>x"), "<b>x</b>", None),
-        (string("<b><i>x</i></b>"), "<b><i>x</i></b>", None),
-        (string("<b class=\"a\">x</b>"), "", None),
-        (string("<p>x</p>"), "", None),
-        (string("a &amp; b"), "a", None),
-        (string("a < b"), "a", None),
-        (string("x\r\n"), "x", None),
+        // The value is the oracle's: another spelling of the children's tree is the same tree
+        // (a tag's case or white space, an end tag the parser implies or ignores, a reference
+        // it decodes, a newline it normalizes)...
+        (string("<b >x</b>"), "<b>x</b>", Some(false)),
+        (string("<B>x</B>"), "<b>x</b>", Some(false)),
+        (string("<b>x"), "<b>x</b>", Some(false)),
+        (string("</b>"), "", Some(false)),
+        (string("&#98;"), "b", Some(false)),
+        (string("a&gt;b"), "a>b", Some(false)),
+        (string("x\r\ny"), "x\ny", Some(false)),
+        // ...and any other markup another tree.
+        (string("<b class=\"a\">x</b>"), "", Some(true)),
+        (string("<b class=\"a\">x</b>"), "<b>x</b>", Some(true)),
+        (string("<p>x</p>"), "", Some(true)),
+        (string("<p>x</p>"), "x", Some(true)),
+        (string("a &amp; b"), "a", Some(true)),
+        (string("a < b"), "a", Some(true)),
+        (string("x\r\n"), "x", Some(true)),
+        (string("<b><i>x</i></b>"), "<b>x</b>", Some(true)),
+        // A value that may hold a comment, which may be all that differs: no answer.
+        (string("<span>a</span><!---->"), "<span>a</span>", None),
+        (string("<!doctype html>x"), "x", None),
+        (string("</ x>y"), "y", None),
+        (string("</3>y"), "y", None),
+        (string("</>y"), "y", Some(false)),
+        (string("x</"), "x", Some(true)),
+        // Where the oracle does not prove the parse: no answer (C8's `Unknown`).
         (string("\u{feff}x"), "x", None),
-        (string("</b>"), "", None),
+        (string("x\0"), "x", None),
+        (string("<select><option>x</option></select>"), "x", None),
+        (string("<noscript>x</noscript>"), "x", None),
+        (string("<my-el>x</my-el>"), "x", None),
+        (string("<b is=\"my-b\">x</b>"), "x", None),
+        (string("<p>a<table></table>"), "a", None),
+        (string("<table>x</table>"), "x", None),
+        // A breakout tag leaves the `svg` (another tree, proven); HTML kept below it is not.
+        (string("<svg><div>x</div></svg>"), "x", Some(true)),
+        (
+            string("<svg><foreignObject><div>x</div></foreignObject></svg>"),
+            "x",
+            None,
+        ),
+        (string("<?x?>"), "", None),
+        (string(&"<span>".repeat(300)), "", None),
+        // The children outside their grammar: no answer, whatever the value.
+        (string("<b><i>x</i></b>"), "<b><i>x</i></b>", None),
+        (string("a &amp; b"), "a &amp; b", None),
+        (string("x"), "<p>x</p>", None),
+        (string("x"), "<b class=\"a\">x</b>", None),
         (Const::Bool(true), "", None),
         (Const::Bool(false), "", None),
         // A number: its text is not computed here.
@@ -983,12 +1021,13 @@ fn markup_is_three_reasons_each_in_its_modes() {
     );
 }
 
-/// `content_differs` asks the content oracle (`solid_html::content::same_tree`) inside the
-/// children's grammar, where a tree has one spelling: over every pair of short texts, it answers
-/// as the texts' equality does (its answer before the oracle), and answers for every pair the
-/// grammar holds.
+/// `content_differs` asks the content oracle (`solid_html::content::same_tree`): inside the
+/// children's grammar, where a tree has one spelling, it answers as the texts' equality does
+/// (its answer before the oracle), for every pair the grammar holds; a value outside the
+/// grammar beside children in it gets the oracle's own answer.
 #[test]
 fn the_oracle_answers_as_equality_in_the_childrens_grammar() {
+    use solid_html::content::{Context, Tree, same_tree};
     use solid_plan::effective::print::content_differs;
     use solid_semantic::values::Const;
     const TOKENS: [&str; 9] = [
@@ -1003,17 +1042,32 @@ fn the_oracle_answers_as_equality_in_the_childrens_grammar() {
             .collect();
         texts.extend(layer.iter().cloned());
     }
-    let mut answered = 0;
+    // In the children's grammar: answered beside any value.
+    let grammar = |text: &str| content_differs("div", &Const::String("".into()), text).is_some();
+    let (mut answered, mut outside) = (0, 0);
     for a in &texts {
         for b in &texts {
-            if let Some(differs) = content_differs("div", &Const::String(a.as_str().into()), b) {
-                assert_eq!(differs, a != b, "{a:?} {b:?}");
+            let differs = content_differs("div", &Const::String(a.as_str().into()), b);
+            if !grammar(b) {
+                assert_eq!(differs, None, "{a:?} {b:?}");
+            } else if grammar(a) {
+                assert_eq!(differs, Some(a != b), "{a:?} {b:?}");
                 answered += 1;
+            } else {
+                let oracle = match same_tree(Context::html("div"), a, b) {
+                    Tree::Same => Some(false),
+                    Tree::Differs => Some(true),
+                    Tree::Unknown(_) => None,
+                };
+                assert_eq!(differs, oracle, "{a:?} {b:?}");
+                outside += usize::from(differs.is_some());
             }
         }
     }
-    // The balanced texts (one level deep) of up to three tokens, every pair of them.
+    // The balanced texts (one level deep) of up to three tokens, every pair of them; and the
+    // unbalanced values beside them.
     assert!(answered > 1500, "{answered}");
+    assert!(outside > 1500, "{outside}");
     // The longest the grammar holds (`MAX_CHILDREN_MARKUP`): within the oracle's bounds, answered.
     let long = "<b>x</b>".repeat(1023);
     let other = format!("{long}y");
