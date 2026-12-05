@@ -280,8 +280,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::imports::{ImportKind, Imports};
 
 mod function_use;
+mod kinds;
 
 pub use function_use::FunctionUse;
+pub use kinds::{Kinded, Unkinded, ValueKind};
 
 /// One of Solid 2's primitives (2.0.4), recognized by import ([`Calls::primitive`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1630,6 +1632,12 @@ pub struct Calls {
     /// The plain signals [`Never::Inert`] holds of, found when first asked: a module no reader
     /// asks (the compiler's) never pays for them.
     inert: std::sync::OnceLock<FxHashSet<SymbolId>>,
+    /// What the walk recorded of the values calls build and of what is done with the results
+    /// of calls given no argument ([`Calls::kind`]).
+    values: kinds::Values,
+    /// [`Calls::kind`]'s index of those records and each signal's answer, built when first
+    /// asked: a module no reader asks (the compiler's) never pays for them.
+    kinds: std::sync::OnceLock<kinds::KindIndex>,
     /// A proven signal's accessor or store, to its setter, bound in the same tuple
     /// ([`Calls::setter`]).
     setters: FxHashMap<SymbolId, SymbolId>,
@@ -1699,6 +1707,7 @@ impl Calls {
             parameters: FxHashMap::default(),
             calls: Vec::new(),
             writes: Vec::new(),
+            values: kinds::Values::default(),
             components: Vec::new(),
             props_tags: Vec::new(),
             handler_uses: Vec::new(),
@@ -2693,6 +2702,8 @@ struct Walk<'s> {
     calls: Vec<CallRecord>,
     /// [`Calls::writes`].
     writes: Vec<(NodeId, Range)>,
+    /// [`Calls::values`].
+    values: kinds::Values,
     /// Each JSX element whose tag names one of Solid's components by import
     /// ([`Walk::solid_component`]), with whether the host resolves its specifier.
     components: Vec<(NodeId, SolidComponent, bool)>,
@@ -4048,6 +4059,11 @@ impl Walk<'_> {
         let spread = arguments
             .iter()
             .position(|argument| matches!(argument, Argument::SpreadElement(_)));
+        // What it builds, and a method called on a call's result ([`Calls::kind`]).
+        if !plain && spread.is_none() {
+            self.record_value(node, span, &callee_kind, arguments);
+        }
+        self.record_method(node, callee, arguments);
         let value_first = arguments.first().is_none_or(|argument| {
             argument
                 .as_expression()
@@ -4374,6 +4390,26 @@ impl<'a> Visit<'a> for Walk<'_> {
         walk::walk_update_expression(self, update);
     }
 
+    fn visit_sequence_expression(&mut self, sequence: &SequenceExpression<'a>) {
+        if let Some((_, discarded)) = sequence.expressions.split_last() {
+            for expression in discarded {
+                self.record_discarded(expression);
+            }
+        }
+        walk::walk_sequence_expression(self, sequence);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.record_iterated(&spread.argument);
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        // A member of a call's result written ([`Calls::kind`]).
+        self.record_target(target);
+        walk::walk_simple_assignment_target(self, target);
+    }
+
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
         // `delete o.k` removes a data property: what a read then finds is `undefined`, or an
         // inherited built-in.
@@ -4388,6 +4424,12 @@ impl<'a> Visit<'a> for Walk<'_> {
             })
         {
             self.plain_writes.insert(root.span.start);
+        }
+        if unary.operator == UnaryOperator::Delete {
+            self.record_member_write(&unary.argument);
+        }
+        if unary.operator == UnaryOperator::Void {
+            self.record_discarded(&unary.argument);
         }
         if unary.operator == UnaryOperator::Typeof {
             self.classify(&unary.argument, UseKind::Typeof, None);
@@ -4444,6 +4486,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        self.record_discarded(&statement.expression);
         self.mark_pure(&statement.expression);
         walk::walk_expression_statement(self, statement);
     }
@@ -4451,12 +4494,14 @@ impl<'a> Visit<'a> for Walk<'_> {
     // A chain is classified once, at its outermost member (by where its value ends); the
     // members inside it skip that (`in_chain`): an N-link chain costs O(N), not O(N²).
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.record_member(&member.object);
         let last = (!self.keyed.is_empty()).then(|| Key::of(&member.property.name));
         self.member_object(member.node_id(), &member.object, last);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         // The key is converted to a property key: its own `toString` runs (not a read).
+        self.record_member(&member.object);
         let last = if self.keyed.is_empty() {
             None
         } else {
@@ -4554,6 +4599,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.record_iterated(&statement.right);
         self.uncertain(|walk| walk::walk_for_of_statement(walk, statement));
         self.flow.jumped = true;
     }
@@ -6155,6 +6201,12 @@ impl Walk<'_> {
             memos,
             ranges: std::sync::OnceLock::new(),
             inert: std::sync::OnceLock::new(),
+            values: if opaque {
+                kinds::Values::default()
+            } else {
+                std::mem::take(&mut self.values)
+            },
+            kinds: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,
             uses,
