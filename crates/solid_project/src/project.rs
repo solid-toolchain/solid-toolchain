@@ -22,7 +22,7 @@ use crate::store::{
     CheckArgs, Checks, Coverage, FileChecks, Observer, Parsed, parallel_map, process,
 };
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
-use solid_check::types::{Answer, Question, TypeScope};
+use solid_check::types::{Answer, Ask, Question, TypeScope};
 
 /// What [`Project::take_demand`] found the project's questions need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -353,6 +353,15 @@ impl<R: Resolver> Project<R> {
     /// already processed keep their results.
     pub fn set_fix_checks_on_request(&mut self, on_request: bool) {
         self.fixes_on_request = on_request;
+    }
+
+    /// Whether the fixes a rule marks [`solid_kernel::Suggestion::verified`] are typed
+    /// (`Ask::Verify`, the default) or withheld unasked: a host whose output never shows a
+    /// suggestion (the human CLI) saves an overlay and a check of the file per fix. Answer
+    /// sets holding an untyped `Ask::Verify` are not kept in the disk cache, so a host that
+    /// shows suggestions never reads one.
+    pub fn set_typed_fixes(&mut self, typed: bool) {
+        self.types.untyped_fixes = !typed;
     }
 
     /// How many fixes [`Project::fixes`] and [`Project::fixes_of`] checked by loading the
@@ -2188,7 +2197,12 @@ impl<R: Resolver> Project<R> {
                 }
             }
         }
-        self.stale_types(&change);
+        // A file whose verified fix an edit withdrew (`drop_verified`) is in the update too.
+        for file in self.stale_types(&change) {
+            if !dirty.files.contains(&file) {
+                dirty.files.push(file);
+            }
+        }
         let update = Update { change, dirty };
         // A JavaScript file's coverage may follow the imports of a checking program's files:
         // a change to the edges between project files, or to the file set, may move it.
@@ -2301,7 +2315,8 @@ impl<R: Resolver> Project<R> {
     /// Marks the answers an edit can change stale (see [`crate::types`]): those whose recorded
     /// closure holds an edited file wait for its declaration signature; a file whose imports
     /// resolve elsewhere drops its own answers and makes those of its dependents stale.
-    fn stale_types(&mut self, change: &Change) {
+    /// The files whose results changed: those whose verified fixes it withdrew.
+    fn stale_types(&mut self, change: &Change) -> Vec<FileId> {
         let edited: FxHashSet<FileId> = self.types.edited.drain(..).collect();
         let first_loads = std::mem::take(&mut self.types.first_loads);
         let were_scripts = std::mem::take(&mut self.types.were_scripts);
@@ -2311,7 +2326,19 @@ impl<R: Resolver> Project<R> {
         self.types.specifier_edits = specifier_edits;
         let unseen = std::mem::take(&mut self.types.unseen_references);
         if self.types.resolving {
-            return;
+            return Vec::new();
+        }
+        let mut withdrawn = Vec::new();
+        // A verified fix (`Ask::Verify`) was typed in the programs as they were: any edit of a
+        // file they may hold can make it break (opus-23 B5: a `declare global` in a module is
+        // neither an import nor a script, so the closure does not see it). First loads aside:
+        // the oracle read the same disk.
+        if edited.iter().any(|file| !first_loads.contains(file))
+            || !change.edges.is_empty()
+            || change.removed.is_some()
+            || script_removed
+        {
+            withdrawn = self.drop_verified();
         }
         // Program membership (`crate::types`): any import added, removed or resolved
         // elsewhere, or a reference the graph does not see, can move a file into or out of a
@@ -2359,7 +2386,7 @@ impl<R: Resolver> Project<R> {
         // No closure recorded yet and no script edited: no other file's answers can depend on
         // these.
         if self.types.dependents.is_empty() && !scripts.contains(&true) {
-            return;
+            return withdrawn;
         }
         for (&file, script) in edited.iter().chain(&moved).zip(scripts) {
             let reached = if script {
@@ -2384,6 +2411,37 @@ impl<R: Resolver> Project<R> {
                 self.types.dependents.insert(file, reached);
             }
         }
+        withdrawn
+    }
+
+    /// Drops every [`Ask::Verify`] answer (see `stale_types`): its fix is withheld at once and
+    /// its file asks again (a reply planned before this drops its verdicts too). The files
+    /// whose results changed.
+    fn drop_verified(&mut self) -> Vec<FileId> {
+        self.types.verify_epoch += 1;
+        let mut changed = Vec::new();
+        for file in std::mem::take(&mut self.types.verify_files) {
+            solid_kernel::work::tick();
+            let Some(Some(state)) = self.files.get_mut(file.index()) else {
+                continue;
+            };
+            let before = state.types.answers.len();
+            state
+                .types
+                .answers
+                .retain(|question, _| !matches!(question.ask, Ask::Verify(_)));
+            if state.types.answers.len() == before {
+                continue;
+            }
+            self.types.candidates.insert(file);
+            let answers = &state.types.answers;
+            if let Some(checks) = &mut state.checks
+                && checks.resolve(Some(answers))
+            {
+                changed.push(file);
+            }
+        }
+        changed
     }
 
     /// Makes every [`Ask::Checked`] answer provisional: shown until its file asks again (see
@@ -2586,15 +2644,22 @@ impl<R: Resolver> Project<R> {
                     .iter()
                     .any(|question| !state.types.answers.contains_key(question));
             let checked = type_layer::asks_checked(&questions).then_some(self.types.checked_epoch);
+            let verify = if self.types.untyped_fixes {
+                Vec::new()
+            } else {
+                type_layer::verify_list(checks.pending.iter().chain(&checks.cross_pending))
+            };
             batch.requests.push(TypeRequest {
                 file,
                 path,
                 text: Arc::from(text),
                 questions,
+                verify,
                 because: if missing { Vec::new() } else { because },
                 revision: state.revision,
                 because_ids,
                 checked: checked.map(|epoch| (epoch, None)),
+                verify_epoch: self.types.verify_epoch,
             });
         }
         if batch
@@ -2736,12 +2801,32 @@ impl<R: Resolver> Project<R> {
                     }
                 }
             }
+            // `Ask::Verify` answers typed against texts an edit changed since the plan (any
+            // file's: see `drop_verified`) are dropped and asked again; so is the whole set
+            // kept out of the disk cache, as are untyped ones.
+            let verifies = request
+                .questions
+                .iter()
+                .any(|question| matches!(question.ask, Ask::Verify(_)));
+            let outdated = verifies && request.verify_epoch != self.types.verify_epoch;
+            if outdated {
+                state
+                    .types
+                    .answers
+                    .retain(|question, _| !matches!(question.ask, Ask::Verify(_)));
+            }
             let provisional = state.types.provisional;
             let answers = &state.types.answers;
             if let Some(checks) = &mut state.checks
                 && checks.resolve(Some(answers))
             {
                 changed.push(request.file);
+            }
+            if verifies {
+                self.types.verify_files.insert(request.file);
+                if outdated {
+                    self.types.candidates.insert(request.file);
+                }
             }
             if request.checked.is_some() {
                 self.types.checked_files.insert(request.file);
@@ -2755,7 +2840,8 @@ impl<R: Resolver> Project<R> {
             let keep = matches!(answered, Some(Some(_)))
                 && state.types.stale.is_empty()
                 && !provisional
-                && !volatile;
+                && !volatile
+                && !(verifies && (outdated || self.types.untyped_fixes));
             if matches!(answered, Some(Some(_))) {
                 // The closure the oracle answered in (resolved when the batch was planned).
                 let closure = type_layer::closure(&self.graph, request.file);
@@ -2976,6 +3062,14 @@ impl<R: Resolver> Project<R> {
         if asks_checked {
             self.types.checked_files.insert(file);
             self.types.checked_asked = true;
+        }
+        // A verdict taken from the disk cache is dropped by a later edit as an answered one
+        // is (`drop_verified`).
+        if questions
+            .iter()
+            .any(|question| matches!(question.ask, Ask::Verify(_)))
+        {
+            self.types.verify_files.insert(file);
         }
         let state = self.state_mut(file);
         state.types = FileTypes {

@@ -421,12 +421,12 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         if yes.is_none() && no.is_none() && unknown.is_none() {
             return;
         }
-        self.out.pending.push(Pending {
+        self.out.pending.push(Pending::new(
             questions,
-            yes: yes.into_iter().collect(),
-            no: no.into_iter().collect(),
-            unknown: unknown.into_iter().collect(),
-        });
+            yes.into_iter().collect(),
+            no.into_iter().collect(),
+            unknown.into_iter().collect(),
+        ));
     }
     // no-invalid-server-capture: end
 
@@ -441,12 +441,9 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         if yes.is_empty() {
             return;
         }
-        self.out.pending.push(Pending {
-            questions,
-            yes,
-            no: Vec::new(),
-            unknown: Vec::new(),
-        });
+        self.out
+            .pending
+            .push(Pending::new(questions, yes, Vec::new(), Vec::new()));
     }
 }
 
@@ -584,6 +581,7 @@ pub fn run_typed(
         let renderers = components && solid_semantic::components::renderers(shared.imports(module));
         model::walk_module(module, components, renderers, &mut runner);
     }
+    verify_fixes(&mut out, module, options, shared, rules);
     out.diagnostics
         .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
     out.pending.sort_by_key(|case| {
@@ -593,6 +591,122 @@ pub fn run_typed(
     out.imported.sort();
     out.imported.dedup();
     out
+}
+
+/// Turns the suggestions the rules made [`Suggestion::verified`] into fix gates (research 2.3,
+/// T1 and T4), and clears their mark: in a file TypeScript does not check
+/// ([`types::TypeScope::Unchecked`]) each is offered as it is, nothing to compare; in one it may
+/// check, each is gated on its [`types::Ask::Verify`] question, a diagnostic reported outright
+/// becoming a case with no question of its own; where TypeScript versions may read the file's
+/// pragmas apart (`solid_semantic::pragmas::ambiguous`), each is withheld (the type layer reads
+/// them as one version does). A rule that does not declare [`Needs::TYPES`] cannot ask: its
+/// verified suggestions are withheld in a file TypeScript may check.
+fn verify_fixes(
+    out: &mut Checked,
+    module: &Module<'_>,
+    options: &AnalysisOptions<'_>,
+    shared: &Shared,
+    rules: &[RuleSetting],
+) {
+    let marked = |diagnostic: &Diagnostic| diagnostic.suggestions.iter().any(|fix| fix.verify);
+    if !out.diagnostics.iter().any(marked)
+        && !out.pending.iter().any(|case| {
+            case.yes
+                .iter()
+                .chain(&case.no)
+                .chain(&case.unknown)
+                .any(marked)
+        })
+    {
+        return;
+    }
+    // `None`: withheld; `Some(false)`: offered; `Some(true)`: asked.
+    let ask = if solid_semantic::pragmas::ambiguous(&module.program) {
+        None
+    } else {
+        Some(shared.type_scope(&module.program, options) != types::TypeScope::Unchecked)
+    };
+    let asks = |code: &str| {
+        let asks = rules.iter().any(|setting| {
+            setting.check.rule() == code && setting.check.needs().contains(Needs::TYPES)
+        });
+        debug_assert!(asks, "{code} verifies a suggestion without Needs::TYPES");
+        asks
+    };
+    // Clears the marks of `diagnostic`'s suggestions; the verified ones, by what `ask` says
+    // of them.
+    let settle = |diagnostic: &mut Diagnostic, asked: &mut Vec<Suggestion>| {
+        let ask = ask.filter(|_| diagnostic.suggestions.iter().any(|fix| fix.verify));
+        let ask = match ask {
+            Some(true) if !asks(diagnostic.code) => None,
+            ask => ask,
+        };
+        diagnostic.suggestions.retain_mut(|fix| {
+            if !std::mem::take(&mut fix.verify) {
+                return true;
+            }
+            match ask {
+                None => false,
+                Some(false) => true,
+                Some(true) => {
+                    if !asked.contains(fix) {
+                        asked.push(fix.clone());
+                    }
+                    true
+                }
+            }
+        });
+    };
+    let gate = |case: &mut Pending, asked: Vec<Suggestion>| {
+        for fix in asked {
+            let question = Question::verify(&fix);
+            case.gate(fix, question.into_iter().collect());
+        }
+    };
+    let mut kept = Vec::with_capacity(out.diagnostics.len());
+    for mut diagnostic in std::mem::take(&mut out.diagnostics) {
+        if !marked(&diagnostic) {
+            kept.push(diagnostic);
+            continue;
+        }
+        let mut asked = Vec::new();
+        settle(&mut diagnostic, &mut asked);
+        if asked.is_empty() {
+            kept.push(diagnostic);
+            continue;
+        }
+        // Reported whatever the answers: every outcome holds it.
+        let mut case = Pending::new(
+            Vec::new(),
+            vec![diagnostic.clone()],
+            vec![diagnostic.clone()],
+            vec![diagnostic],
+        );
+        gate(&mut case, asked);
+        out.pending.push(case);
+    }
+    out.diagnostics = kept;
+    for case in &mut out.pending {
+        if !case
+            .yes
+            .iter()
+            .chain(&case.no)
+            .chain(&case.unknown)
+            .any(marked)
+        {
+            continue;
+        }
+        let mut asked = Vec::new();
+        for diagnostic in case
+            .yes
+            .iter_mut()
+            .chain(&mut case.no)
+            .chain(&mut case.unknown)
+        {
+            settle(diagnostic, &mut asked);
+        }
+        gate(case, asked);
+    }
 }
 
 /// The shared walk's hooks, dispatched to the checks that asked for them.

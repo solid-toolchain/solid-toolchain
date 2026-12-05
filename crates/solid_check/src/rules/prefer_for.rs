@@ -68,7 +68,8 @@
 //! holding one, `Array(n)`, an array-typed assertion, ...), unasked; otherwise when the type
 //! layer (ARCHITECTURE.md D12) answers that the `.map` is the standard library's `Array` (or
 //! `ReadonlyArray`) method (`Ask::ArrayMap`, asked at the `map` token) and that a project checks
-//! the module (`Ask::Checked`, asked with it: no `noCheck`, `checkJs` for JavaScript). Without a
+//! the module (`Ask::Checked`, asked with it: no `noCheck`, `checkJs` for JavaScript, which the
+//! module's own canonical `// @ts-check` stands for, #188). Without a
 //! type layer, in a file TypeScript does not check, or one whose coverage is unknowable, such a
 //! receiver is not reported (`props.items.map(...)`, `items().map(...)`: a miss, never a broken
 //! fix).

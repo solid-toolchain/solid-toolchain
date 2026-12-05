@@ -238,7 +238,7 @@ impl Types {
         }
         let stats = &self.stats;
         format!(
-            "types {:.1} ms: {} questions asked in {} files ({} yes, {} no, {} unknown; {} from cache, {} skipped by the signature cutoff), session {}",
+            "types {:.1} ms: {} questions asked in {} files ({} yes, {} no, {} unknown; {} from cache, {} skipped by the signature cutoff), {} fixes verified in {:.1} ms ({} break, {} change declarations, {} not shown, {} over budget), session {}",
             crate::ms(self.time),
             stats.questions,
             stats.files,
@@ -247,6 +247,12 @@ impl Types {
             stats.unknown,
             self.from_cache,
             stats.skipped,
+            stats.verified,
+            crate::ms(stats.verify_time),
+            stats.breaks,
+            stats.surface,
+            stats.verify_skipped,
+            stats.verify_over_budget,
             if stats.started {
                 format!(
                     "started in {:.1} ms, busy {:.1} ms",

@@ -13,6 +13,7 @@ serde_json.workspace = true
 solid_check.workspace = true
 solid_kernel.workspace = true
 solid_project.workspace = true
+solid_syntax.workspace = true
 solid_tsrx_mapper = { workspace = true, optional = true }
 xxhash-rust.workspace = true
 

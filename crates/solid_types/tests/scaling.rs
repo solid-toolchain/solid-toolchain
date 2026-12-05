@@ -7,7 +7,9 @@
 //!   request and one metadata request per project holding it;
 //! - `Ask::Rejected` questions in one file: one semantic-diagnostics request, each question a
 //!   binary search in the diagnostics indexed by code;
-//! - diagnostics per file, the same.
+//! - diagnostics per file, the same;
+//! - verified fixes in one file (`Ask::Verify`, opus-23 B4): at most `MAX_VERIFIED` overlays
+//!   typed, whatever their number, the others unknown (their fixes withheld).
 //!
 //! Requests and work are counted exactly (`solid_kernel::work`, never timed): the work at n, 2n
 //! and 4n grows by the scaling kit's rule (`solid_check/tests/support/scaling.rs`: each step at
@@ -76,6 +78,43 @@ impl Check for Probe {
     }
 }
 
+/// One report per `/*F*/` marker, its fix (the marker rewritten) verified (`Ask::Verify`): one
+/// case per report, as `solid/style-prop` makes them.
+struct Fixer;
+
+static FIXER: Fixer = Fixer;
+
+impl Check for Fixer {
+    fn rule(&self) -> &'static str {
+        "probe/fixer"
+    }
+
+    fn description(&self) -> &'static str {
+        "offers verified fixes"
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::JSX.union(Needs::TYPES).union(Needs::COVERAGE)
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let starts: Vec<usize> = cx
+            .source()
+            .match_indices("/*F*/")
+            .map(|(at, _)| at)
+            .collect();
+        for at in starts {
+            let span = Span::new(at as u32, at as u32 + 5);
+            let fix = solid_kernel::Suggestion::new(
+                "rewrite",
+                vec![solid_kernel::Edit::new(span, "/*G*/")],
+            )
+            .verified();
+            cx.report(span, "fixable", vec![fix]);
+        }
+    }
+}
+
 /// `K` checking projects `/w/p<i>/tsconfig.json`, each holding the files under `/w/p<i>/`.
 struct Universe {
     relative: RelativeResolver,
@@ -112,6 +151,8 @@ impl Resolver for Universe {
 /// every 7 UTF-16 units, so half the markers' tokens are hit).
 struct Fake {
     projects: usize,
+    /// The last snapshot made: an update layering a file (`Ask::Verify`) makes a new one.
+    snapshots: u64,
     files: Arc<Vec<String>>,
     diagnostics: usize,
     requests: Arc<AtomicUsize>,
@@ -142,9 +183,20 @@ impl ApiClient for Fake {
         self.by_method.lock().unwrap().push(method.to_owned());
         Ok(match method {
             "initialize" => Value::Null,
-            "createSnapshot" | "updateSnapshot" => json!({
-                "snapshot": 1,
-                "projects": (0..self.projects).map(project).collect::<Vec<_>>(),
+            "createSnapshot" | "updateSnapshot" => {
+                if params["changes"]["fileSystem"].is_object() || self.snapshots == 0 {
+                    self.snapshots += 1;
+                }
+                json!({
+                    "snapshot": self.snapshots,
+                    "projects": (0..self.projects).map(project).collect::<Vec<_>>(),
+                })
+            }
+            "getSyntacticDiagnostics" => json!([]),
+            "getDeclarationEmit" => json!({
+                "emitSkipped": false,
+                "diagnostics": [],
+                "outputFiles": [{ "fileName": "t.d.ts", "text": "export {};\n" }],
             }),
             "release" => Value::Null,
             "getDefaultProjectForFile" => {
@@ -179,6 +231,16 @@ struct Measured {
 /// One type pass over `files` (loaded first, not counted): its work (`solid_kernel::work`) and
 /// the requests the client received.
 fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> Measured {
+    measure_with(&PROBE, files, projects, diagnostics).0
+}
+
+/// [`measure`] with the rule `check`; the oracle's statistics too.
+fn measure_with(
+    check: &'static dyn Check,
+    files: &[(String, String)],
+    projects: usize,
+    diagnostics: usize,
+) -> (Measured, solid_types::Stats) {
     {
         let mut p = Project::with_checks(
             Universe {
@@ -186,7 +248,7 @@ fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> M
                 projects,
             },
             Checks {
-                rules: vec![RuleSetting::new(&PROBE, Severity::Warning)],
+                rules: vec![RuleSetting::new(check, Severity::Warning)],
                 project_rules: Vec::new(),
                 ..Checks::default()
             },
@@ -210,6 +272,7 @@ fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> M
             Box::new(move |_| {
                 Ok(Box::new(Fake {
                     projects,
+                    snapshots: 0,
                     files: Arc::clone(&paths),
                     diagnostics,
                     requests: Arc::clone(&counted),
@@ -224,8 +287,18 @@ fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> M
             p.apply_types(&batch, reply);
         });
         let requests = requests.load(Ordering::Relaxed);
-        Measured { work, requests }
+        (Measured { work, requests }, oracle.stats.clone())
     }
+}
+
+/// `count` verified fixes in one file ([`Fixer`]).
+fn fixes(count: usize) -> Vec<(String, String)> {
+    let mut text = String::from("const ");
+    for at in 0..count {
+        text.push_str(&format!("/*F*/a{at} = 1, "));
+    }
+    text.push_str("z = 0;\nexport {};\n");
+    vec![("/w/p0/src/t.ts".to_owned(), text)]
 }
 
 fn js_files(count: usize, projects: usize) -> Vec<(String, String)> {
@@ -332,6 +405,25 @@ fn coverage_questions_scale_linearly() {
     row("diagnostics in one file (500 questions)", n, runs);
 }
 
+/// opus-23 B4: a file with n verified fixes types at most `MAX_VERIFIED` overlays (each a copy
+/// and a check of the whole file): the requests stay constant and the work linear, where one
+/// overlay per fix made the pass quadratic.
+#[test]
+fn verified_fixes_cost_a_bounded_number_of_overlays() {
+    let n = 200;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure_with(&FIXER, &fixes(count), 1, 0));
+    for (run, stats) in &runs {
+        assert_eq!(stats.verified, solid_types::MAX_VERIFIED, "{stats:?}");
+        assert_eq!(
+            stats.verify_over_budget + stats.verified,
+            stats.questions,
+            "{stats:?}"
+        );
+        assert_eq!(run.requests, runs[0].0.requests);
+    }
+    row("verified fixes in one file", n, runs.map(|(run, _)| run));
+}
+
 /// The rsvelte rule: TypeScript's answers are computed at most once per file per run. A second
 /// batch asking the same files, with nothing changed, sends no diagnostics or membership request
 /// again (and answers the same); a batch carrying a changed file asks again.
@@ -370,6 +462,7 @@ fn a_run_asks_typescript_once_per_file() {
         Box::new(move |_| {
             Ok(Box::new(Fake {
                 projects: 2,
+                snapshots: 0,
                 files: Arc::clone(&paths),
                 diagnostics: 10,
                 requests: Arc::clone(&counted),

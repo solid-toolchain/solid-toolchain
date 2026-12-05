@@ -211,6 +211,7 @@ mod tsrx {
                 Edit::new(Span::new(at, at + 3), ""),
                 Edit::new(Span::new(at + 1, at + 2), ""),
             ],
+            verify: false,
         };
         assert!(!suggestion_loads(front.language, SOURCE, &overlapping));
         let past = fix(vec![Edit::new(Span::new(0, SOURCE.len() as u32 + 1), "")]);
@@ -240,6 +241,7 @@ mod tsrx {
         let fix = |edits: Vec<Edit>| Suggestion {
             message: "fix".to_owned(),
             edits,
+            verify: false,
         };
         let starts: Vec<u32> = source
             .match_indices("className")
@@ -318,6 +320,7 @@ mod tsrx {
                         diagnostic.suggestions = vec![Suggestion {
                             message: "fix".to_owned(),
                             edits: vec![Edit::new(span, "class")],
+                            verify: false,
                         }];
                         diagnostic
                     })
