@@ -249,6 +249,16 @@ a listed input fails the gate.
 
 None: the gate's `KNOWN` list is empty. A new failure fails the gate.
 
+### Gained fixes (C8 consumers)
+
+Fixes a fact newly lets through, each a reproduction in `fixes/` the gate renders and passes:
+
+- `style-prop-raw-markup-dynamic.tsx`, `style-prop-raw-markup-innerhtml.tsx` (#69 item 4): a
+  style string's object form in a module whose server markup is raw (`Reasons::MARKUP_RAW`:
+  a `<Dynamic>` that renders `<plaintext>`, which reads the rest of the markup as text, or an
+  `innerHTML="<textarea>"`, before the element in its own root). The two forms print the same
+  bytes, so the markup around them parses alike: 4 offers, 4 rendered, 0 failing.
+
 ### Fixed findings (#60)
 
 The comment classifier missed formatters' and other tools' next-node directives, so a removal
