@@ -3581,6 +3581,71 @@ fn a_vite_config_attests_what_solid_compiles() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// H1 in `--watch`, a directory's contents its events may not name (inotify never reports a
+/// file written in a new directory before it watched it; a directory moved in is one event):
+/// the watch reads what a directory created or moved in holds. `mkdir -p` with a second app's
+/// config at once; a directory moved in, holding one and a component (loaded and checked);
+/// a directory created with a `.gitignore` hiding it, written at once (nothing withdrawn);
+/// the second app's directory removed.
+#[test]
+fn watch_reads_a_directory_created_or_moved_in() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let dir = attested_project("h1-watch-dirs", Some("solid()"), &[]);
+    let watch = Watch::start(&dir, &["--timings"]);
+    watch.started("solid/style-prop");
+    pause();
+    std::fs::create_dir_all(dir.join("web/app")).unwrap();
+    std::fs::write(dir.join("web/app/vite.config.ts"), "export default {};\n").unwrap();
+    watch.until("App.jsx: no problems");
+    pause();
+    std::fs::remove_dir_all(dir.join("web")).unwrap();
+    let seen = watch.until("solid/style-prop");
+    assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    // Moved in from beside the root: one event, for the directory.
+    pause();
+    let staging = dir.with_extension("staging");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(staging.join("site/src")).unwrap();
+    std::fs::write(staging.join("site/vite.config.ts"), "export default {};\n").unwrap();
+    std::fs::write(staging.join("site/src/Other.jsx"), ATTESTED_APP).unwrap();
+    std::fs::rename(staging.join("site"), dir.join("site")).unwrap();
+    // The component moved in is loaded and checked: its batch's timings name it (on stderr,
+    // read apart from the report: either may come first).
+    let seen = watch.until("src/Other.jsx");
+    if !seen
+        .iter()
+        .any(|line| line.contains("App.jsx: no problems"))
+    {
+        watch.until("App.jsx: no problems");
+    }
+    pause();
+    std::fs::remove_dir_all(dir.join("site")).unwrap();
+    let seen = watch.until("solid/style-prop");
+    assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    // A second app hidden from the walk as it is created: nothing withdrawn before the edit
+    // after it.
+    pause();
+    std::fs::write(dir.join(".gitignore"), "web/\n").unwrap();
+    std::fs::create_dir_all(dir.join("web")).unwrap();
+    std::fs::write(dir.join("web/vite.config.ts"), "export default {};\n").unwrap();
+    pause();
+    std::fs::write(
+        dir.join("src/fns.js"),
+        format!("{ATTESTED_FNS}export const more = 1;\n"),
+    )
+    .unwrap();
+    let seen = watch.until("src/fns.js (");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("App.jsx: no problems")),
+        "{seen:#?}"
+    );
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(staging);
+}
+
 /// H1 in `--watch`: creating a second Vite app in the project withdraws what the root's
 /// config proved, and removing it brings it back.
 #[test]

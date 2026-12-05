@@ -1957,6 +1957,61 @@ fn a_second_vite_app_withdraws_what_the_root_s_config_proves() {
     client.shutdown();
 }
 
+/// H1: a folder created or moved in is one event (a client's `**/*` watcher), and its contents
+/// may never be reported (inotify misses what was written in a new directory before it watched
+/// it): the server reads the folder. A second app's config deep in it withdraws what the root's
+/// config proves; the folder removed (one event again) brings the root's back.
+#[test]
+fn a_folder_created_with_a_second_vite_app_withdraws_the_root_s() {
+    const STYLE: &str = "solid/style-prop";
+    let app = "// @ts-nocheck\nexport const A = () => <div style=\"color: red\" />;\n";
+    let project = Project::new(
+        "vite-attests-folder",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "type": "module" }"#),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+            ),
+            ("src/App.jsx", app),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)], file: &std::path::Path| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&STYLE.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published, &file), Some(true), "{published:#?}");
+    // `mkdir -p web/app`, then the config: only the folder is reported.
+    project.write("web/app/vite.config.ts", "export default {};\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web")), "type": 1 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published, &file), Some(false), "{published:#?}");
+    std::fs::remove_dir_all(project.path("web")).unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("web")), "type": 3 }] }),
+    );
+    let published = client.take_published();
+    assert_eq!(reported(&published, &file), Some(true), "{published:#?}");
+    client.shutdown();
+}
+
 /// H1, B2: two workspace folders, two Vite apps whose configs differ. The first folder's
 /// config (the one read) proves its own modules' compile and nothing of the second's: there a
 /// class with three outcomes stays silent (its build, `effectWrapper: false`, writes it once),
