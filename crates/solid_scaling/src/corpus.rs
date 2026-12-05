@@ -29,16 +29,17 @@ use crate::Meter;
 use crate::workloads::Workload;
 
 /// How much a meter's total may rise over the base's before the gate fails, in percent. The
-/// counters are exact (a rise is real work); the instruction totals move by up to about 0.4%
-/// with code layout alone (measured on the compile benchmarks: unchanged passes moved that
-/// much), so 1% stays above their noise.
+/// counters are exact (a rise is real work); the instruction totals moved by up to 0.62% with the
+/// counters still (README, "The corpus gate": 15 consecutive commits on the arm64 runner), so 1%
+/// stays above their noise.
 pub const RISE_PERCENT: f64 = 1.0;
 
 /// How much one workload's sum may rise over the base's before the gate fails, in percent: a
 /// slowdown in one workload (an SSR emitter costlier per node) is a small share of the sum of
 /// seven, so the total alone let it through (#51: a planted SSR slowdown, +2.8% for SSR, moved
-/// the total +0.82%). Above the instruction counts' noise per workload on the arm64 runner
-/// (README, "The corpus gate": measured with `scripts/corpus-noise.sh`).
+/// the total +0.82%). Three times the instruction counts' largest move per workload with the
+/// counters still on the arm64 runner (0.67%; README, "The corpus gate": measured with
+/// `scripts/corpus-noise.sh`).
 pub const WORKLOAD_RISE_PERCENT: f64 = 2.0;
 
 /// How many files the sample takes from each source.
