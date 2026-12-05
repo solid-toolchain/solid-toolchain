@@ -1,11 +1,14 @@
 //! Removes the bindings the client build's replaced server functions orphaned, and what those
 //! removals orphan in turn, on the tree.
 //!
-//! Each round removes every candidate binding with no read left, then counts what the removed
-//! code read off its symbols and makes the names it referenced candidates, until a round
-//! changes nothing. The counts start from [`DceFacts`] (the transformed tree, counted on the
-//! original) and are kept up to date by hand: there is no second semantic analysis and no
-//! printing in between, and the one final print maps every kept node to the source.
+//! Each round removes every candidate binding with no read or write left, and the value of one
+//! only written (the writes need the binding, not its value: `let f;`), then counts what the
+//! removed code read and wrote off its symbols and makes the names it referenced candidates,
+//! until a round changes nothing. A binding a candidate name only shadows goes too, as in the
+//! reference transform: nothing reads or writes it, so nothing misses it. The counts start from
+//! [`DceFacts`] (the transformed tree, counted on the original) and are kept up to date by hand:
+//! there is no second semantic analysis and no printing in between, and the one final print
+//! maps every kept node to the source.
 
 use oxc_allocator::Vec as ArenaVec;
 use oxc_ast::{ast::*, builder::AstBuilder};
@@ -28,7 +31,14 @@ struct State<'n, 'f> {
     scoping: &'f Scoping,
     facts: &'f DceFacts,
     candidates: FxHashSet<&'n str>,
+    /// The symbols the replaced functions and the removed code referenced, exactly.
+    reached: FxHashSet<SymbolId>,
+    /// Reads left of each symbol (by index): they keep its declaration whole.
     reads: Vec<u32>,
+    /// Write-only references left of each symbol (by index): they keep its binding.
+    writes: Vec<u32>,
+    /// Declarators whose initializer went.
+    stripped: FxHashSet<NodeId>,
     /// Declaring nodes already removed, directly or inside removed code.
     removed: FxHashSet<NodeId>,
     generated: Generated<'n>,
@@ -39,18 +49,34 @@ struct State<'n, 'f> {
 struct Removals {
     /// Declarators, import specifiers and class declarations.
     nodes: FxHashSet<NodeId>,
-    /// Bubbled function declarations: their symbol, and the declaring function.
+    /// Declarators of bindings only written: their initializer goes (a `const`'s becomes `void
+    /// 0`, its write still a TypeError).
+    initializers: FxHashSet<NodeId>,
+    /// Bubbled function declarations and class declarations only written, by symbol and
+    /// declaring node: the binding stays, as `let f;` where the declaration was (a function's
+    /// hoisted to the top of its list, a class's in its temporal dead zone's place), and the
+    /// function or class goes (a server function's generated binding loses its value).
+    written: FxHashMap<SymbolId, NodeId>,
+    /// Bubbled function declarations: their symbol, and its first declaration (the function,
+    /// or an overload signature of it), removed by the symbol (a server function's `const`, or
+    /// the declaration itself).
     bubbled: FxHashMap<SymbolId, NodeId>,
     /// Bindings inside patterns, removed element by element.
     patterns: FxHashSet<SymbolId>,
+    /// Bindings inside a declaration's pattern only written: they leave it for a declarator of
+    /// their own, with no initializer (`void 0` in a `const`, its write still a TypeError).
+    rebound: FxHashSet<SymbolId>,
     generated_import: bool,
 }
 
 impl Removals {
     fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+            && self.initializers.is_empty()
+            && self.written.is_empty()
             && self.bubbled.is_empty()
             && self.patterns.is_empty()
+            && self.rebound.is_empty()
             && !self.generated_import
     }
 }
@@ -66,7 +92,10 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
         scoping,
         facts,
         candidates: facts.orphans.iter().map(String::as_str).collect(),
+        reached: facts.orphan_symbols.clone(),
         reads: facts.reads.clone(),
+        writes: facts.writes.clone(),
+        stripped: FxHashSet::default(),
         removed: FxHashSet::default(),
         generated,
     };
@@ -78,6 +107,7 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
         let mut remover = Remover {
             state: &mut state,
             removals,
+            rebound: None,
             ast,
             changed: false,
         };
@@ -90,8 +120,8 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
 }
 
 impl State<'_, '_> {
-    /// Candidates with no read left whose declaration can go. A top-level exported name stays:
-    /// exports are reads from outside.
+    /// Candidates with no read or write left whose declaration can go. A top-level exported name
+    /// stays: exports are reads from outside.
     fn removals(&self) -> Removals {
         let scoping = self.scoping;
         let root = scoping.root_scope_id();
@@ -105,12 +135,81 @@ impl State<'_, '_> {
                 continue;
             }
             // The declaration a fresh analysis would see: the first one still in the tree.
-            let Some(node) = scoping
+            let Some(mut node) = scoping
                 .symbol_declarations(symbol)
                 .find(|node| !self.removed.contains(node))
             else {
                 continue;
             };
+            // Past a type sharing the name (an interface before it), a function's: the only
+            // value of a merged symbol whose liveness its reads say (a class or a `const` runs
+            // code), or a declarator's only written, which loses just its value. Only for a
+            // symbol removal reached, never for another binding of its name.
+            if self.facts.types.contains(&node) {
+                if !self.reached.contains(&symbol) {
+                    continue;
+                }
+                match scoping
+                    .symbol_declarations(symbol)
+                    .find(|node| !self.removed.contains(node) && !self.facts.types.contains(node))
+                {
+                    Some(function)
+                        if self.facts.declarations.get(&function) == Some(&Removal::Function) =>
+                    {
+                        node = function;
+                    }
+                    // A declarator only written loses just its value.
+                    Some(declarator)
+                        if self.writes[symbol.index()] > 0
+                            && self.facts.declarations.get(&declarator)
+                                == Some(&Removal::Declarator) =>
+                    {
+                        node = declarator;
+                    }
+                    _ => continue,
+                }
+            }
+            // A surviving write needs the binding, not its value: a declarator goes without its
+            // initializer, a pattern's binding gets a declarator of its own, and a bubbled
+            // function or a class becomes `let f;`; anything else stays whole. A function or a
+            // class a namespace (or an enum) merges into goes as unwritten: the namespace keeps
+            // the binding, and a `let` could not merge with it.
+            let merged = || {
+                scoping.symbol_declarations(symbol).any(|node| {
+                    !self.facts.types.contains(&node)
+                        && !matches!(
+                            self.facts.declarations.get(&node),
+                            Some(Removal::Function | Removal::Class)
+                        )
+                })
+            };
+            if self.writes[symbol.index()] > 0 {
+                // Every declarator and pattern of the symbol, not only the first (a `var`
+                // declared twice): any of them may hold a value.
+                for declaration in scoping.symbol_declarations(symbol) {
+                    if self.removed.contains(&declaration) {
+                        continue;
+                    }
+                    match self.facts.declarations.get(&declaration) {
+                        Some(Removal::Declarator) if !self.stripped.contains(&declaration) => {
+                            removals.initializers.insert(declaration);
+                        }
+                        Some(Removal::Pattern) => {
+                            removals.rebound.insert(symbol);
+                        }
+                        _ => {}
+                    }
+                }
+                match self.facts.declarations.get(&node) {
+                    Some(Removal::Declarator | Removal::Pattern) => continue,
+                    Some(Removal::Function | Removal::Class) if merged() => {}
+                    Some(Removal::Function | Removal::Class) => {
+                        removals.written.insert(symbol, node);
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
             match self.facts.declarations.get(&node) {
                 Some(Removal::Declarator | Removal::Import | Removal::Class) => {
                     removals.nodes.insert(node);
@@ -130,7 +229,7 @@ impl State<'_, '_> {
     }
 }
 
-/// Accounts for removed code: what it referenced becomes a candidate and is read once less, and
+/// Accounts for removed code: what it referenced becomes a candidate and is used once less, and
 /// the declarations inside it are gone.
 struct Removed<'s, 'n, 'f> {
     state: &'s mut State<'n, 'f>,
@@ -146,16 +245,22 @@ impl<'a: 'n, 'n> Visit<'a> for Removed<'_, 'n, '_> {
         state.candidates.insert(it.name.as_str());
         match it.reference_id.get() {
             Some(reference_id) => {
+                let reference = state.scoping.get_reference(reference_id);
+                let Some(symbol) = reference.symbol_id() else {
+                    return;
+                };
+                state.reached.insert(symbol);
                 if state.facts.self_references.contains(&reference_id) {
                     return;
                 }
-                let reference = state.scoping.get_reference(reference_id);
-                if reference.is_read()
-                    && let Some(symbol) = reference.symbol_id()
-                {
-                    let reads = &mut state.reads[symbol.index()];
-                    *reads = reads.saturating_sub(1);
-                }
+                let count = if reference.is_read() {
+                    &mut state.reads[symbol.index()]
+                } else if reference.is_write() {
+                    &mut state.writes[symbol.index()]
+                } else {
+                    return;
+                };
+                *count = count.saturating_sub(1);
             }
             None => {
                 if it.name == state.generated.name {
@@ -184,6 +289,9 @@ impl<'a: 'n, 'n> Visit<'a> for Removed<'_, 'n, '_> {
 struct Remover<'s, 'n, 'f, 'a> {
     state: &'s mut State<'n, 'f>,
     removals: Removals,
+    /// While a declaration's pattern is pruned, the bindings that left it only written (never
+    /// a loop's: each iteration binds it).
+    rebound: Option<Vec<(Ident<'a>, SymbolId)>>,
     ast: &'f AstBuilder<'a>,
     /// Whether this round changed the tree.
     changed: bool,
@@ -213,14 +321,62 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
         true
     }
 
+    /// `void 0`: the value of a `const` only written.
+    fn void_zero(&self) -> Expression<'a> {
+        let zero = Expression::new_numeric_literal(SPAN, 0.0, None, self.ast);
+        Expression::new_unary_expression(SPAN, UnaryOperator::Void, zero, self.ast)
+    }
+
+    /// The symbol a declaration binds and its declaring node, when it is only written.
+    fn written(&self, id: Option<&BindingIdentifier<'_>>) -> Option<(SymbolId, NodeId)> {
+        let symbol = id?.symbol_id.get()?;
+        Some((symbol, *self.removals.written.get(&symbol)?))
+    }
+
+    /// Whether `declarator` loses its initializer: its binding is only written (a bubbled
+    /// declaration's generated one included). It is not asked again.
+    fn strips_initializer(&mut self, declarator: &VariableDeclarator<'_>) -> bool {
+        let node = declarator.node_id();
+        if node != NodeId::DUMMY {
+            if !self.removals.initializers.contains(&node) {
+                return false;
+            }
+            self.state.stripped.insert(node);
+            return true;
+        }
+        let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+            return false;
+        };
+        let Some(&function) = id
+            .symbol_id
+            .get()
+            .and_then(|symbol| self.removals.written.get(&symbol))
+        else {
+            return false;
+        };
+        self.state.removed.insert(function);
+        true
+    }
+
     /// Prunes removed bindings out of a pattern. Returns whether nothing is left of it, for
     /// the parent to remove (defaults and computed keys go with their element).
     fn prune_pattern(&mut self, pattern: &mut BindingPattern<'a>) -> bool {
         match pattern {
-            BindingPattern::BindingIdentifier(id) => id
-                .symbol_id
-                .get()
-                .is_some_and(|symbol| self.removals.patterns.contains(&symbol)),
+            BindingPattern::BindingIdentifier(id) => {
+                let Some(symbol) = id.symbol_id.get() else {
+                    return false;
+                };
+                if self.removals.patterns.contains(&symbol) {
+                    return true;
+                }
+                match &mut self.rebound {
+                    Some(rebound) if self.removals.rebound.contains(&symbol) => {
+                        rebound.push((id.name, symbol));
+                        true
+                    }
+                    _ => false,
+                }
+            }
             BindingPattern::AssignmentPattern(assignment) => {
                 if !self.prune_pattern(&mut assignment.left) {
                     return false;
@@ -276,11 +432,34 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
     /// is left.
     fn prune_declaration(&mut self, declaration: &mut VariableDeclaration<'a>) -> bool {
         let mut index = 0;
+        let rebindable = matches!(
+            declaration.kind,
+            VariableDeclarationKind::Let | VariableDeclarationKind::Var
+        );
+        let mut rebound = Vec::new();
         while index < declaration.declarations.len() {
             let declarator = &mut declaration.declarations[index];
+            if self.strips_initializer(declarator) {
+                if let Some(init) = declarator.init.take() {
+                    self.account().visit_expression(&init);
+                    // A `const` (or `using`) needs a value: `void 0`, its write still a
+                    // TypeError.
+                    if !rebindable {
+                        declarator.init = Some(self.void_zero());
+                    }
+                    self.changed = true;
+                }
+                index += 1;
+                continue;
+            }
             let remove = self.removes_declarator(declarator)
-                || (!matches!(declarator.id, BindingPattern::BindingIdentifier(_))
-                    && self.prune_pattern(&mut declarator.id));
+                || (!matches!(declarator.id, BindingPattern::BindingIdentifier(_)) && {
+                    // A binding only written leaves the pattern for a declarator of its own.
+                    self.rebound = Some(Vec::new());
+                    let emptied = self.prune_pattern(&mut declarator.id);
+                    rebound.extend(self.rebound.take().into_iter().flatten());
+                    emptied
+                });
             if remove {
                 // The initializer goes with its declarator, so its references cascade.
                 let removed = declaration.declarations.remove(index);
@@ -289,6 +468,14 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
             } else {
                 index += 1;
             }
+        }
+        for (name, symbol) in rebound {
+            let mut declarator = binding_declarator(name, symbol, self.ast);
+            if !rebindable {
+                declarator.init = Some(self.void_zero());
+            }
+            declaration.declarations.push(declarator);
+            self.changed = true;
         }
         declaration.declarations.is_empty()
     }
@@ -373,9 +560,47 @@ impl<'a: 'n, 'n> VisitMut<'a> for Remover<'_, 'n, '_, 'a> {
                         self.account().visit_class(class);
                         false
                     }
+                    // Only written: the binding stays, without the class (an ambient class
+                    // binds nothing to keep: its writes are a global's).
+                    Statement::ClassDeclaration(class)
+                        if !class.declare
+                            && let Some((symbol, node)) = self.written(class.id.as_ref()) =>
+                    {
+                        self.account().visit_class(class);
+                        self.state.removed.insert(node);
+                        let name = class.id.as_ref().expect("checked above").name;
+                        statements[index] = let_statement(name, symbol, self.ast);
+                        self.changed = true;
+                        true
+                    }
                     statement @ (Statement::VariableDeclaration(_)
                     | Statement::LabeledStatement(_)) => !self.statement_fully_removed(statement),
                     Statement::ImportDeclaration(import) => self.prune_import(import),
+                    // A bubbled declaration the pass left a declaration, by its symbol: the node
+                    // the symbol was found by may be an overload signature bubbling dropped.
+                    Statement::FunctionDeclaration(function)
+                        if function.id.as_ref().is_some_and(|id| {
+                            id.symbol_id
+                                .get()
+                                .is_some_and(|symbol| self.removals.bubbled.contains_key(&symbol))
+                        }) =>
+                    {
+                        self.account()
+                            .visit_function(function, ScopeFlags::Function);
+                        false
+                    }
+                    // Only written: the binding stays, without the function.
+                    Statement::FunctionDeclaration(function)
+                        if let Some((symbol, node)) = self.written(function.id.as_ref()) =>
+                    {
+                        self.account()
+                            .visit_function(function, ScopeFlags::Function);
+                        self.state.removed.insert(node);
+                        let name = function.id.as_ref().expect("checked above").name;
+                        statements[index] = let_statement(name, symbol, self.ast);
+                        self.changed = true;
+                        true
+                    }
                     _ => true,
                 };
             if keep {
@@ -449,4 +674,29 @@ impl<'a: 'n, 'n> Remover<'_, 'n, '_, 'a> {
             }
         }
     }
+}
+
+/// `name` (in a declaration, with no initializer), binding `symbol`.
+fn binding_declarator<'a>(
+    name: Ident<'a>,
+    symbol: SymbolId,
+    ast: &AstBuilder<'a>,
+) -> VariableDeclarator<'a> {
+    let id = BindingPattern::new_binding_identifier(SPAN, name, ast);
+    if let BindingPattern::BindingIdentifier(binding) = &id {
+        binding.symbol_id.set(Some(symbol));
+    }
+    VariableDeclarator::new(SPAN, id, None, None, false, ast)
+}
+
+/// `let name;`, binding `symbol`.
+fn let_statement<'a>(name: Ident<'a>, symbol: SymbolId, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let declarator = binding_declarator(name, symbol, ast);
+    Statement::VariableDeclaration(VariableDeclaration::boxed(
+        SPAN,
+        VariableDeclarationKind::Let,
+        ArenaVec::from_value_in(declarator, ast),
+        false,
+        ast,
+    ))
 }

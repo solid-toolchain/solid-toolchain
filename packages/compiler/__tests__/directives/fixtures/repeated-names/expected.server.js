@@ -3,16 +3,14 @@ import { registerServerReference as registerServerReference_1 } from "@solidjs/w
 const serverFunction_1 = registerServerReference_1("makePublishSaver.submit-f3b916ee", async data => {
   return ["publish", data];
 });
-const makePublishSaver = function makePublishSaver() {
+export function makePublishSaver() {
   const submit = createServerReference_1(serverFunction_1);
   return submit;
-};
+}
 const serverFunction_2 = registerServerReference_1("makeDraftSaver.submit-f3b916ee", async data => {
   return ["draft", data];
 });
-const makeDraftSaver = function makeDraftSaver() {
+export function makeDraftSaver() {
   const submit = createServerReference_1(serverFunction_2);
   return submit;
-};
-export { makeDraftSaver };
-export { makePublishSaver };
+}

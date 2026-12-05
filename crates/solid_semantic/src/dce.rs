@@ -4,13 +4,16 @@
 //! bodies used must go: that is the guarantee server code does not reach the browser. Removal
 //! starts from the names the replaced bodies referenced ("orphans"), and spreads to the names
 //! each removed declaration referenced. Bindings that were unreferenced before the transform
-//! are not orphans and stay.
+//! are not orphans and stay, and so does any binding a surviving reference reads. A binding
+//! only written keeps its binding and loses its value: a `let` or `var` goes without its
+//! initializer (a surviving assignment to a removed binding throws a ReferenceError, and the
+//! initializer may hold server code, or the binding's own write in a lazy initializer).
 //!
 //! The counts here describe the tree as the server-function pass leaves it, not the original:
 //! the replaced bodies are gone, and so are the type parameters and return types of bubbled
-//! function declarations and the overload signatures bubbling drops, and a bubbled `const f =
-//! function f() {}` reads `f` inside its own body as the function expression's name, not the
-//! `const`. What bubbling does with each declaration is its list's [`crate::server::plan`]: a
+//! function declarations and the overload signatures bubbling drops, and a bubbled function
+//! reads `f` inside its own body as itself (the function expression's name, once extracted),
+//! a read that never keeps it. What bubbling does with each declaration is its list's [`crate::server::plan`]: a
 //! declaration it leaves in place (in a `switch` case, or a name bound twice) is counted as
 //! written.
 
@@ -28,15 +31,25 @@ use crate::server::{
 pub struct DceFacts {
     /// Names the replaced functions referenced: the bindings removal starts from.
     pub orphans: FxHashSet<String>,
-    /// Read references to each symbol (by index) in the transformed tree.
+    /// The symbols they referenced, exactly: the only bindings whose declarations removal looks
+    /// past a type for (another binding of the name, in a block or a `switch`, is never one).
+    pub orphan_symbols: FxHashSet<SymbolId>,
+    /// Read references to each symbol (by index) in the transformed tree (`x++` included).
     pub reads: Vec<u32>,
+    /// Write-only references to each symbol (by index) in the transformed tree: they keep the
+    /// binding, not its value.
+    pub writes: Vec<u32>,
     /// How each removable declaration goes, keyed by the node `Scoping` records as declaring
     /// a symbol. A declaring node that is not here (a parameter, a catch binding) stays.
     pub declarations: FxHashMap<NodeId, Removal>,
+    /// Interfaces and type aliases: declaring nodes with nothing to remove. A function of the
+    /// same name (one merged symbol, whose first declaration a type may be) is still a
+    /// [`Removal::Function`]; any other value beside a type stays.
+    pub types: FxHashSet<NodeId>,
     /// Names the module exports; a top-level binding with one of them stays.
     pub exported: FxHashSet<String>,
-    /// References inside a bubbled function to its own name: once bubbled they read the
-    /// function expression's name, so removing them reads nothing less from the `const`.
+    /// References inside a bubbled function to its own name: reads from inside the code that
+    /// goes with it (or, extracted, of the function expression's name), never counted.
     pub self_references: FxHashSet<ReferenceId>,
     /// A direct `eval` outside the replaced functions can read any binding: nothing is removed.
     pub direct_eval: bool,
@@ -52,8 +65,9 @@ pub enum Removal {
     LoopBinding,
     /// An import specifier goes, and its declaration with its last value specifier.
     Import,
-    /// A function declaration, bubbled into `const f = function f() {}` (or `const f =
-    /// <reference>` once extracted): that declarator, which binds the same symbol, goes.
+    /// A function declaration, bubbled to the top of its list as itself (its statement goes),
+    /// or into `const f = <reference>` once extracted (that declarator, which binds the same
+    /// symbol, goes).
     Function,
     /// A class declaration statement goes.
     Class,
@@ -72,8 +86,11 @@ pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping, server: &ServerF
         },
         facts: DceFacts {
             orphans: FxHashSet::default(),
+            orphan_symbols: FxHashSet::default(),
             reads: vec![0; scoping.symbols_len()],
+            writes: vec![0; scoping.symbols_len()],
             declarations: FxHashMap::default(),
+            types: FxHashSet::default(),
             exported: exported_names(program),
             self_references: FxHashSet::default(),
             direct_eval: false,
@@ -289,12 +306,19 @@ impl<'a> Visit<'a> for Walker<'_> {
         let Some(symbol) = reference.symbol_id() else {
             return;
         };
+        if self.in_site && !self.erased {
+            self.facts.orphan_symbols.insert(symbol);
+        }
         if self.own_names.contains(&symbol) {
             self.facts.self_references.insert(reference_id);
             return;
         }
-        if !self.in_site && !self.erased && reference.is_read() {
-            self.facts.reads[symbol.index()] += 1;
+        if !self.in_site && !self.erased {
+            if reference.is_read() {
+                self.facts.reads[symbol.index()] += 1;
+            } else if reference.is_write() {
+                self.facts.writes[symbol.index()] += 1;
+            }
         }
     }
 
@@ -353,6 +377,16 @@ impl<'a> Visit<'a> for Walker<'_> {
 
     fn visit_import_namespace_specifier(&mut self, it: &ImportNamespaceSpecifier<'a>) {
         self.declare(it.node_id(), Removal::Import);
+    }
+
+    fn visit_ts_interface_declaration(&mut self, it: &TSInterfaceDeclaration<'a>) {
+        self.facts.types.insert(it.node_id());
+        walk::walk_ts_interface_declaration(self, it);
+    }
+
+    fn visit_ts_type_alias_declaration(&mut self, it: &TSTypeAliasDeclaration<'a>) {
+        self.facts.types.insert(it.node_id());
+        walk::walk_ts_type_alias_declaration(self, it);
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {

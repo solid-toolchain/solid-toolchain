@@ -146,44 +146,383 @@ fn a_with_statement_bails() {
     assert!(message.starts_with("/project/src/module.js:2:1: server functions cannot be compiled in a module that uses `with`"), "{message}");
 }
 
-/// Annex B: in sloppy code a function declared in a block (or a `switch` case) may also be
-/// bound in its function, a binding the rewrite does not make (`typeof helper` after the block
-/// was `"function"` as written, `"undefined"` once bubbled). The pass bails, wherever the block
-/// is (inside a server function too).
+/// A classic script (no `import`, no `export`) with a server function bails (#197): the output
+/// imports the runtime, so it is a module, strict, with a scope of its own. As written, a
+/// function declared in a block may also be bound in its function (Annex B), one declared as
+/// an `if` body or labelled (a syntax error in a module, and a server function there the pass
+/// cannot extract), a sloppy function's `this`, a strict script's global `var`.
 #[test]
-fn a_sloppy_function_in_a_block_bails() {
-    for (source, name) in [
+fn a_classic_script_bails() {
+    for (source, at) in [
         (
             "function run(n) {\n  if (n) { function helper() { return 1; } }\n  return typeof helper;\n}\nasync function save() { \"use server\"; }\n",
-            "helper",
+            "5:1",
         ),
         (
             "function pick(n) {\n  switch (n) {\n    case 1: async function save() { \"use server\"; return 1; }\n  }\n  return typeof save;\n}\n",
-            "save",
+            "3:13",
         ),
         (
             "async function save(n) {\n  \"use server\";\n  { function inner() {} }\n  return typeof inner;\n}\n",
-            "inner",
+            "1:1",
+        ),
+        (
+            "if (true) function helper() { return 1; }\nvar save = async function () { \"use server\"; return helper(); };\n",
+            "2:12",
+        ),
+        ("lbl: function save() { \"use server\"; }\n", "1:6"),
+        ("if (x) function save() { \"use server\"; }\n", "1:8"),
+        (
+            "function who() { return this; }\nasync function save() { \"use server\"; return who(); }\n",
+            "2:1",
+        ),
+        (
+            "\"use strict\";\nvar g = 1;\nasync function save() { \"use server\"; return globalThis.g; }\n",
+            "3:1",
         ),
     ] {
         let message = bails(source, "/project/src/module.js");
         assert!(
-            message.contains(&format!("server functions cannot be compiled in sloppy-mode code that declares a function in a block: outside strict mode `{name}` may also be bound")),
+            message.starts_with(&format!("/project/src/module.js:{at}: server functions cannot be compiled in a classic script: this file has no `import` or `export`")),
+            "{message}"
+        );
+    }
+    // CommonJS is not an ES module either: the runtime's `import` beside `require` and
+    // `module.exports` (and its `if`-body declaration a syntax error).
+    let source = "if (x) function helper() {}\nasync function save() { \"use server\"; return helper(); }\nmodule.exports = { save };\n";
+    for file in ["/project/src/module.cjs", "/project/src/module.cts"] {
+        let message = bails(source, file);
+        assert!(
+            message.starts_with(&format!(
+                "{file}:2:1: server functions cannot be compiled in a classic script"
+            )),
             "{message}"
         );
     }
 }
 
-/// Strict code has no Annex B binding: a module, a `"use strict"` script, a strict function.
+/// A module is strict, and a function in a strict function has no Annex B binding either.
 #[test]
 fn a_strict_function_in_a_block_compiles() {
     for source in [
         "export function run(n) {\n  if (n) { function helper() { return 1; } }\n}\nexport async function save() { \"use server\"; }\n",
-        "\"use strict\";\nfunction run(n) {\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
-        "function run(n) {\n  \"use strict\";\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
+        "export {};\nfunction run(n) {\n  \"use strict\";\n  if (n) { function helper() { return 1; } }\n}\nasync function save() { \"use server\"; }\n",
     ] {
         both_builds(source);
     }
+}
+
+/// A classic script without a function the pass extracts is not rewritten: no error.
+#[test]
+fn a_classic_script_without_a_server_function_compiles() {
+    for source in [
+        "if (x) function helper() {}\nvar s = \"use server\";\n",
+        "\"use server\";\nasync function save() {}\n",
+    ] {
+        for client in [false, true] {
+            let options = DirectivesOptions {
+                filename: Some("/project/src/module.js"),
+                ..options(client, false)
+            };
+            transform_directives(source, &options)
+                .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        }
+    }
+}
+
+/// The client build of a TypeScript `source`: the server function's helper (its function: a type
+/// of its name stays), and its import, go.
+fn client_drops_the_helper(source: &str, helper: &str) {
+    let options = |client| DirectivesOptions {
+        filename: Some("/project/src/module.ts"),
+        ..options(client, false)
+    };
+    let server = transform_directives(source, &options(false)).unwrap().code;
+    assert!(server.contains("./db.server"), "{server}");
+    assert!(server.contains(&format!("function {helper}(")), "{server}");
+    let client = transform_directives(source, &options(true)).unwrap().code;
+    assert!(!client.contains("./db.server"), "{client}");
+    assert!(!client.contains(&format!("function {helper}")), "{client}");
+    assert!(!client.contains("db.run"), "{client}");
+}
+
+/// A helper with overload signatures is found by its first declaration, a signature: client
+/// removal still drops the implementation, and its server-only import.
+#[test]
+fn an_overloaded_helper_leaves_the_client_build() {
+    client_drops_the_helper(
+        r#"import { db } from "./db.server";
+function query(sql: string): string[];
+function query(sql: string, limit: number): string[];
+function query(sql: string, limit?: number) { return db.run(sql, limit); }
+export async function list() { "use server"; return query("select *"); }
+"#,
+        "query",
+    );
+}
+
+/// A helper whose name an interface declared before it shares (one merged symbol) leaves the
+/// client build too: the interface is no declaration to remove.
+#[test]
+fn a_helper_named_as_an_interface_before_it_leaves_the_client_build() {
+    client_drops_the_helper(
+        r#"import { db } from "./db.server";
+interface query { sql: string }
+type Row = string[];
+function query(sql: string): Row { return db.run(sql); }
+export async function list() { "use server"; return query("select *"); }
+"#,
+        "query",
+    );
+}
+
+/// Both builds of a TypeScript `source`, the server's first.
+fn both_typescript_builds(source: &str) -> [String; 2] {
+    [false, true].map(|client| {
+        let options = DirectivesOptions {
+            filename: Some("/project/src/module.ts"),
+            ..options(client, false)
+        };
+        transform_directives(source, &options)
+            .unwrap_or_else(|error| panic!("{}: {source}", error.message))
+            .code
+    })
+}
+
+/// A type skipped to find a function is no reason to remove any other value of its name: a
+/// `let` a client function writes keeps its binding (gone, the write throws a ReferenceError),
+/// though not its value; a class whose static block runs, a `const` whose initializer does,
+/// stay whole. Each stays in both builds.
+#[test]
+fn a_value_named_as_a_type_before_it_stays_in_the_client_build() {
+    for (source, kept) in [
+        (
+            r#"import { db } from "./db.server";
+type query = () => string;
+let query: query = () => db.run();
+export async function list() { "use server"; return query(); }
+export function reset() { query = () => "client"; }
+"#,
+            "let query",
+        ),
+        (
+            r#"interface Helper { value: string }
+class Helper {
+  value = "";
+  static { globalThis.dispatchEvent(new Event("ready")); }
+}
+export async function create() { "use server"; return new Helper(); }
+"#,
+            "class Helper",
+        ),
+        (
+            r#"type token = number;
+const token: token = globalThis.dispatchEvent(new Event("ready")) ? 1 : 0;
+export async function fetchToken() { "use server"; return token; }
+"#,
+            "const token",
+        ),
+    ] {
+        let [server, client] = both_typescript_builds(source);
+        assert!(server.contains(kept), "{server}");
+        assert!(client.contains(kept), "{client}");
+        // The written `let` keeps its binding, not its server-only value.
+        if kept == "let query" {
+            assert!(client.contains("let query: query;"), "{client}");
+            assert!(!client.contains("./db.server"), "{client}");
+        }
+    }
+}
+
+/// A function a namespace merges into is hoisted as itself (no `const` for the namespace to
+/// declare twice), so the client build still drops it when only a server function called it,
+/// and its server-only import; the namespace stays.
+#[test]
+fn a_helper_merged_with_a_namespace_leaves_the_client_build() {
+    let [server, client] = both_typescript_builds(
+        r#"import { db } from "./db.server";
+function query(sql: string) {
+  return db.run(sql);
+}
+namespace query {
+  export const label = "q";
+}
+export async function list() { "use server"; return query("s"); }
+"#,
+    );
+    assert!(server.contains("./db.server"), "{server}");
+    assert!(server.contains("function query("), "{server}");
+    assert!(server.contains("namespace query"), "{server}");
+    assert!(!client.contains("./db.server"), "{client}");
+    assert!(!client.contains("function query"), "{client}");
+    assert!(client.contains("namespace query"), "{client}");
+}
+
+/// A block's or a `switch`'s own `query` is another binding than the one the server function
+/// read: removal never looks past its type and overload signature for it, and the client write
+/// to it keeps its binding (gone, the write throws a ReferenceError; the plain block lost it on
+/// main).
+#[test]
+fn a_written_binding_of_the_helper_name_stays_in_the_client_build() {
+    let switch = r#"const query = () => 1;
+export async function list() { "use server"; return query(); }
+export function reset() {
+  switch (0) {
+    case 0:
+      type query = () => number;
+      function query(): number;
+      function query() { return 0; }
+      (query as () => number) = () => 2;
+  }
+}
+"#;
+    let block = r#"const query = () => 1;
+export async function list() { "use server"; return query(); }
+export function reset() {
+  {
+    type query = () => number;
+    function query(): number;
+    function query() { return 0; }
+    (query as () => number) = () => 2;
+  }
+}
+"#;
+    let plain = r#"const query = () => 1;
+export async function list() { "use server"; return query(); }
+export function reset() {
+  {
+    function query() { return 0; }
+    query = () => 2;
+  }
+}
+"#;
+    let mut lost = Vec::new();
+    for (name, source) in [("switch", switch), ("block", block), ("plain", plain)] {
+        let [server, client] = both_typescript_builds(source);
+        assert!(server.contains("query = () => 1"), "{server}");
+        assert!(!client.contains("query = () => 1"), "{client}");
+        assert!(client.contains("= () => 2"), "{client}");
+        // The function itself, or its binding without it (`let query;` in its block).
+        if !client.contains("function query() {") && !client.contains("let query;") {
+            lost.push((name, client));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A lazy initializer reassigns its own binding: that write goes with the initializer, so the
+/// binding and its server-only import leave the client build (an arrow, a function expression,
+/// a cache binding beside it).
+#[test]
+fn a_self_reassigning_lazy_initializer_leaves_the_client_build() {
+    let arrow = r#"import { connect } from "./db.server";
+let getDb = () => { const d = connect(); getDb = () => d; return d; };
+export async function list() { "use server"; return getDb().all(); }
+"#;
+    let function = r#"import { connect } from "./db.server";
+let getDb = function () { const d = connect(); getDb = function () { return d; }; return d; };
+export async function list() { "use server"; return getDb().all(); }
+"#;
+    let cache = r#"import { connect } from "./db.server";
+let conn;
+let getDb = () => { conn = connect(); getDb = () => conn; return conn; };
+export async function list() { "use server"; return getDb().all(); }
+"#;
+    let mut leaked = Vec::new();
+    for (name, source) in [("arrow", arrow), ("function", function), ("cache", cache)] {
+        let [server, client] = both_typescript_builds(source);
+        assert!(server.contains("./db.server"), "{server}");
+        if client.contains("./db.server") || client.contains("getDb") || client.contains("conn") {
+            leaked.push((name, client));
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:#?}");
+}
+
+/// A binding only a client function writes keeps its binding, not its value, so `reset()`
+/// still works and the server-only value and its import go: a `let` or `var` loses its
+/// initializer (each of a `var` declared twice), a hoisted function or a class becomes `let`, a pattern's binding a declarator of
+/// its own, and a `const` becomes `void 0` (its write still a TypeError).
+#[test]
+fn a_client_written_binding_loses_its_server_only_value() {
+    for (declaration, write, kept) in [
+        (
+            "let query = () => db.find();",
+            "query = () => null",
+            "let query;",
+        ),
+        (
+            "var query = () => db.find();",
+            "query = () => null",
+            "var query;",
+        ),
+        // A `var` declared twice loses every initializer, not only the first.
+        (
+            "var query: () => unknown;\nvar query: () => unknown = () => db.find();",
+            "query = () => null",
+            "var query: () => unknown;\nvar query: () => unknown;",
+        ),
+        (
+            "var query = db.first();\nvar query = db.find();",
+            "query = null",
+            "var query;\nvar query;",
+        ),
+        (
+            "function query() { return db.find(); }",
+            "query = () => null",
+            "let query;",
+        ),
+        (
+            "class query { static find() { return db.find(); } }",
+            "query = null as any",
+            "let query;",
+        ),
+        (
+            "let { query, other } = db.find(), tail = 1;",
+            "query = other",
+            "let { other } = db.find(), tail = 1, query;",
+        ),
+        (
+            "const query = () => db.find();",
+            "(query as any) = () => null",
+            "const query = void 0;",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ db }} from "./db.server";
+{declaration}
+export async function list() {{ "use server"; return query; }}
+export function reset() {{ {write}; }}
+"#
+        );
+        let [server, client] = both_typescript_builds(&source);
+        assert!(server.contains("./db.server"), "{server}");
+        // A pattern's other binding the client reads keeps the initializer.
+        if !declaration.contains("other") {
+            assert!(!client.contains("./db.server"), "{client}");
+            assert!(!client.contains("db.find()"), "{client}");
+        }
+        assert!(client.contains(kept), "{client}");
+        assert!(client.contains(write), "{client}");
+    }
+}
+
+/// A function a namespace merges into goes even when the client writes it: the namespace keeps
+/// the binding (a `let` could not merge with it), as before.
+#[test]
+fn a_written_helper_merged_with_a_namespace_leaves_the_client_build() {
+    let [_, client] = both_typescript_builds(
+        r#"import { db } from "./db.server";
+function query() { return db.find(); }
+namespace query { export const label = "q"; }
+export async function list() { "use server"; return query(); }
+export function reset() { (query as any) = null; }
+"#,
+    );
+    assert!(!client.contains("./db.server"), "{client}");
+    assert!(!client.contains("function query"), "{client}");
+    assert!(!client.contains("let query"), "{client}");
+    assert!(client.contains("namespace query"), "{client}");
 }
 
 #[test]
@@ -326,7 +665,8 @@ fn a_switch_beside_an_eval_bails() {
 /// shadowing it (the call dispatched to the other function), and bubbling each case as a block
 /// (a `const` at the top of each case) failed at load (a duplicate `const`). The pass bails:
 /// with the directive on the last declaration, the first, or both, and beside a direct `eval`
-/// or a `with` (the first answer is reported).
+/// or a `with` (the first answer is reported). Declaring a name twice in a `switch` is sloppy
+/// code, so a classic script's (#197): that answers first.
 #[test]
 fn a_server_function_named_twice_in_the_cases_bails() {
     let case = |first: &str, second: &str| {
@@ -336,16 +676,16 @@ fn a_server_function_named_twice_in_the_cases_bails() {
     };
     let directive = "\"use server\"; ";
     for (source, at) in [
-        (case("", directive), "5:22"),
-        (case(directive, ""), "4:22"),
-        (case(directive, directive), "4:22"),
+        (case("", directive), "5:13"),
+        (case(directive, ""), "4:13"),
+        (case(directive, directive), "4:13"),
     ] {
         let message = bails(&source, "/project/src/module.js");
-        assert_eq!(
-            message,
-            format!(
-                "/project/src/module.js:{at}: server functions cannot be compiled where their name is declared more than once in one scope: `save` is also bound there by a parameter, a `var` or another function declaration, and extracting it would move one declaration of the name. Rename one of them."
-            ),
+        assert!(
+            message.starts_with(&format!(
+                "/project/src/module.js:{at}: server functions cannot be compiled in a classic script"
+            )),
+            "{message}"
         );
     }
     let eval = case("", directive).replace("return save();", "return eval(\"save\")();");
@@ -550,26 +890,24 @@ fn switch_cases_and_names_bound_twice_are_linear() {
     }
 }
 
-/// A sloppy script is walked once for a function declared in a block (Annex B): n blocks
-/// beside n server functions compile in both builds linearly in n.
+/// The names a module writes are found in one walk: n server functions, each written, beside n
+/// helpers, compile in both builds linearly in n (each server function's binding a `let`, each
+/// helper a declaration).
 #[test]
-fn a_sloppy_script_is_walked_once_for_annex_b() {
+fn written_server_functions_are_found_once() {
     let build = |n: usize| {
-        let mut source = String::new();
+        let mut source = String::from("export {};\n");
         for i in 0..n {
             source.push_str(&format!(
-                "if (x) {{ var v{i} = {i}; {{ v{i}++; }} }}\nasync function s{i}() {{ \"use server\"; return v{i}; }}\n"
+                "function h{i}() {{ return {i}; }}\nasync function s{i}() {{ \"use server\"; return h{i}(); }}\nexport function w{i}() {{ s{i} = null; h{i} = null; }}\n"
             ));
         }
         source
     };
     for client in [false, true] {
-        scaling::assert_linear("transform_directives sloppy blocks", 200, build, |source| {
-            let options = DirectivesOptions {
-                filename: Some("/project/src/module.js"),
-                ..options(client, false)
-            };
-            let output = transform_directives(source, &options).unwrap();
+        scaling::assert_linear("transform_directives written names", 200, build, |source| {
+            let output = transform_directives(source, &options(client, false)).unwrap();
+            assert!(output.code.contains("let s0 ="), "{}", output.code);
             output.code.len()
         });
     }

@@ -394,8 +394,12 @@ replaced, and never reads it; each rejected one's control does;
 `tests/server_bubbling.rs`: the server-function pass's rewrite of function declarations
 (#74, #89: a function or a server function declared in a `switch` case, a discriminant that
 reads a hoisted name, an `eval` that could read the discriminant's generated binding, a name a `var`, a parameter or another declaration also binds, the
-exports TypeScript erases) through `runner/server_modules.cjs`, which loads each module as an
-ES module in Node with no bundler (esbuild rewrites a case's function declaration itself) and
+exports TypeScript erases; #193: a helper declaration a module of an import cycle calls before
+this one runs, or the module assigns, or a TypeScript namespace merges into, a server function
+the module assigns; and the bails: #177, `eval`, `with`, #197's classic scripts) through
+`runner/server_modules.cjs`, which loads each module as an
+ES module in Node with no bundler (esbuild rewrites a case's function declaration itself),
+beside the untouched modules of its import cycle when it has one, and
 Solid 2.0.4's own server or browser build: the server build behaves as the module as written
 (its references called in a request event), and the client build's references carry the same
 ids;
