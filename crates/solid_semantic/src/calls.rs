@@ -1723,12 +1723,12 @@ impl Calls {
     ///   only in a function nothing runs;
     /// - a memo's accessor (`createMemo`) whose function is written in place, is neither
     ///   `async` nor a generator, and calls, in its own code, an accessor or a memo that changes:
-    ///   whenever it runs up to there ([`Use::certain`]), or anywhere when the function also
-    ///   calls, whenever it runs, an accessor or a memo (it subscribes on every run, so its
-    ///   reads are decided by values that stay what they were, or that change themselves: `()
-    ///   => on() ? data() : 0` changes with `data` whether or not `on` does, #166 B1).
-    ///   `createMemo(() => true)`, `createMemo(() => untrack(on))` and `createMemo(() => flag &&
-    ///   on())` are not shown to.
+    ///   whenever it runs up to there ([`Use::certain`]), or on any branch no known test skips
+    ///   ([`Calls::skipped`]) when the function also calls, whenever it runs, a source
+    ///   [`Calls::narrowed`] (the rule before #166 showed the memo changes by that read alone,
+    ///   and the read behind it may change: `() => on() ? data() : 0` changes with `data`,
+    ///   #166 B1). `createMemo(() => true)`, `createMemo(() => untrack(on))` and `createMemo(()
+    ///   => flag && on())` are not shown to.
     ///
     /// `false` is "not shown", not "never": a memo over a store's member, over a prop, over
     /// another module's accessor, or given a function by name, a deferred value
@@ -1740,6 +1740,23 @@ impl Calls {
     /// and the edges: linear); constant time after.
     pub fn changes(&self, symbol: SymbolId) -> bool {
         !self.opaque && self.changing().sources.contains(&symbol)
+    }
+
+    /// Whether the rule before #166 showed `symbol` can change and [`Calls::changes`] does not:
+    /// a signal or a store whose setter has uses, none of which can run and write another value,
+    /// or a memo that changed only by such a source. A read of one subscribes to a value that
+    /// stays what it was; what it decides (a branch it guards) is no longer proven to be skipped
+    /// or taken, so a reader keeps the reads behind it ([`crate::evaluation`], snapshots: #166
+    /// B1, B2), which the rule before showed changing by this read alone. A source no writer is
+    /// named for is not narrowed: the branches it decides stay conditional (#166 round 2, 3,
+    /// 4). Constant time once found ([`Calls::changes`]).
+    pub fn narrowed(&self, symbol: SymbolId) -> bool {
+        !self.opaque && self.changing().narrowed.contains(&symbol)
+    }
+
+    /// Whether any source is [`Calls::narrowed`]: a cheap test before asking of many reads.
+    pub fn narrows_any(&self) -> bool {
+        !self.opaque && !self.changing().narrowed.is_empty()
     }
 
     /// Whether the code at `span` provably never runs because a test on a signal skips it: the
@@ -1785,6 +1802,9 @@ impl Calls {
         };
         let mut live: Option<Vec<bool>> = None;
         let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
+        // The signals and stores whose setter has a use, none of which can run and write another
+        // value: changing by the name of a writer alone (the rule before #166), not by this one.
+        let mut narrowed_seeds: Vec<SymbolId> = Vec::new();
         for call in self.primitives.values().filter(|call| call.proven) {
             solid_kernel::work::tick();
             match call.primitive {
@@ -1816,6 +1836,8 @@ impl Calls {
                                 || !self.unchanged.contains(&used.span.start))
                     }) {
                         changing.insert(getter);
+                    } else {
+                        narrowed_seeds.push(getter);
                     }
                 }
                 CreateMemo => {
@@ -1872,21 +1894,15 @@ impl Calls {
             }
         }
         let skipped = merged;
-        let skips = |span: Span| {
-            let at = skipped.partition_point(|region| region.end < span.end);
-            skipped
-                .get(at)
-                .is_some_and(|region| region.start <= span.start && span.end <= region.end)
-        };
         if computed.is_empty() {
             return Changing {
                 sources: changing,
+                narrowed: narrowed_seeds.into_iter().collect(),
                 skipped,
             };
         }
-        // A memo's reads of accessors and memos: whenever it runs (certain), or anywhere in a
-        // function that subscribes on every run (a certain read of any of them). Two passes over
-        // the uses, one over the edges.
+        // A memo's reads of accessors and memos whenever it runs (certain): one pass over the
+        // uses, one over the edges.
         let read = |symbol: SymbolId, used: &Use| {
             matches!(used.kind, UseKind::Call { .. })
                 && matches!(
@@ -1894,35 +1910,86 @@ impl Calls {
                     Some(Tracked::Accessor | Tracked::Memo)
                 )
         };
-        let mut subscribed: FxHashSet<FnId> = FxHashSet::default();
-        for (symbol, used) in &self.uses {
-            solid_kernel::work::tick();
-            if used.certain && computed.contains_key(&used.from) && read(*symbol, used) {
-                subscribed.insert(used.from);
-            }
-        }
         let mut readers: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
         for (symbol, used) in &self.uses {
             solid_kernel::work::tick();
-            if (used.certain || subscribed.contains(&used.from) && !skips(used.span))
+            if used.certain
                 && read(*symbol, used)
                 && let Some(reader) = computed.get(&used.from)
             {
                 readers.entry(*symbol).or_default().push(*reader);
             }
         }
-        let mut pending: Vec<SymbolId> = changing.iter().copied().collect();
-        while let Some(source) = pending.pop() {
-            solid_kernel::work::tick();
-            for reader in readers.get(&source).map_or(&[][..], Vec::as_slice) {
+        let propagate = |changing: &mut FxHashSet<SymbolId>,
+                         readers: &FxHashMap<SymbolId, Vec<SymbolId>>| {
+            let mut pending: Vec<SymbolId> = changing.iter().copied().collect();
+            while let Some(source) = pending.pop() {
                 solid_kernel::work::tick();
-                if changing.insert(*reader) {
-                    pending.push(*reader);
+                for reader in readers.get(&source).map_or(&[][..], Vec::as_slice) {
+                    solid_kernel::work::tick();
+                    if changing.insert(*reader) {
+                        pending.push(*reader);
+                    }
+                }
+            }
+        };
+        if narrowed_seeds.is_empty() {
+            propagate(&mut changing, &readers);
+            return Changing {
+                sources: changing,
+                narrowed: FxHashSet::default(),
+                skipped,
+            };
+        }
+        // Some source is narrowed: what the rule before #166 showed can change (every source
+        // with a setter use, along the certain reads), to tell the narrowed memos.
+        let mut before: FxHashSet<SymbolId> = changing.clone();
+        before.extend(narrowed_seeds);
+        propagate(&mut before, &readers);
+        // A memo whose function calls, whenever it runs, a source that changed by that rule but
+        // is narrowed here, changed by that read alone, whatever else it read. Its value now
+        // stays what it was, or changes with what it reads on any branch no known test skips
+        // (`() => on() ? data() : 0` changes with `data`, #166 B1). Narrowed sources only: a
+        // source nothing ever names a writer for, or a test on constants, proves nothing about
+        // a branch (#166 round 2, 4).
+        let skips = |span: Span| {
+            let at = skipped.partition_point(|region| region.end < span.end);
+            skipped
+                .get(at)
+                .is_some_and(|region| region.start <= span.start && span.end <= region.end)
+        };
+        let mut subscribed: FxHashSet<FnId> = FxHashSet::default();
+        for (symbol, used) in &self.uses {
+            solid_kernel::work::tick();
+            if used.certain
+                && computed.contains_key(&used.from)
+                && before.contains(symbol)
+                && read(*symbol, used)
+            {
+                subscribed.insert(used.from);
+            }
+        }
+        if !subscribed.is_empty() {
+            for (symbol, used) in &self.uses {
+                solid_kernel::work::tick();
+                if !used.certain
+                    && subscribed.contains(&used.from)
+                    && read(*symbol, used)
+                    && !skips(used.span)
+                    && let Some(reader) = computed.get(&used.from)
+                {
+                    readers.entry(*symbol).or_default().push(*reader);
                 }
             }
         }
+        propagate(&mut changing, &readers);
+        let narrowed = before
+            .into_iter()
+            .filter(|symbol| !changing.contains(symbol))
+            .collect();
         Changing {
             sources: changing,
+            narrowed,
             skipped,
         }
     }
@@ -2353,6 +2420,9 @@ struct CallRecord {
 #[derive(Debug, Default)]
 struct Changing {
     sources: FxHashSet<SymbolId>,
+    /// The sources the rule before #166 showed can change (a setter use, any) that this one
+    /// does not ([`Calls::narrowed`]).
+    narrowed: FxHashSet<SymbolId>,
     /// Disjoint, by start.
     skipped: Vec<Span>,
 }
@@ -2671,6 +2741,19 @@ fn may_run(
         }
     }
     live
+}
+
+/// Whether `statement` declares a function its scope hoists: a function declaration, labelled
+/// or not (a sloppy script's `l: function f() {}`).
+fn hoists(statement: &Statement<'_>) -> bool {
+    let mut statement = statement;
+    loop {
+        match statement {
+            Statement::FunctionDeclaration(_) => return true,
+            Statement::LabeledStatement(labeled) => statement = &labeled.body,
+            _ => return false,
+        }
+    }
 }
 
 /// An argument that is a primitive literal written as such (a boolean, a number, a string,
@@ -3531,8 +3614,14 @@ impl Walk<'_> {
 impl<'a> Visit<'a> for Walk<'_> {
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
         // `if (x()) return …;` at the top of the body (no `try` around it, whose `finally`
-        // would still run): when `x()` is truthy, nothing after it in the function runs.
-        for statement in &body.statements {
+        // would still run): when `x()` is truthy, nothing after it in the function runs, up to
+        // the next function declaration. A declaration is hoisted: it exists before the `return`
+        // and may run from there (`if (ready()) return <Inner />; function Inner() { … }`, #166
+        // round 2, 1), so the code from it on is not skipped. The next declaration is searched
+        // forward from where the last search stopped: linear.
+        let statements = &body.statements;
+        let (mut next, mut scanned) = (0, 0);
+        for (index, statement) in statements.iter().enumerate() {
             if let Statement::IfStatement(early) = statement
                 && early.alternate.is_none()
                 && match &early.consequent {
@@ -3543,11 +3632,18 @@ impl<'a> Visit<'a> for Walk<'_> {
                     _ => false,
                 }
             {
-                self.guard(
-                    &early.test,
-                    Some(Span::new(early.span.end, body.span.end)),
-                    None,
-                );
+                if next <= index {
+                    scanned = scanned.max(index + 1);
+                    while scanned < statements.len() && !hoists(&statements[scanned]) {
+                        solid_kernel::work::tick();
+                        scanned += 1;
+                    }
+                    next = scanned;
+                }
+                let end = statements
+                    .get(next)
+                    .map_or(body.span.end, |hoisted| hoisted.span().start);
+                self.guard(&early.test, Some(Span::new(early.span.end, end)), None);
             }
         }
         walk::walk_function_body(self, body);

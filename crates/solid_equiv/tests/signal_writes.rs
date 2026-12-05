@@ -20,12 +20,19 @@
 //!   from a function a timer runs (directly or through another function), under a condition on
 //!   data, with the initial literal and then another, through a function the setter is passed
 //!   to, only in the client build (`!isServer`), in a `finally` after a `return`, in a
-//!   declaration hoisted past a `return`, in a `switch` case reached by fallthrough; and a
-//!   changing read beside or behind a source that never changes (a memo `a() ? b() : 0`, a
-//!   condition `a() || m()`, a snapshot `a() + m()`: the review of #166's probes).
+//!   declaration hoisted past a `return`, in a `switch` case reached by fallthrough; a
+//!   changing read beside or behind a narrowed source (one whose setter has uses, none of which
+//!   can run and write another value: a memo `a() ? b() : 0`, a condition `a() || m()` or
+//!   `(a() + zero()) || b()`, a snapshot `a() + m()`: the reviews of #166); and the reads of a
+//!   component declared after a folded early return (hoisted, it runs from the `return`).
 //! - **Reported, not stale** (a conservative report): a write only a branch the constants never
 //!   take holds, or one after a `return` (the mode reachability is not asked: its cost bought no
-//!   corpus answer).
+//!   corpus answer); a branch a narrowed source decides that never runs (`a() ?? b()`, `a`
+//!   holding `0`: `main`'s report, kept).
+//! - **Silent and stale, as on `main`** (a follow-up): a branch a known literal of a source no
+//!   writer is named for always takes (`createSignal(true)`'s `a() ? b() : 0`). A source no
+//!   writer is named for decides nothing here, so a branch it guards stays conditional, as
+//!   `main` keeps it: right for `a() ?? b()` and `false ? b() : 0` (#166 round 2, 3 and 4).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -47,6 +54,11 @@ enum Shape {
     Return,
     /// Side A holds it in a `const` it renders; side B renders it in place.
     Snapshot,
+    /// [`Shape::Return`] and [`Shape::Snapshot`] in a component `Inner` declared after `App`'s
+    /// own code (`local`, which ends in an early `return <Inner />`): hoisted, it runs from
+    /// there (#166 round 2, 1).
+    HoistedReturn,
+    HoistedSnapshot,
 }
 
 /// A probe: its name, the module's declarations, `App`'s own, the expression `App` uses and
@@ -476,7 +488,7 @@ const n = createMemo(() => a() ? b() : 0);"#,
         condition: r#"n()"#,
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: true,
     },
     Probe {
@@ -489,7 +501,7 @@ setTimeout(() => setB(1));"#,
         condition: r#"a() ? 1 : m()"#,
         shape: Shape::Snapshot,
         rule: REACTIVITY,
-        reported: true,
+        reported: false,
         stale: true,
     },
     Probe {
@@ -531,6 +543,129 @@ setTimeout(() => setB(1));"#,
         reported: false,
         stale: false,
     },
+    // #166 round 2. 1: a component declared after a folded early return is hoisted and runs.
+    Probe {
+        name: "hoisted-cro",
+        declarations: "",
+        local: r#"const [ready] = createSignal(true);
+const [n, setN] = createSignal(0);
+setTimeout(() => setN(1));
+if (ready()) return <Inner />;"#,
+        condition: "n()",
+        shape: Shape::HoistedReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "hoisted-cro-uncalled",
+        declarations: "",
+        local: r#"const [ready, setReady] = createSignal(true);
+function never() { setReady(false); }
+const [n, setN] = createSignal(0);
+setTimeout(() => setN(1));
+if (ready()) return <Inner />;"#,
+        condition: "n()",
+        shape: Shape::HoistedReturn,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "hoisted-snap",
+        declarations: "",
+        local: r#"const [ready] = createSignal(true);
+const [n, setN] = createSignal(0);
+setTimeout(() => setN(1));
+if (ready()) return <Inner />;"#,
+        condition: "n()",
+        shape: Shape::HoistedSnapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    // 2: a narrowed operand beside an unknown one still decides the branch it guards.
+    Probe {
+        name: "cro-compound-left",
+        declarations: "",
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+function zero() { return 0; }"#,
+        condition: "(a() + zero()) || b()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "cro-compound-right",
+        declarations: "",
+        local: r#"const [a, setA] = createSignal(0);
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+function zero() { return 0; }"#,
+        condition: "(zero() + a()) || b()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    // 3: a source no writer is named for decides nothing (`main`'s answer, here right).
+    Probe {
+        name: "snap-setterless-coalesce",
+        declarations: "",
+        local: r#"const [a] = createSignal(0, {});
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() ?? b()",
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "cro-setterless-or",
+        declarations: "",
+        local: r#"const [a] = createSignal(true, {});
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() || b()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // A narrowed decider keeps `main`'s report, here conservative (`b` never runs).
+    Probe {
+        name: "snap-narrowed-coalesce",
+        declarations: "",
+        local: r#"const [a, setA] = createSignal(0, {});
+function never() { setA(1); }
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));"#,
+        condition: "a() ?? b()",
+        shape: Shape::Snapshot,
+        rule: REACTIVITY,
+        reported: true,
+        stale: false,
+    },
+    // 4: a subscription to a source no writer is named for adds no branch's read.
+    Probe {
+        name: "memo-dead-branch",
+        declarations: "",
+        local: r#"const [a] = createSignal(0, {});
+const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const n = createMemo(() => { a(); return false ? b() : 0; });"#,
+        condition: "n()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
 ];
 
 /// Sides A and B ([`Shape`]).
@@ -551,6 +686,22 @@ fn sides(probe: &Probe) -> (String, String) {
         Shape::Snapshot => (
             format!("{head}  const x = {condition};\n  return <p>{{x}}</p>;\n}}\n"),
             format!("{head}  return <p>{{{condition}}}</p>;\n}}\n"),
+        ),
+        Shape::HoistedReturn => (
+            format!(
+                "{head}  function Inner() {{\n    if ({condition}) return <i>yes</i>;\n    return <b>no</b>;\n  }}\n  return null;\n}}\n"
+            ),
+            format!(
+                "{head}  function Inner() {{\n    return <>{{{condition} ? <i>yes</i> : <b>no</b>}}</>;\n  }}\n  return null;\n}}\n"
+            ),
+        ),
+        Shape::HoistedSnapshot => (
+            format!(
+                "{head}  function Inner() {{\n    const x = {condition};\n    return <p>{{x}}</p>;\n  }}\n  return null;\n}}\n"
+            ),
+            format!(
+                "{head}  function Inner() {{\n    return <p>{{{condition}}}</p>;\n  }}\n  return null;\n}}\n"
+            ),
         ),
     }
 }

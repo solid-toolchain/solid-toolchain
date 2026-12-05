@@ -1,5 +1,5 @@
 //! Expression evaluation (FACTS2 E, `solid_semantic::evaluation`): [`CheckCx::evaluation`] and
-//! [`CheckCx::reruns`].
+//! [`CheckCx::reruns`] (and [`CheckCx::reads_narrowed`], the same walk's).
 //!
 //! Question: can an expression in a tracked position make it run again? Answer:
 //! `Reruns::{Yes(evidence), No(settled), Unknown(why)}`. Confident core: the module
@@ -31,13 +31,26 @@ impl CheckCx<'_, '_> {
     /// ([`solid_semantic::evaluation::Reruns`]), kept by node.
     pub fn reruns(&self, expression: &Expression<'_>) -> Reruns {
         self.reads_identity();
-        let inputs = Inputs {
+        self.evaluation().of(&self.evaluation_inputs(), expression)
+    }
+
+    /// Whether `expression` reads, whenever it is evaluated, a source the rule before #166
+    /// showed can change and the call graph no longer does
+    /// ([`solid_semantic::evaluation::Evaluation::narrowed`]), kept by node with
+    /// [`CheckCx::reruns`].
+    pub fn reads_narrowed(&self, expression: &Expression<'_>) -> bool {
+        self.reads_identity();
+        self.evaluation()
+            .narrowed(&self.evaluation_inputs(), expression)
+    }
+
+    fn evaluation_inputs(&self) -> Inputs<'_> {
+        Inputs {
             scoping: &self.facts.scoping,
             calls: self.calls(),
             values: self.values(),
             origins: self.origins(),
             imports: self.imports(),
-        };
-        self.evaluation().of(&inputs, expression)
+        }
     }
 }

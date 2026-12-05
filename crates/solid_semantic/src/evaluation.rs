@@ -179,9 +179,10 @@ pub struct Evidence {
     /// The binding read through.
     pub symbol: SymbolId,
     /// The read runs whenever the expression does. `false` when it runs on a branch decided by
-    /// a value that never changes but is not known (`a() || m()`, `a` a signal nothing writes):
-    /// it runs on every evaluation or on none (#166 B2). A rule that needs the re-run proven
-    /// asks [`Reruns::certain`]; one that must not miss a change takes either.
+    /// a read of a source [`Calls::narrowed`] (`a() || m()`, `a` a signal whose setter is
+    /// called only where nothing runs it): the rule before #166 answered `Yes` by that read
+    /// alone, and the branch runs on every evaluation or on none (#166 B2). A rule that needs
+    /// the re-run proven asks [`Reruns::certain`]; one that must not miss a change takes either.
     pub certain: bool,
 }
 
@@ -271,9 +272,11 @@ struct Part {
     /// A fresh array: an array literal, or `.filter(Boolean)` of one (what `.join` prints with
     /// the built-in conversion only).
     array: bool,
-    /// Its value is the same whenever it is evaluated, though not known: every leaf `No` (but
-    /// a snapshot) or a source the module does not show can change ([`Undecided::Unchanging`]).
-    fixed: bool,
+    /// It reads, whenever it is evaluated, a source [`Calls::narrowed`] (and no known test
+    /// skips the read): the rule before #166 answered `Yes` here by that read alone. What it
+    /// decides keeps its reads ([`Evidence::certain`] `false`), so narrowing a source never
+    /// hides a read beside it.
+    narrowed: bool,
 }
 
 impl Part {
@@ -282,22 +285,8 @@ impl Part {
             answer,
             short: false,
             array: false,
-            fixed: fixed(answer),
+            narrowed: false,
         }
-    }
-}
-
-/// A read of a source the module does not show can change ([`Undecided::Unchanging`]).
-fn unchanging(answer: Reruns) -> bool {
-    matches!(answer, Reruns::Unknown(why) if why.kind == Undecided::Unchanging)
-}
-
-/// An answer whose value is the same whenever it is evaluated ([`Part::fixed`]).
-fn fixed(answer: Reruns) -> bool {
-    match answer {
-        Reruns::No(settled) => settled != Settled::Snapshot,
-        Reruns::Unknown(why) => why.kind == Undecided::Unchanging,
-        Reruns::Yes(_) => false,
     }
 }
 
@@ -349,6 +338,8 @@ enum Step<'e, 'a> {
         /// (a logical operator's right operand, a conditional's branches).
         conditional: usize,
         own: Option<Reruns>,
+        /// The node's own read is of a source [`Calls::narrowed`] ([`Part::narrowed`]).
+        narrowed: bool,
         finish: Finish,
     },
 }
@@ -603,9 +594,20 @@ impl Evaluation {
     /// by node, with every part's answer: a part's answer is its own, whichever expression
     /// around it was asked first.
     pub fn of(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Reruns {
+        self.part(inputs, expression).answer
+    }
+
+    /// Whether `expression` reads, whenever it is evaluated, a source [`Calls::narrowed`] that
+    /// no known test skips: the rule before #166 answered `Yes` by that read alone, so what it
+    /// decides (a branch it guards) keeps its reads (#166 B2). Kept by node, with [`Self::of`].
+    pub fn narrowed(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> bool {
+        self.part(inputs, expression).narrowed
+    }
+
+    fn part(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Part {
         let key = (expression.node_id(), false);
         if let Some(part) = self.answers.borrow().get(&key) {
-            return part.answer;
+            return *part;
         }
         let mut walk = Walk {
             inputs,
@@ -650,7 +652,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Reruns {
+    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Part {
         let mut work: Vec<Step<'e, 'a>> = vec![Step::Enter(root, false)];
         let mut done: Vec<Part> = Vec::new();
         while let Some(step) = work.pop() {
@@ -670,6 +672,7 @@ impl Walk<'_, '_> {
                     children,
                     conditional: from,
                     mut own,
+                    narrowed,
                     finish,
                 } => {
                     let at = done.len() - children;
@@ -690,6 +693,7 @@ impl Walk<'_, '_> {
                             for (index, part) in parts.iter_mut().enumerate().skip(object) {
                                 if called && (key || index >= arguments) {
                                     part.answer = conditional(part.answer);
+                                    part.narrowed = false;
                                 }
                             }
                             short = called && !top;
@@ -705,15 +709,16 @@ impl Walk<'_, '_> {
                             }
                         }
                     }
-                    // What decides the branch holds the same value whenever it is evaluated, and
-                    // reads a source the module does not show can change (`a() || m()`, `a() ? 1
-                    // : m()`): the branch runs every time or never, and which is not known, so
-                    // what it reads may change the value (#166 B2). Constants alone keep the
-                    // branch conditional (what the constants could not fold).
+                    // What decides the branch reads a source [`Calls::narrowed`] whenever it is
+                    // evaluated (`a() || m()`, `(a() + f()) || m()`, `a() ? 1 : m()`): the rule
+                    // before #166 answered `Yes` by that read alone, so the branch keeps its
+                    // reads, as uncertain evidence: narrowing `a` never hides `m` (#166 B2). A
+                    // source no writer is named for, constants, or anything else not decided
+                    // keep the branch conditional, as before (#166 round 2, 2 and 3).
+                    let before = from.min(parts.len());
                     let decided = from > 0
                         && from < parts.len()
-                        && parts[..from].iter().all(|part| part.fixed)
-                        && parts[..from].iter().any(|part| unchanging(part.answer));
+                        && parts[..from].iter().any(|part| part.narrowed);
                     let answers = parts.iter().enumerate().map(|(index, part)| {
                         if index < from {
                             part.answer
@@ -734,7 +739,7 @@ impl Walk<'_, '_> {
                         answer,
                         short,
                         array,
-                        fixed: parts.iter().all(|part| part.fixed) && own.is_none_or(fixed),
+                        narrowed: narrowed || parts[..before].iter().any(|part| part.narrowed),
                     };
                     done.truncate(at);
                     self.answers.insert(outer, part);
@@ -745,10 +750,8 @@ impl Walk<'_, '_> {
                 }
             }
         }
-        done.pop().map_or_else(
-            || unknown(root.span(), Undecided::Other),
-            |part| part.answer,
-        )
+        done.pop()
+            .unwrap_or_else(|| Part::plain(unknown(root.span(), Undecided::Other)))
     }
 
     /// Schedules `expression`'s parts, or answers a leaf.
@@ -1066,17 +1069,49 @@ impl Walk<'_, '_> {
             | Expression::TSTypeAssertion(_)
             | Expression::TSInstantiationExpression(_) => unreachable!("stripped"),
         };
+        let narrowed = self.narrowed(stripped, own);
         work.push(Step::Exit {
             outer,
             inner,
             children: children.len(),
             conditional: conditional_from,
             own,
+            narrowed,
             finish,
         });
         for (child, converted) in children.into_iter().rev() {
             work.push(Step::Enter(child, converted));
         }
+    }
+
+    /// Whether `own`, the node's own answer, is a read of a source [`Calls::narrowed`] that no
+    /// known test skips ([`Part::narrowed`]): an accessor's or a memo's call, a store's member.
+    fn narrowed(&self, node: &Expression<'_>, own: Option<Reruns>) -> bool {
+        let Some(Reruns::Unknown(why)) = own else {
+            return false;
+        };
+        let calls = self.inputs.calls;
+        if why.kind != Undecided::Unchanging || !calls.narrows_any() {
+            return false;
+        }
+        let root = match node {
+            Expression::CallExpression(call) => &call.callee,
+            Expression::StaticMemberExpression(member) => &member.object,
+            Expression::ComputedMemberExpression(member) => &member.object,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => &call.callee,
+                ChainElement::StaticMemberExpression(member) => &member.object,
+                ChainElement::ComputedMemberExpression(member) => &member.object,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let Expression::Identifier(identifier) = strip(root) else {
+            return false;
+        };
+        self.symbol(identifier)
+            .is_some_and(|symbol| calls.narrowed(symbol))
+            && !calls.skipped(why.span)
     }
 
     /// Answers a leaf (and keeps the answer for its node).

@@ -1909,23 +1909,27 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
 
 /// #166 B2: a snapshot waits on every source its read may change through, not the first one:
 /// `a() + m()`, where `a` never changes, holds the changing memo `m` whatever the operand
-/// order (runtime: `solid_equiv` `signal_writes`, `snap-*`). Behind a test on a signal that
-/// never changes and holds a known literal, the branch it skips reads nothing.
+/// order (runtime: `solid_equiv` `signal_writes`, `snap-*`). A branch a narrowed `a` decides
+/// keeps its reads (`main` held the snapshot by `a()` alone); one a source no writer is named
+/// for decides stays conditional, as on `main`. Behind a test on a signal that never changes and
+/// holds a known literal, the branch it skips reads nothing.
 #[test]
 fn a_snapshot_waits_on_every_source_it_reads() {
-    let guards = [
+    let narrowed = [
         "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
         "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
-        "const [a] = createSignal(0);",
     ];
-    for guard in guards {
-        for read in [
-            "a() + m()",
-            "m() + a()",
-            "`${a()}${m()}`",
-            "a() ? 1 : m()",
-            "a() || m()",
-        ] {
+    let setterless = "const [a] = createSignal(0);";
+    for guard in narrowed.into_iter().chain([setterless]) {
+        let branches: &[&str] = if guard == setterless {
+            &[]
+        } else {
+            &["a() ? 1 : m()", "a() || m()"]
+        };
+        for read in ["a() + m()", "m() + a()", "`${a()}${m()}`"]
+            .iter()
+            .chain(branches)
+        {
             let source = format!(
                 "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
             );
@@ -1934,5 +1938,24 @@ fn a_snapshot_waits_on_every_source_it_reads() {
     }
     // `a()` holds `0`: `a() ? m() : 1` never reads `m`.
     let source = "import { createSignal, createMemo } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0);\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nconst x = a() ? m() : 1;\nreturn <p>{x}</p>;\n}";
+    assert_none(RULE, source);
+}
+
+/// #166 round 2, 1: a hoisted declaration after `if (ready()) return …` runs from the
+/// `return`: its snapshot is a snapshot (`signal_writes` `hoisted-snap`, stale).
+#[test]
+fn a_snapshot_in_a_hoisted_declaration_after_a_folded_return() {
+    // The writer exported, not a timer in the body (the fix gate's first render runs the
+    // timers, so a fix that makes the read live would differ there by design).
+    let source = "import { createSignal } from 'solid-js';\nconst [n, setN] = createSignal(0);\nexport const bump = () => setN(1);\nexport function App() {\nconst [ready] = createSignal(true);\nif (ready()) return <Inner />;\nfunction Inner() {\nconst x = n();\nreturn <p>{x}</p>;\n}\nreturn null;\n}";
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
+}
+
+/// #166 round 2, 3: a source no writer is named for decides nothing: `a() ?? b()` stays
+/// conditional, as on `main` (`a` holds `0`, `b` never runs: `signal_writes`
+/// `snap-setterless-coalesce`, equal).
+#[test]
+fn a_source_no_writer_is_named_for_decides_no_snapshot_branch() {
+    let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0, {});\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst x = a() ?? b();\nreturn <p>{x}</p>;\n}";
     assert_none(RULE, source);
 }

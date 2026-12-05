@@ -1103,18 +1103,19 @@ fn sources_no_write_can_change_not_reported() {
     }
 }
 
-/// #166 B1, B2: a source no write changes never hides a changing read beside it. A memo that
-/// subscribes on every run changes by any read behind its guard (`a() ? b() : 0`); a condition
-/// whose deciding operand never changes may read a changing one (`a() || m()`). Each is stale
-/// at runtime (`solid_equiv` `signal_writes`: `memo-*`, `cro-*`), and reported on `main` when
-/// the guard's setter had any use.
+/// #166 B1, B2: a source narrowed by this fact (a setter with uses, none of which can run and
+/// write another value) never hides a changing read beside it. A memo that calls it whenever it
+/// runs changes by any read behind its guard (`a() ? b() : 0`); a condition it decides may read a
+/// changing one (`a() || m()`). Each is stale at runtime (`solid_equiv` `signal_writes`:
+/// `memo-*`, `cro-*`), and reported on `main`, which counted the guard's setter use as a write.
+/// A guard no writer is named for keeps `main`'s answer: the branch stays conditional (#166
+/// round 2, 3 and 4).
 #[test]
 fn an_unchanging_source_hides_no_changing_read() {
     let guards = |init: &str| {
         [
             format!("const [a, setA] = createSignal({init});\nfunction never() {{ setA(0); }}"),
             format!("const [a, setA] = createSignal({init});\nsetTimeout(() => setA({init}));"),
-            format!("const [a] = createSignal({init});"),
         ]
     };
     for guard in guards("true") {
@@ -1153,4 +1154,54 @@ fn an_unchanging_source_hides_no_changing_read() {
         );
         assert_none(RULE, &source);
     }
+}
+
+/// #166 round 2, 1: what follows `if (ready()) return …` at the top of a body never runs when
+/// `ready` never changes and holds a truthy literal, but a function declaration there is hoisted
+/// and runs from the `return` (`<Inner />`): its reads stay reads. Stale at runtime (`solid_equiv`
+/// `signal_writes`: `hoisted-*`).
+#[test]
+fn a_hoisted_declaration_after_a_folded_return_still_runs() {
+    for ready in [
+        "const [ready] = createSignal(true);",
+        "const [ready, setReady] = createSignal(true);\nfunction never() { setReady(false); }",
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\n{ready}\nconst [n, setN] = createSignal(0);\nsetTimeout(() => setN(1));\nif (ready()) return <Inner />;\nfunction Inner() {{\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}}\nreturn null;\n}}"
+        );
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // What follows the return up to the declaration never runs: a read there is no read.
+    let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [ready] = createSignal(true);\nconst [n, setN] = createSignal(0);\nsetTimeout(() => setN(1));\nif (ready()) return <b>done</b>;\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}";
+    assert_none(RULE, source);
+}
+
+/// #166 round 2, 2: a narrowed source anywhere in what decides a branch (`(a() + zero()) ||
+/// b()`, either operand order) keeps the branch's reads: `main` reported by `a()` alone, and the
+/// branch's `b()` runs on every evaluation (runtime: `signal_writes` `cro-compound-*`).
+#[test]
+fn a_narrowed_operand_beside_an_unknown_one_keeps_the_branch() {
+    for left in ["a() + zero()", "zero() + a()"] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [a, setA] = createSignal(0);\nfunction never() {{ setA(1); }}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nfunction zero() {{ return 0; }}\nif (({left}) || b()) return <i>yes</i>;\nreturn <b>no</b>;\n}}"
+        );
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #166 round 2, 3: a source no writer is named for decides nothing about a branch: `main`'s
+/// answer, silent (runtime: `signal_writes` `cro-setterless-or`: equal, `b` never runs).
+#[test]
+fn a_source_no_writer_is_named_for_keeps_branches_conditional() {
+    let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(true, {});\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nif (a() || b()) return <i>yes</i>;\nreturn <b>no</b>;\n}";
+    assert_none(RULE, source);
+}
+
+/// #166 round 2, 4: a read of a source no writer is named for is no evidence that a memo
+/// subscribes to what a branch reads (`false ? b() : 0` never reads `b`): `main`'s answer,
+/// silent (runtime: `signal_writes` `memo-dead-branch`: equal).
+#[test]
+fn an_unrelated_subscription_adds_no_branch_read() {
+    let source = "import { createMemo, createSignal } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0, {});\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo(() => { a(); return false ? b() : 0; });\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}";
+    assert_none(RULE, source);
 }

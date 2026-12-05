@@ -60,6 +60,16 @@ impl Sources for Eager {
         };
         self.evaluation.of(&inputs, expression)
     }
+    fn reads_narrowed(&self, expression: &Expression<'_>) -> bool {
+        let inputs = Inputs {
+            scoping: &self.scoping,
+            calls: &self.calls,
+            values: &self.values,
+            origins: &self.origins,
+            imports: &self.imports,
+        };
+        self.evaluation.narrowed(&inputs, expression)
+    }
     fn written(&self, symbol: SymbolId) -> bool {
         *self
             .written

@@ -3806,11 +3806,13 @@ fn a_source_changes_only_by_a_write_that_can_run() {
     }
 }
 
-/// #166 B1: a memo that subscribes on every run (a certain read of an accessor or a memo) and
-/// may read a changing source changes, whether its guard changes or not: the guard's value
-/// stays what it was, so the read behind it runs on every run or on none (runtime:
-/// `solid_equiv` `signal_writes`, `memo-*`). A memo with no read on every run keeps the old
-/// answer (`false && s()`, a constant's guard, a prop's).
+/// #166 B1: a memo that calls, whenever it runs, a source `Calls::narrowed` (its setter has
+/// uses, none of which can run and write another value), and may read a changing source,
+/// changes: the rule before #166 showed it changing by the guard's read alone, and the read
+/// behind the guard runs on every run or on none (runtime: `solid_equiv` `signal_writes`,
+/// `memo-*`). A memo with no read on every run keeps the old answer (`false && s()`, a
+/// constant's guard, a prop's), and so does one whose certain read is of a source no writer is
+/// named for (#166 round 2, 4: `{ a(); return false ? b() : 0; }` never reads `b`).
 #[test]
 fn a_memo_changes_by_any_read_behind_a_guard_it_subscribes_to() {
     let memo = |guard: &str, body: &str| {
@@ -3838,7 +3840,6 @@ fn a_memo_changes_by_any_read_behind_a_guard_it_subscribes_to() {
         for guard in [
             format!("const [a, setA] = createSignal({init});\nfunction never() {{ setA(0); }}"),
             format!("const [a, setA] = createSignal({init});\nsetTimeout(() => setA({init}));"),
-            format!("const [a] = createSignal({init});"),
             format!(
                 "const [a, setA] = createSignal({init});\nsetTimeout(() => setA(Math.random()));"
             ),
@@ -3846,6 +3847,25 @@ fn a_memo_changes_by_any_read_behind_a_guard_it_subscribes_to() {
             for body in bodies {
                 assert!(memo(&guard, body), "{guard} {body}");
             }
+        }
+        // A guard no writer is named for: `main`'s answer, though the read behind a known
+        // literal's taken branch runs (a follow-up: a taken branch is not proven here).
+        let guard = format!("const [a] = createSignal({init});");
+        for body in bodies.iter().filter(|body| !body.contains('+')) {
+            assert!(!memo(&guard, body), "{guard} {body}");
+        }
+    }
+    // #166 round 2, 4: a read of a source no writer is named for subscribes, and proves nothing
+    // about a branch.
+    for guard in [
+        "const [a] = createSignal(0, {});",
+        "const [a] = createSignal(0);",
+    ] {
+        for body in [
+            "() => { a(); return false ? b() : 0; }",
+            "() => { a(); return zero() ? b() : 0; }",
+        ] {
+            assert!(!memo(guard, body), "{guard} {body}");
         }
     }
     // The guard never changes and its literal skips the read: never read, never changes.
@@ -3901,6 +3921,36 @@ fn what_can_change_is_linear() {
         |source| {
             let f = facts(source);
             assert!(f.calls.changes(f.symbol("s0")));
+            assert!(f.calls.changes(f.symbol("m0")));
+        },
+    );
+}
+
+/// The narrowed sources (#166): many setters used only in functions nothing runs, memos over
+/// them behind guards, each reading the next, and one live writer at the end, are linear: the
+/// rule before #166's set, the memos it subscribes, and the relaxed propagation, each once.
+#[test]
+fn what_is_narrowed_is_linear() {
+    scaling::assert_linear(
+        "Calls::changes and Calls::narrowed, many narrowed guards over memos",
+        1_000,
+        |count| {
+            let mut source = String::from("import { createSignal, createMemo } from 'solid-js';\n");
+            for index in 0..count {
+                source.push_str(&format!(
+                    "const [s{index}, set{index}] = createSignal(false);\nfunction w{index}() {{ set{index}(true); }}\nconst m{index} = createMemo(() => s{index}() ? 0 : m{}());\n",
+                    index + 1
+                ));
+            }
+            source.push_str(&format!(
+                "const [m{count}, set{count}] = createSignal(0);\nsetTimeout(() => set{count}(1));\n"
+            ));
+            source
+        },
+        |source| {
+            let f = facts(source);
+            assert!(!f.calls.changes(f.symbol("s0")));
+            assert!(f.calls.narrowed(f.symbol("s0")));
             assert!(f.calls.changes(f.symbol("m0")));
         },
     );
