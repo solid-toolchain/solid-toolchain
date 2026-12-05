@@ -88501,7 +88501,7 @@ server-fn/client	conformance/solid/packages/web/test/response-helpers.type-tests
 server-fn/client	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c - - - 77b53ffd4a5ee6be -
 server-fn/client	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c - - - 77b53ffd4a5ee6be -
 server-fn/client	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 - - - 77b53ffd4a5ee6be -
-server-fn/client	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/client	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/client	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/client	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/client	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -88579,7 +88579,7 @@ server-fn/client	crates/solid_diff/probes/server-fn-module.ts	501acb734893ad65 -
 server-fn/client	crates/solid_diff/probes/server-fn-names.tsx	b341853e72066dab - - - 1c3bf61060bf70ff -
 server-fn/client	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c - - - 77b53ffd4a5ee6be -
 server-fn/client	crates/solid_diff/probes/server-fn-switch-case.js	f0be669af9c86cfd - - - 6b27a08c91aa7f52 -
-server-fn/client	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/client	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/client	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	849371f25b12d4b5 - - - 983284d0d2357149 -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-class-members.ts	5d9c5ce54cf46760 - - - aaca17e430613478 -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-declare.ts	3ad65b3a7047baa4 - - - 94de4adae445893a -
@@ -88645,7 +88645,7 @@ server-fn/client-dev	conformance/solid/packages/web/test/response-helpers.type-t
 server-fn/client-dev	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c - - - 77b53ffd4a5ee6be -
 server-fn/client-dev	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c - - - 77b53ffd4a5ee6be -
 server-fn/client-dev	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 - - - 77b53ffd4a5ee6be -
-server-fn/client-dev	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/client-dev	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/client-dev	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/client-dev	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/client-dev	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -88723,7 +88723,7 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-module.ts	58424ce7d908d6
 server-fn/client-dev	crates/solid_diff/probes/server-fn-names.tsx	2fb3b93fecef8135 - - - 1c3bf61060bf70ff -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c - - - 77b53ffd4a5ee6be -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-switch-case.js	da8ad445e83024cf - - - 6b27a08c91aa7f52 -
-server-fn/client-dev	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/client-dev	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	35350db31b88b035 - - - 983284d0d2357149 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-class-members.ts	b7321d1dfc6b7734 - - - aaca17e430613478 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-declare.ts	bf6f43436bd60727 - - - 94de4adae445893a -
@@ -88789,7 +88789,7 @@ server-fn/client-source-map	conformance/solid/packages/web/test/response-helpers
 server-fn/client-source-map	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c 9917e1214b6648e3 - - 77b53ffd4a5ee6be -
 server-fn/client-source-map	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c be4ea4eadf482b50 - - 77b53ffd4a5ee6be -
 server-fn/client-source-map	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 bc1103ee83c544cd - - 77b53ffd4a5ee6be -
-server-fn/client-source-map	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -88867,7 +88867,7 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-module.ts	501acb7
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-names.tsx	b341853e72066dab 3c1230e7353cd578 - - 1c3bf61060bf70ff -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c 7f43393b00bda0e7 - - 77b53ffd4a5ee6be -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-switch-case.js	f0be669af9c86cfd abb01793dabd026c - - 6b27a08c91aa7f52 -
-server-fn/client-source-map	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	849371f25b12d4b5 5d8f45c37641d9f2 - - 983284d0d2357149 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-class-members.ts	5d9c5ce54cf46760 fee8e8305cfbc632 - - aaca17e430613478 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-declare.ts	3ad65b3a7047baa4 04428a20028f5f29 - - 94de4adae445893a -
@@ -88933,7 +88933,7 @@ server-fn/custom-runtime	conformance/solid/packages/web/test/response-helpers.ty
 server-fn/custom-runtime	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c - - - 77b53ffd4a5ee6be -
 server-fn/custom-runtime	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c - - - 77b53ffd4a5ee6be -
 server-fn/custom-runtime	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 - - - 77b53ffd4a5ee6be -
-server-fn/custom-runtime	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -89011,7 +89011,7 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-module.ts	d76b79beca
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-names.tsx	b34a5466a4fea025 - - - 1c3bf61060bf70ff -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c - - - 77b53ffd4a5ee6be -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-switch-case.js	35782b3184942976 - - - 6b27a08c91aa7f52 -
-server-fn/custom-runtime	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	8d1ceb6f2bf38924 - - - 983284d0d2357149 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-class-members.ts	117dd4cd68494ab3 - - - aaca17e430613478 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-declare.ts	b356f60b82a1647b - - - 94de4adae445893a -
@@ -89077,7 +89077,7 @@ server-fn/server	conformance/solid/packages/web/test/response-helpers.type-tests
 server-fn/server	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c - - - 77b53ffd4a5ee6be -
 server-fn/server	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c - - - 77b53ffd4a5ee6be -
 server-fn/server	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 - - - 77b53ffd4a5ee6be -
-server-fn/server	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/server	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/server	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/server	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/server	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -89155,7 +89155,7 @@ server-fn/server	crates/solid_diff/probes/server-fn-module.ts	1a4d666b220cc0cc -
 server-fn/server	crates/solid_diff/probes/server-fn-names.tsx	915d0aa12f7456c3 - - - 1c3bf61060bf70ff -
 server-fn/server	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c - - - 77b53ffd4a5ee6be -
 server-fn/server	crates/solid_diff/probes/server-fn-switch-case.js	8b943da36a4e7eba - - - 6b27a08c91aa7f52 -
-server-fn/server	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/server	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/server	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	466c65b6fc13d6ac - - - 983284d0d2357149 -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-class-members.ts	edc3ba4fcb7f1f87 - - - aaca17e430613478 -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-declare.ts	2ae8fed4653d1819 - - - 94de4adae445893a -
@@ -89221,7 +89221,7 @@ server-fn/server-dev	conformance/solid/packages/web/test/response-helpers.type-t
 server-fn/server-dev	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c - - - 77b53ffd4a5ee6be -
 server-fn/server-dev	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c - - - 77b53ffd4a5ee6be -
 server-fn/server-dev	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 - - - 77b53ffd4a5ee6be -
-server-fn/server-dev	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/server-dev	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/server-dev	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/server-dev	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/server-dev	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -89299,7 +89299,7 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-module.ts	ab4fd6a7eaefaa
 server-fn/server-dev	crates/solid_diff/probes/server-fn-names.tsx	4f6af78fa262a24d - - - 1c3bf61060bf70ff -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c - - - 77b53ffd4a5ee6be -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-switch-case.js	70a5a4632975521c - - - 6b27a08c91aa7f52 -
-server-fn/server-dev	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/server-dev	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	9fcab8552772832c - - - 983284d0d2357149 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-class-members.ts	ae9071ea5daba49b - - - aaca17e430613478 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-declare.ts	e80b1cced4c6e78c - - - 94de4adae445893a -
@@ -89365,7 +89365,7 @@ server-fn/source-map	conformance/solid/packages/web/test/response-helpers.type-t
 server-fn/source-map	conformance/solid/packages/web/test/server/frame-hn.spec.tsx	504f0e155977265c 9917e1214b6648e3 - - 77b53ffd4a5ee6be -
 server-fn/source-map	conformance/solid/packages/web/test/server/server-functions-extensions.spec.tsx	8fd5b32282c34e1c be4ea4eadf482b50 - - 77b53ffd4a5ee6be -
 server-fn/source-map	conformance/solid/packages/web/test/server/ssr-error-sanitization.spec.tsx	7721a6afe1b35696 bc1103ee83c544cd - - 77b53ffd4a5ee6be -
-server-fn/source-map	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - cb34b7dea8efd88c
+server-fn/source-map	crates/solid_diff/probes/server-fn-annex-b.js	af64724c8602eb6e - - - - 2d6c9d9a8c01a90a
 server-fn/source-map	crates/solid_diff/probes/server-fn-bound-twice.js	af64724c8602eb6e - - - - 9154c2f50e1113ba
 server-fn/source-map	crates/solid_diff/probes/server-fn-broadcast-answer.tsx	af64724c8602eb6e - - - - caa343d55512c088
 server-fn/source-map	crates/solid_diff/probes/server-fn-broadcast-await.tsx	af64724c8602eb6e - - - - 2d8c48b140617f71
@@ -89443,7 +89443,7 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-module.ts	1a4d666b220cc0
 server-fn/source-map	crates/solid_diff/probes/server-fn-names.tsx	915d0aa12f7456c3 8517e7904cf10333 - - 1c3bf61060bf70ff -
 server-fn/source-map	crates/solid_diff/probes/server-fn-no-sites.ts	63ecdc9fd36bba4c 7f43393b00bda0e7 - - 77b53ffd4a5ee6be -
 server-fn/source-map	crates/solid_diff/probes/server-fn-switch-case.js	8b943da36a4e7eba 7b6184aa9714a7cd - - 6b27a08c91aa7f52 -
-server-fn/source-map	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 97255380d7b2484d
+server-fn/source-map	crates/solid_diff/probes/server-fn-switch-named-twice.js	af64724c8602eb6e - - - - 251348d62387f875
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-ambient-blocks.ts	466c65b6fc13d6ac 5e567e722cfc94eb - - 983284d0d2357149 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-class-members.ts	edc3ba4fcb7f1f87 937aede180c178cc - - aaca17e430613478 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-declare.ts	2ae8fed4653d1819 059e325adfce3f63 - - 94de4adae445893a -
