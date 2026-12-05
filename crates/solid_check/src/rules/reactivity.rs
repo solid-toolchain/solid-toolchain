@@ -159,7 +159,7 @@ use oxc_str::Ident;
 use oxc_syntax::scope::ScopeId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::calls::{Scheduled, SolidPrimitive};
+use solid_semantic::calls::{Scheduled, SolidPrimitive, Tracked};
 use solid_semantic::snapshots::{Inline, Read, Snapshot, Source, Typed};
 
 use super::member_access;
@@ -423,9 +423,32 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let mut constant: FxHashMap<SymbolId, bool> = FxHashMap::default();
     // Each fix offered, where it sits: its group and place, the use, and its snapshot.
     let mut fixes: Vec<(usize, usize, SymbolId, ReferenceId, bool)> = Vec::new();
+    // A snapshot of exactly one plain signal's read (`const x = a()`: one root, the read is
+    // its call with no argument) whose signal never changes though its setter is named
+    // (`Calls::narrowed`: no use of the setter that can run may write another value, #162):
+    // it holds the value the signal keeps. Only the read alone: a snapshot that reads anything
+    // else keeps the evaluation's answer, since what it reads beside may change (#166).
+    let source = cx.module.program.source_text;
+    let narrowed = |snapshot: &Snapshot| {
+        snapshot.source == Source::Signal
+            && !snapshot.derived
+            && snapshot.through.is_none()
+            && snapshot.member.is_none()
+            && snapshot.pending.is_none()
+            && snapshot.candidates.is_empty()
+            && match snapshot.roots.as_slice() {
+                [(root, Some(accessor))] => {
+                    root.start == snapshot.read.start
+                        && source.get(root.end as usize..snapshot.read.end as usize) == Some("()")
+                        && cx.calls().tracked(*accessor) == Some(Tracked::Accessor)
+                        && cx.calls().narrowed(*accessor)
+                }
+                _ => false,
+            }
+    };
     for (symbol, span, shorthand, scope, top, reference) in uses {
         let snapshot = captures.snapshot(symbol).expect("wanted");
-        if !holds(snapshot) {
+        if !holds(snapshot) || narrowed(snapshot) {
             continue;
         }
         let kind = if top { Some(Stale::Jsx) } else { stale(span) };

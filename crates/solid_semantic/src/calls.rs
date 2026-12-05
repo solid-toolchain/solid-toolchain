@@ -1447,6 +1447,14 @@ pub struct Calls {
     tracked: FxHashMap<SymbolId, Tracked>,
     /// The tracked sources the module shows can change ([`Calls::changes`]).
     changing: FxHashSet<SymbolId>,
+    /// The accessors of the plain signals [`Calls::narrowed`] may answer for (a proven
+    /// `createSignal` given a value, with a setter that has a use), by the order found.
+    plain_signals: Vec<SymbolId>,
+    /// The setter uses that write the value their signal holds ([`Calls::narrowed`]), by start.
+    unchanged: FxHashSet<u32>,
+    /// [`Calls::narrowed`]'s answers, found when first asked: a module no reader asks (the
+    /// compiler's) never pays for them.
+    narrowed: std::sync::OnceLock<FxHashSet<SymbolId>>,
     /// A proven signal's accessor or store, to its setter, bound in the same tuple
     /// ([`Calls::setter`]).
     setters: FxHashMap<SymbolId, SymbolId>,
@@ -1733,6 +1741,68 @@ impl Calls {
     /// (the setter may never run, a memo may compute an equal value). Constant time.
     pub fn changes(&self, symbol: SymbolId) -> bool {
         !self.opaque && self.changing.contains(&symbol)
+    }
+
+    /// Whether `symbol` is the accessor of a plain signal that [`Calls::changes`] answers
+    /// `true` for and that never changes all the same, because no use of its setter that can
+    /// run may write another value:
+    ///
+    /// - the signal is a proven `createSignal` given a value, never a function
+    ///   ([`PrimitiveCall::value_first`]: a derived signal changes with what its function
+    ///   reads, whatever its setter does), its setter bound in the tuple and named at least
+    ///   once; never `createOptimistic`, `createStore` or `createOptimisticStore`;
+    /// - every use of its setter (called, passed on, exported, aliased: any use, followed or not)
+    ///   sits in a function [`may_run`](self) rules out (the module's code and the creators of
+    ///   the signals and stores, then what escapes, what the host schedules, and what a site in
+    ///   a function that may run runs; never a function nothing reaches, nor one only such a
+    ///   function reaches), or is a direct call that writes the value the signal holds: the
+    ///   signal is given one primitive literal and no options, and the call gives the setter,
+    ///   as its only argument, a literal of the same text (`createSignal(false)`, `set(false)`;
+    ///   Solid's default `equals` is `===`).
+    ///
+    /// Only a reader whose whole subject is one direct read of the accessor may use it (an
+    /// early return whose test is `a()`, a snapshot of exactly `a()`): every other reader,
+    /// memos and evaluation included, keeps [`Calls::changes`], so a narrowed read never hides
+    /// a read beside or behind it (#166). Found on the first question (one pass over the
+    /// functions and sites, one over the plain signals' setters' uses: linear); constant time
+    /// after.
+    pub fn narrowed(&self, symbol: SymbolId) -> bool {
+        !self.opaque
+            && !self.plain_signals.is_empty()
+            && self
+                .narrowed
+                .get_or_init(|| self.find_narrowed())
+                .contains(&symbol)
+    }
+
+    /// [`Calls::narrowed`]'s answers.
+    fn find_narrowed(&self) -> FxHashSet<SymbolId> {
+        let creators = self
+            .primitives
+            .values()
+            .filter_map(|call| (call.proven && call.setter.is_some()).then_some(call.from));
+        let live = may_run(
+            &self.functions,
+            &self.runs,
+            &self.sites,
+            &self.out,
+            &self.out_at,
+            creators,
+        );
+        let mut narrowed = FxHashSet::default();
+        for &getter in &self.plain_signals {
+            solid_kernel::work::tick();
+            let Some(&setter) = self.setters.get(&getter) else {
+                continue;
+            };
+            if !self.uses(setter).iter().any(|(_, used)| {
+                solid_kernel::work::tick();
+                live[used.from.index()] && !self.unchanged.contains(&used.span.start)
+            }) {
+                narrowed.insert(getter);
+            }
+        }
+        narrowed
     }
 
     /// The setter bound beside `getter` in a proven signal's or store's tuple (`const [n, setN]
@@ -2151,6 +2221,10 @@ struct CallRecord {
     primitive: bool,
     /// The callee is `o.k`, `o` an identifier: `k`'s span.
     key: Option<Span>,
+    /// Its only argument, when that is a primitive literal written as such (a boolean, a
+    /// number, a string, `null`, a big integer; no parentheses): what an equal-value write
+    /// compares by its text ([`Calls::narrowed`]).
+    literal: Option<Span>,
 }
 
 struct RawUse {
@@ -2357,6 +2431,120 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
     match strip(expression) {
         Expression::FunctionExpression(function) => Some(function.node_id()),
         Expression::ArrowFunctionExpression(arrow) => Some(arrow.node_id()),
+        _ => None,
+    }
+}
+
+/// The functions that may run ([`Calls::narrowed`]): the module's code, and each of `creators`
+/// (the functions that create a signal or a store with a setter, and the functions they are
+/// written in: whether a source changes is asked of a source that exists, so its creator ran);
+/// then, once the function a function is written in may run (it exists only after its holder's
+/// code reached it), one that escapes, that is scheduled ([`When::Scheduled`]: by the host or
+/// in a role of Solid's), that is no plain function (a class body), or that a site in a
+/// function that may run runs. A function no such path reaches (a declaration nothing uses, one
+/// called only from such a function, a component nothing renders) never runs. Code a branch the
+/// constants never take is not ruled out here. One pass over the functions and the sites:
+/// linear.
+fn may_run(
+    functions: &[FnInfo],
+    runs: &[Runs],
+    sites: &[Site],
+    out: &[u32],
+    out_at: &[u32],
+    creators: impl Iterator<Item = FnId>,
+) -> Vec<bool> {
+    let count = functions.len();
+    // The functions written in each (a counting sort by holder).
+    let mut children_at = vec![0u32; count + 1];
+    for function in functions {
+        solid_kernel::work::tick();
+        if let Some(parent) = function.parent {
+            children_at[parent.index() + 1] += 1;
+        }
+    }
+    for index in 0..count {
+        solid_kernel::work::tick();
+        children_at[index + 1] += children_at[index];
+    }
+    let mut fill = children_at.clone();
+    let mut children = vec![FnId::MODULE; children_at[count] as usize];
+    for (index, function) in functions.iter().enumerate() {
+        solid_kernel::work::tick();
+        if let Some(parent) = function.parent {
+            let slot = &mut fill[parent.index()];
+            children[*slot as usize] = FnId(index as u32);
+            *slot += 1;
+        }
+    }
+    let mut called: Vec<bool> = functions
+        .iter()
+        .zip(runs)
+        .map(|(function, runs)| {
+            function.kind != FunctionKind::Function
+                || function.escape.is_some()
+                || matches!(runs.when, When::Scheduled(_))
+        })
+        .collect();
+    // A creator and its holders, each once (the walk up stops at one already marked).
+    let mut created = vec![false; count];
+    for creator in creators {
+        solid_kernel::work::tick();
+        let mut at = Some(creator);
+        while let Some(id) = at
+            && !created[id.index()]
+        {
+            solid_kernel::work::tick();
+            created[id.index()] = true;
+            called[id.index()] = true;
+            at = functions[id.index()].parent;
+        }
+    }
+    let mut live = vec![false; count];
+    let mut queue: Vec<FnId> = Vec::new();
+    let activate = |id: FnId, called: &[bool], live: &mut [bool], queue: &mut Vec<FnId>| {
+        if !live[id.index()]
+            && called[id.index()]
+            && functions[id.index()]
+                .parent
+                .is_none_or(|holder| live[holder.index()])
+        {
+            live[id.index()] = true;
+            queue.push(id);
+        }
+    };
+    if count > 0 {
+        live[0] = true;
+        queue.push(FnId::MODULE);
+    }
+    while let Some(id) = queue.pop() {
+        solid_kernel::work::tick();
+        let index = id.index();
+        for &site in &out[out_at[index] as usize..out_at[index + 1] as usize] {
+            solid_kernel::work::tick();
+            let to = sites[site as usize].to;
+            if !called[to.index()] {
+                called[to.index()] = true;
+                activate(to, &called, &mut live, &mut queue);
+            }
+        }
+        for &child in &children[children_at[index] as usize..children_at[index + 1] as usize] {
+            solid_kernel::work::tick();
+            activate(child, &called, &mut live, &mut queue);
+        }
+    }
+    live
+}
+
+/// An argument that is a primitive literal written as such (a boolean, a number, a string,
+/// `null`, a big integer; no parentheses): what an equal-value write compares by its text
+/// ([`Calls::narrowed`]).
+fn primitive_literal(argument: &Argument<'_>) -> Option<Span> {
+    match argument {
+        Argument::BooleanLiteral(literal) => Some(literal.span),
+        Argument::NumericLiteral(literal) => Some(literal.span),
+        Argument::StringLiteral(literal) => Some(literal.span),
+        Argument::NullLiteral(literal) => Some(literal.span),
+        Argument::BigIntLiteral(literal) => Some(literal.span),
         _ => None,
     }
 }
@@ -3329,6 +3517,10 @@ impl Walk<'_> {
             },
             primitive,
             key,
+            literal: match arguments {
+                [argument] => primitive_literal(argument),
+                _ => None,
+            },
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -4402,9 +4594,16 @@ impl Walk<'_> {
             primitive_of.push(primitive);
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
+        // A `createSignal`'s only argument, when a primitive literal ([`Calls::narrowed`]).
+        let mut initials: FxHashMap<NodeId, Span> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
             solid_kernel::work::tick();
             if let Some((primitive, package, proven)) = primitive_of[index] {
+                if primitive == SolidPrimitive::CreateSignal
+                    && let Some(literal) = record.literal
+                {
+                    initials.insert(record.node, literal);
+                }
                 primitives.insert(
                     record.node,
                     PrimitiveCall {
@@ -5014,10 +5213,17 @@ impl Walk<'_> {
         // primitives, one over the uses, one over the edges.
         let mut changing: FxHashSet<SymbolId> = FxHashSet::default();
         let mut setters: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
+        // The plain signals [`Calls::narrowed`] may answer for, and, of those given one
+        // primitive literal and no options, each setter's text of it.
+        let mut plain_signals: Vec<SymbolId> = Vec::new();
+        let mut unchanged: FxHashSet<u32> = FxHashSet::default();
         if !opaque {
             use SolidPrimitive::*;
             let mut computed: FxHashMap<FnId, SymbolId> = FxHashMap::default();
-            for call in primitives.values().filter(|call| call.proven) {
+            let source = self.source;
+            let text = |span: Span| source.get(span.start as usize..span.end as usize);
+            let mut initial_of: FxHashMap<SymbolId, &str> = FxHashMap::default();
+            for (node, call) in primitives.iter().filter(|(_, call)| call.proven) {
                 solid_kernel::work::tick();
                 match call.primitive {
                     CreateSignal | CreateOptimistic | CreateStore | CreateOptimisticStore => {
@@ -5025,6 +5231,18 @@ impl Walk<'_> {
                             setters.insert(getter, setter);
                             if !uses_of(setter).is_empty() {
                                 changing.insert(getter);
+                                // A plain signal: `createSignal` given a value, never a
+                                // function (a derived signal changes with what its function
+                                // reads, whatever its setter does: #166 round 3, 1).
+                                if call.primitive == CreateSignal && call.value_first {
+                                    plain_signals.push(getter);
+                                    if call.arity == Some(1)
+                                        && let Some(initial) =
+                                            initials.get(node).and_then(|span| text(*span))
+                                    {
+                                        initial_of.insert(setter, initial);
+                                    }
+                                }
                             }
                         }
                     }
@@ -5061,6 +5279,24 @@ impl Walk<'_> {
                     solid_kernel::work::tick();
                     if changing.insert(*reader) {
                         pending.push(*reader);
+                    }
+                }
+            }
+            // The setter uses that write the value their plain signal was given ([`Calls::
+            // narrowed`]): a direct call of the setter (its recorded call, by the use's link)
+            // given, as its only argument, a literal of the same text as the signal's only
+            // argument (Solid's default `equals` is `===`). One pass over the uses.
+            if !initial_of.is_empty() {
+                for raw in &self.uses {
+                    solid_kernel::work::tick();
+                    if let UseKind::Call { .. } = raw.used.kind
+                        && let Some(initial) = initial_of.get(&raw.symbol)
+                        && let Some(record) = raw.link.map(|link| &self.calls[link as usize])
+                        && !record.plain
+                        && record.spread.is_none()
+                        && record.literal.and_then(text) == Some(*initial)
+                    {
+                        unchanged.insert(raw.used.span.start);
                     }
                 }
             }
@@ -5187,6 +5423,9 @@ impl Walk<'_> {
             data,
             tracked,
             changing,
+            plain_signals,
+            unchanged,
+            narrowed: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,
             uses,

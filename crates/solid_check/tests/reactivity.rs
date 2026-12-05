@@ -1906,3 +1906,129 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
 }
+
+/// #162, #166 round 4: a snapshot of exactly one read of a plain signal nothing writes
+/// (`Calls::narrowed`: its setter used only in a function nothing runs, or only ever given its
+/// initial literal) holds the value the signal keeps: silent (runtime: `signal_writes`
+/// `lone-snapshot-*`, equal). Anything else read beside it keeps `main`'s answer; so does a
+/// derived signal, never narrowed (#166 round 3, 1).
+#[test]
+fn a_snapshot_of_a_lone_narrowed_read() {
+    let render = |guard: &str, read: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\n{guard}\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
+        )
+    };
+    for guard in [
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+        "const [a, setA] = createSignal(0);\nfunction C() { setA(1); return null; }",
+    ] {
+        for read in ["a()", "(a())", "a() as number"] {
+            assert_none(RULE, &render(guard, read));
+        }
+        for read in ["a() + 0", "a() || 1", "`${a()}`"] {
+            let source = render(guard, read);
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+    for guard in [
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(1));",
+        "const [a, setA] = createSignal(0);\nexport function C() { setA(1); return null; }",
+        "const [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [a, setA] = createSignal(() => b() + 1);\nfunction never() { setA(1); }",
+    ] {
+        let source = render(guard, "a()");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// #166 B2: a snapshot beside a narrowed signal keeps `main`'s answer: `a() + m()`, where `a`
+/// never changes, is reported, the changing memo `m` held (runtime: `solid_equiv`
+/// `signal_writes`, `snap-*`, stale). A setterless `a` keeps `main`'s answer too, which looks
+/// at the first computed source only (`m() + a()` is reported, `a() + m()` is not: a
+/// follow-up). Behind a test on a setterless signal holding a known literal, the branch it
+/// skips is conditional, as on `main`.
+#[test]
+fn a_snapshot_beside_a_narrowed_signal_keeps_main_s_answer() {
+    let module = |guard: &str, read: &str| {
+        format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nconst m = createMemo(() => b() * 2);\nsetTimeout(() => setB(1));\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
+        )
+    };
+    for guard in [
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+    ] {
+        for read in [
+            "a() + m()",
+            "m() + a()",
+            "`${a()}${m()}`",
+            "a() ? 1 : m()",
+            "a() || m()",
+        ] {
+            let source = module(guard, read);
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+    let setterless = "const [a] = createSignal(0);";
+    let source = module(setterless, "m() + a()");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    for read in ["a() + m()", "a() ? m() : 1", "a() ? 1 : m()"] {
+        assert_none(RULE, &module(setterless, read));
+    }
+}
+
+/// #166 round 3, 3: a snapshot's branch keeps its live sibling read beside a narrowed signal:
+/// `main`'s answer (runtime: `signal_writes` `snap-branch-*`, stale). Both setter variants.
+#[test]
+fn a_snapshot_branch_keeps_its_live_sibling_read() {
+    for guard in [
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+    ] {
+        for read in ["a() + (hold() ? 0 : b())", "a() + (true && b())"] {
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [hold, setHold] = createSignal(0, {{}});\nconst x = {read};\nreturn <p>{{x}}</p>;\n}}"
+            );
+            assert_eq!(check(RULE, &source).len(), 1, "{source}");
+        }
+    }
+}
+
+/// #166 round 3, 4 and 5: no report beyond `main`'s. A memo that subscribes to a narrowed
+/// signal and holds a dead branch never changes (runtime: `signal_writes`
+/// `memo-dead-branch-snap-*`, equal); a snapshot over a memo that never changes and one that
+/// does is silent, as on `main` (`memos-unchanging-and-changing`, stale: a follow-up).
+#[test]
+fn no_snapshot_report_beyond_main() {
+    for guard in [
+        "const [a, setA] = createSignal(0);\nfunction never() { setA(1); }",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(0));",
+    ] {
+        let source = format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nexport function App() {{\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst m = createMemo(() => {{ a(); return false ? b() : 0; }});\nconst x = m();\nreturn <p>{{x}}</p>;\n}}"
+        );
+        assert_none(RULE, &source);
+    }
+    let source = "import { createSignal, createMemo } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst m = createMemo(() => 0);\nconst n = createMemo(() => b());\nconst x = m() + n();\nreturn <p>{x}</p>;\n}";
+    assert_none(RULE, source);
+}
+
+/// #166 round 2, 1: a hoisted declaration after `if (ready()) return …` runs from the
+/// `return`: its snapshot is a snapshot (`signal_writes` `hoisted-snap`, stale).
+#[test]
+fn a_snapshot_in_a_hoisted_declaration_after_a_folded_return() {
+    // The writer exported, not a timer in the body (the fix gate's first render runs the
+    // timers, so a fix that makes the read live would differ there by design).
+    let source = "import { createSignal } from 'solid-js';\nconst [n, setN] = createSignal(0);\nexport const bump = () => setN(1);\nexport function App() {\nconst [ready] = createSignal(true);\nif (ready()) return <Inner />;\nfunction Inner() {\nconst x = n();\nreturn <p>{x}</p>;\n}\nreturn null;\n}";
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
+}
+
+/// #166 round 2, 3: a source no writer is named for decides nothing: `a() ?? b()` stays
+/// conditional, as on `main` (`a` holds `0`, `b` never runs: `signal_writes`
+/// `snap-setterless-coalesce`, equal).
+#[test]
+fn a_source_no_writer_is_named_for_decides_no_snapshot_branch() {
+    let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [a] = createSignal(0, {});\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst x = a() ?? b();\nreturn <p>{x}</p>;\n}";
+    assert_none(RULE, source);
+}

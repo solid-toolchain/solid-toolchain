@@ -3777,3 +3777,176 @@ fn function_uses_are_linear() {
         );
     }
 }
+
+// ---- Plain signals nothing writes (#160, #162, #166) ---------------------------------------------
+
+/// `Calls::narrowed`: a plain `createSignal` (given a value, never a function) whose setter has
+/// uses, none of which can run and write another value. `Calls::changes` keeps `main`'s answer
+/// for it (a setter with a use changes), so every reader but the few that ask `narrowed` of a
+/// lone read stays as on `main` (#166 round 4).
+#[test]
+fn a_plain_signal_is_narrowed_only_when_no_write_can_run() {
+    let answer = |source: &str| {
+        let f = facts(&format!(
+            "import {{ createSignal, createStore, createOptimistic, createOptimisticStore }} from 'solid-js';\n{source}"
+        ));
+        let s = f.symbol("s");
+        (f.calls.changes(s), f.calls.narrowed(s))
+    };
+    for source in [
+        // Used only in a function nothing runs: a declaration, an arrow in a `const`, a chain
+        // of them, a timer or a handler set up only there, a function written in one.
+        "const [s, set] = createSignal(false);\nfunction never() { set(true); }",
+        "const [s, set] = createSignal(false);\nconst never = () => set(true);",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\nfunction b() { a(); }",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\nfunction b() { a(); }\nfunction c() { b(); c(); }",
+        "const [s, set] = createSignal(false);\nfunction never() { setTimeout(() => set(true)); }",
+        "const [s, set] = createSignal(false);\nfunction never() { function inner() { set(true); } inner(); }",
+        "function A() { const [s, set] = createSignal(false); function w() { set(true); } }",
+        "const [s, set] = createSignal(false, { equals: false });\nfunction never() { set(false); }",
+        "const [s, set] = createSignal();\nfunction never() { set(1); }",
+        // Only ever the initial literal, by a direct call.
+        "const [s, set] = createSignal(false);\nset(false);\nsetTimeout(() => set(false));",
+        "const [s, set] = createSignal('a');\nexport const reset = () => set('a');",
+        "const [s, set] = createSignal(1);\nset(1);",
+        "const [s, set] = createSignal(null);\nset(null);",
+        // Both at once.
+        "const [s, set] = createSignal(false);\nfunction never() { set(true); }\nset(false);",
+    ] {
+        assert_eq!(answer(source), (true, true), "{source}");
+    }
+    // `main`'s answer, unchanged: never changes (no setter, a setter nothing names).
+    for source in [
+        "const [s] = createSignal(false);",
+        "const [s, set] = createSignal(false);",
+    ] {
+        assert_eq!(answer(source), (false, false), "{source}");
+    }
+    for source in [
+        // A write of another value that runs: at the top level, in a timer, in a function
+        // a timer or a run function calls, in a handler, in a component.
+        "const [s, set] = createSignal(false);\nset(true);",
+        "const [s, set] = createSignal(false);\nsetTimeout(() => set(true));",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\nfunction b() { a(); }\nsetTimeout(() => b());",
+        "const [s, set] = createSignal(false);\nfunction a() { set(true); }\na();",
+        "const [s, set] = createSignal(false);\nexport const B = () => <button onClick={() => set(true)} />;",
+        "const [s, set] = createSignal(false);\nfunction C() { set(true); return null; }\nexport const App = () => <C />;",
+        // Created in a function nothing runs: asked of a source that exists, so that function
+        // ran, and what it runs may write.
+        "function A() { const [s, set] = createSignal(false); return <i onClick={() => set(true)} />; }",
+        "function A() { const [s, set] = createSignal(false); function w() { set(true); } w(); }",
+        // A branch the constants never take is not ruled out (#173).
+        "const DEBUG = false;\nconst [s, set] = createSignal(false);\nif (DEBUG) set(true);",
+        // A function something may run: exported, passed on, a method, async.
+        "const [s, set] = createSignal(false);\nexport function w() { set(true); }",
+        "const [s, set] = createSignal(false);\nfunction w() { set(true); }\nregister(w);",
+        "const [s, set] = createSignal(false);\nexport const o = { m() { set(true); } };",
+        "const [s, set] = createSignal(false);\nasync function w() { set(true); }",
+        // The setter itself passed on, exported, aliased, stored: not followed.
+        "const [s, set] = createSignal(false);\nregister(set);",
+        "const [s, set] = createSignal(false);\nexport { set };",
+        "const [s, set] = createSignal(false);\nconst alias = set;",
+        "const [s, set] = createSignal(false);\nexport const o = { set };",
+        // Not the initial literal: another, other text, no argument, a function, a spread, a
+        // second argument, `new`, a tagged template.
+        "const [s, set] = createSignal(false);\nset(false);\nset(true);",
+        "const [s, set] = createSignal(1);\nset(1.0);",
+        "const [s, set] = createSignal(false);\nset();",
+        "const [s, set] = createSignal(false);\nset(() => false);",
+        "const [s, set] = createSignal(false);\nset(...[false]);",
+        "const [s, set] = createSignal(false);\nset(false, 1);",
+        "const [s, set] = createSignal(false);\nnew set(false);",
+        "const [s, set] = createSignal(false);\nset`false`;",
+        // The initial value is no lone literal (options: `equals: false` notifies on every
+        // write), or the signal is not plain.
+        "const [s, set] = createSignal(false, { equals: false });\nset(false);",
+        "const [s, set] = createSignal(!0);\nset(true);",
+        // #166 round 3, 1: a derived signal (a function given) changes with what its function
+        // reads, whatever its setter does; an optimistic signal or a store is never narrowed.
+        "const [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [s, set] = createSignal(() => b() > 0);\nfunction never() { set(true); }",
+        "const f = () => 0;\nconst [s, set] = createSignal(f);\nfunction never() { set(1); }",
+        "const [s, set] = createOptimistic(false);\nfunction never() { set(true); }",
+        "const [s, set] = createOptimistic(false);\nset(false);",
+        "const [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [s, set] = createOptimistic(() => b() > 0);\nfunction never() { set(true); }",
+        "const [s, set] = createStore({ on: false });\nfunction never() { set((d) => { d.on = true; }); }",
+        "const [s, set] = createStore({ on: false });\nset({ on: false });",
+        "const [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst [s, set] = createStore((d) => { d.on = b() > 0; }, { on: false });\nfunction never() { set((d) => { d.on = true; }); }",
+        "const [s, set] = createOptimisticStore({ on: false });\nfunction never() { set((d) => { d.on = true; }); }",
+    ] {
+        assert_eq!(answer(source), (true, false), "{source}");
+    }
+}
+
+/// #166 round 4: a narrowed signal changes for every reader but a lone read's: a memo that reads
+/// it whenever it runs changes, as on `main` (#166 B1: `a() ? b() : 0` changes with `b`).
+#[test]
+fn a_narrowed_signal_still_changes_for_memos() {
+    for guard in [
+        "const [a, setA] = createSignal(true);\nfunction never() { setA(false); }",
+        "const [a, setA] = createSignal(true);\nsetTimeout(() => setA(true));",
+    ] {
+        for body in [
+            "() => a() ? b() : 0",
+            "() => { if (!a()) return 0; return b(); }",
+            "() => a() && b()",
+            "() => a() || b()",
+            "() => { a(); return false ? b() : 0; }",
+        ] {
+            let f = facts(&format!(
+                "import {{ createSignal, createMemo }} from 'solid-js';\n{guard}\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\nconst n = createMemo({body});"
+            ));
+            assert!(f.calls.narrowed(f.symbol("a")), "{guard} {body}");
+            assert!(f.calls.changes(f.symbol("a")), "{guard} {body}");
+            assert!(f.calls.changes(f.symbol("n")), "{guard} {body}");
+            assert!(!f.calls.narrowed(f.symbol("n")), "{guard} {body}");
+        }
+    }
+}
+
+/// The narrowed signals (#166): many setters used only in functions nothing runs, and as many
+/// written in functions a chain runs, are linear: `may_run` once, each setter's uses once.
+/// Counted work (`solid_kernel::work`), never timed.
+#[test]
+fn what_is_narrowed_is_linear() {
+    scaling::assert_linear(
+        "Calls::narrowed, many setters in functions run or not",
+        1_000,
+        |count| {
+            let mut source = String::from("import { createSignal, createMemo } from 'solid-js';\n");
+            for index in 0..count {
+                source.push_str(&format!(
+                    "const [s{index}, set{index}] = createSignal(false);\nfunction w{index}() {{ set{index}(true); }}\nconst [t{index}, put{index}] = createSignal(0);\nfunction r{index}() {{ put{index}(1); r{}(); }}\n",
+                    index + 1
+                ));
+            }
+            source.push_str(&format!("function r{count}() {{}}\nr0();\n"));
+            source
+        },
+        |source| {
+            let f = facts(source);
+            assert!(f.calls.changes(f.symbol("s0")));
+            assert!(f.calls.narrowed(f.symbol("s0")));
+            assert!(!f.calls.narrowed(f.symbol("t0")));
+        },
+    );
+}
+
+/// The compiler's facts never ask what is narrowed: building them does not find it.
+#[test]
+fn what_is_narrowed_is_found_only_when_asked() {
+    let source = |count: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..count {
+            source.push_str(&format!(
+                "const [s{index}, set{index}] = createSignal(false);\nfunction w{index}() {{ set{index}(true); }}\n"
+            ));
+        }
+        source
+    };
+    let f = facts(&source(200));
+    // The work is done at the first question, and only then.
+    let (first, _) = solid_kernel::work::counted(|| f.calls.narrowed(f.symbol("s0")));
+    let (again, _) = solid_kernel::work::counted(|| f.calls.narrowed(f.symbol("s1")));
+    assert!(first > 200, "{first}");
+    assert!(again < 10, "{again}");
+}
