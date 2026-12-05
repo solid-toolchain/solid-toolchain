@@ -133,16 +133,19 @@ fn real_answers_refine_the_rules() {
     assert!(!oracle.stats.started);
     let asked = pass(&mut project, &mut oracle);
     assert!(oracle.stats.started);
-    // `count` (set bare as `data-title`) and the two `.map`s; `useCounter` (shown whole
-    // through `count`) is a function declaration, which its summary settles (D8 `plain`).
-    assert_eq!(asked, 3);
+    // `count` (set bare as `data-title`), the two `.map`s, and whether a project checks the
+    // module (`prefer-for` asks it with each `.map`, #171: one question per file); `useCounter`
+    // (shown whole through `count`) is a function declaration, which its summary settles (D8
+    // `plain`).
+    assert_eq!(asked, 4);
     // `count` proven an accessor (set bare as `title`, with the fix); `props.plain` is a
     // `() => number` written out, not Solid's accessor; the `Bag`'s `.map` is not an array's.
+    // `items` is proven an array by its type alone: reported, without the `<For>` fix (#171).
     assert_eq!(
         shown(&project, &root, "src/view.tsx"),
         [
             "solid/no-accessor-as-prop: count (fix)",
-            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)",
         ]
     );
     assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
@@ -194,7 +197,7 @@ fn a_dependency_edit_asks_again_only_when_its_declarations_change() {
     assert!(oracle.stats.questions > asked_before);
     assert_eq!(
         shown(&project, &root, "src/view.tsx"),
-        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
+        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)"]
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -215,7 +218,7 @@ fn an_unsaved_text_is_typed_from_its_overlay() {
     project.apply_types(&batch, reply);
     assert_eq!(
         shown(&project, &root, "src/view.tsx"),
-        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
+        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)"]
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -260,7 +263,7 @@ fn a_snapshot_opened_ahead_answers_as_a_cold_batch() {
     project.apply_types(&batch, reply);
     assert_eq!(
         shown(&project, &root, "src/view.tsx"),
-        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
+        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)"]
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -427,10 +430,10 @@ fn a_tsrx_file_is_typed_through_its_content_mapper() {
     );
     let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     let asked = pass(&mut project, &mut oracle);
-    assert_eq!(asked, 6);
+    assert_eq!(asked, 8);
     let expected = [
         "solid/no-accessor-as-prop: count (fix)",
-        "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+        "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)",
     ];
     assert_eq!(shown(&project, &root, "src/view.tsx"), expected);
     assert_eq!(shown(&project, &root, "src/view.tsrx"), expected);
@@ -452,7 +455,7 @@ fn a_tsrx_file_is_typed_through_its_content_mapper() {
         project.apply_types(&batch, reply);
         assert_eq!(
             shown(&project, &root, path),
-            ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"],
+            ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)"],
             "{path}"
         );
     }
@@ -473,7 +476,7 @@ fn a_tsrx_file_no_program_maps_keeps_the_fast_facts() {
         shown(&project, &root, "src/view.tsx"),
         [
             "solid/no-accessor-as-prop: count (fix)",
-            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)",
         ]
     );
     let _ = std::fs::remove_dir_all(&root);

@@ -1,6 +1,7 @@
 //! `solid/prefer-for` against `typescript@7.0.2`'s types (facts-gaps L2): a `.map` child is
-//! reported, with the `<For>` fix, only over a receiver proven an array: by the facts
-//! (`Origins::is_array`, unasked), or by the type layer (`Ask::ArrayMap` at the `map` token).
+//! reported only over a receiver proven an array: with the `<For>` fix over one the facts prove
+//! a dense array (`Origins::dense_array`), without a fix over one only the type layer proves
+//! (`Ask::ArrayMap` at the `map` token, with `Ask::Checked`: a project checks the module, #171).
 //! A custom collection's own `.map` (`<For>` over it renders nothing) is never reported, with
 //! or without the type layer; a `createSignal<T[]>` accessor's array only with it. The real
 //! rule runs through the project store with this type layer, on a scratch project with Solid
@@ -34,13 +35,14 @@ const ROWS: &[Row] = &[
         fast: &[],
         typed: &[],
     },
-    // A `createSignal<T[]>` accessor's array: only the type layer proves it.
+    // A `createSignal<T[]>` accessor's array: only the type layer proves it, and no type is
+    // trusted for the fix (#171: the accessor may hold a sparse array).
     Row {
         name: "signal",
         extension: "tsx",
         text: "import { createSignal } from \"solid-js\";\nexport function List() {\n  const [rows] = createSignal<string[]>([]);\n  return <ul>{rows().map((r) => <li>{r}</li>)}</ul>;\n}\n",
         fast: &[],
-        typed: &["rows().map((r) => <li>{r}</li>) (fix)"],
+        typed: &["rows().map((r) => <li>{r}</li>)"],
     },
     // An array literal: the facts prove it.
     Row {
@@ -50,15 +52,15 @@ const ROWS: &[Row] = &[
         fast: &["[a(), \"b\"].map((r) => <li>{r}</li>) (fix)"],
         typed: &["[a(), \"b\"].map((r) => <li>{r}</li>) (fix)"],
     },
-    // #171: the `<For>` fix changes what renders, so a type-only proof grants it only in a
-    // module TypeScript checks. Under `// @ts-nocheck`, `items` may be given a custom collection
-    // with its own `.map`: reported, no fix.
+    // #171: a type-only proof is reported only in a module TypeScript checks. Under
+    // `// @ts-nocheck`, `items` may be given a custom collection with its own `.map`: not
+    // reported.
     Row {
         name: "nocheck",
         extension: "tsx",
         text: "// @ts-nocheck\nexport function List(props: { items: string[] }) {\n  return <ul>{props.items.map((r) => <li>{r}</li>)}</ul>;\n}\n",
         fast: &[],
-        typed: &["props.items.map((r) => <li>{r}</li>)"],
+        typed: &[],
     },
     // So in JavaScript without `checkJs`, whatever its JSDoc says.
     Row {
@@ -66,15 +68,17 @@ const ROWS: &[Row] = &[
         extension: "jsx",
         text: "/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <ul>{rows.map((r) => <li>{r}</li>)}</ul>;\n",
         fast: &[],
-        typed: &["rows.map((r) => <li>{r}</li>)"],
+        typed: &[],
     },
-    // `// @ts-check` JavaScript is checked: its JSDoc proves the array, and the fix stands.
+    // `// @ts-check` JavaScript, in a project without `checkJs`: `Ask::Checked` asks whether a
+    // project checks it (`checkJs` for JavaScript), and none does, so not reported either (a
+    // miss, never a wrong report).
     Row {
         name: "jsdoc_checked",
         extension: "jsx",
         text: "// @ts-check\nimport { Show } from \"solid-js\";\n/** @type {string[]} */\nconst rows = globalThis.rows;\nexport const Rows = () => <Show when={rows}><ul>{rows.map((r) => <li>{r}</li>)}</ul></Show>;\n",
         fast: &[],
-        typed: &["rows.map((r) => <li>{r}</li>) (fix)"],
+        typed: &[],
     },
 ];
 
