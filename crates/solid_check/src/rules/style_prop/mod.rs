@@ -62,10 +62,18 @@
 //!   element (the reasons of both are joined). The string's fix also requires
 //!   no spread at all (`SPREAD_BEFORE`): each spread update re-applies the style, a string as
 //!   `cssText`, which wipes declarations a `ref` or a library set, where an object writes only
-//!   its own keys (rev-facts-pr25 B1); nor `MARKUP` on the server: the object is written at
-//!   run time (`ssrStyleProperties`) where the string is static text, and JSX in an attribute
-//!   value, which the server writes raw inside the quotes while it is static, is stringified
-//!   (`[object Object]`) once it is not (the fix check's fuzzing found it).
+//!   its own keys (rev-facts-pr25 B1); nor the two causes of `MARKUP` that touch the element's
+//!   own family (C8: the writers' reasons per cause, in the modes that keep them):
+//!   `MARKUP_ATTRIBUTE` on the server, where the object is written at run time
+//!   (`ssrStyleProperties`) and the string is static text, and JSX in an attribute value of
+//!   the family, which the server writes raw inside the quotes while it is static, is
+//!   stringified (`[object Object]`) once it is not (the fix check's fuzzing found it); and
+//!   `MARKUP_FOREIGN` on a client, where the parser does not build the family as written. Raw
+//!   server HTML elsewhere in the module (`MARKUP_RAW`: an `innerHTML`, a `<script>`, a
+//!   `<Dynamic>`) does not refuse it (#69 item 4): the fix holds only where the two forms
+//!   print the same bytes in the server's markup (the printed text, below), so whatever that
+//!   HTML does to the parse of the markup around the element, it does to both alike, and the
+//!   writers prove the attribute is the element's only writer of its style in each mode.
 //! - **Host render configuration** (`CheckCx::render_config`): the host knows the DOM's
 //!   renderer (or the server's HTML) lays out the element (`RenderConfig::dom_tag`); an unknown
 //!   output mode may be a universal renderer's, which may give these names a meaning.
@@ -384,11 +392,18 @@ impl Check for StyleProp {
         };
         let (attribute, written) = candidates.swap_remove(index);
         // The string's object form is written apart from the markup on the server (a runtime
-        // `ssrStyleProperties`, where the string is static text): not where the server's markup
-        // may not be what is written, JSX in an attribute value that it writes raw inside the
-        // quotes while static and stringifies once dynamic (`MARKUP`). Nor beside a spread.
-        let unfixable =
-            reasons.intersects(Reasons::SPREAD_BEFORE | Reasons::SPREAD_AFTER | Reasons::MARKUP);
+        // `ssrStyleProperties`, where the string is static text): not where JSX in an attribute
+        // value of the family, written raw inside the quotes while static, is stringified once
+        // dynamic (`MARKUP_ATTRIBUTE`), nor where the client's parser does not build the family
+        // as written (`MARKUP_FOREIGN`). Raw server HTML elsewhere in the module
+        // (`MARKUP_RAW`) parses the same around both forms, which print the same bytes. Nor
+        // beside a spread.
+        let unfixable = reasons.intersects(
+            Reasons::SPREAD_BEFORE
+                | Reasons::SPREAD_AFTER
+                | Reasons::MARKUP_ATTRIBUTE
+                | Reasons::MARKUP_FOREIGN,
+        );
         match written {
             Written::String { whole } => string(cx, attribute, whole && !unfixable),
             Written::Object {
