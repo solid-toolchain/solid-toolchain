@@ -433,6 +433,7 @@ push behind `CheckCx::report` and every `report_*`/`ask*` helper); the opt-outs
 <!-- rule-list:check-executes begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 | Rule | Executes |
 | --- | --- |
+| `solid/no-module-scope-reactive-primitive` | silent unless proven to run in the server build |
 | `solid/no-write-in-pure-computation` | silent unless proven to run in the client build |
 | `solid/jsx-no-script-url` | opts out: a `javascript:` URL ships in the markup or the bundle whether or not the element renders, and a later change may render it |
 | `solid/reactivity` | opts out: a read that loses reactivity is wrong in the code as written; it misbehaves whenever the component runs, and the fix keeps code that never runs correct |
