@@ -2202,10 +2202,12 @@ fn a_derived_accessor_silent_where_f2_declines() {
     }
 }
 
-/// Fact F2's question visits the module: asked once per signal and component (memoized), at most
-/// twice per component, and only in a module of at most 16 primitive calls
-/// (`rules::flips_affordable`). n exported components each with a derived guard: reported
-/// below the bound, never asked past it; one component with n guards on one signal: asked once.
+/// Fact F2's questions share one visit of the module (`solid_semantic::writes::Module`), and
+/// each reads only its component's code: asked once per signal and component (memoized), with
+/// no bound on the module's primitive calls or a component's accessors. n exported components
+/// each with a derived guard, each reported; n components each with four accessors over three
+/// signals, each signal asked; one component with n signals, each in a guard (F2 declines a
+/// component creating more than 16); one component with n guards on one signal: asked once.
 #[test]
 fn derived_guards_cost_linear_time() {
     let components = |n: usize| {
@@ -2217,12 +2219,60 @@ fn derived_guards_cost_linear_time() {
         }
         source
     };
-    assert_eq!(check(RULE, &components(16)).len(), 16);
-    assert_eq!(check(RULE, &components(17)).len(), 0);
+    // Past the 16 primitive calls #288 bounded F2 to.
+    assert_eq!(check(RULE, &components(17)).len(), 17);
+    assert_eq!(check(RULE, &components(40)).len(), 40);
     support::scaling::assert_linear(
         "components-return-once: derived guards, one per component",
         32,
         components,
+        |source| check(RULE, source).len(),
+    );
+    // Four accessors over three signals per component, each signal's in a guard (#288 asked
+    // of two signals at most): `shut`'s branch is the one taken, `open`'s the other run's;
+    // `on` and `up` are asked too, and declined (their runs read `b` first, which F2 vouches
+    // for only in `b`'s question).
+    let accessors = |n: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..n {
+            source.push_str(&format!(
+                "export function A{index}() {{\nconst [b, setB] = createSignal(false);\nconst [c, setC] = createSignal(false);\nconst [d, setD] = createSignal(false);\nconst open = () => b();\nconst shut = () => !b();\nconst on = () => c();\nconst up = () => d();\nif (open()) return <i>yes</i>;\nif (shut()) return <s onClick={{() => setB(true)}}>shut</s>;\nif (on()) return <u onClick={{() => setC(true)}}>on</u>;\nif (up()) return <em onClick={{() => setD(true)}}>up</em>;\nreturn <b>no</b>;\n}}\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(check(RULE, &accessors(1)).len(), 2, "{}", accessors(1));
+    assert_eq!(check(RULE, &accessors(9)).len(), 18);
+    support::scaling::assert_linear(
+        "components-return-once: four accessors, three signals per component",
+        32,
+        accessors,
+        |source| check(RULE, source).len(),
+    );
+    // One component with n signals, each in a guard (the review of #293's B1): F2 reads the
+    // component once per signal it is asked of, and answers only for a component creating at
+    // most `writes::SIGNALS` (16) signals, so the questions past it stop before its code.
+    let signals = |n: usize| {
+        let mut source =
+            String::from("import { createSignal } from 'solid-js';\nexport function App() {\n");
+        for k in 0..n {
+            source.push_str(&format!(
+                "const [s{k}, set{k}] = createSignal(false);\nconst g{k} = () => s{k}();\n"
+            ));
+        }
+        for k in 0..n {
+            source.push_str(&format!("if (g{k}()) return <i>{k}</i>;\n"));
+        }
+        let writes: String = (0..n).map(|k| format!("set{k}(true);")).collect();
+        source.push_str(&format!(
+            "return <b onClick={{() => {{{writes}}}}}>no</b>;\n}}\n"
+        ));
+        source
+    };
+    support::scaling::assert_linear(
+        "components-return-once: one component, n signals in guards",
+        32,
+        signals,
         |source| check(RULE, source).len(),
     );
     let guards = |n: usize| {

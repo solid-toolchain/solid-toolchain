@@ -89,7 +89,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 use solid_semantic::snapshots::Captures;
@@ -184,8 +184,9 @@ impl<'a> Scan<'_, '_, 'a> {
             found: Vec::new(),
             conditions: Vec::new(),
             derived: Vec::new(),
-            flip_candidates: Vec::new(),
+            flip_candidates: FxHashSet::default(),
             getters: Vec::new(),
+            asked: FxHashSet::default(),
             evidence: &evidence,
         };
         for statement in live {
@@ -263,18 +264,18 @@ impl<'a> Scan<'_, '_, 'a> {
     /// component's first run takes and the different one a run would take once the signal's
     /// write committed, a write F2 proves runs after the run read it (a pointer listener of the
     /// returned template, a timer). Only where both `return`s render different output
-    /// ([`outputs_differ`]): the stale branch shows. One F2 question per signal, at most
-    /// [`ASKED`] per component, asked only when there is a candidate, in a module F2 is
-    /// affordable in (`rules::flips_affordable`: a bounded number of questions).
+    /// ([`outputs_differ`]): the stale branch shows. One F2 question per signal, asked only
+    /// when there is a candidate; each reads the component's own code (F2 shares the rest of
+    /// the module between its questions: `solid_semantic::writes::Module`).
     fn flipped(
         &self,
         component: ComponentFn<'_, 'a>,
         statements: &[Statement<'a>],
-        candidates: &[Span],
+        candidates: &FxHashSet<Span>,
         getters: &[SymbolId],
-    ) -> Vec<Span> {
-        let mut flipped = Vec::new();
-        if candidates.is_empty() || !super::flips_affordable(self.cx) {
+    ) -> FxHashSet<Span> {
+        let mut flipped = FxHashSet::default();
+        if candidates.is_empty() {
             return flipped;
         }
         let cx = self.cx;
@@ -1398,10 +1399,6 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
     }
 }
 
-/// How many signals one component asks fact F2 about ([`Scan::flipped`]): each question visits
-/// the module.
-const ASKED: usize = 2;
-
 /// Whether the `return`s at `taken` and `other` (two `return` statements of the component's own
 /// code, in `statements`) render different output, in every build: each returns a single
 /// native element (`<b>…</b>`, through parentheses and TypeScript's wrappers) of a different
@@ -1729,9 +1726,11 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     /// accessor reading a plain signal (fact C7, `Slots::derived`): that signal, for fact F2.
     derived: Vec<SymbolId>,
     /// The returns under such an `if` ([`Returns::derived`]) and no changing condition, and
-    /// the signals read there (at most [`ASKED`]): F2's candidates ([`Scan::flipped`]).
-    flip_candidates: Vec<Span>,
+    /// the signals read there: F2's candidates ([`Scan::flipped`]).
+    flip_candidates: FxHashSet<Span>,
     getters: Vec<SymbolId>,
+    /// [`Returns::getters`], as a set: each signal asked once, in the order first met.
+    asked: FxHashSet<SymbolId>,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
 }
 
@@ -1800,9 +1799,9 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         let changes = self.conditions.iter().any(|changes| *changes);
         if !changes && !self.derived.is_empty() {
-            self.flip_candidates.push(statement.span);
+            self.flip_candidates.insert(statement.span);
             for &getter in &self.derived {
-                if self.getters.len() < ASKED && !self.getters.contains(&getter) {
+                if self.asked.insert(getter) {
                     self.getters.push(getter);
                 }
             }

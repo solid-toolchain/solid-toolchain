@@ -24,7 +24,8 @@
 //!
 //! Effective writes (research F2, `solid_semantic::writes`): [`CheckCx::flips`] — a plain
 //! signal provably flips its truthiness after a component's run read it, in the client build,
-//! through a listener or a timer. No rule reads it yet.
+//! through a listener or a timer. What every question of a module shares is found once, on the
+//! first (`solid_semantic::writes::Module`); each question then reads its owner's code.
 
 use std::cell::{OnceCell, RefCell};
 
@@ -40,7 +41,7 @@ use solid_semantic::executes::{Exec, Executes, Why};
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{MetaEnv, Modes, Reach};
 use solid_semantic::values::Exported;
-use solid_semantic::writes::{Choice, Flip, Writes};
+use solid_semantic::writes::{Choice, Flip, Module, Writes};
 
 use crate::CheckCx;
 
@@ -53,9 +54,12 @@ pub(crate) struct Cells {
     completion: OnceCell<Option<Completion>>,
     /// The functions each build invokes (client, server).
     executes: [OnceCell<Executes>; 2],
-    /// Fact F2's answers, by question (`CheckCx::flips`, `CheckCx::flips_choice`): each visits
-    /// the module, so a question asked again (one signal read by many classes) is answered
-    /// once.
+    /// What fact F2's questions share (`solid_semantic::writes::Module`): one visit of the
+    /// module, on the first question.
+    writes: OnceCell<Module>,
+    /// Fact F2's answers, by question (`CheckCx::flips`, `CheckCx::flips_choice`): each reads
+    /// its owner's code, so a question asked again (one signal read by many classes) is
+    /// answered once.
     flips: RefCell<FxHashMap<(SymbolId, FnId), Option<Flip>>>,
     choices: RefCell<FxHashMap<(SymbolId, FnId), Option<Choice>>>,
 }
@@ -229,7 +233,7 @@ impl CheckCx<'_, '_> {
         if let Some(&flip) = cells.flips.borrow().get(&(getter, owner)) {
             return flip;
         }
-        let flip = self.writes(|writes| writes.flips(getter, owner));
+        let flip = self.writes(|writes, module| writes.flips(module, getter, owner));
         cells.flips.borrow_mut().insert((getter, owner), flip);
         flip
     }
@@ -242,20 +246,21 @@ impl CheckCx<'_, '_> {
         if let Some(&choice) = cells.choices.borrow().get(&(getter, owner)) {
             return choice;
         }
-        let choice = self.writes(|writes| writes.flips_choice(getter, owner));
+        let choice = self.writes(|writes, module| writes.flips_choice(module, getter, owner));
         cells.choices.borrow_mut().insert((getter, owner), choice);
         choice
     }
 
-    /// Asks fact F2's question `ask` of this module, in the client build.
-    fn writes<T>(&self, ask: impl FnOnce(&Writes<'_, '_>) -> Option<T>) -> Option<T> {
+    /// Asks fact F2's question `ask` of this module, in the client build, with what every
+    /// question of the module shares (found on the first).
+    fn writes<T>(&self, ask: impl FnOnce(&Writes<'_, '_>, &Module) -> Option<T>) -> Option<T> {
         let completion = self.completion()?;
         let calls = self.calls();
         let executes = |span: Span| self.executes(span, Build::Client) == Exec::Proven;
         let render = self.render_config();
         let native = |tag: &str| !self.options.universal_tag(tag) && !render.may_be_universal(tag);
         self.completes_oracle(Build::Client, |oracle, question| {
-            ask(&Writes {
+            let writes = Writes {
                 program: &self.module.program,
                 scoping: &self.facts.scoping,
                 calls,
@@ -264,7 +269,9 @@ impl CheckCx<'_, '_> {
                 ask: question,
                 executes: &executes,
                 native: &native,
-            })
+            };
+            let module = self.shared.modes.writes.get_or_init(|| writes.module());
+            ask(&writes, module)
         })
     }
 

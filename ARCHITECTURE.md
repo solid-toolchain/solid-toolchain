@@ -566,14 +566,14 @@ every one tested reported and not reported, every fix applied and re-checked):
   not evidence: nothing local proves it changes after the component read it.
   A derived accessor's call in an `if`'s test (`const on = () => open(); if (on()) return …`,
   fact C7's `Slots::derived`) is evidence only through fact F2 (`CheckCx::flips_choice`): the
-  plain signal it reads is created by the exported component with a literal, a write of the
+  plain signal it reads is created by the exported component with a literal (a component
+  creating at most 16 signals, `writes::SIGNALS`: F2 reads it once per signal), a write of the
   other truthiness provably commits after the run read it (a lone pointer listener of the calm
   template the run returns, or a timer it registers right before that `return`, nothing in the
   module able to stop it), and the run would then take another `return`; each of the two that
   is an early return is reported where both render different output (single native elements
   of different tags, C8's `same_tree`; the other's markup static). A final `return on() ? a :
-  b` is not answered (F2 proves a returned template only). F2 is asked only in a module of at
-  most 16 Solid primitive calls (`rules::flips_affordable`: each question visits the module).
+  b` is not answered (F2 proves a returned template only).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
@@ -802,8 +802,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   nothing writes are not; or a derived accessor's call, `const on = () => open()`, fact C7's
   `Slots::derived`, whose plain signal fact F2 proves flips after the component's run read it,
   `CheckCx::flips`: a lone pointer listener of its calm returned template or a timer it
-  registers, nothing in the module able to stop the write; asked only in a module of at most
-  16 Solid primitive calls, `rules::flips_affordable`) and the printed text (FACTS2 P: each piece's result leaves,
+  registers, nothing in the module able to stop the write; a component creating at most 16
+  signals, `writes::SIGNALS`) and the printed text (FACTS2 P: each piece's result leaves,
   `Values::leaves`, every one known; `print::class_item`: each outcome's token sequence, the
   same as a class array's item prints in the DOM and on the server, no inherited name, index
   or repeat; `print::class_array`: the array's writes keep that order, one piece changing, the
