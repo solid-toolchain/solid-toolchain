@@ -15,6 +15,7 @@ mod forwarded;
 mod guards;
 mod host;
 mod imports;
+mod literal_consts;
 mod modes;
 mod origins;
 mod props;
@@ -35,6 +36,7 @@ pub use effects::Effects;
 pub use forwarded::Forward;
 pub use guards::{Guards, Place, Stabbed, at_or_before};
 pub use host::Loads;
+pub(crate) use literal_consts::{Leaf, Literal, literal_leaves};
 pub use prototypes::Extended;
 pub use render::{Render, Unbuilt, Unrendered};
 pub use retained::Unused;
@@ -54,6 +56,7 @@ pub struct Shared {
     render: render::Cells,
     retained: retained::Cells,
     imports: imports::Cells,
+    literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     origins: origins::Cells,
     server: server::Cells,
