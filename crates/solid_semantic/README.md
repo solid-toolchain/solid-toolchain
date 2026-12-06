@@ -295,8 +295,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   And `prop_constancy` (facts-gaps F12, L7, #145): `PropConstancy::find(program, scoping,
   calls, jsx, constant)`, for each component this module alone renders
   (`PropConstancy::qualifies`: its sites all tags or direct calls, escaping nowhere but
-  through a closing tag or an argument; then every use of its binding one of its tags, their
-  closing tags, a direct call whose argument is an object literal of constants, or a row
+  through a `<For>` child or an argument; then every use of its binding one of its tags (a
+  closing tag is no use), a direct call whose argument is an object literal of constants, or a row
   callback `ROWS.map(Row)` over a `const` array of such literals that nothing else uses; or a
   function literal of a `const` object rendered only by member tags, `Calls::function_use`,
   every use of the object one of them; an exported component is `Unknown`), each key's answer over its tags, `Constancy::{Constant,

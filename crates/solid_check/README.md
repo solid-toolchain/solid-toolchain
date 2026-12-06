@@ -255,7 +255,7 @@ what guarantees a check is read-only.
   (`solid_semantic::prop_constancy`). `Constant` needs every render site visible (a component
   rendered only by this module's tags: its binding's tags, direct calls with an object literal
   of constants, row callbacks over a `const` array of such literals, every use of its binding
-  one of those or a closing tag; or member tags `<o.k />` of a `const` object every use of
+  one of those (a closing tag is part of its element, no use); or member tags `<o.k />` of a `const` object every use of
   which is one of them; an exported component stays `Unknown`) and, at every tag, a value the compiler writes as a plain data property at the key
   (the JSX facts' static classification, the render plan's own getter-or-plain decision: a
   keyed `<For>` item, a `<Show keyed>` parameter, a forwarded `ctx={ctx}`; #145), a constant

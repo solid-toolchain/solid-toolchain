@@ -43,12 +43,13 @@
 //!   - **a member tag** (`<icons.Close size={16} />`, FP-4): the function is a function literal
 //!     at a static key of a `const` object literal, [`Calls::function_use`] proves it rendered
 //!     only (every use of the object followed, so nothing replaces `o.k`, never called, never
-//!     escaping: a closing tag or a `<Dynamic>`/`createComponent` use does), and every use of
+//!     escaping: a `<Dynamic>`/`createComponent` use does; a closing tag is part of its
+//!     element), and every use of
 //!     the object is one of the member tags the walk saw or a read that passes nothing on.
 //!
-//!   Every use of the function's binding must be one of these (or a closing tag's name,
-//!   `typeof`): the call graph keeps a function's first escape only ([`Escape::Other`] for a
-//!   closing tag, [`Escape::Passed`] for a row callback), so the walk checks each use. An
+//!   Every use of the function's binding must be one of these (or `typeof`; a closing tag is
+//!   no use): the call graph keeps a function's first escape only ([`Escape::Other`] for a
+//!   `<For>` child, [`Escape::Passed`] for a row callback), so the walk checks each use. An
 //!   exported, stored, aliased, otherwise passed, `<Dynamic>`- or `createComponent`-rendered
 //!   function stays `Unknown`: its render sites in other modules, or the props another caller
 //!   builds, are not seen (a later, cross-module fact).
@@ -488,8 +489,6 @@ struct Component {
     sites: u32,
     /// The binding its tags and calls name.
     symbol: Option<SymbolId>,
-    /// Its closing tags' names, by start (the call graph counts each as a use that escapes).
-    closing: FxHashSet<u32>,
     /// The tags and direct calls the walk matched to them.
     seen: u32,
     /// The direct calls matched (`Row({ … })`), by node: each a use of the binding.
@@ -1116,10 +1115,10 @@ impl PropConstancy {
             if component.seen != component.sites {
                 continue;
             }
-            // Something runs it, and every use of its binding is one of its matched tags, their
-            // closing tags, its matched direct calls or row calls (the call graph records a
-            // closing tag's name as a use that escapes, `Escape::Other`, and an argument as
-            // `Escape::Passed`, keeping the first escape only).
+            // Something runs it, and every use of its binding is one of its matched tags, its
+            // matched direct calls or row calls (the call graph records a `<For>` child as a
+            // use that escapes, `Escape::Other`, and an argument as `Escape::Passed`, keeping
+            // the first escape only; a closing tag is no use).
             let runs =
                 component.seen > 0 || !component.rows.is_empty() || !component.for_rows.is_empty();
             let accounted = runs
@@ -1131,10 +1130,7 @@ impl PropConstancy {
                                 UseKind::Tag { component: true } => {
                                     tags.get(&found.span.start) == Some(&id)
                                 }
-                                UseKind::Other => {
-                                    component.closing.contains(&found.span.start)
-                                        || component.for_rows.contains(&found.span.start)
-                                }
+                                UseKind::Other => component.for_rows.contains(&found.span.start),
                                 UseKind::Call { call } => component.calls.contains(&call),
                                 UseKind::Argument { call, index: 0 } => {
                                     component.rows.contains(&call)
@@ -1153,7 +1149,7 @@ impl PropConstancy {
 
     /// Whether every render site of `id` may be one this fact sees, from the call graph alone
     /// (see the module documentation): its own binding's tags, direct calls and row callbacks
-    /// (every site a tag or a direct call, escaping nowhere but maybe through a closing tag,
+    /// (every site a tag or a direct call, escaping nowhere but maybe through a `<For>` child,
     /// [`Escape::Other`], or an argument, [`Escape::Passed`], which [`PropConstancy::find`]
     /// then checks use by use); or the member tags of an object `Calls::function_use` followed
     /// ([`FunctionUse::rendered`](crate::calls::FunctionUse), never called, not escaping).
@@ -1176,8 +1172,7 @@ impl PropConstancy {
         }
         match info.escape {
             None if !sites.is_empty() => return Some(RunBy::Own),
-            // A closing tag's name, or a `<For>` child (`<For each={ROWS}>{Row}</For>`, no
-            // site): the walk accounts for every use of the binding, and something must run
+            // A `<For>` child (`<For each={ROWS}>{Row}</For>`, no site): the walk accounts for every use of the binding, and something must run
             // it (a matched tag, call or row).
             Some(Escape::Other | Escape::Passed) => return Some(RunBy::Own),
             _ => {}
@@ -1762,21 +1757,12 @@ impl Tags<'_> {
             JSXElementName::IdentifierReference(name) => self.symbol(name),
             _ => None,
         };
-        let closing = match element
-            .closing_element
-            .as_ref()
-            .map(|closing| &closing.name)
-        {
-            Some(JSXElementName::IdentifierReference(name)) => Some(name.span.start),
-            _ => None,
-        };
         let component = self
             .components
             .get_mut(&id)
             .expect("a qualifying component");
         component.seen += 1;
         component.see(symbol);
-        component.closing.extend(closing);
         self.pending.push((id, summary, true));
     }
 
