@@ -42,7 +42,11 @@
 //! argument is what the client encoded and the server decoded, which the runtime encodes again;
 //! the residual is a caller (unseen) handing it a `Blob`, a `File` or, under rich arguments, an
 //! async iterable, which the server decodes into a value it does not encode back (probed), and
-//! a user codec's plugin that decodes objects carrying their own methods.
+//! a user codec's plugin that decodes objects carrying their own methods. An inert read runs a
+//! built-in prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on the argument: a
+//! parameter is accepted only where the module writes through no built-in prototype
+//! (`CheckCx::intrinsics`, F4: such a write touches every group; a replacement elsewhere is the
+//! unseen caller's premise, as a replaced `toJSON` already breaks any result).
 //!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
 //! it rejects a `return 1` whose expected return type is a Promise (TS2322). The rule reports
@@ -131,7 +135,20 @@ impl Check for RequireAsyncServerFunction {
             find.visit_program(&cx.module.program);
             find.heads
         };
-        for head in heads {
+        // A returned parameter's inert reads run the built-in prototypes' `valueOf`/`toString`/
+        // `Symbol.toPrimitive` (`x > 1`, `` `${x}` ``, `k in x`): a module that writes through a
+        // built-in prototype touches every F4 group (`Intrinsics`, route 5), so any group intact
+        // proves them its own. Asked only for such a head.
+        let mut intact = None;
+        for (head, params) in heads {
+            if params
+                && !*intact.get_or_insert_with(|| {
+                    cx.intrinsics()
+                        .intact(solid_semantic::intrinsics::Builtin::ObjectStatics)
+                })
+            {
+                continue;
+            }
             cx.report_in_server_code(head, MESSAGE);
         }
     }
@@ -210,7 +227,8 @@ struct Find<'s> {
     /// The function a variable declarator initializes directly, with no declarator type.
     uncontextual: Option<NodeId>,
     frame: Option<Frame>,
-    heads: Vec<Span>,
+    /// Each reported head, and whether it rests on a returned parameter.
+    heads: Vec<(Span, bool)>,
 }
 
 impl Find<'_> {
@@ -284,7 +302,7 @@ impl Find<'_> {
             && frame.proven
             && frame.closed(self.scoping)
         {
-            self.heads.push(frame.head);
+            self.heads.push((frame.head, !frame.returned.is_empty()));
         }
     }
 

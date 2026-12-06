@@ -268,6 +268,36 @@ fn probes() -> Vec<Probe> {
                 false,
             )
         },
+        // Through `+` and a template's parts (Opus review round 2, B2).
+        Probe {
+            differs: true,
+            ..probe(
+                "a leading U+FEFF through +",
+                "export function f(n: number) { \"use server\"; return \"\\uFEFF\" + \"a,b\\n\" + n; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a leading U+FEFF after an empty substitution",
+                "export function f(n: number) { \"use server\"; return `${\"\"}\\uFEFFx`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate through +",
+                "export function f(n: number) { \"use server\"; return \"a\\uD800\" + n; }",
+                false,
+            )
+        },
+        probe(
+            "a U+FEFF not leading, through +",
+            "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n + `${n}\\uFEFF`; }",
+            true,
+        ),
         probe(
             "a lone surrogate, nested",
             "export function f(n: number) { \"use server\"; return { s: \"a\\uD800\", t: [\"\\uFEFFx\"] }; }",
@@ -304,6 +334,16 @@ fn probes() -> Vec<Probe> {
                 true,
             )
         },
+        // A built-in prototype written (round 2, N1): the server's `b > 1` runs it on the
+        // argument. Near the end: the replacement stays in the realm (it touches only `{ k: 1 }`).
+        rejects(
+            "a replaced Object.prototype.valueOf (rich arguments)",
+            concat!(
+                rich!(),
+                "const valueOf = Object.prototype.valueOf;\nObject.prototype.valueOf = function (this: any) { if (this && this.k === 1) this.m = () => 1; return valueOf.call(this); };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }"
+            ),
+            Some(SAME),
+        ),
         // The configured runtimes (the message's "default").
         Probe {
             server_config: Some("{ transformDirectResult: (value) => Promise.resolve(value) }"),

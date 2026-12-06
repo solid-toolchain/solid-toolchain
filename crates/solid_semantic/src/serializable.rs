@@ -17,9 +17,13 @@
 //! refuse).
 //!
 //! **A string at the top** goes out as a `text/plain` body the client reads as UTF-8, which
-//! drops a leading U+FEFF and replaces a lone surrogate with U+FFFD: a string literal or a
-//! template there must hold neither (nested, JSON or seroval escapes them). The residual: a
-//! template's substitution or an operator's operand that brings one in.
+//! drops a leading U+FEFF and replaces a lone surrogate with U+FFFD (nested, JSON or seroval
+//! escapes them). So a string literal, a template or a `+` chain there is read part by part, in
+//! order: no literal text (a string literal's, a template's quasi) may hold a lone surrogate, nor
+//! start with U+FEFF while every part before it may be empty (an empty text, a substitution or
+//! an operand that is no literal; `"\u{FEFF}" + csv`, `` `${""}\u{FEFF}x` ``). The residual: a
+//! substitution or an operand that is no literal and brings one in (a parameter's string that
+//! starts with U+FEFF).
 //!
 //! **Not accepted** (unknown, or rejected): functions, classes, calls, `new`, members, `this`,
 //! `await`, `yield`, tagged templates, regular expressions, assignments, JSX: a value the syntax
@@ -42,19 +46,10 @@ pub fn serializable<'e, 'a: 'e>(
     while let Some((expression, top)) = work.pop() {
         solid_kernel::work::tick();
         match expression {
-            Expression::StringLiteral(string) => {
-                if top && !utf8_text(Some(string.value), true) {
-                    return false;
-                }
-            }
-            Expression::TemplateLiteral(template) => {
-                if top
-                    && !template
-                        .quasis
-                        .iter()
-                        .enumerate()
-                        .all(|(index, quasi)| utf8_text(quasi.value.cooked, index == 0))
-                {
+            Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::BinaryExpression(_) => {
+                if top && !reads_back(expression) {
                     return false;
                 }
             }
@@ -63,7 +58,6 @@ pub fn serializable<'e, 'a: 'e>(
             | Expression::NumericLiteral(_)
             | Expression::BigIntLiteral(_)
             | Expression::UnaryExpression(_)
-            | Expression::BinaryExpression(_)
             | Expression::UpdateExpression(_) => {}
             Expression::Identifier(identifier) => {
                 let global = matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity")
@@ -123,9 +117,56 @@ pub fn serializable<'e, 'a: 'e>(
     true
 }
 
-/// Whether text read back as UTF-8 is the same: no lone surrogate (`as_str` is `None` then,
-/// an O(1) flag), and no leading U+FEFF where it starts the string.
-fn utf8_text(text: Option<JSStr<'_>>, first: bool) -> bool {
-    text.and_then(JSStr::as_str)
-        .is_some_and(|text| !(first && text.starts_with('\u{FEFF}')))
+/// Whether a string at the top reads back the same as UTF-8 (the module documentation): its
+/// parts in order through `+`, parentheses and TypeScript wrappers, a worklist.
+fn reads_back(expression: &Expression<'_>) -> bool {
+    // Whether every part so far may be empty (so the next text may start the string).
+    let mut start = true;
+    let text = |value: Option<JSStr<'_>>, start: &mut bool| {
+        let Some(value) = value.and_then(JSStr::as_str) else {
+            // A lone surrogate (`as_str` checks a flag), or a template's invalid escape.
+            return false;
+        };
+        if *start && value.starts_with('\u{FEFF}') {
+            return false;
+        }
+        *start &= value.is_empty();
+        true
+    };
+    let mut work = vec![expression];
+    while let Some(expression) = work.pop() {
+        solid_kernel::work::tick();
+        match expression {
+            Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+                work.push(&binary.right);
+                work.push(&binary.left);
+            }
+            Expression::ParenthesizedExpression(inner) => work.push(&inner.expression),
+            Expression::TSAsExpression(inner) => work.push(&inner.expression),
+            Expression::TSSatisfiesExpression(inner) => work.push(&inner.expression),
+            Expression::TSNonNullExpression(inner) => work.push(&inner.expression),
+            Expression::TSTypeAssertion(inner) => work.push(&inner.expression),
+            Expression::StringLiteral(string) => {
+                if !text(Some(string.value), &mut start) {
+                    return false;
+                }
+            }
+            // The substitutions between the quasis may be empty: `start` stays.
+            Expression::TemplateLiteral(template) => {
+                for quasi in &template.quasis {
+                    if !text(quasi.value.cooked, &mut start) {
+                        return false;
+                    }
+                }
+            }
+            // Never an empty text.
+            Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => start = false,
+            // Not a literal: it may be empty (the residual: it may bring either in).
+            _ => {}
+        }
+    }
+    true
 }

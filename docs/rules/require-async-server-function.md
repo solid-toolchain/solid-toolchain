@@ -30,6 +30,9 @@ registered function. On the client, it is the reference, over the server's own H
 | rich arguments, `f(o, o)`: `if (!b) return 0; return [a, b > 1]` (reported) | the value | the value | Promise → the value |
 | `return "\uFEFFx"`, `return "a\uD800"` (silent) | the string | the string | Promise → `"x"`, `"a\uFFFD"` |
 | `return { s: "a\uD800", t: ["\uFEFFx"] }` (reported) | the value | the value | Promise → the value |
+| `return "\uFEFF" + "a,b\n" + n`, ``return `${""}\uFEFFx` ``, `return "a\uD800" + n` (silent) | the string | the string | Promise → another string |
+| ``return "a,b" + "\uFEFF" + n + `${n}\uFEFF` `` (reported) | the string | the string | Promise → the string |
+| rich arguments, `f(o, o)`, `Object.prototype.valueOf` replaced to write: `if (b > 1) return 0; return [a]` (silent) | the value | the value | rejects |
 
 So a non-`async` server function works for callers that `await` it. What differs is the
 call's result: by default, the server's in-process call returns the value and the client's
@@ -56,16 +59,21 @@ configured, as the table shows, so the message makes no claim about the server's
   (`solid_semantic::serializable`, by syntax):
   - literals, except regular expressions;
   - templates;
-  - but at the top (not inside an array or object), no string literal or template whose text
-    starts with U+FEFF or holds a lone surrogate. A top-level string goes out as a
-    `text/plain` body that the client reads as UTF-8, which drops the U+FEFF and turns the
-    surrogate into U+FFFD. The residual is a substitution or an operand that brings one in;
+  - but at the top (not inside an array or object), a string literal, template or `+` chain
+    is read part by part, in order. No literal text (a string literal's, a template quasi's)
+    may hold a lone surrogate. None may start with U+FEFF while every part before it may be
+    empty (an empty text, a substitution, an operand that is no literal): `"\uFEFF" + csv` and
+    `` `${""}\uFEFFx` `` are silent. A top-level string goes out as a `text/plain` body that
+    the client reads as UTF-8, which drops a leading U+FEFF and turns a lone surrogate into
+    U+FFFD. The residual is a substitution or an operand that is no literal and brings one in,
+    such as a parameter's string that starts with U+FEFF;
   - the results of unary, binary and update operators;
   - unbound `undefined`, `NaN` and `Infinity`;
   - array literals whose every element qualifies (holes too, no spread);
   - object literals whose every property is a data property with a literal key (no method,
-    getter, setter, spread or computed key, and no `__proto__` key; no `then` key at the top)
-    and a value that qualifies;
+    getter, setter, spread or computed key, and no `__proto__` key) and a value that
+    qualifies. At the top, no `then` key either: that is the never-a-Promise check's condition
+    (a thenable), not `serializable`'s, which accepts a nested `then`;
   - `&&`, `||`, `??`, `? :` and `,` over values of these kinds;
   - inside an array or object literal, a parameter of the function that the module cannot have
     changed. The module must be strict (a sloppy function's `f.arguments` lets any callee
@@ -80,7 +88,11 @@ configured, as the table shows, so the message makes no claim about the server's
     again. The residual is an unseen caller that hands it a `Blob`, a `File` or, under rich
     arguments, an async iterable: the server decodes these into values it does not encode
     back (probed). A user codec's plugin that decodes objects carrying their own methods is
-    residual too.
+    residual too. An inert read runs a built-in prototype's `valueOf`, `toString` or
+    `Symbol.toPrimitive` on the argument (`x > 1`, `` `${x}` ``, `k in x`), so a parameter is
+    accepted only where the module writes through no built-in prototype
+    (`CheckCx::intrinsics`, F4: such a write touches every group). A replacement in another
+    module is the unseen caller's premise, as a replaced `toJSON` already breaks any result.
 
   Anything else is silent: a function, a class, a call, `new`, a member, `this`, a regular
   expression, any other binding (a local or an import may hold a function), and a getter

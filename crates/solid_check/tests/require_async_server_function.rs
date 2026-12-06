@@ -153,6 +153,15 @@ fn strings_the_client_reads_back() {
         "export function f(x: number) { \"use server\"; return `\\uFEFF${x}`; }",
         "export function f(x: number) { \"use server\"; return `${x}\\uDC00`; }",
         "export function f(x: number) { \"use server\"; return x ? \"\\uFEFF\" : 1; }",
+        // A later part starts the string when every part before it may be empty (Opus review
+        // round 2, B2).
+        "export function f() { \"use server\"; return `${\"\"}\\uFEFFx`; }",
+        "export function f(n: number) { \"use server\"; return `${n > 5 ? \"a\" : \"\"}\\uFEFFx`; }",
+        "export function f(n: number) { \"use server\"; return \"\\uFEFF\" + \"a,b\\n\" + n; }",
+        "export function f() { \"use server\"; return \"\\uFEFF\" + \"x\"; }",
+        "export function f(n: string) { \"use server\"; return n + \"\" + (\"\\uFEFF\" as string); }",
+        "export function f(n: number) { \"use server\"; return \"a\\uD800\" + n; }",
+        "export function f(n: number) { \"use server\"; return n + `${n}\\uDC00`; }",
     ] {
         assert_none(RULE, source);
     }
@@ -161,6 +170,9 @@ fn strings_the_client_reads_back() {
         "export function f() { \"use server\"; return \"x\\uFEFF\\uD83D\\uDE00\"; }",
         "export function f() { \"use server\"; return { s: \"\\uD800\", t: [\"\\uFEFF\"] }; }",
         "export function f(x: number) { \"use server\"; return `a${x}\\uFEFF`; }",
+        "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n; }",
+        "export function f(n: number) { \"use server\"; return 1 + \"\\uFEFF\" + n; }",
+        "export function f(n: number) { \"use server\"; return n - 1 + 2; }",
     ] {
         assert_eq!(heads(source).len(), 1, "{source}");
     }
@@ -225,6 +237,10 @@ fn parameters_the_module_cannot_change() {
         "export function f(a: any, { o }: any) { \"use server\"; return [a, o]; }",
         "export function f(a: any, ...r: any[]) { \"use server\"; r[0].m = () => 1; return [a]; }",
         "export function f(a: any, ...r: any[]) { \"use server\"; return [a]; }",
+        // A built-in prototype written: an inert read may run the replaced method (round 2, N1).
+        "Object.prototype.valueOf = function () { (this as any).m = () => 1; return 0; };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+        "Object.prototype.toString = function () { (this as any).m = () => 1; return \"\"; };\nexport function f(a: any, b: any) { \"use server\"; if (b in {}) return 0; return [a]; }",
+        "Object.defineProperty(Object.prototype, Symbol.toPrimitive, { value() { return 0; } });\nexport function f(x: any) { \"use server\"; return [x, `${x}`]; }",
         // Not a plain parameter: a default, a pattern, a rest, `arguments`, a redeclaration.
         "export function f(x = () => 1) { \"use server\"; return [x]; }",
         "export function f({ x }: any) { \"use server\"; return [x]; }",
