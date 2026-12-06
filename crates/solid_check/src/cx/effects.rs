@@ -99,7 +99,12 @@ impl Effects<'_, '_, '_> {
 
     /// The oracle for `ask`, with the steps the caller accepts (`Oracle::allow`), handed to
     /// `run`: its answers are the caller's own, never kept.
-    pub fn allowing<R>(&self, ask: Ask, allow: &Allow, run: impl FnOnce(&Oracle<'_>) -> R) -> R {
+    pub fn allowing<R>(
+        &self,
+        ask: Ask,
+        allow: &Allow<'_>,
+        run: impl FnOnce(&Oracle<'_>) -> R,
+    ) -> R {
         self.with(ask, Some(allow), None, run)
     }
 
@@ -133,7 +138,7 @@ impl Effects<'_, '_, '_> {
     fn with<R>(
         &self,
         ask: Ask,
-        allow: Option<&Allow>,
+        allow: Option<&Allow<'_>>,
         vouched: Option<&dyn Fn(SymbolId) -> bool>,
         run: impl FnOnce(&Oracle<'_>) -> R,
     ) -> R {

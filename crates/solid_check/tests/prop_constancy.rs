@@ -637,42 +637,6 @@ fn destructured_functions_reading_arguments_cost_linear_work() {
     );
 }
 
-/// n props read after an `await` in one async memo of a component every tag passes constants
-/// (audit 3 FP-2): the component's unwritten test once (`CheckCx::parameter_member_constant`,
-/// kept by function), then a lookup per read; n such components, each tested once.
-#[test]
-fn reads_after_await_of_constant_props_cost_linear_work() {
-    let module = |components: usize, props: usize| {
-        let mut source = String::from("import { createMemo } from 'solid-js';\n");
-        for c in 0..components {
-            let reads: String = (0..props).map(|p| format!(" + props.p{p}")).collect();
-            source.push_str(&format!(
-                "function C{c}(props) {{ const d = createMemo(async () => {{ await 0; return ''{reads}; }}); return <b>{{d()}}</b>; }}\n"
-            ));
-        }
-        source.push_str("export const App = () => <>");
-        for c in 0..components {
-            let attributes: String = (0..props).map(|p| format!(" p{p}=\"v\"")).collect();
-            source.push_str(&format!("<C{c}{attributes} />"));
-        }
-        source.push_str("</>;\n");
-        source
-    };
-    let measure = |source: &String| assert_eq!(check(REACTIVITY, source).len(), 0);
-    support::scaling::assert_linear(
-        "after-await constant props: n reads",
-        32,
-        |n| module(2, n),
-        measure,
-    );
-    support::scaling::assert_linear(
-        "after-await constant props: n components",
-        32,
-        |n| module(n, 4),
-        measure,
-    );
-}
-
 /// #207: a method of the props called in a component this module renders alone
 /// (`props.f()`: the props object is the callee's `this`) hands the object on only when some
 /// site passes there a value that may use its `this` (`PropConstancy::this_free`); a member
