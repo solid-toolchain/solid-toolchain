@@ -553,7 +553,7 @@ impl Oracle<'_> {
     /// [`Oracle::first_abrupt`] once the module has loaded (ruling L): the first step, among
     /// those not rooted in a foreign import ([`Oracle::foreign`]), that may complete abruptly.
     /// A step rooted in one reads that import, or reads a member of, calls, constructs, tags a
-    /// template with, converts or destructures a value of that module's ([`Items::root`]): what
+    /// template with, converts or destructures a value of that module's (the walk's `Items::root`): what
     /// it runs is the other module's code, which behaves normally (ruling I), and its binding is
     /// initialized wherever the importer's evaluation reaches this module (an import cycle is the
     /// premise's gap). Everything this module evaluates for such a step (an argument, a local
