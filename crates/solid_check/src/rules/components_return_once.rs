@@ -39,6 +39,19 @@
 //! component the module does not render alone (`CheckCx::renders_alone`); a signal's read
 //! there is not.
 //!
+//! A derived accessor's call (fact C7, `Slots::derived`: `const on = () => open()`) in an `if`'s
+//! test is evidence only through fact F2 (`CheckCx::flips_choice`, `solid_semantic::writes`):
+//! the plain signal it reads is created by the component (exported, rendered only by its
+//! importer) with a primitive literal, and a write of the other truthiness provably commits
+//! after the run read it (a lone pointer listener of the returned calm template, or a timer
+//! the run registers), with nothing in the module able to stop the write; the run takes one
+//! early `return` and, with the signal at its other literal, would take another. Each of the
+//! two is reported when it is an early return and the two render different output
+//! ([`outputs_differ`]: single native elements of different tags, the other's markup static).
+//! A final `return on() ? a : b` is not answered by F2 (it proves only a returned template):
+//! silent. F2's premises are the owner's: the importer renders the component and keeps it
+//! mounted; a user's pointer reaches the listener; the unseen parent's props complete.
+//!
 //! The lifetime premise: every report assumes the component may still be mounted when the
 //! source changes (Solid's contract: a component lives while its sources change). One its
 //! parent unmounts first (a `<Show>` closed before the write) is reported too: whether a caller
@@ -80,6 +93,7 @@ use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 use solid_semantic::snapshots::Captures;
+use solid_semantic::writes::{QUIET_TAGS, RENDERS, branches_differ};
 
 use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
@@ -169,19 +183,29 @@ impl<'a> Scan<'_, '_, 'a> {
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
+            derived: Vec::new(),
+            flip_candidates: Vec::new(),
+            getters: Vec::new(),
             evidence: &evidence,
         };
         for statement in live {
             returns.visit_statement(statement);
         }
+        let flipped = self.flipped(
+            component,
+            statements,
+            &returns.flip_candidates,
+            &returns.getters,
+        );
         let early = returns
             .found
             .iter()
             .filter(|(span, _)| last.is_none_or(|last| last.span != *span))
             .count();
         for (span, changes) in returns.found {
-            // Reported only where a condition deciding it is proven to change.
-            if !changes {
+            // Reported only where a condition deciding it is proven to change, or where fact
+            // F2 proves the run would now take another `return` ([`Scan::flipped`]).
+            if !changes && !flipped.contains(&span) {
                 continue;
             }
             if last.is_none_or(|last| last.span != span) {
@@ -231,6 +255,45 @@ impl<'a> Scan<'_, '_, 'a> {
             _ => return,
         };
         self.found.push((argument.span(), CONDITIONAL, suggestions));
+    }
+
+    /// The early returns fact F2 proves a flip moves the run to or from (`CheckCx::flips_choice`,
+    /// `solid_semantic::writes`): of `candidates` (each under an `if` whose test calls a
+    /// derived accessor reading one of `getters`, [`Returns::derived`]), the `return` the
+    /// component's first run takes and the different one a run would take once the signal's
+    /// write committed, a write F2 proves runs after the run read it (a pointer listener of the
+    /// returned template, a timer). Only where both `return`s render different output
+    /// ([`outputs_differ`]): the stale branch shows. One F2 question per signal, at most
+    /// [`ASKED`] per component, asked only when there is a candidate.
+    fn flipped(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        statements: &[Statement<'a>],
+        candidates: &[Span],
+        getters: &[SymbolId],
+    ) -> Vec<Span> {
+        let mut flipped = Vec::new();
+        if candidates.is_empty() {
+            return flipped;
+        }
+        let cx = self.cx;
+        let Some(owner) = cx.calls().function(component.node_id()) else {
+            return flipped;
+        };
+        for &getter in getters {
+            let Some(choice) = cx.flips_choice(getter, owner) else {
+                continue;
+            };
+            if !outputs_differ(cx, statements, choice.taken, choice.other) {
+                continue;
+            }
+            flipped.extend(
+                [choice.taken, choice.other]
+                    .into_iter()
+                    .filter(|span| candidates.contains(span)),
+            );
+        }
+        flipped
     }
 
     /// Reads the component's props objects into [`Scan::props`], once a fix is to be built:
@@ -1334,6 +1397,153 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
     }
 }
 
+/// How many signals one component asks fact F2 about ([`Scan::flipped`]): each question visits
+/// the module.
+const ASKED: usize = 2;
+
+/// Whether the `return`s at `taken` and `other` (two `return` statements of the component's own
+/// code, in `statements`) render different output, in every build: each returns a single
+/// native element (`<b>…</b>`, through parentheses and TypeScript's wrappers) of a different
+/// tag, both tags of fact F2's [`RENDERS`] or [`QUIET_TAGS`] (flow and phrasing elements, and
+/// a few void ones, a parser never renames or drops, whatever their parent), C8's `same_tree` telling the two elements apart
+/// ([`branches_differ`]); and the other's element evaluates nothing ([`inert_root`]): F2 proves
+/// only the entry into that `return`, so its expression must complete, as a template of static
+/// markup and listener functions does. The first run's template is F2's (calm). Never read off
+/// the syntax tree beyond the root tags: `<b>x</b>` and `<b>{"x"}</b>` render alike.
+fn outputs_differ(
+    cx: &CheckCx<'_, '_>,
+    statements: &[Statement<'_>],
+    taken: Span,
+    other: Span,
+) -> bool {
+    let root = |span: Span| {
+        let mut found = ReturnAt { span, found: None };
+        for statement in statements {
+            if found.found.is_some() {
+                break;
+            }
+            found.visit_statement(statement);
+        }
+        match found.found? {
+            Expression::JSXElement(element) => Some(element),
+            _ => None,
+        }
+    };
+    let (Some(taken), Some(other)) = (root(taken), root(other)) else {
+        return false;
+    };
+    fn tag<'e>(element: &'e JSXElement<'_>) -> Option<&'e str> {
+        match &element.opening_element.name {
+            JSXElementName::Identifier(tag) => Some(tag.name.as_str()),
+            _ => None,
+        }
+    }
+    let (Some(a), Some(b)) = (tag(taken), tag(other)) else {
+        return false;
+    };
+    let render = cx.render_config();
+    let rendered = |tag: &str| {
+        (RENDERS.split_ascii_whitespace().any(|word| word == tag)
+            || QUIET_TAGS.split_ascii_whitespace().any(|word| word == tag))
+            && !cx.options.universal_tag(tag)
+            && !render.may_be_universal(tag)
+    };
+    a != b
+        && rendered(a)
+        && rendered(b)
+        && inert_root(other)
+        && branches_differ(
+            solid_html::content::Context::html("div"),
+            &format!("<{a}></{a}>"),
+            &format!("<{b}></{b}>"),
+        )
+}
+
+/// Whether evaluating `root` only creates its static markup: native elements (lower case, no
+/// `-`), each attribute bare, a string, or an `on…` listener written as a function literal
+/// (whose creation completes); each child text or such an element. No `ref`, spread,
+/// namespaced attribute or expression child: nothing runs that could throw.
+fn inert_root(root: &JSXElement<'_>) -> bool {
+    let mut work = vec![root];
+    while let Some(element) = work.pop() {
+        solid_kernel::work::tick();
+        let JSXElementName::Identifier(tag) = &element.opening_element.name else {
+            return false;
+        };
+        let tag = tag.name.as_str();
+        if !tag.starts_with(|first: char| first.is_ascii_lowercase()) || tag.contains('-') {
+            return false;
+        }
+        for item in &element.opening_element.attributes {
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                return false;
+            };
+            let JSXAttributeName::Identifier(name) = &attribute.name else {
+                return false;
+            };
+            let name = name.name.as_str();
+            let listener = name.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on"));
+            let inert = match &attribute.value {
+                None | Some(JSXAttributeValue::StringLiteral(_)) => name != "ref",
+                Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                    listener
+                        && matches!(
+                            container.expression.as_expression().map(super::unwrap_ts),
+                            Some(
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                            )
+                        )
+                }
+                Some(_) => false,
+            };
+            if !inert {
+                return false;
+            }
+        }
+        for child in &element.children {
+            match child {
+                JSXChild::Text(_) => {}
+                JSXChild::Element(child) => work.push(child),
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// The argument of the `return` statement at `span`, in the component's own code (not a
+/// function's inside it).
+struct ReturnAt<'b, 'a> {
+    span: Span,
+    found: Option<&'b Expression<'a>>,
+}
+
+impl<'b, 'a> ReturnAt<'b, 'a> {
+    fn visit_statement(&mut self, statement: &'b Statement<'a>) {
+        let mut work = vec![statement];
+        while let Some(statement) = work.pop() {
+            solid_kernel::work::tick();
+            if !(statement.span().start <= self.span.start && self.span.end <= statement.span().end) {
+                continue;
+            }
+            match statement {
+                Statement::ReturnStatement(ret) if ret.span == self.span => {
+                    self.found = ret.argument.as_ref().map(super::unwrap_ts);
+                    return;
+                }
+                Statement::BlockStatement(block) => work.extend(&block.body),
+                Statement::IfStatement(branch) => {
+                    work.push(&branch.consequent);
+                    work.extend(&branch.alternate);
+                }
+                Statement::LabeledStatement(labeled) => work.push(&labeled.body),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The deepest an expression is followed for [`settled_at`]: past it, not settled.
 const SETTLED_DEPTH: usize = 32;
 
@@ -1511,6 +1721,13 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     /// For each enclosing statement that decides whether the return runs: whether what decides
     /// it is proven able to change.
     conditions: Vec<bool>,
+    /// For each enclosing `if` no changing condition decides whose test calls a derived
+    /// accessor reading a plain signal (fact C7, `Slots::derived`): that signal, for fact F2.
+    derived: Vec<SymbolId>,
+    /// The returns under such an `if` ([`Returns::derived`]) and no changing condition, and
+    /// the signals read there (at most [`ASKED`]): F2's candidates ([`Scan::flipped`]).
+    flip_candidates: Vec<Span>,
+    getters: Vec<SymbolId>,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
 }
 
@@ -1554,6 +1771,21 @@ impl Returns<'_, '_, '_, '_, '_> {
         walk(self);
         self.conditions.pop();
     }
+
+    /// The plain signal `test` reads through a derived accessor's call whenever it runs
+    /// (`Slots::derived`, fact C7), where no certain read of a changing source is found
+    /// (main's evidence, [`Evidence::changes`], is not): an accessor's, never a memo's or a
+    /// store's. Fact F2 then decides ([`Scan::flipped`]).
+    fn derived_getter(&self, test: &Expression<'_>) -> Option<SymbolId> {
+        let slots = self.evidence.cx.slots(test);
+        if slots.certain.is_some() {
+            return None;
+        }
+        slots
+            .derived
+            .filter(|evidence| evidence.kind == Tracked::Accessor)
+            .map(|evidence| evidence.symbol)
+    }
 }
 
 impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
@@ -1563,6 +1795,14 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         let changes = self.conditions.iter().any(|changes| *changes);
+        if !changes && !self.derived.is_empty() {
+            self.flip_candidates.push(statement.span);
+            for &getter in &self.derived {
+                if self.getters.len() < ASKED && !self.getters.contains(&getter) {
+                    self.getters.push(getter);
+                }
+            }
+        }
         self.found.push((statement.span, changes));
         walk::walk_return_statement(self, statement);
     }
@@ -1584,6 +1824,14 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
                     .alternate
                     .as_ref()
                     .is_some_and(|alternate| self.changing_choice(alternate)));
+        let derived = if changes || truthy.is_some() {
+            None
+        } else {
+            self.derived_getter(&statement.test)
+        };
+        if let Some(getter) = derived {
+            self.derived.push(getter);
+        }
         self.condition(changes, |this| {
             if truthy != Some(false) {
                 this.visit_statement(&statement.consequent);
@@ -1594,6 +1842,9 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
                 this.visit_statement(alternate);
             }
         });
+        if derived.is_some() {
+            self.derived.pop();
+        }
     }
 
     fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {

@@ -1027,3 +1027,125 @@ fn section_s_rows_are_silent() {
         assert!(check(RULE, &source).is_empty(), "{row}");
     }
 }
+
+/// Facts C7 and F2 (#70 item 3): a call of a derived accessor whose body makes a changing read
+/// whenever it runs (`Slots::derived`) re-runs the class where fact F2 proves the plain signal
+/// flips after the component's run read it (`CheckCx::flips`). Its own module: F2 declines
+/// anything the shared prelude does (a memo's compute reading a signal). Runtime: `solid_equiv`
+/// `writes` `consumers_hold_at_runtime` (six builds).
+#[test]
+fn a_derived_accessors_call_re_runs_the_class() {
+    let el = |accessors: &str, class: &str, rest: &str| {
+        format!(
+            "import {{ createSignal, createMemo, untrack, flush, Show }} from 'solid-js';\nexport function El() {{\nconst [o, setO] = createSignal(false);\nconst [c, setC] = createSignal(0);\n{accessors}\nreturn <div class={{{class}}}>{rest}</div>;\n}}"
+        )
+    };
+    let on = "`btn ${on() ? 'active' : ''}`";
+    let read = "{on() ? 'y' : 'n'}";
+    let button = format!("<button onClick={{() => setO(true)}}>x</button>{read}");
+    let open = "const on = () => o();";
+    for source in [
+        el(open, on, &button),
+        el("const on = () => !o();", on, &button),
+        el(
+            open,
+            on,
+            "<button onClick={() => setO(true)}>x</button>{o() ? 'y' : 'n'}",
+        ),
+    ] {
+        assert_eq!(reports(&source), 1, "{source}");
+    }
+    let silent = [
+        // F2 counts a read in the returned template's children only, and a calm template
+        // holds no `+`, comparison or other call (not proven: recall).
+        el(open, on, "<button onClick={() => setO(true)}>x</button>"),
+        el(open, "'btn ' + (on() ? 'active' : '')", &button),
+        el(
+            "const many = () => c() > 1;",
+            "`btn ${many() ? 'many' : ''}`",
+            "<button onClick={() => setC(2)}>x</button>{many() ? 'y' : 'n'}",
+        ),
+        // Not a derived accessor read where it is initialized.
+        el("const on = () => o(); untrack(on);", on, &button),
+        el(
+            "const on = () => o(); const m2 = createMemo(on);",
+            on,
+            &button,
+        ),
+        el("let on = () => o();", on, &button),
+        el("const on = () => { return o(); };", on, &button),
+        el(
+            "const inner = () => o(); const on = () => inner();",
+            on,
+            &button,
+        ),
+        el(open, "`btn ${on(1) ? 'active' : ''}`", &button),
+        el(open, "`btn ${on?.() ? 'active' : ''}`", &button),
+        el(
+            "let x = Math.random() > 0.5; const on = () => (x ? o() : false);",
+            on,
+            &button,
+        ),
+        // A memo that re-runs to the same value; JSX in the body.
+        el(
+            "const m = createMemo(() => { o(); return true; }); const on = () => m();",
+            on,
+            &button,
+        ),
+        el("const on = () => (<i />, o());", on, &button),
+        // No write provably changes it after the read (C7 round 1).
+        el("if (false) setO(true); const on = () => o();", on, read),
+        el("setO(true); flush(); const on = () => o();", on, &button),
+        el(
+            open,
+            on,
+            &format!("<button onClick={{() => setO(false)}}>x</button>{read}"),
+        ),
+        el(
+            open,
+            on,
+            &format!("<button onClick={{() => setC(1)}}>x</button>{read}"),
+        ),
+        // Something may stop the event, or no pointer reaches the listener (C7 rounds 2 and
+        // 3, the open findings: the class element's ancestors, a string handler).
+        el(
+            open,
+            on,
+            &format!(
+                "<p ref={{(el) => el.addEventListener('click', (e) => e.stopPropagation(), true)}} />{button}"
+            ),
+        ),
+        el(open, on, &format!("<Show when={{true}}>x</Show>{button}")),
+        el(
+            open,
+            on,
+            &format!("<template><button onClick={{() => setO(true)}}>x</button></template>{read}"),
+        ),
+        el(
+            open,
+            on,
+            &format!("<p hidden><button onClick={{() => setO(true)}}>x</button></p>{read}"),
+        ),
+        el(
+            open,
+            on,
+            &format!("<p onclick=\"event.stopPropagation()\">{button}</p>"),
+        ),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function El() {{\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={{{on}}} onClick={{() => setO(false)}}>{button}</div>;\n}}"
+        ),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function El() {{\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <p><input class={{{on}}} type=\"hidden\" onClick={{() => setO(true)}} />{read}</p>;\n}}"
+        ),
+        // A signal of the module (another run's write); a component the module renders.
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nexport const El = () => <div class={{{on}}} onClick={{() => setO(true)}}>{read}</div>;"
+        ),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nfunction El() {{\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={{{on}}}>{button}</div>;\n}}\nexport const Page = () => <El />;"
+        ),
+    ];
+    for source in silent {
+        assert_eq!(reports(&source), 0, "{source}");
+    }
+}

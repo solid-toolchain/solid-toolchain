@@ -34,7 +34,13 @@
 //!   one). A read through `untrack`, closed data (`const o = { on: true } as const`,
 //!   `Object.freeze`, a stylesheet import under a host that attests its bundler), a parameter,
 //!   a prop, an unproven call, a memo over constants, a signal nothing writes: not `Yes`,
-//!   silent.
+//!   silent. A call of a derived accessor whose body makes such a read whenever the call runs
+//!   (`Slots::derived`, fact C7: `const on = () => open()`, #70 item 3) re-runs it too, where
+//!   the read is a plain signal's fact F2 proves flips after the component's run read it
+//!   (`CheckCx::flips`: created in the exported component with a literal; every write the
+//!   other truthiness, in a lone pointer listener of its calm returned template or a timer it
+//!   registers; nothing in the module able to stop the write). F2's premises: the importer
+//!   renders the component and keeps it mounted, and a user's pointer reaches the listener.
 //! - **The same parts, written as a class array, leave the same class tokens in the same
 //!   order** (the printed text, FACTS2 P). The value is split into pieces: a template's quasis
 //!   and parts; a `+` chain's operands from the first one known to be a string (the operands
@@ -86,6 +92,7 @@ use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use solid_plan::effective::print::{class_array, class_item, html_space};
 use solid_plan::effective::{Mode, Sink, Sole, WritePath, WriteValue};
+use solid_semantic::calls::Tracked;
 use solid_semantic::host::{Build, OutputMode};
 use solid_semantic::values::{Admits, Const, Value};
 
@@ -159,7 +166,7 @@ impl Check for PreferStructuredClass {
         let hydrates = config.hydratable.known() != Some(&false);
         if cx.depth().is_err()
             || !structured(cx, expression, hydrates)
-            || !cx.reruns(expression).is_yes()
+            || !reruns(cx, expression)
         {
             return;
         }
@@ -208,6 +215,27 @@ impl Check for PreferStructuredClass {
             cx.report_ran_at(opening.name.span(), expression.span(), MESSAGE, Vec::new());
         }
     }
+}
+
+/// Whether `expression` (a class) re-runs on a change it reads (the evaluation fact): a
+/// certain read of a source the module shows can change (`Reruns::Yes`, `Slots::certain`), or
+/// a derived accessor's call whose body makes one (`Slots::derived`, fact C7: `const on = () =>
+/// open(); … on()`), of a plain signal fact F2 proves flips after the enclosing component's
+/// run read it (`CheckCx::flips`: a write of the other truthiness commits once the run
+/// returned, the component staying mounted). The class's effect, created with the element,
+/// read the first value; the write changes it, and the class is computed again.
+fn reruns(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> bool {
+    let slots = cx.slots(expression);
+    slots.certain.is_some()
+        || slots.derived.is_some_and(|evidence| {
+            evidence.kind == Tracked::Accessor
+                && cx
+                    .flips(
+                        evidence.symbol,
+                        cx.calls().enclosing(expression.span().start),
+                    )
+                    .is_some()
+        })
 }
 
 /// The plugin's trigger: a template or `+` holding a dynamic part, or a `.join(…)` call.
