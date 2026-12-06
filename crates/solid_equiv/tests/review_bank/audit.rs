@@ -123,6 +123,26 @@ const fn value(name: &'static str, site: &'static str) -> Snippet {
     }
 }
 
+/// [`VALUE`], `C` rendered with no prop: for a rule filtered on `executes` (research F1, #264)
+/// that reports in `C`. `executes` judges a component's props as evaluated before the component
+/// runs, and `html={on() ? …}` calls a signal (a call it does not prove returns), so it would
+/// prove no site of `C` runs, the twin's either.
+const VALUE_NO_PROPS: &str = r#"// @ts-nocheck
+import { createSignal } from "solid-js";
+const [on, setOn] = createSignal(true);
+const C = () => {
+  let v = "none";
+  @SITE@
+  return <div>{v}</div>;
+};
+export const App = () => (
+  <main>
+    <C />
+    <button onClick={() => setOn(!on())}>t</button>
+  </main>
+);
+"#;
+
 /// `solid_check/tests/reactivity.rs`'s `writes_to_props_reported` (`props.label = 'x'`), the
 /// prop passed as a literal: the props object holds it as a data property, so the write lands
 /// and the body's own read renders it. (Passed as an expression, the prop is a getter and Solid
@@ -402,10 +422,16 @@ const WIRINGS: &[Wiring] = &[
     Wiring {
         rule: "solid/prefer-structured-class",
         claim: "the class string is written again whole on every change",
-        cases: &[case(value(
-            "prefer-structured-class/template",
-            r#"v = <div class={`a ${on() ? "b" : "c"}`} />;"#,
-        ))],
+        cases: &[case(Snippet {
+            element: Some("<C />"),
+            gated: true,
+            ..Snippet::new(
+                "prefer-structured-class/template",
+                VALUE_NO_PROPS,
+                r#"v = <div class={`a ${on() ? "b" : "c"}`} />;"#,
+                At::Function,
+            )
+        })],
         rows: ROWS,
         skip: &[],
         hosting: Hosting::Dom,

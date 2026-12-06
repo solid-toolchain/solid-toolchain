@@ -328,13 +328,16 @@ const PROBES: &[Probe] = &[
         Expect::Fresh,
     ),
     // sol-pr33 #2: a class only the server renders, behind a read that proves the re-run.
+    // Reported where nothing hydrates before research F1; silent since (#264): the module's
+    // `createSignal(isServer)` reads an import `executes` does not vouch for in this host, so
+    // the module is not proven to complete and `App` is no entry (a recall loss).
     Probe {
         declarations: "const [server] = createSignal(isServer);",
         ..probe(
             "server-only-after",
             r#"`base ${read() ? "later" : server() ? "server" : "client"}`"#,
             r#"["base ", read() ? "later" : server() ? "server" : "client"]"#,
-            Expect::Fresh,
+            Expect::Silent,
         )
     },
     probe(
@@ -768,8 +771,40 @@ fn host(hydratable: Option<bool>, effect_wrapper: bool) -> RenderConfig {
     }
 }
 
-/// Whether the rule reports on `source` under the host configuration `render`.
+/// The module the rule reads for the probe module `source` (any placement): the runner's own
+/// top-level code left out, which `executes` (research F1) does not prove completes (the
+/// `isServer` read, the states read by index, the timer, the section's `ref` and `data-from`),
+/// so the exported `App` is an entry the client build runs; the signals start from no state.
+/// The rule filters on `executes` (#264): with the runner's code, it would prove no element
+/// is created. The runner runs `source` itself.
+fn checked(source: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in source.lines() {
+        if line.starts_with("const __at = ") || line == "setTimeout(__step);" {
+            continue;
+        }
+        lines.push(
+            line.replace("__states[(__at + 3) % __states.length]", "null")
+                .replace("__states[(__at + 2) % __states.length]", "null")
+                .replace("__states[__at]", "null")
+                .replace(
+                    r#"<section data-from={isServer ? "server" : "client"} ref={(el: any) => (__el = el.firstChild)}>"#,
+                    "<section>",
+                ),
+        );
+    }
+    let checked = lines.join("\n");
+    assert!(
+        !checked.contains("__at") && !checked.contains("<section data-from"),
+        "{checked}"
+    );
+    checked
+}
+
+/// Whether the rule reports on `source` (as [`checked`] reads it) under the host configuration
+/// `render`.
 fn reported(source: &str, render: &RenderConfig) -> bool {
+    let source = &checked(source);
     let allocator = Allocator::default();
     let document = Document::new(source, "probe.tsx");
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
@@ -1062,7 +1097,8 @@ fn reported_shapes_render_the_same_as_their_structured_form() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(reported_probes >= 25, "{reported_probes} reported probes");
-    assert!(fresh_probes >= 3, "{fresh_probes} fresh-only probes");
+    // 3 before research F1 (#264): `server-only-after` is a recall loss (above).
+    assert!(fresh_probes >= 2, "{fresh_probes} fresh-only probes");
     assert!(witnesses >= 50, "{witnesses} witnesses");
 }
 
@@ -1206,10 +1242,15 @@ fn reported_shapes_hold_in_other_placements_and_in_dev_output() {
                 progress: false,
             };
             let results = run(&cases, &config);
+            // Under `<Show>`'s children or in a `<For>` callback, silent since research F1
+            // (#264): neither is an entry `executes` follows (a component's children are
+            // deferred; a callback is F2's), so it proves no element there is created (recall
+            // losses: each re-ran below).
+            let lost = matches!(*name, "in-show" | "in-for");
             for (index, probe) in probes.iter().enumerate() {
                 let id = format!("{backend} {name} {}", probe.id);
-                if !reported(&sources[index * initials.len() * 2], &host(None, true)) {
-                    failures.push(format!("{id}: not reported"));
+                if reported(&sources[index * initials.len() * 2], &host(None, true)) == lost {
+                    failures.push(format!("{id}: reported {}", !lost));
                 }
                 for (step, initial) in initials.iter().enumerate() {
                     let at = (index * initials.len() + step) * 2;
