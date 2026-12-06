@@ -42,7 +42,10 @@
 //!    children, a native element's expression container: `Completion::deferred`), and not in
 //!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
 //!    in a destructuring pattern (`Completion::reordered`: it runs after the value it
-//!    destructures, written after it).
+//!    destructures, written after it). A pattern a declarator with an initializer binds, or a
+//!    parameter's, asked at exactly its span, is asked where its own step runs
+//!    (`Completion::anchor`): once the initializer (the parameter's default, the parameters
+//!    before it) is evaluated, so `function C({ label })` runs whenever `C` is invoked.
 //!
 //!    The node is the span without the parentheses enclosing all of it ([`unwrapped`]: the
 //!    parser keeps none, so a `(` lies outside the operand's interval in the mode facts).
@@ -50,7 +53,14 @@
 //!    completes normally ([`crate::effects::Oracle::completes`] on the chain that reached the
 //!    function), the node's own operands included: only its own step is not judged (a step
 //!    counts when it ends before the node, or ends with it and starts inside it:
-//!    [`crate::effects::before`]).
+//!    [`crate::effects::before`]). Outside the getters the compiler wraps a local component's
+//!    props and children in (`Completion::getter`), their steps are not judged: they run when
+//!    the component reads them, never before its body starts, and the tag's own step comes
+//!    before anything after it. Inside one, every step before the node is.
+//!
+//! **Creation** ([`Executes::created`]): a function is created where the expression that
+//! creates it, or its declaration, is written: points 1–3 at that place in the code holding it.
+//! [`Executes::of`] at a function's own span is about its invocation, not its creation.
 //!
 //! **Cost.** Once per build and module, lazily: one pass over the module's sites from the
 //! entries, each function entered once (by the first chain found, a stack of sites in their
@@ -200,6 +210,9 @@ pub struct Chains {
     reached: Vec<bool>,
     via: Vec<Option<(FnId, u32)>>,
     first: Vec<Option<Runs>>,
+    /// The first outside the getters of local components' props and children
+    /// (`Oracle::first_abrupt_eager`).
+    eager: Vec<Option<Runs>>,
     /// Entered and not yet spread from, in order.
     pending: Vec<FnId>,
 }
@@ -211,6 +224,7 @@ impl Chains {
             reached: vec![false; count],
             via: vec![None; count],
             first: vec![None; count],
+            eager: vec![None; count],
             pending: Vec::new(),
         }
     }
@@ -227,11 +241,19 @@ impl Chains {
     ) {
         self.reached[function.index()] = true;
         self.via[function.index()] = via;
-        let first = {
+        let (first, eager) = {
             let chain = |function: FnId| self.via[function.index()];
-            oracle.first_abrupt(completion, function, Some(&chain), ask)
+            let first = oracle.first_abrupt(completion, function, Some(&chain), ask);
+            let eager = match &first {
+                Some(runs) if completion.getter(runs.span) => {
+                    oracle.first_abrupt_eager(completion, function, Some(&chain), ask)
+                }
+                other => other.clone(),
+            };
+            (first, eager)
         };
         self.first[function.index()] = first;
+        self.eager[function.index()] = eager;
         self.pending.push(function);
     }
 
@@ -251,7 +273,6 @@ impl Chains {
         let mut stack = std::mem::take(&mut self.pending);
         while let Some(function) = stack.pop() {
             solid_kernel::work::tick();
-            let first = self.first(function).map(|runs| runs.span);
             for site in calls.sites_from(function) {
                 solid_kernel::work::tick();
                 let to = site.to;
@@ -259,7 +280,9 @@ impl Chains {
                     continue;
                 }
                 let evaluated = Span::new(site.span.start, completion.site_end(site));
-                if first.is_some_and(|first| before(first, evaluated))
+                if self
+                    .first_at(completion, function, evaluated)
+                    .is_some_and(|first| before(first.span, evaluated))
                     || completion.looped(calls, site.span.start)
                     || completion.reordered(site.span)
                     || (oracle.reach)(site.span) != Run::Runs
@@ -289,6 +312,17 @@ impl Chains {
         self.first[function.index()].as_ref()
     }
 
+    /// [`Chains::first`] for the node at `span` in that function: outside the getters of local
+    /// components' props and children (`Completion::getter`), the first step outside them
+    /// (a getter runs when the component reads it, not before its tag's step).
+    pub fn first_at(&self, completion: &Completion, function: FnId, span: Span) -> Option<&Runs> {
+        if completion.getter(span) {
+            self.first(function)
+        } else {
+            self.eager[function.index()].as_ref()
+        }
+    }
+
     /// `function` is reached, and its own code runs to the node at `span` with nothing before
     /// it that may complete abruptly, outside its loops and `catch` clauses.
     pub fn runs_to(
@@ -300,7 +334,7 @@ impl Chains {
     ) -> bool {
         self.reached(function)
             && self
-                .first(function)
+                .first_at(completion, function, span)
                 .is_none_or(|runs| !before(runs.span, span))
             && !completion.looped(calls, span.start)
             && !completion.reordered(span)
@@ -425,7 +459,7 @@ impl Executes {
                 || info.derived
                 || completion.lazy(callback)
                 || chains
-                    .first(holder)
+                    .first_at(completion, holder, site)
                     .is_some_and(|runs| runs.span.start < site.start)
                 || completion.looped(calls, site.start)
                 || completion.reordered(site)
@@ -456,6 +490,48 @@ impl Executes {
         span: Span,
     ) -> Exec {
         let function = calls.enclosing(span.start);
+        match completion.anchor(span) {
+            // The pattern itself runs where its own step does: after the value it destructures.
+            Some(anchor) => self.at(calls, completion, oracle, function, anchor, true),
+            None => self.at(calls, completion, oracle, function, span, false),
+        }
+    }
+
+    /// Whether `function` is created at least once (the expression that creates it is
+    /// evaluated, or the declaration is reached): the node that creates it, at its place in
+    /// the code holding it, runs ([`Executes::of`]'s points 1–3 there, the holder's invocation
+    /// included). A declaration counts at its place: it is created earlier, at the entry of
+    /// its scope, so the answer is never wrong, only missed. A class member, the class's
+    /// (`Kind::Class`: not proven): `Unknown`. The module is loaded by the build: `Proven`.
+    /// Whether it is then invoked is [`Executes::of`]'s question at a node of its own code.
+    pub fn created(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        function: FnId,
+    ) -> Exec {
+        let info = calls.get(function);
+        let Some(holder) = info.parent else {
+            return Exec::Proven;
+        };
+        if calls.get(holder).kind == FunctionKind::Class {
+            return Exec::Unknown(Why::Invoked(holder));
+        }
+        self.at(calls, completion, oracle, holder, info.span, false)
+    }
+
+    /// Whether the node at `span` in `function`'s own code runs; `anchored`: a pattern at
+    /// its [`Completion::anchor`] (it is not reordered there).
+    fn at(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        function: FnId,
+        span: Span,
+        anchored: bool,
+    ) -> Exec {
         if !self.chains.reached(function) {
             return Exec::Unknown(Why::Invoked(function));
         }
@@ -466,13 +542,13 @@ impl Executes {
         if completion.deferred(span) {
             return Exec::Unknown(Why::Deferred);
         }
-        if completion.looped(calls, span.start) {
+        if completion.looped_in(calls, function, span.start) {
             return Exec::Unknown(Why::Looped);
         }
-        if completion.reordered(span) {
+        if !anchored && completion.reordered(span) {
             return Exec::Unknown(Why::Reordered);
         }
-        match self.chains.first(function) {
+        match self.chains.first_at(completion, function, span) {
             Some(runs) if before(runs.span, span) => Exec::Unknown(Why::Abrupt(runs.clone())),
             _ => Exec::Proven,
         }

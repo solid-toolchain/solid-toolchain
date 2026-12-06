@@ -73,6 +73,17 @@
 //! containers) is [`Completion::deferred`]; whether it sits in a destructuring pattern (it runs
 //! after the value, written after it) is [`Completion::reordered`].
 //!
+//! A destructuring pattern's own step (the properties it reads, the iterator it takes) ends
+//! with the declarator or parameter binding it ([`Completion::anchor`]): after its initializer
+//! or default, written after it. A nested pattern's step, a default's and a computed key's
+//! keep their own spans (each runs before the rest of the outer pattern). The getters the
+//! compiler wraps a local component's dynamic props and children in are recorded
+//! ([`Completion::getter`]): [`Oracle::first_abrupt_eager`] leaves their steps out. What a
+//! function nested in any component's getter prop or child (or `ref`) reads of a function's
+//! `let`, `const`, class or parameter declared outside it is a step of the function holding the
+//! tag, at the getter, in the server builds only ([`Hazard::Hoisted`]: `hoistProps` passes it to
+//! the props constructor).
+//!
 //! # Order
 //!
 //! Whether a module function returns is decided once per build and kept, and never depends on
@@ -105,6 +116,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Ask, Builds, Kind, Oracle, Runs};
 use crate::calls::{Calls, FnId, FunctionKind, Site, SolidPrimitive};
 use crate::imports::Imports;
+use crate::jsx::{JsxFacts, component_child_kept};
 use crate::modes::Run;
 
 /// The longest chain of calls of module functions below a function proven to return.
@@ -165,6 +177,13 @@ enum Hazard {
     /// A read the list does not prove, recorded apart for a caller that vouches for it
     /// ([`Oracle::completes_vouched`]); `Abrupt` everywhere else, as before it was recorded.
     Read(Read),
+    /// A `let`, `const`, class or parameter a function nested in a component's getter prop or
+    /// children reads, declared outside the getter and not at module level: outside the client
+    /// build, the SSR compiler's `hoistProps` passes it to the props constructor, read at the
+    /// tag (`crates/solid_emit_ssr/src/hoist.rs`, whose `Scan` collects references at any
+    /// depth). Recorded in the function holding the tag, at the getter: in its temporal dead
+    /// zone unless initialized first; nothing in the client build.
+    Hoisted(SymbolId),
 }
 
 /// A read the list does not prove completes normally ([`Hazard::Read`]): only a caller that
@@ -231,6 +250,9 @@ enum Primitive {
 struct Item {
     span: Span,
     hazard: Hazard,
+    /// In a getter the compiler wraps a local component's prop or children in
+    /// ([`Completion::getter`]).
+    getter: bool,
 }
 
 /// What a module function's proof found ([`Oracle::returns`]).
@@ -261,6 +283,12 @@ pub struct Completion {
     /// evaluates (computed keys, defaults, member targets) runs after the value it destructures,
     /// written after it (`const { [k]: x } = t()`, `[o[k]] = t()`, a default).
     reordered: Vec<Span>,
+    /// The patterns a declarator with an initializer binds, and the parameters' own: each
+    /// pattern's start, its end, and where its own step ends ([`Completion::anchor`]).
+    anchors: FxHashMap<u32, (u32, u32)>,
+    /// The getters the compiler wraps a local component's props and children in, the
+    /// outermost only, in source order ([`Completion::getter`]).
+    getters: Vec<Span>,
     /// Where a site's evaluation ends, by the site's start: a function literal given to a call
     /// runs after the call's arguments, a component after its element's props.
     ends: FxHashMap<u32, u32>,
@@ -279,14 +307,17 @@ pub struct Completion {
 }
 
 impl Completion {
-    /// The record of `program`, whose call graph is `calls` and imports `imports`; `meta_env`:
-    /// the host attests Vite replaces `import.meta.env.*`. One walk of the program: callers
-    /// keep it under the depth gate (a module whose `calls` is opaque is never asked).
+    /// The record of `program`, whose call graph is `calls`, imports `imports` and JSX facts
+    /// `jsx` (whether a component's prop or child is dynamic: [`Completion::getter`]);
+    /// `meta_env`: the host attests Vite replaces `import.meta.env.*`. One walk of the
+    /// program: callers keep it under the depth gate (a module whose `calls` is opaque is never
+    /// asked).
     pub fn of(
         program: &Program<'_>,
         scoping: &Scoping,
         calls: &Calls,
         imports: &Imports,
+        jsx: &JsxFacts,
         meta_env: bool,
     ) -> Self {
         let count = calls.functions().len();
@@ -294,6 +325,11 @@ impl Completion {
             scoping,
             calls,
             imports,
+            jsx,
+            comments: &program.comments,
+            anchor: None,
+            hoists: FxHashSet::default(),
+            hoist: None,
             meta_env,
             record: Completion {
                 items: vec![Vec::new(); count],
@@ -303,6 +339,8 @@ impl Completion {
                 loops: vec![Vec::new(); count],
                 deferred: Vec::new(),
                 reordered: Vec::new(),
+                anchors: FxHashMap::default(),
+                getters: Vec::new(),
                 ends: FxHashMap::default(),
                 declared: FxHashMap::default(),
                 jumpy: FxHashSet::default(),
@@ -322,13 +360,20 @@ impl Completion {
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         let mut record = items.record;
+        record.deferred = outermost(std::mem::take(&mut record.deferred));
+        record.reordered = outermost(std::mem::take(&mut record.reordered));
+        record.getters = outermost(std::mem::take(&mut record.getters));
         for items in &mut record.items {
             // Among steps ending together, the inner one (it starts later) first: it runs first,
             // and a node's [`before`] reads only the first abrupt step.
             items.sort_by_key(|item| (item.span.end, std::cmp::Reverse(item.span.start)));
+            if !record.getters.is_empty() {
+                for item in items.iter_mut() {
+                    solid_kernel::work::tick();
+                    item.getter = within(&record.getters, item.span.start);
+                }
+            }
         }
-        record.deferred = outermost(std::mem::take(&mut record.deferred));
-        record.reordered = outermost(std::mem::take(&mut record.reordered));
         record
     }
 
@@ -347,7 +392,12 @@ impl Completion {
     /// own function (the innermost function or arrow holding it, class bodies aside): it may
     /// run zero times.
     pub fn looped(&self, calls: &Calls, start: u32) -> bool {
-        let mut function = calls.enclosing(start);
+        self.looped_in(calls, calls.enclosing(start), start)
+    }
+
+    /// [`Completion::looped`], in the code of `function` (a class body's: of the function
+    /// holding it), which holds the node starting at `start`.
+    pub fn looped_in(&self, calls: &Calls, mut function: FnId, start: u32) -> bool {
         while calls.get(function).kind == FunctionKind::Class {
             let Some(parent) = calls.get(function).parent else {
                 break;
@@ -369,6 +419,37 @@ impl Completion {
     /// (review of #F1).
     pub fn reordered(&self, span: Span) -> bool {
         within(&self.reordered, span.start)
+    }
+
+    /// Where the destructuring pattern at exactly `span` runs, when it is one a declarator with
+    /// an initializer binds (`const { a } = props`) or a parameter's (`function C({ a })`):
+    /// the span from the pattern to the end of its declarator or parameter. Its own step (the
+    /// properties it reads, the iterator it takes) ends there, after the value it destructures
+    /// (the initializer, the parameter's default), which is written after it: what a node
+    /// inside that value runs after is never the pattern's step. `None` for any other span.
+    pub fn anchor(&self, span: Span) -> Option<Span> {
+        self.anchors
+            .get(&span.start)
+            .filter(|(end, _)| *end == span.end)
+            .map(|&(_, anchor)| Span::new(span.start, anchor))
+    }
+
+    /// Whether `span` sits in a getter the compiler wraps a prop or the children of a local
+    /// component's tag in (the tag reads a binding holding a function of the module): an
+    /// attribute other than `ref` whose value is dynamic (Babel's `isDynamic(value, {
+    /// checkMember: true, checkTags: true })`, the JSX facts' `with_tags`) with no comment
+    /// before it (the static marker, whatever its text), and the children when the props get a
+    /// `children` getter (several kept, or one element, fragment or dynamic expression with
+    /// no comment before it). Both of Solid 2.0.4's builds, and both modes of each, pass them
+    /// as getters on the props object and `createComponent` calls the component with that
+    /// object, reading none of them: their bodies run when, and whether, the component reads them,
+    /// never before its body starts. A spread, `ref`, a static value or a marked one is
+    /// evaluated while the tag builds the props. The SSR builds' hoisted props
+    /// (`hoistProps`) read the bindings a getter closes over at the tag too, in a function
+    /// nested in it as well: those reads are steps there ([`Oracle::first_abrupt_eager`],
+    /// [`Hazard::Hoisted`]).
+    pub fn getter(&self, span: Span) -> bool {
+        within(&self.getters, span.start)
     }
 
     /// `async` or a generator: a call does not run its whole body.
@@ -435,6 +516,55 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
+        self.first_among(completion, function, via, ask, false)
+    }
+
+    /// [`Oracle::first_abrupt`] among the steps outside the getters of local components' props
+    /// and children ([`Completion::getter`]), and the reads of bindings in them a server build
+    /// may make eager ([`Oracle::hoisted`]): what may stop the code before a node outside
+    /// them. A getter's steps run when the component reads it, inside the component's run,
+    /// whose own step (the tag: `Kind::Jsx`) any node after the tag counts.
+    pub fn first_abrupt_eager(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+    ) -> Option<Runs> {
+        self.first_among(completion, function, via, ask, true)
+    }
+
+    /// Whether a getter's `item` runs while the tag builds its props in `ask`'s build: outside
+    /// the client build, a read of a binding that may not be initialized (`Kind::Uninitialized`:
+    /// a `let`, `const`, class or parameter, an import, a binding of the parameters' scope). The
+    /// SSR compiler's `hoistProps` (on by default; no host attests it off) moves a props object
+    /// with a getter into a module-level constructor and passes it the bindings the getters
+    /// close over as arguments, read at the tag (`crates/solid_emit_ssr/src/hoist.rs`): one in
+    /// its temporal dead zone throws before the component runs. What a function nested in the
+    /// getter reads is recorded apart ([`Hazard::Hoisted`]). The getters themselves, and every
+    /// other step in them, stay lazy; the DOM builds hoist nothing. The bindings the compiler
+    /// keeps out (assigned, declared twice or after the site, a getter using its receiver)
+    /// count all the same: which they are depends on the output program (a write in a dropped
+    /// handler does not count, the order is its walk's).
+    fn hoisted(item: &Item, ask: Ask) -> bool {
+        ask.builds != Builds::Client
+            && matches!(
+                item.hazard,
+                Hazard::Lexical(_)
+                    | Hazard::Import(_)
+                    | Hazard::Hoisted(_)
+                    | Hazard::Always(Kind::Uninitialized)
+            )
+    }
+
+    fn first_among(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+        eager: bool,
+    ) -> Option<Runs> {
         if !completion.walked[function.index()] {
             return Some(Runs {
                 span: Span::empty(0),
@@ -446,8 +576,10 @@ impl Oracle<'_> {
             .iter()
             .find(|item| {
                 solid_kernel::work::tick();
-                self.abrupt(completion, function, item, via, ask, &mut proving)
-                    .unwrap_or(true)
+                !(eager && item.getter && !Self::hoisted(item, ask))
+                    && self
+                        .abrupt(completion, function, item, via, ask, &mut proving)
+                        .unwrap_or(true)
             })
             .map(|item| Runs {
                 span: item.span,
@@ -502,6 +634,10 @@ impl Oracle<'_> {
             },
             Hazard::Tuple(proven) => !proven,
             Hazard::Read(_) => true,
+            Hazard::Hoisted(symbol) => {
+                ask.builds != Builds::Client
+                    && !self.initialized(completion, *symbol, function, item.span.start, via)
+            }
         })
     }
 
@@ -733,7 +869,7 @@ impl Item {
     fn kind(&self) -> Kind {
         match &self.hazard {
             Hazard::Always(kind) | Hazard::Exit(kind) => kind.clone(),
-            Hazard::Lexical(_) | Hazard::Import(_) => Kind::Uninitialized,
+            Hazard::Lexical(_) | Hazard::Import(_) | Hazard::Hoisted(_) => Kind::Uninitialized,
             Hazard::Call(_) | Hazard::Read(Read::Call(_)) => Kind::Call,
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
@@ -746,6 +882,18 @@ struct Items<'w> {
     scoping: &'w Scoping,
     calls: &'w Calls,
     imports: &'w Imports,
+    jsx: &'w JsxFacts,
+    /// The program's comments, by their start.
+    comments: &'w [Comment],
+    /// The pattern about to be walked that a declarator with an initializer binds, or a
+    /// parameter's, and where its own step ends ([`Completion::anchor`]).
+    anchor: Option<(NodeId, u32)>,
+    /// The starts of the props and children of component tags (any tag) the compiler may pass
+    /// behind a getter, hoisted with its captures on the server ([`Hazard::Hoisted`]).
+    hoists: FxHashSet<u32>,
+    /// The outermost such getter the walk is in: the depth of the walk's function stack there,
+    /// and its span.
+    hoist: Option<(usize, Span)>,
     meta_env: bool,
     record: Completion,
     /// The parameters' bindings, read as lexical ones (initialized in order).
@@ -797,7 +945,11 @@ impl Items<'_> {
 
     fn push(&mut self, span: Span, hazard: Hazard) {
         if let Some(Some(function)) = self.stack.last() {
-            self.record.items[function.index()].push(Item { span, hazard });
+            self.record.items[function.index()].push(Item {
+                span,
+                hazard,
+                getter: false,
+            });
         }
     }
 
@@ -1046,6 +1198,11 @@ impl Items<'_> {
             self.record
                 .deferred
                 .push(Span::new(opening.name.span().end, element.span.end));
+            let local = matches!(&opening.name, JSXElementName::IdentifierReference(name)
+                if self
+                    .symbol(name)
+                    .is_some_and(|symbol| self.calls.bound(symbol).is_some()));
+            self.getters(element, local);
         } else {
             for attribute in &opening.attributes {
                 if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -1126,6 +1283,176 @@ impl Items<'_> {
                 JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
             }
         }
+    }
+
+    /// The span of the step of the pattern at `node` (`span`): to the end of its declarator or
+    /// parameter where it is [`Items::anchor`]'s, recorded ([`Completion::anchor`]); its own
+    /// otherwise (a nested pattern's, whose step runs before the rest of the outer one).
+    fn step(&mut self, node: NodeId, span: Span) -> Span {
+        match self.anchor.take() {
+            Some((anchor, end)) if anchor == node => {
+                self.record.anchors.insert(span.start, (span.end, end));
+                Span::new(span.start, end)
+            }
+            other => {
+                self.anchor = other;
+                span
+            }
+        }
+    }
+
+    /// Records the getters the compiler wraps the props and children of a local component's
+    /// `element` in ([`Completion::getter`]).
+    /// `local`: the tag reads a binding holding a function of the module. Every component tag's
+    /// props and children that may be getters (an element or fragment value too), whatever a
+    /// comment before them says, are [`Items::hoists`].
+    fn getters(&mut self, element: &JSXElement<'_>, local: bool) {
+        for attribute in &element.opening_element.attributes {
+            // An element or fragment value is a getter too (`label=<b />`).
+            if let JSXAttributeItem::Attribute(attribute) = attribute
+                && let Some(
+                    value @ (JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)),
+                ) = &attribute.value
+            {
+                self.hoists.insert(value.span().start);
+            }
+            if let JSXAttributeItem::Attribute(attribute) = attribute
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+            {
+                // A `ref` is a method of the hoisted props object, its captures scanned too.
+                if self.maybe_dynamic(container)
+                    || matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
+                {
+                    self.hoists.insert(container.span.start);
+                }
+                if local
+                    && let JSXAttributeName::Identifier(name) = &attribute.name
+                    && name.name != "ref"
+                    && self.dynamic(container)
+                {
+                    self.record.getters.push(container.span);
+                }
+            }
+        }
+        // `component_children.rs`: one getter returns several kept children; one alone is a
+        // getter when it is an element, a fragment or a dynamic expression.
+        let mut kept = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child));
+        match (kept.next(), kept.next()) {
+            (None, _) => {}
+            (Some(child), None) => {
+                let (getter, maybe) = match child {
+                    JSXChild::Element(_) | JSXChild::Fragment(_) => (true, true),
+                    JSXChild::ExpressionContainer(container) => {
+                        (self.dynamic(container), self.maybe_dynamic(container))
+                    }
+                    JSXChild::Text(_) | JSXChild::Spread(_) => (false, false),
+                };
+                if maybe {
+                    self.hoists.insert(child.span().start);
+                }
+                if getter && local {
+                    self.record.getters.push(child.span());
+                }
+            }
+            (Some(_), Some(_)) => {
+                for child in &element.children {
+                    self.hoists.insert(child.span().start);
+                    if local {
+                        self.record.getters.push(child.span());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `container`'s expression is dynamic (the JSX facts' `with_tags`), a comment
+    /// before it or not: what may be a getter.
+    fn maybe_dynamic(&self, container: &JSXExpressionContainer<'_>) -> bool {
+        container
+            .expression
+            .as_expression()
+            .is_some_and(|expression| {
+                self.jsx
+                    .get(expression.node_id())
+                    .is_some_and(|dynamic| dynamic.with_tags)
+            })
+    }
+
+    /// Walks `inner`, a component's prop or child starting at `start`: where it may be a getter
+    /// (`Items::hoists`) and the walk is in no other one, it is [`Items::hoist`] (at module
+    /// level too, where the compiler does not hoist: a capture there is a binding of a block,
+    /// counted all the same).
+    fn hoisting(&mut self, start: u32, span: Span, inner: impl FnOnce(&mut Self)) {
+        let open = self.hoist.is_none() && !self.hoists.is_empty() && self.hoists.contains(&start);
+        if open {
+            self.hoist = Some((self.stack.len(), span));
+        }
+        inner(self);
+        if open {
+            self.hoist = None;
+        }
+    }
+
+    /// A reference to `identifier` in a function nested in [`Items::hoist`]'s getter: a
+    /// [`Hazard::Hoisted`] step of the function holding the tag, at the getter, when it reads a
+    /// `let`, `const`, class or parameter declared outside the getter, not at module level.
+    fn captured(&mut self, identifier: &IdentifierReference<'_>) {
+        let Some((depth, getter)) = self.hoist else {
+            return;
+        };
+        if self.stack.len() <= depth {
+            return;
+        }
+        let Some(symbol) = self.symbol(identifier) else {
+            return;
+        };
+        let scoping = self.scoping;
+        if scoping.symbol_scope_id(symbol) == scoping.root_scope_id() {
+            return;
+        }
+        let declared = scoping.symbol_span(symbol).start;
+        if getter.start <= declared && declared < getter.end {
+            return;
+        }
+        let flags = scoping.symbol_flags(symbol);
+        if !(self.params.contains(&symbol)
+            || flags.intersects(
+                SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable | SymbolFlags::Class,
+            ))
+        {
+            return;
+        }
+        if let Some(Some(function)) = self.stack.get(depth - 1) {
+            self.record.items[function.index()].push(Item {
+                span: getter,
+                hazard: Hazard::Hoisted(symbol),
+                getter: false,
+            });
+        }
+    }
+
+    /// Whether the compiler passes `container`'s expression to a component behind a getter:
+    /// dynamic (the JSX facts' `with_tags`, Babel's `checkMember` and `checkTags`) with no
+    /// comment from the `{` to the expression's first token (a static marker, whatever its
+    /// text, passes the value as it is).
+    fn dynamic(&self, container: &JSXExpressionContainer<'_>) -> bool {
+        let Some(expression) = container.expression.as_expression() else {
+            return false;
+        };
+        let first = expression.get_inner_expression().span().start;
+        let after = self
+            .comments
+            .partition_point(|comment| comment.span.start < container.span.start);
+        self.jsx
+            .get(expression.node_id())
+            .is_some_and(|dynamic| dynamic.with_tags)
+            && self
+                .comments
+                .get(after)
+                .is_none_or(|comment| comment.span.start >= first)
     }
 
     /// Whether a native element's `on…` attribute holding `expression` is attached without
@@ -1317,6 +1644,30 @@ impl<'a> Visit<'a> for Items<'_> {
         walk::walk_jsx_fragment(self, fragment);
     }
 
+    fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
+        let span = child.span();
+        self.hoisting(span.start, span, |walk| walk::walk_jsx_child(walk, child));
+    }
+
+    fn visit_jsx_attribute_value(&mut self, value: &JSXAttributeValue<'a>) {
+        let span = value.span();
+        self.hoisting(span.start, span, |walk| {
+            walk::walk_jsx_attribute_value(walk, value);
+        });
+    }
+
+    fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
+        self.hoisting(container.span.start, container.span, |walk| {
+            walk::walk_jsx_expression_container(walk, container);
+        });
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.hoist.is_some() {
+            self.captured(identifier);
+        }
+    }
+
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
         // `typeof undeclared` does not throw.
         if unary.operator == UnaryOperator::Typeof
@@ -1424,28 +1775,44 @@ impl<'a> Visit<'a> for Items<'_> {
         {
             self.tuple = Some((pattern.node_id(), call.node_id()));
         }
+        // The pattern's own step runs once the initializer is evaluated.
+        let outer = self.anchor.take();
+        if declarator.init.is_some() {
+            self.anchor = anchored(&declarator.id, declarator.span.end);
+        }
         walk::walk_variable_declarator(self, declarator);
+        self.anchor = outer;
         self.tuple = None;
+    }
+
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        // The pattern's own step runs once the default is evaluated, when there is one.
+        let outer = self.anchor.take();
+        self.anchor = anchored(&parameter.pattern, parameter.span.end);
+        walk::walk_formal_parameter(self, parameter);
+        self.anchor = outer;
     }
 
     fn visit_array_pattern(&mut self, pattern: &ArrayPattern<'a>) {
         self.record.reordered.push(pattern.span);
+        let span = self.step(pattern.node_id(), pattern.span);
         match self.tuple.take() {
             Some((node, call)) if node == pattern.node_id() => {
                 let proven = self
                     .calls
                     .primitive(call)
                     .is_some_and(|call| call.proven && call.setter.is_some());
-                self.push(pattern.span, Hazard::Tuple(proven));
+                self.push(span, Hazard::Tuple(proven));
             }
-            _ => self.always(pattern.span, Kind::Iterator),
+            _ => self.always(span, Kind::Iterator),
         }
         walk::walk_array_pattern(self, pattern);
     }
 
     fn visit_object_pattern(&mut self, pattern: &ObjectPattern<'a>) {
         self.record.reordered.push(pattern.span);
-        self.always(pattern.span, Kind::Getter);
+        let span = self.step(pattern.node_id(), pattern.span);
+        self.always(span, Kind::Getter);
         walk::walk_object_pattern(self, pattern);
     }
 
@@ -1584,6 +1951,15 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 
     fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// The pattern `pattern` is, with the end of what binds it, when it destructures.
+fn anchored(pattern: &BindingPattern<'_>, end: u32) -> Option<(NodeId, u32)> {
+    match pattern {
+        BindingPattern::ObjectPattern(object) => Some((object.node_id(), end)),
+        BindingPattern::ArrayPattern(array) => Some((array.node_id(), end)),
+        BindingPattern::BindingIdentifier(_) | BindingPattern::AssignmentPattern(_) => None,
+    }
 }
 
 /// The function literal `expression` is, parentheses aside.

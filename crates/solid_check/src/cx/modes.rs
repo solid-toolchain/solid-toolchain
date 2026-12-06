@@ -34,7 +34,7 @@ use rustc_hash::FxHashMap;
 use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
-use solid_semantic::calls::FnId;
+use solid_semantic::calls::{FnId, FunctionKind};
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes, Why};
@@ -157,6 +157,7 @@ impl CheckCx<'_, '_> {
                         &self.facts.scoping,
                         calls,
                         self.imports(),
+                        self.facts.jsx(),
                         self.meta_env().ssr,
                     )
                 })
@@ -222,6 +223,34 @@ impl CheckCx<'_, '_> {
         self.completes_oracle(build, |oracle, ask| {
             let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
             executes.of(calls, completion, oracle, span)
+        })
+    }
+
+    /// Whether the function whose span is `span` (a function declaration or expression, an
+    /// arrow, a method: a function of the call graph, parentheses around it aside) is created
+    /// at least once in `build` (`solid_semantic::executes::Executes::created`): the node that
+    /// creates it runs where it is written. [`CheckCx::executes`] at the same span asks
+    /// whether it is invoked. `Exec::Unknown(Why::Opaque)` for any other span.
+    pub fn created(&self, span: Span, build: Build) -> Exec {
+        let Some(completion) = self.completion() else {
+            return Exec::Unknown(Why::Opaque);
+        };
+        let Some(span) = solid_semantic::executes::unwrapped(self.source(), span) else {
+            return Exec::Unknown(Why::Parenthesized);
+        };
+        let calls = self.calls();
+        let id = calls.enclosing(span.start);
+        let info = calls.get(id);
+        if id == FnId::MODULE || info.kind != FunctionKind::Function || info.span != span {
+            return Exec::Unknown(Why::Opaque);
+        }
+        let cell = &self.shared.modes.executes[match build {
+            Build::Client => 0,
+            Build::Server => 1,
+        }];
+        self.completes_oracle(build, |oracle, ask| {
+            let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
+            executes.created(calls, completion, oracle, id)
         })
     }
 
