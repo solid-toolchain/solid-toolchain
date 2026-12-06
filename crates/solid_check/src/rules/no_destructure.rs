@@ -141,6 +141,20 @@
 //! fix: the compiler assigns the element to a value that is no function (`ref={r}` compiles to
 //! `r = el`), and `props.r = el` writes a getter that drops it.
 //!
+//! # Code that never runs (ruling M, #262)
+//!
+//! Reported unless the facts prove the destructuring never runs ([`CheckCx::dead`]: a path the
+//! build folds away, Solid's control flow with a literal condition, code after `return` or a
+//! certain throw, a component never rendered or a function never called, a slot a local
+//! component never reads, an empty array's callback), and then neither reported nor fixed.
+//! Not "proven to run": the claim is about the reads when the component runs, true wherever it
+//! does, whoever renders it. Silent only where neither build runs it: a destructuring the
+//! server alone runs still reads each prop once there (Solid 2.0.4's server build runs a
+//! computation again when async data it read settles), one the client alone runs is the case
+//! the report describes. Asked only for a report: the fact is computed once per module on the
+//! first ask (two walks and the call graph), then binary searches; it reads the imports'
+//! constants, so a project rechecks the file when they change.
+//!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
 //! what destructuring props does.
@@ -153,6 +167,7 @@ use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::evaluation::static_chain;
+use solid_semantic::host::Build;
 
 use super::narrowing::{self, Alias, Narrowing, Path, Root};
 use super::tracked::read_beyond_once;
@@ -193,6 +208,11 @@ impl Check for NoDestructure {
         }
         .component(component);
         for (span, message, suggestion) in found {
+            // Ruling M (the module documentation, "Code that never runs"): silent, and so
+            // unfixed, only where neither build runs the destructuring.
+            if cx.dead(span, Build::Client) && cx.dead(span, Build::Server) {
+                continue;
+            }
             cx.report(span, message, suggestion.into_iter().collect());
         }
     }
