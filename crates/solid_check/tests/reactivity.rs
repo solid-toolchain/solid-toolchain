@@ -35,16 +35,18 @@ fn signal_and_memo_read_once() {
     // The handler runs later: a stale capture there too.
     assert_eq!(spans(source, &diagnostics), ["value", "value", "twice"]);
     assert!(diagnostics[0].message.contains("the signal's value"));
-    let fixed = diagnostics
-        .iter()
-        .rev()
-        .fold(source.to_owned(), |code, diagnostic| {
-            diagnostic.suggestions[0].apply(&code)
-        });
+    // No fix (#241): a handler reads the new value, the button's own handler is no plain read
+    // beside its children, `log` is a global the module does not show, and a memo's read runs
+    // its function again.
     assert!(
-        fixed.contains("log(count()); }}>{count()} {double()}</button>"),
-        "{fixed}"
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.suggestions.is_empty())
     );
+    // A signal shown in a closed module's native element: fixed.
+    let source = "import { createSignal } from 'solid-js';\nfunction Counter() {\n  const [count, setCount] = createSignal(0);\n  const value = count();\n  return <p><button onClick={() => setCount(1)}>+</button><span>{value}</span></p>;\n}";
+    let fixed = fixed_all(source);
+    assert!(fixed.contains("<span>{count()}</span>"), "{fixed}");
     assert_none(RULE, &fixed);
 }
 
@@ -63,12 +65,11 @@ fn no_fix_where_the_snapshot_is_written_back_to_its_source() {
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
-    // Another signal's setter is no write-back: the fix reads the current value there.
+    // Another signal's setter is no write-back, but the use is in a handler, which would read
+    // the current value: no fix there either (#241).
     let source = "import { createSignal } from 'solid-js';\nconst [n, setN] = createSignal(0);\nconst [m, setM] = createSignal(0);\nexport function Copy() {\n  const start = n();\n  return <button onClick={() => { setN(m()); setM(start); }}>copy</button>;\n}";
-    assert_eq!(
-        fixed_all(source),
-        source.replace("setM(start)", "setM(n())")
-    );
+    assert_eq!(check(RULE, source).len(), 1);
+    assert_eq!(fixed_all(source), source);
 }
 
 /// #146 (third audit FIX-1 to FIX-3): the fix is the same program but for the read only where
@@ -98,33 +99,35 @@ fn a_fix_keeps_guards_narrowing_and_types() {
             .collect();
         assert!(fixable.is_empty(), "{source}: {fixable:?}");
     }
-    // `<Show>` tests the value it is given: the child it renders keeps no fix alone; the test
-    // itself may read the current value (the stale child then shows only while it holds).
+    // `<Show>` tests the value it is given: the child it renders keeps no fix alone (#146).
+    // The test itself is a component's prop, which a live update would hand to the component's
+    // code (#241): no fix there either. Both stay reported.
     let source = "import { Show } from 'solid-js';\nexport function G(props) { const t = props.text; return <Show when={t}><Child text={t} /></Show>; }";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["t", "t"]);
-    assert_eq!(diagnostics[0].suggestions.len(), 1);
-    assert!(diagnostics[1].suggestions.is_empty());
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.suggestions.is_empty())
+    );
     // TypeScript's wrappers stay on the read (FIX-1).
-    let source = "export function W(props: { text?: string }) { const a = props.text!; const b = props.text as string; return <b><Child text={a} /><Child text={b} /></b>; }";
+    let source = "export function W(props: { text?: string }) { const a = props.text!; const b = props.text as string; return <b><i title={a} /><i title={b} /></b>; }";
     assert_eq!(
         fixed_all(source),
-        "export function W(props: { text?: string }) { const a = props.text!; const b = props.text as string; return <b><Child text={(props.text!)} /><Child text={(props.text as string)} /></b>; }"
+        "export function W(props: { text?: string }) { const a = props.text!; const b = props.text as string; return <b><i title={(props.text!)} /><i title={(props.text as string)} /></b>; }"
     );
     // Narrowed before the binding, read in a function: the property read there is not narrowed.
     let source = "export function C(props: { text?: string }) { if (!props.text) return null; const t = props.text; return <button onClick={() => use(t)}>x</button>; }";
     assert!(check(RULE, source)[0].suggestions.is_empty(), "{source}");
-    // Not narrowed before: fixed.
+    // Not narrowed before, but in a handler, which would read the current value (#241): no
+    // fix either.
     let source = "export function C(props: { text?: string }) { const t = props.text; return <button onClick={() => use(t)}>x</button>; }";
+    assert_eq!(fixed_all(source), source);
+    // Values handed on guard nothing: a native element's attribute, a child.
+    let source = "export function H(props) { const t = props.text; return <b title={t}>{t}</b>; }";
     assert_eq!(
         fixed_all(source),
-        source.replace("use(t)", "use(props.text)")
-    );
-    // Values handed on guard nothing: a native element's attribute, a child, a call's argument.
-    let source = "export function H(props) { const t = props.text; return <b title={t} onClick={() => send(t)}>{t}</b>; }";
-    assert_eq!(
-        fixed_all(source),
-        "export function H(props) { const t = props.text; return <b title={props.text} onClick={() => send(props.text)}>{props.text}</b>; }"
+        "export function H(props) { const t = props.text; return <b title={props.text}>{props.text}</b>; }"
     );
 }
 
@@ -133,24 +136,29 @@ fn component_props_and_shorthand() {
     let source = "export function Card(props) {\n  const color = props.color;\n  return <Box tone={color} style={{ color }} />;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["color", "color"]);
-    // Two props of one component: it may render one by the other (#146), so no fix alone.
+    // A component's props: a live update would run the component's code, which the fix does
+    // not see (#241), so no fix; alone either (two props of one component: #146).
     assert!(
         diagnostics
             .iter()
             .all(|diagnostic| diagnostic.suggestions.is_empty())
     );
-    for (source, fixed) in [
-        (
-            "export function Card(props) {\n  const color = props.color;\n  return <Box tone={color} />;\n}",
-            "export function Card(props) {\n  const color = props.color;\n  return <Box tone={props.color} />;\n}",
-        ),
-        (
-            "export function Card(props) {\n  const color = props.color;\n  return <Box style={{ color }} />;\n}",
-            "export function Card(props) {\n  const color = props.color;\n  return <Box style={{ color: props.color }} />;\n}",
-        ),
+    for source in [
+        "export function Card(props) {\n  const color = props.color;\n  return <Box tone={color} />;\n}",
+        "export function Card(props) {\n  const color = props.color;\n  return <Box style={{ color }} />;\n}",
     ] {
-        assert_eq!(fixed_all(source), fixed);
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+        assert_eq!(fixed_all(source), source);
     }
+    // A shorthand in a style object is no inert position, and the style object beside the
+    // `title` is no plain read: no fix (#241). The `title` alone is fixed.
+    let source = "export function Card(props) {\n  const color = props.color;\n  return <b title={color} style={{ color }} />;\n}";
+    assert_eq!(fixed_all(source), source);
+    let source = "export function Card(props) {\n  const color = props.color;\n  return <b title={color} />;\n}";
+    assert_eq!(
+        fixed_all(source),
+        "export function Card(props) {\n  const color = props.color;\n  return <b title={props.color} />;\n}"
+    );
 }
 
 #[test]
@@ -282,7 +290,8 @@ fn store_reads() {
     // `user.name` reads through: a store's member stays reactive however reached.
     assert_eq!(spans(source, &diagnostics), ["name", "count"]);
     assert!(diagnostics[0].message.contains("the store's value"));
-    assert!(fixed_all(source).contains("<p title={state.user.name}>{state.count}{user.name}</p>"));
+    // A store's read may run a getter its object holds: no calm source, no fix (#241).
+    assert_eq!(fixed_all(source), source);
 }
 
 #[test]
@@ -290,7 +299,9 @@ fn props_derived_by_solid() {
     let source = "import { merge, omit } from 'solid-js';\nconst Component = (_props) => {\n  const props = merge({ value: 'default' }, _props);\n  const rest = omit(_props, 'size');\n  const value = props.value;\n  const kind = rest.kind;\n  return <div class={kind}>{value}</div>;\n};";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["kind", "value"]);
-    assert!(fixed_all(source).contains("<div class={rest.kind}>{props.value}</div>"));
+    // Read through `merge` or `omit`, not the component's own props: no calm source, no fix
+    // (#241).
+    assert_eq!(fixed_all(source), source);
     // A key `omit` removes, a key a later argument of `merge` defines: never the prop's value.
     // A `merge` with an argument the facts do not read derives nothing.
     for source in [
@@ -520,10 +531,8 @@ fn stale_captures() {
         "{}",
         found[0].message
     );
-    assert_eq!(
-        found[0].suggestions[0].apply(source),
-        source.replace("select(id)", "select(props.id)")
-    );
+    // A handler would read the current value (#241): no fix.
+    assert!(found[0].suggestions.is_empty());
 
     // Each kind of code that runs later, or re-runs only on what it tracks.
     for (source, want) in [
@@ -605,12 +614,8 @@ fn stale_capture_sources_and_fixes() {
             ("size", "handler"),
         ])
     );
-    assert!(
-        fixed_all(source)
-            .contains("send({ value: count(), doubled, name: state.user.name, size: state.size })"),
-        "{}",
-        fixed_all(source)
-    );
+    // In a handler: no fix (#241).
+    assert_eq!(fixed_all(source), source);
     // A memo over a prop changes when the prop does (its function re-runs).
     let source = "import { createMemo } from 'solid-js';\nexport function A(props) { const double = createMemo(() => props.n * 2); const twice = double(); return <button onClick={() => log(twice)} />; }";
     assert_eq!(stale(source), pairs(&[("twice", "handler")]));
@@ -706,30 +711,33 @@ fn no_fix_where_a_read_is_not_a_plain_read() {
             vec![],
             vec!["id"],
         ),
-        // A handler, a timer or a cleanup created in an effect's callback is its own phase.
+        // A handler, a timer or a cleanup created in an effect's callback is its own phase,
+        // but code that runs later reads the current value (#241): no fix.
         (
             "import { createEffect } from 'solid-js';\nexport function A(props) { const id = props.id; createEffect(() => props.page, () => { setTimeout(() => log(id)); }); return <i />; }",
-            vec!["id"],
             vec![],
+            vec!["id"],
         ),
-        // Plain reads: a handler, its helper, a timer, a cleanup, a compute function, its
-        // `untrack`, a function child.
+        // Plain reads: a handler, its helper, a timer, a cleanup, a native element's function
+        // child. Each runs later, or again (#241): no fix.
         (
             "import { onCleanup } from 'solid-js';\nexport function A(props) { const id = props.id; const send = () => post(id); setTimeout(() => log(id)); onCleanup(() => log(id)); return <button onClick={() => send()}>{() => id}</button>; }",
-            vec!["id", "id", "id", "id"],
             vec![],
+            vec!["id", "id", "id", "id"],
         ),
-        // A memo's compute, its `untrack` (alone: a memo holding the value may be tested in
-        // its place, #146).
+        // A memo's compute, its `untrack`: the memo, re-run on `props.on`, would hold the
+        // current value, and what reads the memo is not followed (#241): no fix.
         (
             "import { createMemo, untrack } from 'solid-js';\nexport function A(props) { const id = props.id; const m = createMemo(() => props.on && untrack(() => id)); return <b>{m()}</b>; }",
-            vec!["id"],
             vec![],
+            vec!["id"],
         ),
+        // A memo's compute re-runs on what it reads, and so does everything that reads the
+        // memo, which the fix does not follow (#241): no fix.
         (
             "import { createMemo } from 'solid-js';\nexport function A(props) { const id = props.id; const n = createMemo(() => id); return <b>{n()}</b>; }",
-            vec!["id"],
             vec![],
+            vec!["id"],
         ),
     ] {
         assert_eq!(fixable(source), (with, without), "{source}");
@@ -987,13 +995,8 @@ fn derived_function_called_once() {
         "{}",
         found[1].message
     );
-    assert_eq!(
-        fixed_all(source),
-        source
-            .replace("send(oops)", "send(derived())")
-            .replace("{oops}</div>", "{derived()}</div>")
-    );
-    assert_none(RULE, &fixed_all(source));
+    // Read through a derived function: no calm source, no fix (#241).
+    assert_eq!(fixable(source), (vec![], vec!["oops", "oops"]));
 
     // A signal, computed: reported, no fix (calling it again runs its operators again).
     let source = "import { createSignal } from 'solid-js';\nfunction C() {\n  const [count, setCount] = createSignal(0);\n  const doubled = () => count() * 2;\n  const d = doubled();\n  return <p onClick={() => setCount(1)}>{d}</p>;\n}";
@@ -1005,9 +1008,9 @@ fn derived_function_called_once() {
     // A shorthand, a memo that changes, a store path written, parenthesized and typed.
     let source = "import { createSignal, createMemo, createStore } from 'solid-js';\nfunction C(props) {\n  const [n, setN] = createSignal(0);\n  const m = createMemo(() => n() + 1);\n  const [s, set] = createStore({ a: 1 });\n  const fm = (() => m()) as () => number;\n  const fs = () => s.a;\n  const label = () => props.label;\n  const x = fm();\n  const y = fs();\n  const z = label();\n  return <i onClick={() => { setN(1); set('a', 2); }} title={x}>{y}{fn({ z })}</i>;\n}";
     let (with, without) = fixable(source);
-    assert_eq!(with, ["x", "y", "z"], "{without:?}");
-    assert!(fixed_all(source).contains("{ z: label() }"));
-    assert!(fixed_all(source).contains("title={fm()}>{fs()}"));
+    // Read through a derived function, beside a handler and a call on the element, `fn` a
+    // global: no calm source, no fix (#241).
+    assert_eq!((with, without), (vec![], vec!["x", "y", "z"]));
 }
 
 #[test]
@@ -1075,17 +1078,12 @@ fn called_in_place_consts_read_once() {
     assert!(check(RULE, source)[0].message.contains(
         "`label` holds `props.name`, the prop's value when the component ran: this JSX shows it once and never updates. Read `props.name` here, where the compiler tracks it"
     ));
-    // Fixed like the body's JSX use: the fixed program is fresh, with the same first render
-    // and hydration (`solid_equiv/tests/stale_captures.rs`; its own server, #102).
-    assert_eq!(fixable(source), (vec!["label"], vec![]));
-    assert_eq!(fixed_all(source), source.replace("{label}", "{props.name}"));
-    // A later use is fixed.
+    // Not fixed: the `<span>` is held in `title` and inserted where `title` is shown, which
+    // the fix does not follow (#241: what a live update there reaches is undecided).
+    assert_eq!(fixable(source), (vec![], vec!["label"]));
+    // A later use: a handler reads the current value (#241), no fix.
     let source = "export function A(props) {\n  const title = (() => {\n    const label = props.name;\n    return <span onClick={() => send(label)} />;\n  })();\n  return <h1>{title}</h1>;\n}";
-    assert_eq!(
-        fixed_all(source),
-        source.replace("send(label)", "send(props.name)")
-    );
-    assert_none(RULE, &fixed_all(source));
+    assert_eq!(fixable(source), (vec![], vec!["label"]));
 
     for (body, expected) in [
         // A `function` called in place; with a parameter and an argument.
@@ -1150,13 +1148,9 @@ fn called_in_place_value_read_once() {
     assert!(check(RULE, source)[1].message.contains(
         "`n` holds `props.n`, the prop's value when the component ran: this JSX shows it once"
     ));
-    assert_eq!(fixable(source), (vec!["n", "n"], vec![]));
-    assert_eq!(
-        fixed_all(source),
-        source
-            .replace("send(n)", "send(props.n)")
-            .replace("{n}", "{props.n}")
-    );
+    // A handler, and a child beside it on an element with a handler, of a value no plain read
+    // of the props gives: no fix (#241).
+    assert_eq!(fixable(source), (vec![], vec!["n", "n"]));
     // Computed: reported, no fix.
     let source =
         "export function A(props) {\n  const d = (() => props.n * 2)();\n  return <p>{d}</p>;\n}";
@@ -1207,13 +1201,14 @@ fn called_in_place_not_reported() {
 #[test]
 fn unwritten_lets_and_props_aliases_read_once() {
     // A `let` never written: reported and fixed as a `const`.
-    let source = "export function A(props) {\n  let id = props.id;\n  return <button onClick={() => select(id)}>{id}</button>;\n}";
-    assert_eq!(stale(source), pairs(&[("id", "handler"), ("id", "jsx")]));
+    let source =
+        "export function A(props) {\n  let id = props.id;\n  return <b title={id}>{id}</b>;\n}";
+    assert_eq!(stale(source), pairs(&[("id", "jsx"), ("id", "jsx")]));
     assert_eq!(fixable(source), (vec!["id", "id"], vec![]));
     assert_eq!(
         fixed_all(source),
         source
-            .replace("select(id)", "select(props.id)")
+            .replace("title={id}", "title={props.id}")
             .replace("{id}<", "{props.id}<")
     );
     assert_none(RULE, &fixed_all(source));
@@ -1223,11 +1218,9 @@ fn unwritten_lets_and_props_aliases_read_once() {
     assert!(check(RULE, source)[0].message.contains(
         "`label` holds `q.label`, the prop's value when the component ran: this JSX shows it once and never updates"
     ));
-    assert_eq!(
-        fixed_all(source),
-        source.replace("title={label}", "title={q.label}")
-    );
-    assert_none(RULE, &fixed_all(source));
+    // Read through an alias, not the component's own props parameter: no calm source, no fix
+    // (#241).
+    assert_eq!(fixable(source), (vec![], vec!["label"]));
 
     for (body, expected) in [
         // A `let` in a block called in place; a `let` holding a derived function's call.
@@ -1864,9 +1857,7 @@ fn the_fix_conditions_are_linear_in_the_uses() {
             }) as fn(usize) -> String,
         ),
         ("shown in native elements", false, |n: usize| {
-            let uses: String = (0..n)
-                .map(|_| "<i title={t} onClick={() => send(t)}>{t}</i>")
-                .collect();
+            let uses: String = (0..n).map(|_| "<i title={t}>{t}</i>").collect();
             format!("export function C(props) {{ const t = props.text; return <b>{uses}</b>; }}")
         }),
     ] {
@@ -2473,4 +2464,230 @@ fn every_never_changing_signal_a_snapshot_reads_counts_however_many() {
             assert_eq!(check(RULE, &source).len(), 1, "{source}");
         }
     }
+}
+
+/// #241's module: a signal at module level, a component that snapshots its prop and renders
+/// `at` between a button that writes the signal and one that logs, rendered by `site`.
+fn panel(prefix: &str, at: &str, site: &str) -> String {
+    format!(
+        "import {{ createSignal, onSettled }} from 'solid-js';\nconst [s, setS] = createSignal('a');\n{prefix}\nfunction Panel(props) {{\n  const state = props.state;\n  return <div>\n    <button onClick={{() => setS('b')}}>update</button>\n    {at}\n    <button onClick={{() => console.log('read')}}>read</button>\n  </div>;\n}}\nexport const App = () => {site};\n"
+    )
+}
+
+/// #241: a fix makes its position live, so the update must change only the text of a native
+/// element, with nothing in the module able to run because of it or observe it. The fix is
+/// kept only on a whitelist (`CheckCx::update_reach`); everything else keeps the report and
+/// loses the fix. The review's findings (F1 to F9) and the self-review's rows (S9, S11).
+#[test]
+fn no_fix_where_a_live_update_reaches_more_than_a_native_element() {
+    const SITE: &str = "<Panel state={s()} />";
+    const TITLE: &str = "<p title={state}>x</p>";
+    let cases: Vec<(&str, String, &str)> = vec![
+        // F1: a sibling's code joins the element's effect and runs again; on the element, in
+        // the template, a random number.
+        ("let n = 0;\nconst next = (k) => { n++; return k; };", "<p title={state} data-n={next(1)}>x</p>".into(), SITE),
+        ("let n = 0;\nconst next = (k) => { n++; return k; };", "<span><b data-n={next(1)} /><p title={state}>x</p></span>".into(), SITE),
+        ("", "<p title={state} data-n={Math.random()}>x</p>".into(), SITE),
+        ("", "<p title={state} onClick={() => setS('c')}>x</p>".into(), SITE),
+        ("", "<p title={state}>{state}{s()}</p>".into(), SITE),
+        // F2: an observer reached by an alias.
+        ("const Mo = window['MutationObs' + 'erver'];\nconst watch = new Mo(() => {});", TITLE.into(), SITE),
+        ("const Mo = Reflect.get(globalThis, ['MutationObs', 'erver'].join(''));", TITLE.into(), SITE),
+        ("const g = [].constructor.constructor('return this')();", TITLE.into(), SITE),
+        ("const k = 'constr' + 'uctor';\nconst g = ({})[k][k]('return this')();", TITLE.into(), SITE),
+        ("const m = import('./observe');", TITLE.into(), SITE),
+        // F3 and S9: a built-in replaced in the module.
+        ("const set = Element.prototype.setAttribute;\nElement.prototype.setAttribute = function (n, v) { return set.call(this, n, v); };", TITLE.into(), SITE),
+        ("const d = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data');", TITLE.into(), SITE),
+        ("Math.random = () => 0;", TITLE.into(), SITE),
+        ("console.log = () => {};", TITLE.into(), SITE),
+        ("delete Math.random;", TITLE.into(), SITE),
+        ("String.prototype.trim = () => '';", TITLE.into(), SITE),
+        // F4: a document lookup, or an event's element, acts like a `ref`.
+        ("const f = () => document.getElementById('p04');", TITLE.into(), SITE),
+        ("const f = () => document.querySelector('p');", TITLE.into(), SITE),
+        ("", "<p title={state} /><i onClick={(e) => { e.currentTarget.parentElement.title = 'x'; }} />".into(), SITE),
+        ("const use = (e) => e;", "<p title={state} /><i onClick={(e) => use(e)} />".into(), SITE),
+        ("function h(e) { return e.target.closest('div'); }", "<p title={state} /><i onClick={h} />".into(), SITE),
+        ("let h = () => {};\nh = (e) => e.target;", "<p title={state} /><i onClick={h} />".into(), SITE),
+        ("", "<p title={state} /><i onClick={[(n, e) => e.target, 1]} />".into(), SITE),
+        ("", "<p title={state} /><i on:click={{ handleEvent: (e) => e.target }} />".into(), SITE),
+        // F5: a custom element created in the module.
+        ("customElements.define('x-y', class {});", TITLE.into(), SITE),
+        ("const node = document.createElement('x-y');", TITLE.into(), SITE),
+        // F6: a conversion to text runs the module's code.
+        ("const a = { toString() { return 'a'; } };", TITLE.into(), SITE),
+        ("const a = { valueOf: () => 1 };", TITLE.into(), SITE),
+        ("const a = { [Symbol.toPrimitive]: () => 'a' };", TITLE.into(), SITE),
+        ("const a = {};\na.toJSON = () => 'a';", TITLE.into(), SITE),
+        // F7, F8 and the attributes off the list: a live property, an exclusive accordion, a
+        // label's target, a load, a resize, an id another element names.
+        ("", "<input type=\"text\" value={state} />".into(), SITE),
+        ("", "<details name={state}><summary>s</summary></details>".into(), SITE),
+        ("", "<label for={state}>l</label>".into(), SITE),
+        ("", "<img src={state} />".into(), SITE),
+        ("", "<img width={state} />".into(), SITE),
+        ("", "<p id={state}>x</p>".into(), SITE),
+        ("", "<p style={state}>x</p>".into(), SITE),
+        ("", "<p attr:title={state}>x</p>".into(), SITE),
+        ("", "<option title={state}>o</option>".into(), SITE),
+        ("", "<canvas title={state} />".into(), SITE),
+        ("", "<textarea>{state}</textarea>".into(), SITE),
+        ("", "<option>{state}</option>".into(), SITE),
+        ("", "<p title={`${state}`}>x</p>".into(), SITE),
+        ("", "<p title={state + 1}>x</p>".into(), SITE),
+        // F9: a transition or an animation the module shows, a toggle's listener.
+        ("", "<p title={state} style={{ transition: 'opacity 1s', opacity: 1 }}>x</p>".into(), SITE),
+        ("", "<p class={state} onTransitionEnd={() => setS('c')}>x</p>".into(), SITE),
+        ("", "<p title={state}>x</p><details onToggle={() => setS('c')} />".into(), SITE),
+        // An event a layout change dispatches: a scroll clamped, a lazy image's load, a hover.
+        ("", "<p title={state}>x</p><div onScroll={() => setS('c')} />".into(), SITE),
+        ("", "<p>{state}</p><img loading=\"lazy\" src=\"x.png\" onLoad={() => setS('c')} />".into(), SITE),
+        ("", "<p>{state}</p><i onMouseOver={() => setS('c')} />".into(), SITE),
+        ("", "<p title={state}>x</p><i onclick=\"run()\" />".into(), SITE),
+        // Code in a string a click runs, a frame whose script reaches this document.
+        ("", "<p title={state}>x</p><a href=\"javascript:void 0\">l</a>".into(), SITE),
+        ("", "<p title={state}>x</p><iframe srcdoc=\"<b>x</b>\" />".into(), SITE),
+        ("", "<p title={state}>x</p><style>{'p { animation: a 1s }'}</style>".into(), SITE),
+        ("", "<p title={state}>x</p><i style=\"transition: all 1s\" />".into(), SITE),
+        ("", "<p title={state}>x</p><i style={{ ['trans' + 'ition']: 'all 1s' }} />".into(), SITE),
+        ("const st = { transition: 'all 1s' };", "<p title={state}>x</p><i style={st} />".into(), SITE),
+        // S11: a `ref`, a directive, a spread, a custom element, a component around the use.
+        ("let el;", "<p ref={el} title={state}>x</p>".into(), SITE),
+        ("", "<p use:tip title={state}>x</p>".into(), SITE),
+        ("const rest = {};", "<p {...rest} title={state}>x</p>".into(), SITE),
+        ("", "<x-foo title={state} />".into(), SITE),
+        ("", "<p is=\"x-foo\" title={state}>x</p>".into(), SITE),
+        ("const Box = (p) => <i>{p.x}</i>;", "<Box><p title={state}>x</p></Box>".into(), SITE),
+        ("", "<p title={state}>x</p>{props.children}".into(), SITE),
+        ("", "<p title={state}>x</p><i title={this} />".into(), SITE),
+        // S11: an observer, however written.
+        ("const o = new MutationObserver(() => {});", TITLE.into(), SITE),
+        ("const o = typeof ResizeObserver;", TITLE.into(), SITE),
+        // S11: the render site runs code again, or calls the component as a function.
+        ("let n = 0;\nconst next = (v) => { n++; return v; };", TITLE.into(), "<Panel state={next(s())} />"),
+        ("", TITLE.into(), "<Panel state={Math.random()} />"),
+        ("let n = 0;\nconst o = { get v() { n++; return s(); } };", TITLE.into(), "<><Panel state={o.v} /><Panel state={s()} /></>"),
+        ("", TITLE.into(), "<i><Panel state={s()} />{Panel({ state: s() })}</i>"),
+        ("const Alias = Panel;", TITLE.into(), SITE),
+        ("const [r, setR] = createSignal({ state: 'a' });\nexport const put = () => setR({ state: 'b' });", TITLE.into(), "<Panel {...r()} />"),
+        // A child, or `class`, of a value no primitive is proven for.
+        ("const [o, setO] = createSignal({ a: 1 });", "<p>{state}</p>".into(), "<Panel state={o()} />"),
+        ("const [o, setO] = createSignal('a');\nexport const put = (v) => setO(v);", "<p class={state}>x</p>".into(), "<Panel state={o()} />"),
+        ("const [o, setO] = createSignal(() => 'a');", TITLE.into(), "<Panel state={o()} />"),
+        ("const k = 'a';", "<p>{state}</p>".into(), "<><Panel state={k} /><Panel state={s()} /></>"),
+        // A `data-*` attribute in a module that reads one.
+        ("const read = (el) => el.dataset;", "<p data-x={state}>x</p>".into(), SITE),
+        // Not returned as it is: through `&&`, a child expression, a variable, a helper.
+        ("", "{s() && <p title={state}>x</p>}".into(), SITE),
+        ("", "{[<p title={state}>x</p>]}".into(), SITE),
+    ];
+    for (prefix, at, site) in cases {
+        let source = panel(prefix, &at, site);
+        let (with, without) = fixable(&source);
+        assert!(with.is_empty(), "{source}: fixed {with:?}");
+        assert!(without.contains(&"state"), "{source}: reported {without:?}");
+    }
+    // S11: a handler reads the local after a write; a computation's own code re-runs.
+    for source in [
+        panel("", "<p onClick={() => console.log(state)}>x</p>", "<Panel state={s()} />"),
+        "import { createMemo } from 'solid-js';\nexport function P(props) { const state = props.state; const m = createMemo(() => state); return <b>{m()}</b>; }".to_owned(),
+        "export function P(props) { const state = props.state; return <b>{() => state}</b>; }".to_owned(),
+        "export function P(props) { const state = props.state; const el = <b title={state} />; return <div>{el}</div>; }".to_owned(),
+        "export function P(props) { const state = props.state; const row = () => <b title={state} />; return <div>{row()}</div>; }".to_owned(),
+    ] {
+        let (with, without) = fixable(&source);
+        assert!(with.is_empty(), "{source}: fixed {with:?}");
+        assert!(without.contains(&"state"), "{source}: reported {without:?}");
+    }
+}
+
+/// #241's controls: a plain read at a whitelisted attribute or text child of a calm native
+/// element, in JSX the component returns, in a closed module, of a calm source, keeps its fix.
+#[test]
+fn a_live_update_of_a_native_element_keeps_its_fix() {
+    const SITE: &str = "<Panel state={s()} />";
+    for (prefix, at, site, fixed) in [
+        (
+            "",
+            "<p title={state}>{state}</p>",
+            SITE,
+            "<p title={props.state}>{props.state}</p>",
+        ),
+        (
+            "",
+            "<p class={state} aria-label={state} data-x={state} lang={state} dir={state} role={state}>x</p>",
+            SITE,
+            "<p class={props.state} aria-label={props.state} data-x={props.state} lang={props.state} dir={props.state} role={props.state}>x</p>",
+        ),
+        ("", "<img alt={state} />", SITE, "<img alt={props.state} />"),
+        (
+            "",
+            "<input placeholder={state} />",
+            SITE,
+            "<input placeholder={props.state} />",
+        ),
+        (
+            "",
+            "<table><tbody><tr><td colspan={state}>c</td></tr></tbody></table>",
+            SITE,
+            "<table><tbody><tr><td colspan={props.state}>c</td></tr></tbody></table>",
+        ),
+        (
+            "",
+            "<>{<span>{state}</span>}</>",
+            SITE,
+            "<>{<span>{state}</span>}</>",
+        ),
+        // A literal at the render site; a bound name there for an attribute.
+        (
+            "",
+            "<p>{state}</p>",
+            "<><Panel state=\"a\" /><Panel state={s()} /></>",
+            "<p>{props.state}</p>",
+        ),
+        (
+            "const k = 'a';",
+            "<p title={state}>x</p>",
+            "<><Panel state={k} /><Panel state={s()} /></>",
+            "<p title={props.state}>x</p>",
+        ),
+        // An event's `checked` read, written to the signal: no primitive proven, an attribute
+        // only.
+        (
+            "",
+            "<input type=\"checkbox\" onInput={(e) => setS(e.target.checked)} /><p title={state}>{state}</p>",
+            SITE,
+            "<input type=\"checkbox\" onInput={(e) => setS(e.target.checked)} /><p title={props.state}>{state}</p>",
+        ),
+        // An event's `value` closes the module: an `<output>`'s or a `<select>`'s value is its
+        // text (review of #241, round 2).
+        (
+            "",
+            "<output onClick={(e) => console.log(e.currentTarget.value)}><span>{state}</span></output>",
+            SITE,
+            "<output onClick={(e) => console.log(e.currentTarget.value)}><span>{state}</span></output>",
+        ),
+    ] {
+        let source = panel(prefix, at, site);
+        assert_eq!(fixed_all(&source), panel(prefix, fixed, site), "{source}");
+    }
+    // A component no tag in the module renders: its caller is the premise.
+    let source = "export function P(props) { const state = props.state; return <b title={state}>{state}</b>; }";
+    assert_eq!(
+        fixed_all(source),
+        "export function P(props) { const state = props.state; return <b title={props.state}>{props.state}</b>; }"
+    );
+    // An arrow's expression body is returned as it is; a signal read in place.
+    let source =
+        "export const P = (props) => { const state = props.state; return <b title={state} />; };";
+    assert_eq!(
+        fixed_all(source),
+        source.replace("title={state}", "title={props.state}")
+    );
+    let source = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(0);\nexport const bump = () => setS(1);\nexport const P = () => { const v = s(); return <b>{v}</b>; };";
+    assert_eq!(
+        fixed_all(source),
+        source.replace("<b>{v}</b>", "<b>{s()}</b>")
+    );
 }

@@ -22,7 +22,9 @@
 //! - **Reported, without a fix**: the capture is stale as above against the read written at the
 //!   use by hand, and the rule offers nothing: a computed value (inlining it would evaluate more
 //!   than the read), a use in an effect's callback (the development build warns on any read of
-//!   a source there, and throws on a pending one).
+//!   a source there, and throws on a pending one), and since #241 any use but an inert position
+//!   of the JSX the component returns, of a calm source (`CheckCx::update_reach`: a live update
+//!   anywhere else may run code). Every fix still offered is checked as above.
 //! - **Silent**: the rule reports nothing, and the source read at the use by hand (`R`) runs the
 //!   same as the capture: no difference anywhere (the code runs before the write, or never
 //!   again).
@@ -56,6 +58,11 @@ struct Source {
     /// The rule offers the read as its fix: one proven source's read. A computed value is
     /// reported and never inlined.
     fix: bool,
+    /// A calm source of #241 (`CheckCx::update_reach`): a member of the component's props that
+    /// every render site passes a calm signal's accessor call (`App`'s `p={s()}`), or a calm
+    /// signal's accessor called. Only such a source keeps its fix, and only at an inert position
+    /// (the `jsx` probe's); any other is reported without one.
+    calm: bool,
 }
 
 const SOURCES: &[Source] = &[
@@ -64,36 +71,42 @@ const SOURCES: &[Source] = &[
         declare: "",
         read: "props.p",
         fix: true,
+        calm: true,
     },
     Source {
         name: "merged",
         declare: "const merged = merge({ q: 1 }, props);",
         read: "merged.p",
         fix: true,
+        calm: false,
     },
     Source {
         name: "signal",
         declare: "",
         read: "s()",
         fix: true,
+        calm: true,
     },
     Source {
         name: "store",
         declare: "",
         read: "st.v",
         fix: true,
+        calm: false,
     },
     Source {
         name: "memo",
         declare: "",
         read: "mm()",
         fix: true,
+        calm: false,
     },
     Source {
         name: "derived",
         declare: "",
         read: "`#${s()}`",
         fix: false,
+        calm: false,
     },
     // Derived functions (`Snapshot::through`): a call of one is read once like its body. The
     // fix calls it at the use, offered only when the body is one proven source's read.
@@ -102,24 +115,28 @@ const SOURCES: &[Source] = &[
         declare: "const fp = () => props.p;",
         read: "fp()",
         fix: true,
+        calm: false,
     },
     Source {
         name: "derived function of a store",
         declare: "const fst = () => st.v;",
         read: "fst()",
         fix: true,
+        calm: false,
     },
     Source {
         name: "derived function of a memo",
         declare: "const fm = (() => mm());",
         read: "fm()",
         fix: true,
+        calm: false,
     },
     Source {
         name: "derived function, computed",
         declare: "const fs = () => `#${s()}`;",
         read: "fs()",
         fix: false,
+        calm: false,
     },
 ];
 
@@ -155,6 +172,18 @@ const fn unfixed(name: &'static str, phrase: &'static str, body: &'static str) -
     }
 }
 
+/// Reported, and no fix since #241: the use is not an inert position (`CheckCx::update_reach`:
+/// an allowed attribute or a text child of a native element in the JSX the component returns),
+/// so a live update there would run code (a handler, a timer, a cleanup, a computation) rather
+/// than only change a native element's text.
+const fn withheld(name: &'static str, phrase: &'static str, body: &'static str) -> Probe {
+    Probe {
+        name,
+        body,
+        expect: Expect::Reported(phrase, false),
+    }
+}
+
 const fn silent(name: &'static str, body: &'static str) -> Probe {
     Probe {
         name,
@@ -164,36 +193,36 @@ const fn silent(name: &'static str, body: &'static str) -> Probe {
 }
 
 const PROBES: &[Probe] = &[
-    reported(
+    withheld(
         "handler",
         "this event handler runs later",
         r#"return <button onClick={() => log("read " + id)}>x</button>;"#,
     ),
-    reported(
+    withheld(
         "bound handler",
         "this event handler runs later",
         r#"const onClick = () => log("read " + id);
   return <button onClick={onClick}>x</button>;"#,
     ),
-    reported(
+    withheld(
         "handler's helper",
         "this event handler runs later",
         r#"const send = () => log("read " + id);
   return <button onClick={() => send()}>x</button>;"#,
     ),
-    reported(
+    withheld(
         "timer",
         "this timer callback runs later",
         r#"setTimeout(() => log("read " + id), 5);
   return <i />;"#,
     ),
-    reported(
+    withheld(
         "timer in onSettled",
         "this timer callback runs later",
         r#"onSettled(() => { setTimeout(() => log("read " + id), 5); });
   return <i />;"#,
     ),
-    reported(
+    withheld(
         "cleanup",
         "this cleanup runs later",
         r#"onCleanup(() => log("read " + id));
@@ -205,29 +234,31 @@ const PROBES: &[Probe] = &[
         r#"createEffect(() => s(), () => { log("read " + id); });
   return <i />;"#,
     ),
-    reported(
+    withheld(
         "untracked in a memo that re-runs",
         "this computation runs again later",
         r#"const m = createMemo(() => s() && untrack(() => (log("read " + id), 1)));
   return <i>{m()}</i>;"#,
     ),
-    reported(
+    withheld(
         "memo",
         "this computation re-runs only on what it tracks",
         r#"const m = createMemo(() => "m:" + id);
   return <i>{m()}</i>;"#,
     ),
-    reported(
+    withheld(
         "derived signal",
         "this computation re-runs only on what it tracks",
         r#"const [d] = createSignal(() => "d:" + id);
   return <i>{d()}</i>;"#,
     ),
-    reported(
+    withheld(
         "function child",
         "this function child re-runs only on what it tracks",
         r#"return <p>{() => "p:" + id}</p>;"#,
     ),
+    // The one inert position (#241): `title` and a text child of the returned `<i>`, in a
+    // closed module and a calm template; fixed for a calm source only (`Source::calm`).
     reported(
         "jsx",
         "this JSX shows it once",
@@ -277,6 +308,7 @@ const UNCHANGING: Source = Source {
     declare: "",
     read: "k()",
     fix: true,
+    calm: true,
 };
 
 const PRELUDE: &str = r#"import { createSignal, createMemo, createEffect, createRenderEffect, createStore, createRoot, runWithOwner, onCleanup, onSettled, untrack, merge, omit } from "solid-js";
@@ -458,7 +490,10 @@ const EXTRAS: &[Extra] = &[
         rule: Rule::Unfixed("this effect runs again later"),
         runs: Runs::Differs,
     },
-    // The phases where the fix is offered, with a source that is pending when they run.
+    // The phases where the fix was offered before #241, with a source that is pending when they
+    // run: the read written by hand there is still clean.
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a handler, a use in a function,
+    // is never an inert position.
     Extra {
         name: "1 a pending prop in a handler",
         declare: ASYNC,
@@ -467,9 +502,11 @@ const EXTRAS: &[Extra] = &[
   return <button onClick={() => log("read " + ID)}>x</button>;"#,
         read: "props.p",
         app: ASYNC_APP,
-        rule: Rule::Fixed("this event handler runs later"),
+        rule: Rule::Unfixed("this event handler runs later"),
         runs: Runs::Clean,
     },
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a timer and a cleanup, uses in
+    // functions, are never inert positions.
     Extra {
         name: "1 a pending prop in a timer and a cleanup",
         declare: ASYNC,
@@ -480,9 +517,11 @@ const EXTRAS: &[Extra] = &[
   return <i />;"#,
         read: "props.p",
         app: ASYNC_APP,
-        rule: Rule::Fixed("runs later"),
+        rule: Rule::Unfixed("runs later"),
         runs: Runs::Clean,
     },
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a handler, a use in a function,
+    // is never an inert position.
     Extra {
         name: "1 a handler after an await",
         declare: "",
@@ -491,9 +530,11 @@ const EXTRAS: &[Extra] = &[
   return <button onClick={async () => { await null; log("read " + ID); }}>x</button>;"#,
         read: "props.p",
         app: APP,
-        rule: Rule::Fixed("this event handler runs later"),
+        rule: Rule::Unfixed("this event handler runs later"),
         runs: Runs::StaleFresh,
     },
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a timer, a use in a function,
+    // is never an inert position.
     Extra {
         name: "1 a timer set in an effect's callback",
         declare: "",
@@ -503,7 +544,7 @@ const EXTRAS: &[Extra] = &[
   return <i />;"#,
         read: "props.p",
         app: APP,
-        rule: Rule::Fixed("this timer callback runs later"),
+        rule: Rule::Unfixed("this timer callback runs later"),
         runs: Runs::StaleFresh,
     },
     // Blocker 2: a computed value is never inlined.
@@ -691,6 +732,8 @@ const EXTRAS: &[Extra] = &[
         rule: Rule::Silent,
         runs: Runs::Same,
     },
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a cleanup, a use in a function,
+    // is never an inert position.
     Extra {
         name: "6 a cleanup registered by a helper under the component",
         declare: "",
@@ -701,77 +744,93 @@ const EXTRAS: &[Extra] = &[
   return <i />;"#,
         read: "props.p",
         app: APP,
-        rule: Rule::Fixed("this cleanup runs later"),
+        rule: Rule::Unfixed("this cleanup runs later"),
         runs: Runs::StaleFresh,
     },
     // Fix forms.
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a handler, a use in a function,
+    // is never an inert position.
     Extra {
         name: "a store's member destructured, a shorthand",
         declare: "",
         writes: "",
         body: r#"const { v: id } = st;
   return <button onClick={() => log("read " + JSON.stringify({ ID }))}>x</button>;"#,
-        read: "st.v",
+        // The shorthand's key kept, as the fix wrote it before #241 (`{ st.v }` is no object).
+        read: "id: st.v",
         app: APP,
-        rule: Rule::Fixed("this event handler runs later"),
+        rule: Rule::Unfixed("this event handler runs later"),
         runs: Runs::StaleFresh,
     },
 ];
 
 /// Functions called in place (an IIFE at the top level of `Probe`'s body; its value form): run
-/// once with the body, so their `const`s are captures like the body's, reported and fixed as
-/// the body's are, in JSX too. A fix there can make an element dynamic and so renumber the
+/// once with the body, so their `const`s are captures like the body's, reported as the body's
+/// are, in JSX too (since #241 without a fix: none is in the JSX the component returns). A fix
+/// there can make an element dynamic and so renumber the
 /// later hydration keys, as Solid's own compiler does for the same source: each program is
 /// judged against its own server (#102), as a fix check is. And the ones that run again
 /// (written in JSX, in a handler, a named `function` that calls itself): silent.
 const IN_PLACE: &[Extra] = &[
+    // Reported without a fix since #241 (`CheckCx::update_reach`): JSX a block returns or holds is
+    // not the JSX the component returns: no inert position.
     in_place(
         "a block's const in its JSX",
         r#"const t = (() => { const id = props.p; return <b>{ID}</b>; })();
   return <i>{t}</i>;"#,
         "props.p",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a handler, a use in a function,
+    // is never an inert position.
     in_place(
         "a block's const in its handler",
         r#"const icon = <i />;
   const t = (() => { const id = props.p; return <button onClick={() => log("read " + ID)}>{icon}</button>; })();
   return t;"#,
         "props.p",
-        Rule::Fixed("this event handler runs later"),
+        Rule::Unfixed("this event handler runs later"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a timer, a use in a function,
+    // is never an inert position.
     in_place(
         "a function block's const in a timer",
         r#"(function () { const id = s(); setTimeout(() => log("read " + ID), 5); })();
   return <i />;"#,
         "s()",
-        Rule::Fixed("this timer callback runs later"),
+        Rule::Unfixed("this timer callback runs later"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a computation's code is never
+    // an inert position.
     in_place(
         "a block's const in a memo",
         r#"const t = (() => { const id = props.p; const m = createMemo(() => "m:" + ID); return <i>{m()}</i>; })();
   return <p>{t}</p>;"#,
         "props.p",
-        Rule::Fixed("this computation re-runs only on what it tracks"),
+        Rule::Unfixed("this computation re-runs only on what it tracks"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): JSX a block returns or holds is
+    // not the JSX the component returns: no inert position; a store is no calm source.
     in_place(
         "a block in a block, a store",
         r#"const t = (() => { const u = (() => { const id = st.v; return <b>{ID}</b>; })(); return <i>{u}</i>; })();
   return <p>{t}</p>;"#,
         "st.v",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): the returned `<i>`'s `title`
+    // and text child are inert, but a memo is no calm source.
     in_place(
         "a value called in place, a memo",
         r#"const id = (() => mm())();
   return <i title={ID}>{ID}</i>;"#,
         "mm()",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -783,31 +842,37 @@ const IN_PLACE: &[Extra] = &[
         Runs::StaleFresh,
     ),
     // #102's shapes: JSX created before the returned JSX, its later keys renumbered by the fix.
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a component's prop is no inert
+    // position (a live update runs the component's code).
     in_place(
         "a block's const as a component's prop",
         r#"const Label = (p) => <b>{p.text}</b>;
   const t = (() => { const id = props.p; return <span><Label text={ID} /><i /></span>; })();
   return <p>{t}<i /></p>;"#,
         "props.p",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): JSX a block returns or holds is
+    // not the JSX the component returns: no inert position.
     in_place(
         "a body const in a value block's JSX",
         r#"const id = props.p;
   const t = (() => <b>{ID}</b>)();
   return <i>{t}<i /></i>;"#,
         "props.p",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): JSX a block returns or holds is
+    // not the JSX the component returns: no inert position.
     in_place(
         "a body const in a block's JSX",
         r#"const id = props.p;
   const t = (() => { const u = <b>{ID}</b>; return <span>{u}<i /></span>; })();
   return <p>{t}<i /></p>;"#,
         "props.p",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     // opus-pr7 B1: a named `function` that calls itself again later (a polling loop) reads the
@@ -844,7 +909,8 @@ const IN_PLACE: &[Extra] = &[
 ];
 
 /// `let`s no reference writes, read as `const`s, and aliases of the props object (`const q =
-/// props`), whose members are the same props: stale, and fixed as #4's captures. A `let` an
+/// props`), whose members are the same props: stale, and reported as #4's captures (fixed only
+/// at an inert position of a calm source since #241). A `let` an
 /// effect keeps current is written: silent, and the read at the use runs the same.
 const ALIASES_LETS: &[Extra] = &[
     in_place(
@@ -855,32 +921,41 @@ const ALIASES_LETS: &[Extra] = &[
         Rule::Fixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a handler, a use in a function,
+    // is never an inert position.
     in_place(
         "a let never written, a signal in a handler",
         r#"let id = s();
   return <button onClick={() => log("read " + ID)}>x</button>;"#,
         "s()",
-        Rule::Fixed("this event handler runs later"),
+        Rule::Unfixed("this event handler runs later"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a timer, a use in a function,
+    // is never an inert position.
     in_place(
         "a let never written, a store in a timer",
         r#"let id = st.v;
   setTimeout(() => log("read " + ID), 5);
   return <i />;"#,
         "st.v",
-        Rule::Fixed("this timer callback runs later"),
+        Rule::Unfixed("this timer callback runs later"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): the returned `<i>`'s `title`
+    // and text child are inert, but an alias's member is no calm source (the props parameter is
+    // used other than as a member's object).
     in_place(
         "an alias of props, in JSX",
         r#"const q = props;
   const id = q.p;
   return <i title={ID}>{ID}</i>;"#,
         "q.p",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a handler, a use in a function,
+    // is never an inert position.
     in_place(
         "a let alias of merge's result, in a handler",
         r#"const m = merge({ x: 1 }, props);
@@ -888,9 +963,11 @@ const ALIASES_LETS: &[Extra] = &[
   const id = q.p;
   return <button onClick={() => log("read " + ID)}>x</button>;"#,
         "q.p",
-        Rule::Fixed("this event handler runs later"),
+        Rule::Unfixed("this event handler runs later"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): the returned `<i>`'s text child
+    // is inert, but a memo is no calm source.
     in_place(
         "a memo over an alias's prop, in JSX",
         r#"const q = props;
@@ -898,7 +975,7 @@ const ALIASES_LETS: &[Extra] = &[
   const id = m();
   return <i>{ID}</i>;"#,
         "m()",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -971,24 +1048,28 @@ const fn in_place(
 }
 
 /// `.tsrx` code blocks (`Probe`'s body a TSRX component body, `@{ … }`): one in setup lowers to a
-/// function called in place there (stale; B is the rule's fix, the read at the use, as
-/// `solid_project`'s `tests/tsrx.rs` asserts); one in JSX is re-run by its insert (silent: the
+/// function called in place there (stale, and since #241 without a fix, as `solid_project`'s
+/// `tests/tsrx.rs` asserts: B is the read at the use written by hand); one in JSX is re-run by its insert (silent: the
 /// same).
 const TSRX: &[Extra] = &[
+    // Reported without a fix since #241 (`CheckCx::update_reach`): JSX a block returns or holds is
+    // not the JSX the component returns: no inert position.
     in_place(
         "a code block in setup",
         r#"const t = @{ const id = props.p; <b>{ID}</b> };
   <i>{t}</i>"#,
         "props.p",
-        Rule::Fixed("this JSX shows it once"),
+        Rule::Unfixed("this JSX shows it once"),
         Runs::StaleFresh,
     ),
+    // Reported without a fix since #241 (`CheckCx::update_reach`): a timer, a use in a function,
+    // is never an inert position.
     in_place(
         "a code block in setup, a timer",
         r#"const t = @{ const id = s(); setTimeout(() => log("read " + ID), 5); <b /> };
   <i>{t}</i>"#,
         "s()",
-        Rule::Fixed("this timer callback runs later"),
+        Rule::Unfixed("this timer callback runs later"),
         Runs::StaleFresh,
     ),
     in_place(
@@ -2317,7 +2398,7 @@ fn cases() -> Vec<Case> {
                 // The unchanging source is never reported.
                 _ if source.name == UNCHANGING.name => (Rule::Silent, Runs::Same),
                 Expect::Silent => (Rule::Silent, Runs::Same),
-                Expect::Reported(phrase, fix) if fix && source.fix => {
+                Expect::Reported(phrase, fix) if fix && source.fix && source.calm => {
                     (Rule::Fixed(phrase), Runs::StaleFresh)
                 }
                 Expect::Reported(phrase, _) => (Rule::Unfixed(phrase), Runs::StaleFresh),
