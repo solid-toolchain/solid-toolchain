@@ -38,6 +38,18 @@
 //! functions under any directive the project names), a module with any directive but
 //! `"use strict"`, on the program or on a function's body, is not read either.
 //!
+//! [`Called::find_every`] alone reads a module the host's known pass runs on, where it extracts
+//! functions written in the module's code (not a module-level directive; still nothing where
+//! `"use client"`, `callee` or a `"use server"` the pass does not read is written): the client
+//! build replaces each extracted function with a reference that fetches, so it never runs there,
+//! nor anything it holds; the server build registers it and runs it whenever a reference to it
+//! is called, from either build (registering runs nothing: ruling R), so there it claims
+//! nothing, neither through the function that creates it nor at its sites, and no site in its
+//! body is ruled out (the mode facts there carry where it is created, not where it runs). For the
+//! same reason [`Called::reach`] does not take the mode facts' server `Never` for a node in such
+//! a body (at any depth), unless the extracted function is created in neither build: there no
+//! reference exists to call it (fact C's limit, kept out of the dead answer).
+//!
 //! **The head of a function** (`async function name`, an arrow's own start) is created where
 //! it is written: an offset there takes the answer of the function holding it
 //! ([`Modes::in_body`]).
@@ -57,13 +69,16 @@ use oxc_ast_visit::{Visit, walk};
 
 use crate::calls::{Calls, FnId, FnInfo, FunctionKind};
 use crate::host::Known;
-use crate::modes::{Mode, Modes, Reach, Run};
+use crate::modes::{Mode, Modes, Reach, Run, Why};
 
 /// Which functions are proven never run, per build (see the module documentation).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Called {
     /// By function: bit 0 never run in the client build, bit 1 in the server build.
     never: Vec<u8>,
+    /// By function, under the host's pass ([`Called::find_every`]): the extracted function it is
+    /// or is held in, at any depth ([`NONE`]: neither); empty when nothing is extracted.
+    owner: Vec<u32>,
 }
 
 /// The texts that keep a module out (see the module documentation): a directive whose
@@ -71,6 +86,9 @@ pub struct Called {
 const CROSSING: [&str; 3] = ["use server", "use client", "callee"];
 
 const BUILDS: [(u8, Mode); 2] = [(1, Mode::Client), (2, Mode::Server)];
+
+/// [`Called::owner`] of a function neither extracted nor held in an extracted one.
+const NONE: u32 = u32::MAX;
 
 /// Whether `info`'s every way to run is one of its sites; with `unloaded`, an export is not one
 /// (nothing imports a module whose body never completes).
@@ -154,19 +172,55 @@ impl Called {
         load: bool,
     ) -> Option<Called> {
         let source = program.source_text;
-        if calls.opaque() || CROSSING.iter().any(|text| source.contains(text)) {
-            return None;
-        }
-        let crossing = match directive {
-            Known::Known(Some(directive)) => source.contains(directive),
-            Known::Known(None) => false,
-            Known::Unknown => foreign_directive(program),
+        // The host's pass on the module, read by [`Called::find_every`] alone (see "What crosses
+        // builds"): its directive's text is then no crossing of its own.
+        let pass = match directive {
+            Known::Known(Some(directive)) if load && source.contains(directive) => Some(directive),
+            _ => None,
         };
-        if crossing {
+        if calls.opaque()
+            || CROSSING
+                .iter()
+                .any(|&text| source.contains(text) && pass != Some(text))
+        {
             return None;
         }
+        let extracted = match pass {
+            // Nothing extracted: a module-level directive (its exports run across builds), or
+            // the text in a place the pass does not read: not read either.
+            Some(directive) => match crate::server::extracted_from(program, source, directive) {
+                sites if sites.is_empty() => return None,
+                sites => sites.into_iter().collect(),
+            },
+            None => {
+                let crossing = match directive {
+                    Known::Known(Some(directive)) => source.contains(directive),
+                    Known::Known(None) => false,
+                    Known::Unknown => foreign_directive(program),
+                };
+                if crossing {
+                    return None;
+                }
+                rustc_hash::FxHashSet::default()
+            }
+        };
         let functions = calls.functions();
         let count = functions.len();
+        // Each function's extracted owner: itself where the pass extracts it, else its parent's,
+        // at any depth (a parent precedes the functions it holds).
+        let mut owner = vec![NONE; count];
+        if !extracted.is_empty() {
+            for id in calls.ids() {
+                solid_kernel::work::tick();
+                let info = calls.get(id);
+                owner[id.index()] = if info.node.is_some_and(|node| extracted.contains(&node)) {
+                    id.index() as u32
+                } else {
+                    info.parent.map_or(NONE, |parent| owner[parent.index()])
+                };
+            }
+        }
+        let is_extracted = |id: FnId| owner[id.index()] == id.index() as u32;
         // The functions each one holds, by parent (offsets into `held`).
         let mut held_at = vec![0u32; count + 1];
         for info in functions {
@@ -188,13 +242,29 @@ impl Called {
         let mut never = vec![0u8; count];
         for (bit, mode) in BUILDS {
             let unloaded = load && modes.load().of(mode) == Run::Never;
-            let closed = |id: FnId| closed(calls.get(id), unloaded, calls.exported_only(id));
-            let open = |site: &crate::calls::Site| modes.of(site.span).of(mode) != Run::Never;
+            let server = mode == Mode::Server;
+            // An extracted function runs (on the server) whenever a reference to it is called,
+            // from either build, not at its sites: none is counted. The client never runs it
+            // (below); on the server it claims nothing, and since the mode facts in its body
+            // carry where it is created, no site in it is ruled out there.
+            let closed = |id: FnId| {
+                !is_extracted(id) && closed(calls.get(id), unloaded, calls.exported_only(id))
+            };
+            let open = |site: &crate::calls::Site| {
+                (server && owner[site.from.index()] != NONE)
+                    || modes.of(site.span).of(mode) != Run::Never
+            };
             // The sites not yet ruled out, for each function whose every way to run is one.
             let mut pending = vec![0u32; count];
             let mut work = Vec::new();
             for id in calls.ids() {
                 solid_kernel::work::tick();
+                // The client build replaces an extracted function with a reference that
+                // fetches: its body never runs there.
+                if !server && is_extracted(id) {
+                    work.push(id);
+                    continue;
+                }
                 if !closed(id) {
                     continue;
                 }
@@ -226,7 +296,13 @@ impl Called {
                     }
                     let range =
                         held_at[function.index()] as usize..held_at[function.index() + 1] as usize;
-                    stack.extend_from_slice(&held[range]);
+                    // Not, on the server, an extracted function it creates: the client may
+                    // create its reference and call it.
+                    stack.extend(
+                        held[range]
+                            .iter()
+                            .filter(|&&held| !(server && is_extracted(held))),
+                    );
                 }
             }
         }
@@ -248,7 +324,16 @@ impl Called {
             }
             any |= *bits != 0;
         }
-        any.then_some(Called { never })
+        // Under the host's pass the answers in an extracted body are this fact's own (see
+        // `Called::reach`): kept even with no claim.
+        (any || !extracted.is_empty()).then(|| Called {
+            never,
+            owner: if extracted.is_empty() {
+                Vec::new()
+            } else {
+                owner
+            },
+        })
     }
 
     /// Whether the function `id` is proven never run in the build `mode`.
@@ -286,9 +371,28 @@ impl Called {
                 run
             }
         };
+        // In an extracted body (at any depth), the server build runs it whenever a reference
+        // from either build is called, wherever the function is created: the mode facts'
+        // `Never` there carries the creation's condition (fact C), not where the body runs. It
+        // stands only where the extracted function is created in neither build (no reference
+        // exists: ruling R); otherwise a request decides.
+        let server = match (reach.server, self.owner.get(id.index())) {
+            (Run::Never, Some(&owner)) if owner != NONE => {
+                let span = calls.functions()[owner as usize].span;
+                let start = span.start;
+                // Its head: answered by the function creating it, outside every extracted body.
+                let head = self.reach(modes, calls, start, modes.at(start));
+                if head.client == Run::Never && head.server == Run::Never {
+                    Run::Never
+                } else {
+                    Run::Unknown(Why::Data(span))
+                }
+            }
+            (server, _) => server,
+        };
         Reach {
             client: run(Mode::Client, reach.client),
-            server: run(Mode::Server, reach.server),
+            server: run(Mode::Server, server),
         }
     }
 }

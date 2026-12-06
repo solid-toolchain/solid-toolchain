@@ -13,6 +13,13 @@
 //! unresolvable reference throws `ReferenceError: document is not defined`. Only the first such
 //! read of a body can run: it throws.
 //!
+//! **Ruling M at the creation** (#266): the body runs, on the server only, when the server calls
+//! the function in process or the client's reference fetches it; registering it runs nothing
+//! (ruling R). So nothing is reported where the function is created in code that never runs in
+//! either build ([`CheckCx::dead`] at its head, both builds): no reference exists to call. The
+//! message claims only what holds whenever the read runs: the body runs only on the server, and
+//! the read throws there.
+//!
 //! **What the host must attest** (silent otherwise):
 //! - that the server-function pass runs on the module (`RenderConfig::server_directive` known
 //!   and set: a project's `serverDirective`, the Vite plugin's `serverFunctions` per module); a
@@ -66,7 +73,7 @@ use oxc_syntax::scope::ScopeFlags;
 use solid_kernel::Span;
 use solid_semantic::Needs;
 use solid_semantic::effects::{Ask, Builds, Effect, Kind, Runs};
-use solid_semantic::host::{Known, Unbuilt, dom_installer};
+use solid_semantic::host::{Build, Known, Unbuilt, dom_installer};
 use solid_semantic::imports::Declarations;
 use solid_semantic::modes::Run;
 
@@ -84,7 +91,7 @@ const GLOBAL: &str = "document";
 /// callable (TS2349), not constructable (TS2351).
 const TYPESCRIPT: [u32; 5] = [2304, 2349, 2351, 2552, 2584];
 
-const MESSAGE: &str = "`document` does not exist on the server: this server function runs there, nothing before this read can stop its body, and the read throws `ReferenceError: document is not defined` every time the body runs. Read what you need on the client and pass it in as an argument";
+const MESSAGE: &str = "`document` does not exist on the server, and this server function's body runs only there: this read throws `ReferenceError: document is not defined` whenever it runs. Read what you need on the client and pass it in as an argument";
 
 impl Check for NoBrowserGlobalsInServerFunction {
     fn rule(&self) -> &'static str {
@@ -155,9 +162,15 @@ impl Check for NoBrowserGlobalsInServerFunction {
             }
             find.reads
         };
-        for span in reads {
+        for (head, span) in reads {
             // The place the function is created, and every condition on the way.
             if cx.reach(span).server != Run::Runs {
+                continue;
+            }
+            // Ruling M at the creation: the body runs when the server calls the function in
+            // process or the client's reference fetches it, so where neither build ever
+            // creates it no call exists (registering a body runs nothing, ruling R).
+            if cx.dead(head, Build::Client) && cx.dead(head, Build::Server) {
                 continue;
             }
             let diagnostic = cx.diagnostic(span, MESSAGE, Vec::new());
@@ -188,13 +201,20 @@ struct Find<'p, 'r, 'c, 'a> {
     /// The pass's sites, sorted.
     sites: &'p [NodeId],
     effects: crate::Effects<'r, 'c, 'a>,
-    reads: Vec<Span>,
+    /// Each read, with its function's head (where the function is created).
+    reads: Vec<(Span, Span)>,
     /// The module calls `import()` (it may load a shim).
     dynamic_import: bool,
 }
 
 impl Find<'_, '_, '_, '_> {
-    fn site<'a>(&mut self, node: NodeId, body: Option<&'a oxc_ast::ast::FunctionBody<'a>>) {
+    /// `start`: the function's own start.
+    fn site<'a>(
+        &mut self,
+        node: NodeId,
+        start: u32,
+        body: Option<&'a oxc_ast::ast::FunctionBody<'a>>,
+    ) {
         if self.sites.binary_search(&node).is_err() {
             return;
         }
@@ -205,7 +225,7 @@ impl Find<'_, '_, '_, '_> {
             }) = self.effects.body(ASK, body)
             && name == GLOBAL
         {
-            self.reads.push(span);
+            self.reads.push((Span::new(start, body.span.start), span));
         }
     }
 }
@@ -218,13 +238,17 @@ impl<'a> Visit<'a> for Find<'_, '_, '_, '_> {
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         // A generator's body runs when it is iterated, not when it is called.
         if !function.generator {
-            self.site(function.node_id(), function.body.as_deref());
+            self.site(
+                function.node_id(),
+                function.span.start,
+                function.body.as_deref(),
+            );
         }
         walk::walk_function(self, function, flags);
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.site(arrow.node_id(), arrow.get_function_body());
+        self.site(arrow.node_id(), arrow.span.start, arrow.get_function_body());
         walk::walk_arrow_function_expression(self, arrow);
     }
 

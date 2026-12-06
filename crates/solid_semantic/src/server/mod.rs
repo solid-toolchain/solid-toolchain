@@ -245,11 +245,12 @@ pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
 /// module-level directive (its exports are the server functions, not sites) and when the
 /// source does not hold the directive's text (the pass's own gate). One walk of the module.
 pub fn extracted(module: &Module<'_>, directive: &str) -> Vec<NodeId> {
-    let program = &module.program;
-    if directive.is_empty()
-        || is_module_level(program, directive)
-        || !module.source().contains(directive)
-    {
+    extracted_from(&module.program, module.source(), directive)
+}
+
+/// [`extracted`] from the module's program and its `source`.
+pub(crate) fn extracted_from(program: &Program<'_>, source: &str, directive: &str) -> Vec<NodeId> {
+    if directive.is_empty() || is_module_level(program, directive) || !source.contains(directive) {
         return Vec::new();
     }
     let mut finder = Sites {
