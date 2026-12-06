@@ -30,12 +30,19 @@
 //!   (`state.count = 1`, `state[key]++`, `delete state.flag`): the root is always the proxy.
 //!   Deeper paths are not reported: below the root a value may be raw (`{ shallow: true }`, a
 //!   `Date`, a `markRaw` value), where the write works.
-//! - **No setter can be open** (`Calls::runs`, `Calls::sites`): the write is in the own code of
-//!   a global timer's callback written in place (`Scheduled::Timer`: `setTimeout`,
-//!   `setInterval`, `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`) that no
-//!   site of the module calls (not even itself), in a module that writes none of those globals
-//!   and names no global object (`globalThis`, `window`, `self`, `global`, `frames`, `top`):
-//!   otherwise a replaced timer may run the callback synchronously, inside a setter.
+//! - **No setter can be open** (`Calls::when`, `Calls::sites`): the write is in the own code of
+//!   a global timer's callback (`Scheduled::Timer`: `setTimeout`, `setInterval`,
+//!   `requestAnimationFrame`, `requestIdleCallback`) that no site of the module calls (not even
+//!   itself), in a module that writes none of those globals (nor `queueMicrotask`) and names no
+//!   global object (`globalThis`, `window`, `self`, `global`, `frames`, `top`): otherwise a
+//!   replaced timer may run the callback synchronously, inside a setter. The callback is
+//!   written in place, or (fact C4) a `const` function used nowhere but as the timer's first
+//!   argument, registered where it is declared (`const tick = () => …; setTimeout(tick)`).
+//!   Never one that may reach itself (`Calls::reaches_itself`), written in place or by name: a
+//!   named function expression (`setTimeout(function tick() { … setState(() => tick()) })`),
+//!   whose own code may hand it to a setter by its name, or a function expression in a module
+//!   that reads `arguments`. The premise left is main's: the host's timers are native where
+//!   the module does not replace them (another module may).
 //!   A native event handler is never one: code may dispatch synchronously
 //!   (`form.requestSubmit()`, `el.click()`) inside a setter's callback, where the handler's
 //!   write lands, and the call facts do not know every such call.
@@ -217,9 +224,12 @@ fn fresh(root: Option<&Argument<'_>>) -> bool {
 fn outside_every_setter(cx: &CheckCx<'_, '_>, target: Span) -> bool {
     let calls = cx.calls();
     let function = calls.enclosing(target.start);
+    // A timer's callback that may reach itself (a named function expression) may also be
+    // handed to a setter by its own code.
     calls.sites(function).is_empty()
         && !calls.get(function).deferred
-        && calls.runs(function).when == When::Scheduled(Scheduled::Timer)
+        && !calls.reaches_itself(function)
+        && calls.when(function) == When::Scheduled(Scheduled::Timer)
 }
 
 /// The depth-one writes to a store binding: their targets' spans, in source order.

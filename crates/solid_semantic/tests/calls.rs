@@ -4349,3 +4349,173 @@ setTimeout(() => setOff(""));"#,
         assert!(!flips(name), "{name} flips");
     }
 }
+
+// ---- Fact C4: when callbacks passed by name run (`Calls::when`) -------------------------------
+
+/// What `Calls::when` says of the function holding `marker`, beside what `Calls::runs` says
+/// (C4 is opt-in: `Calls::runs` keeps its answer for every function).
+fn when_and_runs(
+    f: &Facts,
+    marker: &str,
+) -> (solid_semantic::calls::When, solid_semantic::calls::When) {
+    let id = f.at(marker);
+    (f.calls.when(id), f.calls.runs(id).when)
+}
+
+#[test]
+fn c4_by_name_callbacks_used_nowhere_else() {
+    use solid_semantic::calls::{Scheduled, When};
+    let f = facts(
+        "import { onCleanup } from 'solid-js';
+export const shared = () => 'exported';
+setTimeout(shared);
+const outer = () => 'outer';
+export function App() {
+  const tick = () => 'tick';
+  setTimeout(tick);
+  const tidy = function () { 'tidy'; };
+  onCleanup(tidy);
+  const micro = () => 'micro';
+  queueMicrotask(micro);
+  const seen = () => 'seen';
+  new ResizeObserver(seen);
+  const repeated = () => 'repeated';
+  setInterval(repeated, 10);
+  const twice = () => 'twice';
+  setTimeout(twice);
+  twice();
+  let later = () => 'let';
+  onCleanup(later);
+  let reassigned = () => 'reassigned';
+  reassigned = () => 0;
+  onCleanup(reassigned);
+  function declared() { 'declared'; }
+  setTimeout(declared);
+  const aliased = () => 'aliased';
+  const alias = aliased;
+  setTimeout(alias);
+  const second = () => 'second';
+  setTimeout(() => 0, second);
+  const registered = () => 'registered';
+  register(registered);
+  const asyncTimer = async () => 'asyncTimer';
+  setTimeout(asyncTimer);
+  setTimeout(outer);
+  const nested = () => 'nested';
+  const inner = () => setTimeout(nested);
+  inner();
+  const named = function tick() { 'namedTimer'; };
+  setTimeout(named);
+  const namedTidy = function tidy() { 'namedCleanup'; };
+  onCleanup(namedTidy);
+  const plain = function () { 'plainTimer'; };
+  setTimeout(plain);
+}
+function shadow(setTimeout) { const t = () => 'shadow'; setTimeout(t); }",
+    );
+    for (marker, role) in [
+        ("'tick'", Scheduled::Timer),
+        ("'tidy'", Scheduled::Cleanup),
+        ("'micro'", Scheduled::Microtask),
+        ("'seen'", Scheduled::Observer),
+        ("'repeated'", Scheduled::Timer),
+        ("'plainTimer'", Scheduled::Timer),
+        // As a literal written in place: the role, `async` or not.
+        ("'asyncTimer'", Scheduled::Timer),
+    ] {
+        let (when, runs) = when_and_runs(&f, marker);
+        assert_eq!(when, When::Scheduled(role), "{marker}");
+        assert!(matches!(runs, When::Unknown(_)), "{marker}: {runs:?}");
+    }
+    for marker in [
+        "'exported'",
+        "'outer'",
+        "'twice'",
+        "'let'",
+        "'reassigned'",
+        "'declared'",
+        "'aliased'",
+        "'second'",
+        "'registered'",
+        "'nested'",
+        "'shadow'",
+        "'namedTimer'",
+        "'namedCleanup'",
+    ] {
+        let (when, runs) = when_and_runs(&f, marker);
+        assert_eq!(when, runs, "{marker}: not decided, `runs`' answer");
+    }
+}
+
+/// A function that may reach itself (`Calls::reaches_itself`): a named function expression,
+/// in place or by name, and any function expression in a module that reads `arguments`; never
+/// an arrow, a declaration or a plain expression elsewhere.
+#[test]
+fn c4_functions_that_may_reach_themselves() {
+    use solid_semantic::calls::{Scheduled, When};
+    let f = facts(
+        "export function App() {
+  setTimeout(function tick() { 'namedLiteral'; });
+  const fn = function tock() { 'namedConst'; };
+  setTimeout(fn);
+  setTimeout(function () { 'plainLiteral'; });
+  setTimeout(() => 'arrow');
+  function declared() { 'declared'; }
+  return { m() { 'method'; } };
+}",
+    );
+    for marker in ["'namedLiteral'", "'namedConst'"] {
+        assert!(f.calls.reaches_itself(f.at(marker)), "{marker}");
+    }
+    for marker in ["'plainLiteral'", "'arrow'", "'declared'", "'method'"] {
+        assert!(!f.calls.reaches_itself(f.at(marker)), "{marker}");
+    }
+    // `Calls::runs` keeps the literal's role; the reader declines it.
+    assert_eq!(
+        f.calls.when(f.at("'namedLiteral'")),
+        When::Scheduled(Scheduled::Timer)
+    );
+    let f = facts(
+        "export function App() {
+  setTimeout(function () { 'readsArguments'; capture(arguments.callee); });
+  setTimeout(() => 'arrow');
+  const by = function () { 'byName'; };
+  setTimeout(by);
+}",
+    );
+    for marker in ["'readsArguments'", "'byName'"] {
+        assert!(f.calls.reaches_itself(f.at(marker)), "{marker}");
+    }
+    assert!(!f.calls.reaches_itself(f.at("'arrow'")));
+    let (when, runs) = when_and_runs(&f, "'byName'");
+    assert_eq!(when, runs, "not decided");
+}
+
+/// `Calls::when` decides every candidate on its first question: the same answers whichever
+/// function is asked first.
+#[test]
+fn c4_answers_do_not_depend_on_the_order_of_questions() {
+    let source = "import { onCleanup } from 'solid-js';
+export function App() {
+  const tick = () => 'tick';
+  setTimeout(tick);
+  const tidy = () => 'tidy';
+  onCleanup(tidy);
+  const micro = () => 'micro';
+  queueMicrotask(micro);
+}";
+    let markers = ["'tick'", "'tidy'", "'micro'"];
+    let forward = facts(source);
+    let forward: Vec<_> = markers
+        .iter()
+        .map(|marker| forward.calls.when(forward.at(marker)))
+        .collect();
+    let backward = facts(source);
+    let mut reversed: Vec<_> = markers
+        .iter()
+        .rev()
+        .map(|marker| backward.calls.when(backward.at(marker)))
+        .collect();
+    reversed.reverse();
+    assert_eq!(forward, reversed);
+}

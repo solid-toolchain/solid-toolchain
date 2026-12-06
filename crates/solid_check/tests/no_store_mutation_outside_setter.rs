@@ -235,7 +235,6 @@ fn nested_functions_and_helpers_are_silent() {
     for callback in [
         "() => [1].forEach(() => { state.count = 3; })",
         "() => helper()",
-        "named",
         "function f(n) { if (n) f(0); state.count = 4; }",
         "async () => { state.count = 5; }",
         "function* () { state.count = 7; }",
@@ -244,6 +243,90 @@ fn nested_functions_and_helpers_are_silent() {
         silent(&format!(
             "{STORE}function helper() {{ state.count = 1; }}\nconst named = () => {{ state.count = 2; }};\nsetTimeout({callback});\n"
         ));
+    }
+}
+
+/// Fact C4 (#83): a timer's callback passed by name, a `const` function used nowhere else,
+/// and never a function that may reach itself (a named function expression, in place or by
+/// name, or a function expression in a module that reads `arguments`).
+#[test]
+fn timer_callbacks_by_name() {
+    for (code, expected) in [
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);",
+            true,
+        ),
+        (
+            "const named = function () { state.count = 2; };\nsetInterval(named, 10);",
+            true,
+        ),
+        (
+            "export function start() { const tick = () => { state.count = 2; }; requestAnimationFrame(tick); }",
+            true,
+        ),
+        // The function also runs elsewhere, or may.
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);\nnamed();",
+            false,
+        ),
+        (
+            "export const named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "let named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nconst alias = named;\nsetTimeout(alias);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nexport function start() { setTimeout(named); }",
+            false,
+        ),
+        (
+            "function named() { state.count = 2; }\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = async () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);\nsetTimeout(named);",
+            false,
+        ),
+        // A microtask: not reported (#83), by name as in place.
+        (
+            "const named = () => { state.count = 2; };\nqueueMicrotask(named);",
+            false,
+        ),
+        // A function that may reach itself hands itself to a setter.
+        (
+            "let armed = false;\nconst fn = function tick() { if (armed) state.count = 17; else { armed = true; setState(() => tick()); } };\nsetTimeout(fn);",
+            false,
+        ),
+        (
+            "let armed = false;\nsetTimeout(function tick() { if (armed) state.count = 18; else { armed = true; setState(() => tick()); } });",
+            false,
+        ),
+        (
+            "const fn = function () { state.count = 2; capture(arguments); };\nsetTimeout(fn);",
+            false,
+        ),
+        (
+            "setTimeout(function () { state.count = 2; });\nfunction f() { return arguments.length; }",
+            false,
+        ),
+        // The module may replace the timer.
+        (
+            "globalThis.setTimeout = (fn) => fn();\nconst named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+    ] {
+        let found = reported(&format!("{STORE}{code}\n"));
+        assert_eq!(found.len(), usize::from(expected), "{code}: {found:?}");
     }
 }
 
