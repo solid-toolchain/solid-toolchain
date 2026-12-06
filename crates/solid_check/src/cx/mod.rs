@@ -29,6 +29,7 @@ mod snapshots;
 mod styles;
 mod templates;
 mod types;
+mod update_reach;
 mod values;
 mod written;
 
@@ -81,6 +82,7 @@ pub struct Shared {
     snapshots: snapshots::Cells,
     templates: templates::Cells,
     component_props: component_props::Cells,
+    update_reach: update_reach::Cells,
 }
 
 impl Shared {

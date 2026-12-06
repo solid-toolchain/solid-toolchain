@@ -340,7 +340,7 @@ fn an_expression_code_block_in_jsx_is_tracked_and_not_reported() {
 /// A code block in a component's setup (`const title = @{ ... }`) lowers to a function called in
 /// place there: it runs once, with the body, so a `const` it reads a prop into is stale where its
 /// JSX shows it (the case a block in JSX is not) and where a timer reads it later, reported on
-/// the authored file with a fix that reads the prop there, which compiles as TSRX and clears it.
+/// the authored file (with no fix: #241).
 #[test]
 fn a_code_block_in_setup_is_read_once() {
     let path = "/src/title.tsrx";
@@ -371,18 +371,11 @@ fn a_code_block_in_setup_is_read_once() {
             offered += 1;
         }
     }
-    assert_eq!(offered, 3);
-    assert_eq!(
-        fixed,
-        source
-            .replace("{label}", "{props.name}")
-            .replace("log(id)", "log(props.id)")
-            .replace("data-n={n}", "data-n={props.n}")
-    );
-    let checks = Checks::default();
-    assert!(solid_compile::transform(&fixed, &tsrx_compile(&checks, path)).is_ok());
-    let p = checked(&[(path, &fixed)]);
-    assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
+    // No fix (#241): the block's `<span>` is held in `title` and inserted where `title` is
+    // shown, the timer would read the current value, `log` is a global the module does not
+    // show, and `n` holds no plain read of the props.
+    assert_eq!(offered, 0);
+    assert_eq!(fixed, source);
 }
 
 #[test]
@@ -435,11 +428,11 @@ fn a_switch_discriminant_is_reported_once() {
         reported(&p, "/src/view.tsrx"),
         pairs(&[("solid/reactivity", "kind")])
     );
-    // Its fix (read `props.kind` there) is one edit, offered once and reloading as TSRX.
+    // No fix: each case's test is a prop of a `<Match>`, a component, whose code a live update
+    // would run (#241).
     let file = id(&p, "/src/view.tsrx");
     let diagnostics = p.diagnostics(file);
-    let fixed = diagnostics[0].suggestions[0].apply(source);
-    assert!(fixed.contains("@switch (props.kind)"), "{fixed}");
+    assert!(diagnostics[0].suggestions.is_empty(), "{diagnostics:?}");
 }
 
 #[test]
@@ -723,7 +716,10 @@ fn every_fix_on_tsrx_compiles_as_tsrx_and_removes_its_diagnostic() {
 /// asked for, and a verdict is kept for the text (asked again, nothing is loaded).
 #[test]
 fn fixes_checked_on_request_are_the_fixes_checked_on_load() {
-    let inputs = tsrx_inputs();
+    let mut inputs = tsrx_inputs();
+    // A view whose fix is kept (#241 keeps few on the inputs: a generated `<Show>` is a name
+    // the module does not bind).
+    inputs.push(("/src/closed-view.tsrx".to_owned(), CLOSED_VIEW.to_owned()));
     let eager = load_all(&inputs);
     let mut lazy = Project::with_checks(RelativeResolver::default(), Checks::default());
     lazy.set_fix_checks_on_request(true);
@@ -779,8 +775,10 @@ fn fixes_checked_on_request_are_the_fixes_checked_on_load() {
     // A floor that keeps this test exercising fixes: #117 (fixes #61) withholds the fixes that
     // would change behaviour (a destructured call in a handler, `<For>` in a component's
     // children), and #192/#195 `no-destructure`'s parameter fix wherever a render site is
-    // unseen (these inputs' components are exported): 3 here.
-    assert!(offered >= 3, "{offered} fixes offered");
+    // unseen (these inputs' components are exported), and #241 `reactivity`'s wherever the
+    // update reaches more than a native element (a component's prop or children, JSX a code
+    // block holds, a module that is not closed): 1 here, the closed view's.
+    assert!(offered >= 1, "{offered} fixes offered");
     assert!(
         loads as usize <= candidates,
         "{loads} loads for {candidates} fixes"
@@ -794,17 +792,21 @@ fn fixes_checked_on_request_are_the_fixes_checked_on_load() {
     eprintln!("{offered} of {candidates} fixes offered, {loads} loads");
 }
 
+/// A view whose `reactivity` fix is kept (#241): a closed module, a text child of a native
+/// element in the JSX the component returns.
+const CLOSED_VIEW: &str = "export function View(props) @{
+  const title = props.title;
+  <div>
+    <h1>{title}</h1>
+  </div>
+}
+";
+
 /// A fix whose edited text does not load as TSRX is never offered, whichever diagnostic of the
 /// file carries it, and an edit of the file checks the new text's fixes again.
 #[test]
 fn a_fix_that_does_not_load_as_tsrx_is_not_offered() {
-    let source = "export function View(props) @{
-  const title = props.title;
-  @if (props.on) {
-    <h1>{title}</h1>
-  }
-}
-";
+    let source = CLOSED_VIEW;
     for on_request in [false, true] {
         let mut p = Project::with_checks(RelativeResolver::default(), Checks::default());
         p.set_fix_checks_on_request(on_request);
@@ -817,8 +819,8 @@ fn a_fix_that_does_not_load_as_tsrx_is_not_offered() {
             .expect("`title` is stale");
         let fixes = p.fixes(file, reactivity);
         assert_eq!(fixes.len(), 1);
-        // The rule's fix with an edit that breaks the file (the `@` of `@if` removed).
-        let at = source.find("@if").unwrap() as u32;
+        // The rule's fix with an edit that breaks the file (the `}` closing the body removed).
+        let at = source.rfind('}').unwrap() as u32;
         let mut broken = (*reactivity).clone();
         let mut edits = broken.suggestions[0].edits.clone();
         edits.push(solid_kernel::Edit::new(
