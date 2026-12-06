@@ -34,8 +34,9 @@ use solidjs_compiler::{TransformDirectivesOptions, transform_directives};
 const READ: &str = r#"export async function f() { "use server"; return document.title; }"#;
 
 /// F4's probes: the module's setup before [`READ`] (`{global}` is the path of a module that
-/// exports the global object), whether F4 says `document` is intact, and whether the setup
-/// installs it at runtime. Twins differ by one token.
+/// exports the global object, `{merge}` of one that exports `merge-descriptors`' copier),
+/// whether F4 says `document` is intact, and whether the setup installs it at runtime. Twins
+/// differ by one token.
 const INSTALLS: &[(&str, bool, bool)] = &[
     // A member written on the global object.
     ("globalThis.document = { title: \"t\" };", false, true),
@@ -187,6 +188,23 @@ const INSTALLS: &[(&str, bool, bool)] = &[
         "Reflect.get(globalThis, \"Reflect\").set(globalThis, [\"docu\", \"men\"].join(\"\"), { title: \"t\" });",
         false,
         false,
+    ),
+    // B4: a class's static accessor and method, copied by a descriptor copier (non-enumerable
+    // too), and their `documen` twins.
+    (
+        "import merge from \"{merge}\"; class A { static get document() { return { title: \"t\" }; } } merge(globalThis, A);",
+        false,
+        true,
+    ),
+    (
+        "import merge from \"{merge}\"; class A { static get documen() { return { title: \"t\" }; } } merge(globalThis, A);",
+        true,
+        false,
+    ),
+    (
+        "import merge from \"{merge}\"; class A { get document() { return { title: \"t\" }; } } merge(globalThis, A.prototype);",
+        false,
+        true,
     ),
     // B2: a class field's key, and a computed key the module does not spell, copied by an
     // unseen copier.
@@ -465,10 +483,19 @@ fn dom_globals_agree_with_node() {
     std::fs::create_dir_all(&dir).unwrap();
     let global = dir.join("global.mjs");
     std::fs::write(&global, "export default globalThis;\n").unwrap();
+    // `merge-descriptors`' algorithm: every own property, enumerable or not.
+    let merge = dir.join("merge.mjs");
+    std::fs::write(
+        &merge,
+        "export default function merge(dest, src) {\n  for (const name of Object.getOwnPropertyNames(src)) {\n    if (Object.hasOwn(dest, name)) continue;\n    Object.defineProperty(dest, name, Object.getOwnPropertyDescriptor(src, name));\n  }\n  return dest;\n}\n",
+    )
+    .unwrap();
     let rows: Vec<(String, bool, bool)> = INSTALLS
         .iter()
         .map(|(setup, intact, installs)| {
-            let setup = setup.replace("{global}", global.to_str().unwrap());
+            let setup = setup
+                .replace("{global}", global.to_str().unwrap())
+                .replace("{merge}", merge.to_str().unwrap());
             (
                 format!("// @ts-nocheck\n{setup}\n{READ}"),
                 *intact,

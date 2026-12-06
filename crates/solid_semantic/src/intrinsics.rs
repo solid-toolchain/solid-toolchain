@@ -113,8 +113,9 @@
 //!   script (whose top-level `var` and function are the global object's);
 //! - a member named so is written on any receiver, in any write position, or by `prop:` on an
 //!   element (`globalThis.document = …`, `g.document ??= …` on an imported `g`), or it is an
-//!   object literal's key (a value's, a method's, a getter's or a setter's) or a class field's,
-//!   static or not (a patch an unseen copier may put
+//!   object literal's key (a value's, a method's, a getter's or a setter's) or a class
+//!   member's (a field, a method or an accessor, static or not: a descriptor copier copies the
+//!   non-enumerable ones too) (a patch an unseen copier may put
 //!   on the global object: `assign(globalThis, { document })`, `util._extend(globalThis, new
 //!   (class { document = … })())`);
 //! - a string the module spells names it as a word (code a module may evaluate: `vm`'s
@@ -1675,6 +1676,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         // getter's value) (review of #266's facts, B3).
         self.key(&property.key);
         walk::walk_object_method_property(self, property);
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        // A class's method or accessor, static or not: an own property of the constructor or
+        // its prototype, which a descriptor copier (`Object.getOwnPropertyNames`, as
+        // `merge-descriptors` does) copies though it is not enumerable (review of #266's facts,
+        // B4).
+        self.key(&method.key);
+        walk::walk_method_definition(self, method);
     }
 
     fn visit_property_definition(&mut self, definition: &PropertyDefinition<'a>) {

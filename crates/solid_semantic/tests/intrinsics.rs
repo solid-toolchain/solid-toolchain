@@ -1798,6 +1798,20 @@ fn dom_globals_installed() {
             "export const o = { documen() {}, get windo() { return 1; } };",
             true,
         ),
+        // B4: a class's methods and accessors, static or not (a descriptor copier copies them).
+        ("export class X { static document() {} }", false),
+        (
+            "export class X { static get document() { return 1; } }",
+            false,
+        ),
+        ("export class X { get document() { return 1; } }", false),
+        ("export class X { set document(v) {} }", false),
+        ("export const f = (k) => class { static [k]() {} };", false),
+        (
+            "export class X { static documen() {} get windo() { return 1; } }",
+            true,
+        ),
+        ("export class X { constructor() {} #document() {} }", true),
         // `Object` and `Reflect` reached by reflection with a spelled key.
         (
             "Reflect.get(globalThis, 'Reflect').set(globalThis, 'x', 1);",
