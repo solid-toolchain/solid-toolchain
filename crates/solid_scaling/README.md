@@ -310,7 +310,8 @@ compiles and checks a fixed sample of real files under the 7 workloads and sums 
   directory would not do: cargo takes crates of the same name at the same relative path for
   fresh), so cargo rebuilds only the crates the change touches, on each side, with the cached
   dependencies: about 40 s of build and the meter's run (0.3 s; 14 s) per job, off the critical
-  path. When the base cannot be measured (it does not build, has no `corpus --tsv`, or its
+  path (the instructions meter, at one codegen unit: about 3 min in all where the cache holds
+  only 16-unit builds, below). When the base cannot be measured (it does not build, has no `corpus --tsv`, or its
   sample is not in the fetched corpus), the gate warns in the job's summary and passes. Locally,
   on a clean tree: `crates/solid_scaling/scripts/corpus-gate.sh counters "$(git merge-base HEAD
   origin/main)"`; or by hand, `corpus --tsv base.tsv` on one commit and `corpus --against
@@ -356,6 +357,14 @@ compiles and checks a fixed sample of real files under the 7 workloads and sums 
   limit no tighter than the total's would not lose margin to seven workloads each moving on its
   own. Measure again (and the limits with it) when a run shows a workload move past 1% that the
   counters do not explain.
+- **One codegen unit:** the instructions meter builds both sides with
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` (`corpus-gate.sh`, `corpus-noise.sh`). Measured again
+  on 2026-12-06, over main's 15 pairs to 34cfe398 at the default 16 units: the largest workload
+  move with the counters still was +0.63% (F3, a646313b). Then fact F4 (#272), a module in
+  `solid_semantic` that nothing called yet, moved every workload by +1.17% to +1.25% (the total
+  +1.21%: fails) with the counters at +0.000%: adding a module repartitions the crate's units,
+  and what is inlined where. The same change with one unit on both sides: -0.001% (the
+  scaling-report corpus run 47632432667). The cover and the counters build as before.
 
 ## The report
 

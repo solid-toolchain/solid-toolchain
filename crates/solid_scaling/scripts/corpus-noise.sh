@@ -43,7 +43,8 @@ main() {
     git checkout --quiet --detach "$sha"
     if crates/solid_scaling/coverage/cargo run -p solid_scaling --release --quiet -- corpus \
       --tsv "$file.counters" &&
-      cargo run -p solid_scaling --release --quiet -- corpus --instructions \
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo run -p solid_scaling --release --quiet -- \
+        corpus --instructions \
         --tsv "$file.instructions"; then
       cat "$file.counters" "$file.instructions" > "$file"
     else
@@ -58,7 +59,8 @@ main() {
   fi
   local args=(corpus-noise "$out"/*.tsv)
   if [ -n "$report" ]; then args+=(--report "$report"); fi
-  cargo run -p solid_scaling --release --quiet -- "${args[@]}"
+  # The instructions build's units, so the report reuses it.
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo run -p solid_scaling --release --quiet -- "${args[@]}"
 }
 
 main "$@"

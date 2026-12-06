@@ -33,6 +33,10 @@ main() {
     instructions)
       cargo=cargo
       flags=(--instructions)
+      # One codegen unit on both sides: with the default 16, a module added to a shared crate
+      # repartitions its units, which changes what is inlined where and moves every workload's
+      # instructions together with no work changed (README, "The noise").
+      export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
       ;;
     *)
       echo "corpus-gate.sh: counters or instructions, not $meter" >&2
