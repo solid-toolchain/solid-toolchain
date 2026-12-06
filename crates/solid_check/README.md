@@ -148,8 +148,9 @@ what guarantees a check is read-only.
   (gaps-server-rules E): whether the module visibly installs or replaces `document`, `window`
   or another DOM global (a write of the global or of a member named so on any receiver, an
   object's or class field's key, a computed one the module does not spell, a string naming it,
-  `Object.assign`/`defineProperty` on anything not fresh, `Object`/`Reflect` reached as a member
-  or a destructuring key, code from a string); reaching the global object alone does not count.
+  `Object.assign`/`defineProperty` on anything not fresh, `Object`/`Reflect` reached as a member,
+  a destructuring key or a string the module spells, a prototype reached by reflection (#290),
+  code from a string); reaching the global object alone does not count.
 - `CheckCx::server_dom()`, `CheckCx::modes_without_document()` and
   `CheckCx::reach_without_document(span)` (`cx/server_dom.rs`, gaps-server-rules D, ruling U):
   `ServerDom::Absent` only where the host attests no DOM on the server

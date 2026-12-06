@@ -49,8 +49,8 @@
 //! an array's `join`, the encoder `toJSON`. So nothing is reported where the module writes
 //! through a built-in prototype, writes a `join`, or writes a member named `toString`,
 //! `valueOf` or `toJSON` on any receiver or a key it does not spell (`CheckCx::intrinsics`, F4:
-//! `ObjectStatics` and `ArrayProto` intact, `conversions_written` false; the last covers a
-//! prototype reached through reflection, #290). A replacement in another module is the unseen
+//! `ObjectStatics` and `ArrayProto` intact, `conversions_written` false; a prototype reached
+//! through reflection touches every group, #290). A replacement in another module is the unseen
 //! caller's premise.
 //!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
@@ -146,7 +146,7 @@ impl Check for RequireAsyncServerFunction {
         // `join`, the encoder `toJSON`. The module must write through no built-in prototype (F4's
         // route 5 touches every group), no `join` (the array group), and no member named
         // `toString`, `valueOf` or `toJSON` on any receiver nor a key it does not spell (a
-        // prototype reached through reflection touches no group, #290). Asked once a head is
+        // prototype reached through reflection touches every group, #290). Asked once a head is
         // found.
         if heads.is_empty() {
             return;
