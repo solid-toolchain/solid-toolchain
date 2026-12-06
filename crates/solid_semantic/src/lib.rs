@@ -40,6 +40,9 @@ pub mod retained;
 // no-unassigned-vars:begin
 pub mod script;
 // no-unassigned-vars:end
+// require-async-server-function:begin
+pub mod serializable;
+// require-async-server-function:end
 pub mod server;
 pub mod shadowing;
 pub mod show;

@@ -23,7 +23,7 @@ fn reports_value_returns() {
             "(n: number) => ",
         ),
         (
-            "const get = function () { \"use server\"; if (Math.random()) return; return { a: 1, b() {} }; };\nexport async function caller() { return get(); }",
+            "const get = function () { \"use server\"; if (Math.random()) return; return { a: 1, b: [-0, 1n, NaN, , \"x\"], c: { \"d\": null, 2: undefined, then: true } }; };\nexport async function caller() { return get(); }",
             "function () ",
         ),
         (
@@ -110,6 +110,105 @@ fn silent_where_a_promise_may_be_returned() {
     ] {
         assert_none(RULE, source);
     }
+}
+
+/// #287 P-1: a value Solid's runtime cannot encode (seroval rejects a function or a symbol
+/// anywhere in it) makes the client's call reject, so there is no Promise of the value.
+#[test]
+fn silent_where_the_client_call_rejects() {
+    for source in [
+        "export function f() { \"use server\"; return { a: 1, m() {} }; }",
+        "export function f() { \"use server\"; return [1, () => 2]; }",
+        "export function f() { \"use server\"; return [function () {}]; }",
+        "export function f() { \"use server\"; return { a: class {} }; }",
+        "export function f() { \"use server\"; return { get a() { return () => 1; } }; }",
+        "export function f() { \"use server\"; return { get a() { return 1; } }; }",
+        "export function f() { \"use server\"; return { set a(v: number) {} }; }",
+        "export function f() { \"use server\"; return { a: Symbol(\"s\") }; }",
+        "export function f() { \"use server\"; return [Symbol.iterator]; }",
+        "export function f() { \"use server\"; return { a: new Date() }; }",
+        "export function f() { \"use server\"; return [/re/]; }",
+        "export function f() { \"use server\"; return { a: { b: [{ c: () => 1 }] } }; }",
+        "export function f(x: number) { \"use server\"; return x ? 1 : [() => x]; }",
+        "export function f(x: number) { \"use server\"; if (x) return 1; return { m() {} }; }",
+        // A binding the module may have bound to anything.
+        "const handler = () => 1;\nexport function f() { \"use server\"; return { handler }; }",
+        "export function f() { \"use server\"; const rows = load(); return { rows }; }",
+        "export function f() { \"use server\"; const n = 1; return [n]; }",
+        "import { db } from \"./db\";\nexport function f() { \"use server\"; return { db }; }",
+        "export function f() { \"use server\"; return [this]; }",
+        "export function f() { \"use server\"; return { a: globalThis }; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// A parameter in a returned value: what the client sent and the server decoded, unless the
+/// module may have changed it.
+#[test]
+fn parameters_the_module_cannot_change() {
+    for (source, head) in [
+        (
+            "export function f(id: string) { \"use server\"; return { id }; }",
+            "function f(id: string) ",
+        ),
+        (
+            "export const f = (x: number) => { \"use server\"; if (x > 1 && !x) return [x]; return x === 2 ? { x, y: `${x}` } : null; };",
+            "(x: number) => ",
+        ),
+        (
+            "export function f(x: number, y: number) { \"use server\"; while (x < y) x; switch (typeof x) { default: return [x, y + 1, (x || y), (x as number)]; } }",
+            "function f(x: number, y: number) ",
+        ),
+        (
+            "export function f(x: number) { \"use server\"; const g = () => x + 1; return [x, g]; }",
+            "",
+        ),
+    ] {
+        let expected: Vec<&str> = if head.is_empty() { vec![] } else { vec![head] };
+        assert_eq!(heads(source), expected, "{source}");
+    }
+    for source in [
+        // Changed, or possibly: written, mutated, handed on, aliased, captured and returned.
+        "export function f(x: any) { \"use server\"; x = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; x.m = () => 1; return { x }; }",
+        "export function f(x: any) { \"use server\"; x[0] = () => 1; return { x }; }",
+        "export function f(x: any) { \"use server\"; Object.assign(x, { m() {} }); return [x]; }",
+        "export function f(x: any) { \"use server\"; mutate(x); return [x]; }",
+        "export function f(x: any) { \"use server\"; x.push(() => 1); return [x]; }",
+        "export function f(x: any) { \"use server\"; const y = x; y.m = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; const y = [x]; y[0].m = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; setTimeout(() => { x.m = () => 1; }); return [x]; }",
+        "export function f(x: any) { \"use server\"; for (x.m of [() => 1]); return [x]; }",
+        "export function f(x: any) { \"use server\"; ({ m: x.m } = { m: () => 1 }); return [x]; }",
+        "export function f(x: any) { \"use server\"; x++; return [x]; }",
+        "class C { static [Symbol.hasInstance](v: any) { v.m = () => 1; return true; } }\nexport function f(x: any) { \"use server\"; if (x instanceof C) return [x]; return 1; }",
+        "export function f(x: any) { \"use server\"; tag`${x}`; return [x]; }",
+        "export function f(x: any) { \"use server\"; return [x, x.m = () => 1]; }",
+        "export function f(x: any) { \"use server\"; try { return [x]; } finally { x.m = () => 1; } }",
+        // Not a plain parameter: a default, a pattern, a rest, `arguments`, a redeclaration.
+        "export function f(x = () => 1) { \"use server\"; return [x]; }",
+        "export function f({ x }: any) { \"use server\"; return [x]; }",
+        "export function f(...x: any[]) { \"use server\"; return [x]; }",
+        "export function f(x: any) { \"use server\"; arguments[0].m = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; const g = () => { arguments[0].m = () => 1; }; g(); return [x]; }",
+        "export function f(x: any) { \"use server\"; var x = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; function x() {} return [x]; }",
+        // Another function's parameter.
+        "export function outer(x: any) { const f = function () { \"use server\"; return [x]; }; return f; }",
+        // Directly: it may be a Promise (rich arguments), as before.
+        "export function f(x: any) { \"use server\"; return x; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // `with` (a classic script): a name in it may be a member of any object.
+    let source = "function f(x) { \"use server\"; with (o) { m = () => 1; } return [x]; }";
+    assert!(
+        check_in(RULE, source, false, SourceType::cjs()).is_empty(),
+        "{source}"
+    );
+    let source = "function f(x) { \"use server\"; { m = () => 1; } return [x]; }";
+    assert_eq!(check_in(RULE, source, false, SourceType::cjs()).len(), 1);
 }
 
 #[test]
@@ -214,7 +313,7 @@ fn linear() {
             (0..n)
                 .map(|i| {
                     format!(
-                        "export function f{i}(x: number) {{ \"use server\"; if (x) return [x]; const g = () => Promise.resolve(x); return x > {i} ? 1 : `${{x}}`; }}\n"
+                        "export function f{i}(x: number) {{ \"use server\"; if (x) return [x]; const g = () => Promise.resolve({i}); return x > {i} ? 1 : `${{x}}`; }}\n"
                     )
                 })
                 .collect::<String>()
@@ -229,6 +328,22 @@ fn linear() {
                 .map(|i| format!("if (x === {i}) return x > {i} ? [x] : {{ a: {i} }};\n"))
                 .collect();
             format!("export function f(x: number) {{ \"use server\";\n{returns}return 0; }}\n")
+        },
+        |source| check(RULE, source).len(),
+    );
+    // Each parameter's references are read once, whichever `return`s hold it.
+    assert_linear(
+        "require-async-server-function, one server function returning many parameters",
+        128,
+        |n| {
+            let params: Vec<String> = (0..n).map(|i| format!("p{i}: number")).collect();
+            let returns: String = (0..n)
+                .map(|i| format!("if (p{i} > {i}) return [p{i}, {{ p{i} }}, `${{p{i}}}`];\n"))
+                .collect();
+            format!(
+                "export function f({}) {{ \"use server\";\n{returns}return 0; }}\n",
+                params.join(", ")
+            )
         },
         |source| check(RULE, source).len(),
     );

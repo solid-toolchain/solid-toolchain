@@ -14,6 +14,13 @@
 //! a `then` on `Number.prototype` (sol-pr15 P1's replaced prototype) leaves the client's call a
 //! Promise.
 //!
+//! #287 P-1: a value seroval cannot encode (a function, a symbol or a class instance anywhere in
+//! it, a getter giving one, a parameter the module changed into one) makes the client's call
+//! *reject* while the server's returns the value: the rule is silent there, and reports each twin
+//! whose value the client receives (the client's Promise resolves to the server's value). A
+//! parameter's residual: a caller handing it a `Blob`, which the server decodes into a value it
+//! does not encode back.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -33,6 +40,10 @@ struct Probe {
     caller: Option<&'static str>,
     server_config: Option<&'static str>,
     client_config: Option<&'static str>,
+    /// The source of the arguments (`[1]` when `None`).
+    args: Option<&'static str>,
+    /// The client's call rejects: the runtime cannot encode the server's value.
+    rejects: bool,
     reported: bool,
 }
 
@@ -44,7 +55,18 @@ const fn probe(key: &'static str, source: &'static str, reported: bool) -> Probe
         caller: None,
         server_config: None,
         client_config: None,
+        args: None,
+        rejects: false,
         reported,
+    }
+}
+
+/// A probe the rule leaves alone because the client's call rejects.
+const fn rejects(key: &'static str, source: &'static str, args: Option<&'static str>) -> Probe {
+    Probe {
+        args,
+        rejects: true,
+        ..probe(key, source, false)
     }
 }
 
@@ -116,6 +138,81 @@ fn probes() -> Vec<Probe> {
             "export function f(n: number) { \"use server\"; return { then(resolve: (v: number) => void) { resolve(n); } }; }",
             false,
         ),
+        // #287 P-1: silent, the client's call rejects (the value cannot be encoded).
+        rejects(
+            "a method",
+            "export function f(n: number) { \"use server\"; return { a: n, m() {} }; }",
+            None,
+        ),
+        rejects(
+            "a function element",
+            "export const f = function (n: number) { \"use server\"; return [n, () => 2]; };",
+            None,
+        ),
+        rejects(
+            "a getter giving a function",
+            "export function f(n: number) { \"use server\"; return { get a() { return () => n; } }; }",
+            None,
+        ),
+        rejects(
+            "a symbol",
+            "export function f(n: number) { \"use server\"; return { a: Symbol(\"s\") }; }",
+            None,
+        ),
+        rejects(
+            "a class instance",
+            "export function f(n: number) { \"use server\"; return [new (class { m() { return n; } })()]; }",
+            None,
+        ),
+        rejects(
+            "a local bound to a function",
+            "const handler = () => 1;\nexport function f(n: number) { \"use server\"; return { n, handler }; }",
+            None,
+        ),
+        rejects(
+            "a parameter the body changes",
+            "export function f(x: any) { \"use server\"; x.m = () => 1; return { x }; }",
+            Some("[{}]"),
+        ),
+        rejects(
+            "a parameter changed through an alias",
+            "export function f(x: any) { \"use server\"; const y = x; y.m = () => 1; return [x]; }",
+            Some("[{}]"),
+        ),
+        rejects(
+            "a parameter changed through arguments",
+            "export function f(x: any) { \"use server\"; arguments[0].m = () => 1; return [x]; }",
+            Some("[{}]"),
+        ),
+        rejects(
+            "a parameter's default",
+            "export function f(n: number, x = () => n) { \"use server\"; return [x]; }",
+            None,
+        ),
+        // Their twins, reported: the client receives the value.
+        probe(
+            "encoded literals",
+            "export function f(n: number) { \"use server\"; return { a: n, b: [-0, 1n, NaN, , \"x\", undefined], c: { \"d\": null, 2: undefined, then: true } }; }",
+            true,
+        ),
+        Probe {
+            args: Some("[{ a: [1, \"s\"] }, 2]"),
+            ..probe(
+                "parameters read and returned",
+                "export function f(x: any, y: number) { \"use server\"; if (!x || typeof x !== \"object\") return null; return [x, { y, z: `${y}` }, x && y, y > 1 ? x : 0]; }",
+                true,
+            )
+        },
+        // The parameter's residual (an unseen caller): a `Blob` argument the server decodes into
+        // a value it does not encode back.
+        Probe {
+            args: Some("[new Blob([\"x\"])]"),
+            ..probe(
+                "residual: a Blob argument",
+                "export function f(x: any) { \"use server\"; return { x }; }",
+                true,
+            )
+        },
         // The configured runtimes (the message's "default").
         Probe {
             server_config: Some("{ transformDirectResult: (value) => Promise.resolve(value) }"),
@@ -213,6 +310,7 @@ fn reported_server_functions_return_a_value_on_the_server_and_a_promise_on_the_c
                 "client": compile(probe.source, "client"),
                 "call": probe.call,
                 "args": [1],
+                "argsSource": probe.args,
                 "caller": probe.caller,
                 "serverConfig": probe.server_config,
                 "clientConfig": probe.client_config,
@@ -272,6 +370,16 @@ fn reported_server_functions_return_a_value_on_the_server_and_a_promise_on_the_c
                     client.starts_with("promise:"),
                     "the client's call is a Promise",
                 );
+            }
+            "residual: a Blob argument" => {
+                expect(client.starts_with("rejected:"), "the client's call rejects");
+            }
+            _ if probe.rejects => {
+                expect(
+                    reference.starts_with("value:"),
+                    "the server's reference returns the value",
+                );
+                expect(client.starts_with("rejected:"), "the client's call rejects");
             }
             "a thenable" => {
                 expect(

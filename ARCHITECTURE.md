@@ -919,7 +919,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   host for the imports, nothing for an unknown or universal output.
 - `solid/require-async-server-function`: a function the server-function pass extracts
   (`server::extracted`, the slot `CheckCx::server_functions`), not `async`, whose every
-  `return` gives a value that is never a Promise (syntax only, no types), where TypeScript has
+  `return` gives a value that is never a Promise and that the runtime encodes
+  (`solid_semantic::serializable`; syntax only, no types), where TypeScript has
   no expected return type to check them against; the message states the client's call under
   the default runtime only (`docs/rules/require-async-server-function.md`).
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,

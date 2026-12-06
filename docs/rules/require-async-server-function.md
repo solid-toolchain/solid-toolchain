@@ -20,6 +20,12 @@ registered function. On the client, it is the reference, over the server's own H
 | reported, server `transformDirectResult: v => Promise.resolve(v)` | Promise → `2` | `2` | Promise → `2` |
 | reported, client `responseHandler.intercept: () => 7` | `2` | `2` | `7`, synchronously |
 | reported, `Number.prototype.then` replaced | (the runtime calls `then`) | | Promise |
+| `return { a: n, m() {} }` (silent, #287 P-1) | `{ a: 1, m }` | `{ a: 1, m }` | rejects: "could not be encoded" |
+| `return [n, () => 2]`, a getter giving a function, a symbol, a class instance (silent) | the value | the value | rejects |
+| `x.m = () => 1; return { x }`, through an alias, through `arguments`, a default (silent) | the value | the value | rejects |
+| `return { a: n, b: [-0, 1n, NaN, , "x", undefined], c: { … then: true } }` (reported) | the value | the value | Promise → the value |
+| ``return [x, { y, z: `${y}` }, x && y, y > 1 ? x : 0]`` (reported) | the value | the value | Promise → the value |
+| `return { x }`, called with a `Blob` (reported; the residual) | `{ x }` | | rejects |
 
 So a non-`async` server function works for callers that `await` it. What differs is the
 call's result: by default, the server's in-process call returns the value and the client's
@@ -39,14 +45,34 @@ configured, as the table shows, so the message makes no claim about the server's
 - The function must not be `async`, must not be a generator, and must have at least one
   `return <value>`.
 - Every `return` of its own body must give a value that is never a Promise, whatever the
-  program has replaced. These values qualify:
+  program has replaced, and that the runtime can send to the client (#287 P-1). Solid's runtime
+  encodes the result with seroval, which rejects a function, a symbol or a class instance
+  anywhere in the value. The client's call then *rejects* ("could not be encoded"), so it never
+  gives the Promise of the value the message describes. These values qualify
+  (`solid_semantic::serializable`, by syntax):
   - literals, except regular expressions;
   - templates;
   - the results of unary, binary and update operators;
   - unbound `undefined`, `NaN` and `Infinity`;
-  - array literals;
-  - object literals with no spread, no computed key, and no `then` or `__proto__` key;
-  - `&&`, `||`, `??`, `? :` and `,` over values of these kinds.
+  - array literals whose every element qualifies (holes too, no spread);
+  - object literals whose every property is a data property with a literal key (no method,
+    getter, setter, spread or computed key, and no `__proto__` key; no `then` key at the top)
+    and a value that qualifies;
+  - `&&`, `||`, `??`, `? :` and `,` over values of these kinds;
+  - inside an array or object literal, a parameter of the function that the module cannot have
+    changed. It must be a plain binding with no default, of a function that does not read
+    `arguments`, never written or redeclared, with no `with` in the body. Every reference to
+    it must be a part of a returned value or an operand of a primitive operator or a test: a
+    binary operator but `instanceof`, a unary operator, an untagged template, the test of an
+    `if`, a loop, a `switch` or a `? :`, or a discarded expression statement. A client call's
+    argument is a value the client encoded and the server decoded, and the runtime encodes it
+    again. The residual is an unseen caller that hands it a `Blob`, a `File` or, under rich
+    arguments, an async iterable: the server decodes these into values it does not encode
+    back (probed).
+
+  Anything else is silent: a function, a class, a call, `new`, a member, `this`, a regular
+  expression, any other binding (a local or an import may hold a function), and a getter
+  (`guardFailures` calls it and sends what it gives, which may be a function).
 
   A bare `return;` counts as `undefined`.
 - **Not TypeScript's:** TypeScript rejects `return 1` against an expected `Promise` return type
@@ -71,6 +97,8 @@ configured, as the table shows, so the message makes no claim about the server's
   JSDoc.
 - Module-level `"use server"` files.
 - Functions with no `return <value>`, such as `void` actions.
+- Values the runtime encodes but the syntax does not settle: a getter giving a plain value, a
+  local `const` of a literal, `new Date()`, a member of a parameter.
 
 ## Results
 

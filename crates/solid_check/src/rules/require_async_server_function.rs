@@ -24,6 +24,22 @@
 //! literals without spreads, computed keys, `then` or `__proto__`, and `&&`/`||`/`??`/`? :`/`,`
 //! over those). Reported at the function's head, in server-only code too.
 //!
+//! **Only a value the client receives** (#287 P-1): Solid's runtime encodes the result with
+//! seroval, which rejects a function or a symbol anywhere in it, and then the client's call
+//! *rejects* ("could not be encoded"): no Promise of the value. So every `return` must also give
+//! a value the runtime encodes (`solid_semantic::serializable`: literals, operator results and
+//! array and object literals of those; no method, getter, setter, function, call, member or
+//! unknown binding), where an identifier is accepted only as a parameter of the site that the
+//! module cannot have changed: a plain binding with no default, of a function that reads no
+//! `arguments`, never written or redeclared, no `with` in the body, and every reference to it
+//! either a part of a returned value or an operand of a primitive operator or a test (a binary
+//! operator but `instanceof`, a unary operator, an untagged template, the test of an `if`, a
+//! loop, a `switch` or a `? :`, a discarded expression statement, through parentheses,
+//! logicals, branches and sequences). A client call's
+//! argument is what the client encoded and the server decoded, which the runtime encodes again;
+//! the residual is a caller (unseen) handing it a `Blob`, a `File` or, under rich arguments, an
+//! async iterable, which the server decodes into a value it does not encode back (probed).
+//!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
 //! it rejects a `return 1` whose expected return type is a Promise (TS2322). The rule reports
 //! only functions with no expected return type at all: a function declaration or a variable's
@@ -37,9 +53,13 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{ReferenceId, Scoping, SymbolId};
 use oxc_span::Span;
-use oxc_syntax::{node::NodeId, scope::ScopeFlags};
+use oxc_syntax::{
+    node::NodeId,
+    scope::{ScopeFlags, ScopeId},
+};
+use rustc_hash::FxHashSet;
 use solid_semantic::Needs;
 
 use crate::{Check, CheckCx};
@@ -93,6 +113,7 @@ impl Check for RequireAsyncServerFunction {
             let mut find = Find {
                 sites,
                 scoping: &cx.facts.scoping,
+                arguments: cx.reads_arguments(),
                 uncontextual: None,
                 frame: None,
                 heads: Vec::new(),
@@ -113,8 +134,55 @@ struct Frame {
     nested: u32,
     /// A `return <value>` seen.
     valued: bool,
-    /// Every `return` seen gives a value that is never a Promise.
+    /// Every `return` seen gives a value that is never a Promise and that the runtime encodes,
+    /// its parameters aside (`returned`).
     proven: bool,
+    /// The site's parameters a returned value may hold: plain bindings with no default, of a
+    /// function that does not read its `arguments`.
+    params: FxHashSet<SymbolId>,
+    /// The parameters a `return` gives as its value or a part of it.
+    returned: FxHashSet<SymbolId>,
+    /// References to those read where they neither alias nor change: a part of a returned
+    /// value, an operand of a primitive operator, a test, a discarded value.
+    inert: FxHashSet<ReferenceId>,
+    /// A `with` in the body: a name in it may be a member of any object.
+    with: bool,
+}
+
+impl Frame {
+    /// A returned identifier: one of the site's parameters (checked when the site is done).
+    fn leaf(&mut self, scoping: &Scoping, identifier: &IdentifierReference<'_>) -> bool {
+        let Some(reference) = identifier.reference_id.get() else {
+            return false;
+        };
+        let Some(symbol) = scoping.get_reference(reference).symbol_id() else {
+            return false;
+        };
+        if !self.params.contains(&symbol) {
+            return false;
+        }
+        self.returned.insert(symbol);
+        self.inert.insert(reference);
+        true
+    }
+
+    /// Whether the module cannot have changed the returned parameters: each never written nor
+    /// redeclared, every reference inert, no `with`.
+    fn closed(&self, scoping: &Scoping) -> bool {
+        self.returned.is_empty()
+            || !self.with
+                && self.returned.iter().all(|&symbol| {
+                    scoping.symbol_redeclarations(symbol).is_empty()
+                        && scoping
+                            .get_resolved_reference_ids(symbol)
+                            .iter()
+                            .all(|&reference| {
+                                solid_kernel::work::tick();
+                                !scoping.get_reference(reference).is_write()
+                                    && self.inert.contains(&reference)
+                            })
+                })
+    }
 }
 
 /// One walk of the module: each candidate site's own `return`s.
@@ -122,6 +190,8 @@ struct Find<'s> {
     /// The pass's sites, sorted.
     sites: &'s [NodeId],
     scoping: &'s Scoping,
+    /// The `function`s that read their `arguments` (`CheckCx::reads_arguments`).
+    arguments: &'s FxHashSet<ScopeId>,
     /// The function a variable declarator initializes directly, with no declarator type.
     uncontextual: Option<NodeId>,
     frame: Option<Frame>,
@@ -150,19 +220,79 @@ impl Find<'_> {
         }
     }
 
-    fn site(&mut self, head: Span, body: &FunctionBody<'_>) {
+    /// `own_arguments`: the scope of a `function` (an arrow has no `arguments` of its own).
+    fn site(
+        &mut self,
+        head: Span,
+        params: &FormalParameters<'_>,
+        own_arguments: Option<ScopeId>,
+        body: &FunctionBody<'_>,
+    ) {
+        let params = if own_arguments.is_some_and(|scope| self.arguments.contains(&scope)) {
+            FxHashSet::default()
+        } else {
+            params
+                .items
+                .iter()
+                .filter(|param| param.initializer.is_none())
+                .filter_map(|param| match &param.pattern {
+                    BindingPattern::BindingIdentifier(binding) => binding.symbol_id.get(),
+                    _ => None,
+                })
+                .collect()
+        };
         self.frame = Some(Frame {
             head,
             nested: 0,
             valued: false,
             proven: true,
+            params,
+            returned: FxHashSet::default(),
+            inert: FxHashSet::default(),
+            with: false,
         });
         self.visit_function_body(body);
         if let Some(frame) = self.frame.take()
             && frame.valued
             && frame.proven
+            && frame.closed(self.scoping)
         {
             self.heads.push(frame.head);
+        }
+    }
+
+    /// Marks the references `expression` reads as an operand of a primitive operator or a test:
+    /// through parentheses, TypeScript wrappers, logicals, branches and sequences, whose value
+    /// is the operand's. A worklist.
+    fn inert(&mut self, expression: &Expression<'_>) {
+        let Some(frame) = self.frame.as_mut().filter(|frame| !frame.params.is_empty()) else {
+            return;
+        };
+        let mut work = vec![expression];
+        while let Some(expression) = work.pop() {
+            solid_kernel::work::tick();
+            match expression {
+                Expression::Identifier(identifier) => {
+                    if let Some(reference) = identifier.reference_id.get() {
+                        frame.inert.insert(reference);
+                    }
+                }
+                Expression::LogicalExpression(logical) => {
+                    work.push(&logical.left);
+                    work.push(&logical.right);
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    work.push(&conditional.consequent);
+                    work.push(&conditional.alternate);
+                }
+                Expression::SequenceExpression(sequence) => work.extend(sequence.expressions.iter()),
+                Expression::ParenthesizedExpression(inner) => work.push(&inner.expression),
+                Expression::TSAsExpression(inner) => work.push(&inner.expression),
+                Expression::TSSatisfiesExpression(inner) => work.push(&inner.expression),
+                Expression::TSNonNullExpression(inner) => work.push(&inner.expression),
+                Expression::TSTypeAssertion(inner) => work.push(&inner.expression),
+                _ => {}
+            }
         }
     }
 
@@ -272,7 +402,7 @@ impl<'a> Visit<'a> for Find<'_> {
             && let Some(body) = &function.body
         {
             let head = Span::new(function.span.start, body.span.start);
-            self.site(head, body);
+            self.site(head, &function.params, function.scope_id.get(), body);
         } else {
             self.nested(|find| walk::walk_function(find, function, flags));
         }
@@ -285,7 +415,7 @@ impl<'a> Visit<'a> for Find<'_> {
             && let Some(body) = arrow.get_function_body()
         {
             let head = Span::new(arrow.span.start, body.span.start);
-            self.site(head, body);
+            self.site(head, &arrow.params, None, body);
         } else {
             self.nested(|find| walk::walk_arrow_function_expression(find, arrow));
         }
@@ -295,12 +425,72 @@ impl<'a> Visit<'a> for Find<'_> {
         self.nested(|find| walk::walk_class(find, class));
     }
 
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.frame.is_some() {
+            match expression {
+                Expression::BinaryExpression(binary)
+                    if binary.operator != BinaryOperator::Instanceof =>
+                {
+                    self.inert(&binary.left);
+                    self.inert(&binary.right);
+                }
+                Expression::UnaryExpression(unary) => self.inert(&unary.argument),
+                // Untagged: a tag's quasi is visited as a template literal, not an expression.
+                Expression::TemplateLiteral(template) => {
+                    for expression in &template.expressions {
+                        self.inert(expression);
+                    }
+                }
+                Expression::ConditionalExpression(conditional) => self.inert(&conditional.test),
+                _ => {}
+            }
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if self.frame.is_some() {
+            match statement {
+                Statement::IfStatement(statement) => self.inert(&statement.test),
+                Statement::WhileStatement(statement) => self.inert(&statement.test),
+                Statement::DoWhileStatement(statement) => self.inert(&statement.test),
+                Statement::ForStatement(statement) => {
+                    if let Some(test) = &statement.test {
+                        self.inert(test);
+                    }
+                }
+                Statement::SwitchStatement(statement) => self.inert(&statement.discriminant),
+                // A value discarded.
+                Statement::ExpressionStatement(statement) => self.inert(&statement.expression),
+                Statement::WithStatement(_) => {
+                    if let Some(frame) = &mut self.frame {
+                        frame.with = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk::walk_statement(self, statement);
+    }
+
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         if let Some(frame) = &self.frame
             && frame.nested == 0
         {
             let (valued, proven) = match &statement.argument {
-                Some(argument) => (true, self.never_a_promise(argument)),
+                Some(argument) => {
+                    let never = self.never_a_promise(argument);
+                    let scoping = self.scoping;
+                    let encoded = never
+                        && self.frame.as_mut().is_some_and(|frame| {
+                            solid_semantic::serializable::serializable(
+                                argument,
+                                scoping,
+                                |identifier| frame.leaf(scoping, identifier),
+                            )
+                        });
+                    (true, encoded)
+                }
                 None => (false, true),
             };
             if let Some(frame) = &mut self.frame {

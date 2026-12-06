@@ -2,8 +2,9 @@
 // What a server function's call returns, on each side, under Solid 2.0.4's server-function
 // runtime (`@solidjs/web/server-functions`): `solid/require-async-server-function`'s oracle.
 //
-// Input (stdin): a JSON array of `{ key, server, client, call, args, caller?, serverConfig?,
-// clientConfig?, env? }`, `server` and `client` the module compiled by `transformDirectives` in
+// Input (stdin): a JSON array of `{ key, server, client, call, args, argsSource?, caller?,
+// serverConfig?, clientConfig?, env? }` (`argsSource`: the source of the arguments' array, for
+// values JSON cannot carry), `server` and `client` the module compiled by `transformDirectives` in
 // each mode; `serverConfig`/`clientConfig` the source of an object handed to
 // `configureServerFunctionsServer`/`configureServerFunctionsClient`. Each side is bundled for
 // its platform (`node`, `browser` conditions) into its own module instance, under `env`
@@ -15,13 +16,16 @@
 // clientCaller? }`: `reference` the exported reference called in process on the server (in a
 // request event), `registry` the registered function (`getServerFunction(id)`), `client` the
 // client's reference; `caller` names another export run on both sides. Each result is
-// `value:<json>` (a non-Promise returned synchronously), `promise:<json>` (a native Promise and
+// `value:<json>` (a non-Promise returned synchronously; a bigint printed `<digits>n`), `promise:<json>` (a native Promise and
 // what it resolves to), `rejected:<message>` or `throws:<message>` (thrown synchronously).
 
 const { AsyncLocalStorage } = require("node:async_hooks");
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
 const esbuild = requireFromCompiler("esbuild");
+
+// JSON, with a bigint written as `<digits>n` (JSON.stringify throws on one).
+const print = (value) => JSON.stringify(value, (_, x) => (typeof x === "bigint" ? `${x}n` : x));
 
 async function settle(call) {
   let result;
@@ -30,9 +34,9 @@ async function settle(call) {
   } catch (error) {
     return "throws:" + (error && error.message);
   }
-  if (!(result instanceof Promise)) return "value:" + JSON.stringify(result);
+  if (!(result instanceof Promise)) return "value:" + print(result);
   try {
-    return "promise:" + JSON.stringify(await result);
+    return "promise:" + print(await result);
   } catch (error) {
     return "rejected:" + (error && error.message);
   }
@@ -83,7 +87,7 @@ async function run(testCase) {
       },
       ...(testCase.clientConfig ? new Function(`return (${testCase.clientConfig});`)() : {})
     });
-    const args = testCase.args || [];
+    const args = testCase.argsSource ? new Function(`return (${testCase.argsSource});`)() : testCase.args || [];
     const inRequest = (call) => context.run(event(new Request("http://localhost/")), () => settle(call));
     out.reference = await inRequest(() => server[testCase.call](...args));
     const id = /registerServerReference_1\("([^"]+)/.exec(testCase.server);
