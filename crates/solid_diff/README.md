@@ -56,6 +56,7 @@ required check; `.github/workflows/delta-gate.yml` runs it by hand.
 ```sh
 crates/solid_diff/scripts/delta-gate.sh                       # HEAD against its merge base with origin/main
 crates/solid_diff/scripts/delta-gate.sh --base <rev> --head <rev> --only matrix --rule solid/reactivity
+crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass alone
 ```
 
 - **Inputs** (`--only`, default all three):
@@ -63,7 +64,9 @@ crates/solid_diff/scripts/delta-gate.sh --base <rev> --head <rev> --only matrix 
     worktree's when this checkout has none);
   - `fixtures`: the in-repo inputs `inputs::discover` reads, every string literal of both
     sides' `crates/solid_check/tests` (as `solid_fuzz::fixes::rule_test_cases` reads them: as
-    TSX, as TSX under `// @ts-nocheck`, as JSX), and both sides' `crates/solid_fuzz/fixes`;
+    TSX, as TSX under `// @ts-nocheck`, as JSX), with each literal that is a `format!`
+    template over its test file's string constants (`format!("{STORE}…")`) also expanded
+    into the module it builds, and both sides' `crates/solid_fuzz/fixes`;
   - `matrix`: the composition matrix, 480 generated modules (`scripts/delta-gate.mjs`). It
     puts a leaf beside a sibling, in both operand orders. The leaves are a signal with a
     reachable setter, one with an unreachable setter, a setterless signal, a memo and a
@@ -77,15 +80,60 @@ crates/solid_diff/scripts/delta-gate.sh --base <rev> --head <rev> --only matrix 
   directory, so cargo rebuilds only the crates the change touches. Each side runs
   `tests/checks.rs`'s `rules_over_every_input` with `SOLID_DIFF_CHECKS_REPORT` (every
   diagnostic, its span, message, and each suggestion's message and edits) and
-  `SOLID_DIFF_CHECKS_INPUTS` (the materialized inputs). A side whose checks.rs predates that
-  format runs this checkout's checks.rs instead. A side's report is kept per commit and
+  `SOLID_DIFF_CHECKS_INPUTS` (the materialized inputs), and with `SOLID_DIFF_CHECKS_CLIENT_REPORT`
+  (the client-host pass, below). A side whose checks.rs predates that format (no
+  `SOLID_DIFF_CHECKS_CLIENT_REPORT`) runs this checkout's checks.rs instead; where that does
+  not build on the side, the gate cannot measure it and fails (`--no-client-host` does not
+  help there: the reporter is the same file). A side's report is kept per commit and
   inputs, so a second run against the same base builds and runs only the head. `--fresh` runs
   both sides again.
-- **Output.** One row per change, with columns file, rule, base, head and kind. The kinds are
-  `lost report`, `gained report`, `changed message`, `changed span`, `lost fix`, `gained fix`
-  and `changed fix` (a fix with the same message and different edits). The output is a table
-  per rule and kind, then every row: on stdout, in `<dir>/delta-<base>-<head>.md`, and
-  untruncated in `.tsv`.
+- **Passes.** Each side checks its inputs twice, in one run of the checks test:
+  - `compile`: the compile API's `check`, as the Vite plugin's checks run, with no project
+    host;
+  - `client-host` (on by default; `--no-client-host` leaves it out): every set asked
+    (`--no-client-host-corpus` leaves the corpus out), under a project host of a Vite
+    project's client build (`checks.rs`'s `client_host_diagnostics`). It states the client
+    build, answers its resolver's question about the module's Solid specifiers (none
+    redirected: Solid 2.0.4, `Host::ask_redirects`), attests Vite (`RenderConfig::vite_env`,
+    as #208's Vite-config attestation does) and that no DOM shim is installed on the server
+    (`server_installs_dom: false`), and says from the input's path whether a test runner's
+    module it is. A rule that reports only where a project host says so has rows only here:
+    `solid/no-store-mutation-outside-setter` (silent without `ask_redirects`) and
+    `solid/no-browser-globals-in-server-function` (silent without `server_installs_dom`);
+    the mode facts that read `import.meta.env` (`vite_env`) fold more. Still invisible to
+    both passes: what a project host answers only from its module graph (the imports rules'
+    `Ask::MissingExport`, `Ask::Loaded` where the build is unknown), the server build
+    (`solid/no-module-scope-reactive-primitive` reports in an SSR compile or a host that
+    proves a server render), and the type layer's questions (neither pass has one: a rule
+    gated on `Ask::Rejected` reports only in a file TypeScript does not check). The pass
+    costs one more check of each input, in the same run: under a second on this repository's
+    fixtures, matrix and pinned corpus, against the minutes of the two builds.
+- **Output.** One row per change, with columns file, rule, base, head, kind and pass. The kinds
+  are `lost report`, `gained report`, `changed message`, `changed span`, `lost fix`,
+  `gained fix` and `changed fix` (a fix with the same message and different edits). The
+  output is a table per rule, kind and pass, then every row: on stdout, in
+  `<dir>/delta-<base>-<head>.md`, and untruncated in `.tsv`.
+- **The summary per rule**, last on stdout, and in `<dir>/delta-<base>-<head>.summary.tsv` and
+  `.summary.json` (machine-readable) and `.summary.md` (a PR body's: the rows that changed,
+  then every row in a `<details>`). One line per rule, set and pass that has a report on
+  either side: the base's and the head's reports and fixes, the reports and fixes lost and
+  gained, and the rows changed (`changed message`, `changed span`, `changed fix`). A line
+  always holds `head = base − lost + gained`, for reports and for fixes; the gate fails (it
+  cannot measure) where one does not. How the counts read a change:
+  - a report is matched across the sides by its file, its start's line and column, and its
+    rule. A report whose start moves is lost at the old place and gained at the new one; one
+    whose end alone moves is a `changed span`, as one whose message alone changes is a
+    `changed message` (neither is lost nor gained);
+  - a renamed rule is the old id's reports lost and the new id's gained: the gate knows no
+    rename;
+  - a fix is matched by its message and edits: a fix whose edits change but whose message
+    stays is a `changed fix` (still a fix: neither lost nor gained); one whose message
+    changes is lost and gained. A lost or gained report's fixes are lost or gained with it;
+  - identical reports (and identical fixes on one report) are a multiset: two on one side and
+    one on the other is one lost or gained;
+  - an input the check refuses (a parse or analysis error) is a report of the pseudo-rule
+    `(unchecked)` at 1:1. An input one side refuses and the other checks is that report
+    lost or gained, beside every report of the side that checks it.
 - **A shared machine.** `--rule` filters the rows, `--only` the inputs. `--dir` and
   `--target-dir` reuse a directory across runs. Give the gate a target directory no other
   checkout builds into: cargo takes two checkouts of the same crates in one target directory
