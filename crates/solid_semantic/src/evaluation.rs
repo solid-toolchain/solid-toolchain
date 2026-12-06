@@ -159,8 +159,8 @@
 //! (while the table is built, such a call is not followed: [`Part::cut`]). The accessors are found on the first call of a candidate (one walk
 //! of the program, each body answered once, the parts holding a candidate's call kept only once
 //! the table is built: [`Part::cut`]); a module none of whose evaluated calls is a candidate
-//! never pays for it. Readers: `solid/components-return-once` and
-//! `solid/prefer-structured-class`.
+//! never pays for it. No rule reads the slot yet; `solid/components-return-once` and
+//! `solid/prefer-structured-class` are the planned readers.
 //!
 //! # Cost
 //!
