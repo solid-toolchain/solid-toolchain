@@ -22,6 +22,10 @@
 //! string handlers, which `runScripts: "outside-only"` never runs) is the unit tests' only
 //! (`solid_semantic/tests/writes.rs`).
 //!
+//! The extension's probes ([`choices_hold_at_runtime`]: derived accessors, a run that returns
+//! early, `CheckCx::flips_choice`) also need the early return never rendered after the flip:
+//! Solid 2.0.4 runs a component once, so the `return` its first run took stays.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -39,14 +43,20 @@ const HEADER: &str = "import { createSignal, flush, Show } from \"solid-js\";\n"
 /// replace the global one).
 const PRELUDE: &str = "const __wait = ((timer) => (ms) => new Promise((resolve) => timer(resolve, ms)))(globalThis.setTimeout);\n";
 
-/// After the compiled probe: render `App`, read, click `#t`, let a task run, read again.
+/// After the compiled probe: call its `installReadHook` export when it has one (the importer's
+/// entry point, before the render), render `App` with the props `__PROPS__` (`{}` unless the
+/// probe gives a parent's), read, click `#t`, let a task run, read again. A render or flush that
+/// throws is marked (`render:`, `flush:`) and the click still delivered: a probe that does not
+/// flip shows it is Solid's doing, not the harness's.
 const FOOTER: &str = r#"
 import { createComponent as __cc, flush as __fl } from "solid-js";
-import { render as __render } from "@solidjs/web";
+import { render as __render, isServer as __isServer } from "@solidjs/web";
 globalThis.done = (async () => {
   try {
-    __render(() => __cc(App, {}), document.body);
-    __fl();
+    if (typeof installReadHook === "function") installReadHook();
+    // A render or first flush that throws is recorded, and the click still delivered.
+    try { __render(() => __cc(App, __PROPS__), document.body); } catch (e) { m("render:" + (e && e.message)); }
+    try { __fl(); } catch (e) { m("flush:" + (e && e.message)); }
     m("before:" + document.body.textContent);
     // The browser fails to load each <img src="data:,"> and fires `error` (jsdom loads none).
     document.querySelectorAll("img").forEach((i) => i.dispatchEvent(new Event("error")));
@@ -69,12 +79,32 @@ globalThis.done = (async () => {
       }
     }
     await __wait(10);
-    __fl();
+    try { __fl(); } catch (e) { m("flush2:" + (e && e.message)); }
     m("after:" + document.body.textContent);
   } catch (error) {
     m("error:" + (error && error.message));
   }
 })();
+"#;
+
+/// [`FOOTER`] for a real hydration: `hydrate` the server's markup in `#root` (`modes.cjs`).
+fn rehydrate_footer() -> String {
+    FOOTER
+        .replace("render as __render", "hydrate as __render")
+        .replace("document.body);", "document.getElementById(\"root\"));")
+}
+
+/// The SSR hydratable build's footer: the same entry point and props, rendered to a string
+/// (`html:` and the markup) that the client then hydrates.
+const SERVER_FOOTER: &str = r#"
+import { createComponent as __cc } from "solid-js";
+import { renderToString as __rts, isServer as __isServer } from "@solidjs/web";
+try {
+  if (typeof installReadHook === "function") installReadHook();
+  m("html:" + __rts(() => __cc(App, __PROPS__)));
+} catch (error) {
+  m("error:" + (error && error.message));
+}
 "#;
 
 /// A probe: its name, the owner's name, the module after [`HEADER`], the fact's answer (`L`,
@@ -304,6 +334,11 @@ fn probes() -> Vec<Probe> {
 
 /// The fact's answer for `open` and the owner `owner` of `source`.
 fn answer(source: &str, owner: &'static str) -> char {
+    answers(source, owner).0
+}
+
+/// [`answer`], and whether `flips_choice` answers too (it implies `flips`).
+fn answers(source: &str, owner: &'static str) -> (char, bool) {
     struct Ask(&'static str);
     impl Check for Ask {
         fn rule(&self) -> &'static str {
@@ -323,15 +358,23 @@ fn answer(source: &str, owner: &'static str) -> char {
                 symbol("open"),
                 symbol(self.0).and_then(|s| cx.calls().bound(s)),
             ) {
-                (Some(getter), Some(owner)) => match cx.flips(getter, owner).map(|flip| flip.via) {
-                    Some(Via::Listener) => "L",
-                    Some(Via::Timer) => "T",
-                    Some(Via::ArrayNow) => "A",
-                    None => "-",
-                },
-                _ => "?",
+                (Some(getter), Some(owner)) => {
+                    let flip = match cx.flips(getter, owner).map(|flip| flip.via) {
+                        Some(Via::Listener) => "L",
+                        Some(Via::Timer) => "T",
+                        Some(Via::ArrayNow) => "A",
+                        None => "-",
+                    };
+                    let chosen = cx.flips_choice(getter, owner);
+                    assert!(
+                        chosen.is_none() || flip != "-",
+                        "flips_choice implies flips"
+                    );
+                    format!("{flip}{}", if chosen.is_some() { "C" } else { "-" })
+                }
+                _ => "??".to_owned(),
             };
-            cx.report(Span::new(0, 0), found.to_owned(), Vec::new());
+            cx.report(Span::new(0, 0), found, Vec::new());
         }
     }
     let allocator = Allocator::default();
@@ -357,32 +400,60 @@ fn answer(source: &str, owner: &'static str) -> char {
         &options,
         &[RuleSetting::new(check, Severity::Warning)],
     );
-    found
+    let message = found
         .first()
-        .and_then(|diagnostic| diagnostic.message.chars().next())
-        .unwrap_or('?')
+        .map(|diagnostic| diagnostic.message.clone())
+        .unwrap_or_default();
+    let mut chars = message.chars();
+    (chars.next().unwrap_or('?'), chars.next() == Some('C'))
 }
 
 const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development", "ours+dev=true")];
 
-/// Each build's marks (client, hydrate) and errors, per probe and environment.
-fn run(probes: &[(String, String)]) -> Vec<(Vec<String>, Vec<String>, Vec<String>)> {
+/// One run's marks: the DOM build rendering (`client`), the DOM hydratable build rendering
+/// fresh (`hydrate`), the DOM hydratable build hydrating the SSR hydratable build's markup
+/// (`rehydrate`, when asked; empty otherwise), and the errors.
+struct Ran {
+    client: Vec<String>,
+    hydrate: Vec<String>,
+    rehydrate: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// Each build's marks and errors, per probe and environment, `App` rendered with `{}`.
+fn run(probes: &[(String, String)]) -> Vec<Ran> {
+    let probes: Vec<(String, String, &str)> = probes
+        .iter()
+        .map(|(name, source)| (name.clone(), source.clone(), "{}"))
+        .collect();
+    run_with(&probes, false)
+}
+
+/// [`run`], each probe with the props `App` is rendered with, and with `rehydrate` a real
+/// hydration of the server's markup too.
+fn run_with(probes: &[(String, String, &str)], rehydrate: bool) -> Vec<Ran> {
     let mut input: Vec<serde_json::Value> = Vec::new();
-    for (name, source) in probes {
+    for (name, source, props) in probes {
         for (env, side) in ENVIRONMENTS {
             let backend = Backend::parse(side).unwrap();
-            let compile = |mode: Mode| match backend.compile(name, "probe.tsx", source, mode) {
-                Ok(code) => format!("{PRELUDE}{code}{FOOTER}"),
-                Err(error) => panic!("{name}: compile: {error}"),
-            };
-            input.push(serde_json::json!({
+            let compile =
+                |mode: Mode, footer: &str| match backend.compile(name, "probe.tsx", source, mode) {
+                    Ok(code) => format!("{PRELUDE}{code}{}", footer.replace("__PROPS__", props)),
+                    Err(error) => panic!("{name}: compile: {error}"),
+                };
+            let mut case = serde_json::json!({
                 "key": name,
                 "env": env,
-                "client": compile(Mode::Dom),
-                "hydrate": compile(Mode::DomHydratable),
+                "client": compile(Mode::Dom, FOOTER),
+                "hydrate": compile(Mode::DomHydratable, FOOTER),
                 // The server build renders nothing a user clicks: not asked.
                 "server": "0;",
-            }));
+            });
+            if rehydrate {
+                case["ssr"] = compile(Mode::SsrHydratable, SERVER_FOOTER).into();
+                case["rehydrate"] = compile(Mode::DomHydratable, &rehydrate_footer()).into();
+            }
+            input.push(case);
         }
     }
     let mut child = std::process::Command::new("node")
@@ -416,12 +487,11 @@ fn run(probes: &[(String, String)]) -> Vec<(Vec<String>, Vec<String>, Vec<String
     };
     results
         .iter()
-        .map(|result| {
-            (
-                strings(result, "client"),
-                strings(result, "hydrate"),
-                strings(result, "errors"),
-            )
+        .map(|result| Ran {
+            client: strings(result, "client"),
+            hydrate: strings(result, "hydrate"),
+            rehydrate: strings(result, "rehydrate"),
+            errors: strings(result, "errors"),
         })
         .collect()
 }
@@ -460,19 +530,23 @@ fn flips_hold_at_runtime() {
         }
         let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
         let mut flips = Vec::new();
-        for (client, hydrate, errors) in runs {
-            if errors.iter().any(|error| error.starts_with("bundle")) {
-                failures.push(format!("{}: {errors:?}", probe.name));
+        for ran in runs {
+            if ran.errors.iter().any(|error| error.starts_with("bundle")) {
+                failures.push(format!("{}: {:?}", probe.name, ran.errors));
             }
-            flips.push(flipped(client));
-            flips.push(flipped(hydrate));
+            flips.push(flipped(&ran.client));
+            flips.push(flipped(&ran.hydrate));
         }
         let always = flips.iter().all(|&flip| flip);
         let never = flips.iter().all(|&flip| !flip);
         if (probe.flips && !always) || (!probe.flips && !never) {
             failures.push(format!(
-                "{}: flips {flips:?}, declared {}: {runs:?}",
-                probe.name, probe.flips
+                "{}: flips {flips:?}, declared {}: {:?}",
+                probe.name,
+                probe.flips,
+                runs.iter()
+                    .map(|ran| (&ran.client, &ran.hydrate, &ran.errors))
+                    .collect::<Vec<_>>()
             ));
         }
         if fact != '-' && !always {
@@ -485,10 +559,436 @@ fn flips_hold_at_runtime() {
             "{} | fact {fact} | runtime {} | client {:?}",
             probe.name,
             if always { "flips" } else { "no flip" },
-            runs[0].0
+            runs[0].client
         ));
     }
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(yes >= 12, "{yes} yes answers");
+}
+
+/// A probe of the fact's extension (derived accessors, a run that returns early,
+/// `flips_choice`): its name, the module after [`HEADER`] (`App`'s; `OPEN` reads the signal,
+/// an early return renders `early`), `flips`' and `flips_choice`'s answers, and whether the
+/// branch flips after the read with the early return never rendered: Solid 2.0.4 runs a
+/// component once, so the return its first run took stays, whatever the signal becomes (the
+/// bug `solid/components-return-once` reports).
+struct Choice {
+    name: &'static str,
+    module: String,
+    fact: char,
+    chooses: bool,
+    /// `None`: in some builds only (a development hook).
+    flips: Option<bool>,
+    /// The props `App` is rendered with: `{}`, or an unseen parent's.
+    props: &'static str,
+    /// The fact answers under a premise the probe breaks (an unseen parent's getter that
+    /// throws): a yes that does not flip is the premise's, declared.
+    premise: bool,
+}
+
+/// `App` declaring `open` and, where `body` calls it, its derived accessor `on`, then `body`.
+fn early(body: &str) -> String {
+    let on = if body.contains("on()") {
+        "const on = () => open();\n"
+    } else {
+        ""
+    };
+    format!(
+        "export function App(props) {{\nconst [open, setOpen] = createSignal(false);\n{on}{}\n}}",
+        body.replace("OPEN", "{open() ? \"yes\" : \"no\"}")
+    )
+}
+
+/// The template the first run takes.
+const TAKEN: &str =
+    "return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>;";
+
+fn choices() -> Vec<Choice> {
+    let choice = |name, module: String, fact, chooses, flips| Choice {
+        name,
+        module,
+        fact,
+        chooses,
+        flips: Some(flips),
+        props: "{}",
+        premise: false,
+    };
+    let with = |before: &str| early(&format!("{before}\n{TAKEN}"));
+    vec![
+        // The consumers' rows, and each yes's twin one token apart.
+        choice(
+            "the template reads `on()`",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "twin: `let on`",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;")
+                .replace("const on", "let on"),
+            '-',
+            false,
+            true,
+        ),
+        choice("`const x = open();` first", with("const x = open();"), 'L', false, true),
+        choice("twin: `open(1)`", with("const x = open(1);"), '-', false, true),
+        choice("`if (props.x) { … }` first", with("if (props.x) { const y = 1; }"), 'L', false, true),
+        choice("twin: `props?.x`", with("if (props?.x) { const y = 1; }"), '-', false, true),
+        choice("`if (open()) return`", with("if (open()) return <b>early</b>;"), 'L', true, true),
+        choice("twin: `open(1)` in the test", with("if (open(1)) return <b>early</b>;"), '-', false, true),
+        choice("`if (on()) return`", with("if (on()) return <b>early</b>;"), 'L', true, true),
+        choice(
+            "twin: `let on` in the test",
+            with("if (on()) return <b>early</b>;").replace("const on", "let on"),
+            '-',
+            false,
+            true,
+        ),
+        choice(
+            "`if (!open())` returns the template",
+            early(&format!("if (!open()) {TAKEN}\nreturn <b>early</b>;")),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "twin: the same truthiness",
+            early(&format!("if (!open()) {TAKEN}\nreturn <b>early</b>;")).replace("setOpen(true)", "setOpen(0)"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "`if … else`",
+            early(&format!("if (open()) return <b>early</b>;\nelse {TAKEN}")),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "twin: disabled",
+            early(&format!("if (open()) return <b>early</b>;\nelse {TAKEN}")).replace("<button ", "<button disabled "),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a timer, the early return first",
+            early("if (open()) return <b>early</b>;\nsetTimeout(() => setOpen(true));\nreturn <p>OPEN</p>;"),
+            'T',
+            true,
+            true,
+        ),
+        choice(
+            "twin: a delay past 10 s",
+            early("if (open()) return <b>early</b>;\nsetTimeout(() => setOpen(true), 10001);\nreturn <p>OPEN</p>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice("the accessor used twice", early("if (on()) return <b>early</b>;\nreturn <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;"), 'L', true, true),
+        // Traps: the runtime does not flip after the read, or the run takes another return.
+        choice("a write in the run", with("setOpen(true); flush(); if (open()) return <b>early</b>;"), '-', false, false),
+        choice(
+            "the write in the early return's listener",
+            early("if (open()) return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button></div>;\nreturn <p>OPEN</p>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a non-root element writes first, with flush",
+            early("if (on()) return <b>early</b>;\nreturn <div><button onMouseEnter={() => setOpen(true)} ref={(el) => { el.dispatchEvent(new MouseEvent(\"mouseenter\")); flush(); }}>x</button><p>OPEN</p></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "an ancestor's ref stops the click",
+            with("if (on()) return <b>early</b>;").replace(
+                "<div>",
+                "<div ref={(el) => el.addEventListener(\"click\", (e) => e.stopPropagation(), true)}>",
+            ),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a merged props object whose getter throws",
+            with("const p = merge(props, { get x() { throw new Error(\"x\"); } }); if (p.x) return <b>early</b>;"),
+            '-',
+            false,
+            false,
+        ),
+        // The extension's review (`sol-f2-extension.md`). 1: a first-flush effect stops the
+        // click's write (Solid's write hook throws before the write stages) or removes the
+        // listener's element by its window name; the twin's effect does nothing.
+        choice(
+            "an effect installs a write hook",
+            format!(
+                "import {{ createEffect, setWriteHook }} from \"solid-js\";\n{}",
+                with("createEffect(() => 0, () => setWriteHook(() => { throw Error(\"write stopped\"); }));\nif (on()) return <b>early</b>;")
+            ),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "an effect removes the named button",
+            format!(
+                "import {{ createEffect }} from \"solid-js\";\n{}",
+                with("createEffect(() => 0, () => t.remove());\nif (on()) return <b>early</b>;")
+            ),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "twin: an effect that does nothing",
+            format!(
+                "import {{ createEffect }} from \"solid-js\";\n{}",
+                with("createEffect(() => 0, () => {});\nif (on()) return <b>early</b>;")
+            ),
+            'L',
+            true,
+            true,
+        ),
+        // 2: an export installs a read hook that throws, called before the render: the first
+        // read throws in development (Solid 2.0.4's `devRead`); production ignores the hook.
+        Choice {
+            name: "an exported read-hook installer",
+            module: format!(
+                "import {{ setReadWatch }} from \"solid-js\";\nexport function installReadHook() {{ setReadWatch(() => {{ throw Error(\"read stopped\"); }}); }}\n{}",
+                with("if (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: None,
+            props: "{}",
+            premise: false,
+        },
+        // 3: an unseen parent's getter that throws on the client (`isServer` false): the
+        // premise, vouched for (ruling P2); a parent of the module's own is unit-tested
+        // (`solid_semantic`'s `the_review_repros`: no bundle resolves an import of itself).
+        Choice {
+            name: "premise: an unseen parent's getter throws on the client",
+            module: with("if (props.name) { const y = 1; }\nif (on()) return <b>early</b>;"),
+            fact: 'L',
+            chooses: true,
+            flips: Some(false),
+            props: "{ get name() { if (!__isServer) throw Error(\"client prop\"); return false; } }",
+            premise: true,
+        },
+        choice(
+            "twin: the parent's getter returns",
+            with("if (props.name) { const y = 1; }\nif (on()) return <b>early</b>;"),
+            'L',
+            true,
+            true,
+        ),
+        // Round 2 (`opus-f2-extension-round2.md`): a callback's parameters run as Solid calls it
+        // at the first flush; a default that throws halts the reactive system (no flip).
+        Choice {
+            name: "an effect's parameter default throws",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => 0, (v, x = boom()) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: Some(false),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "twin: a plain second parameter",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => 0, (v, x) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: 'L',
+            chooses: true,
+            flips: Some(true),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "an effect's parameter destructures null",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => null, ({ a }) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: Some(false),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "twin: the value bound plainly",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => null, (a) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: 'L',
+            chooses: true,
+            flips: Some(true),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "a tagged template in a parameter default",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => 0, (v, x = boom`x`) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: Some(false),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "a compute half's parameter default throws",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect((x = boom()) => 0, () => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: None,
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "twin: the compute half's plain parameter",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect((x) => 0, () => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: 'L',
+            chooses: true,
+            flips: Some(true),
+            props: "{}",
+            premise: false,
+        },
+        // A microtask that throws: recorded by the runner (`modes.cjs`), not its crash.
+        choice(
+            "a microtask throws",
+            with("queueMicrotask(() => { throw Error(\"mq\"); });\nif (on()) return <b>early</b>;"),
+            '-',
+            false,
+            true,
+        ),
+        choice(
+            "a promise reaction throws",
+            with("Promise.resolve().then(() => { throw Error(\"p\"); });\nif (on()) return <b>early</b>;"),
+            '-',
+            false,
+            true,
+        ),
+        // 4: a dead derived call is no read: nothing reads the signal before the write.
+        choice(
+            "a dead derived call",
+            early("if (false) on();\nreturn <div><button id=\"t\" onClick={() => setOpen(true)}>x</button></div>;"),
+            '-',
+            false,
+            false,
+        ),
+    ]
+}
+
+/// Whether a build's marks show the branch flipping after the read, the early return never
+/// rendered.
+fn chose(marks: &[String]) -> bool {
+    flipped(marks)
+        && marks
+            .iter()
+            .all(|mark| !mark.contains("early") && !mark.starts_with("error:"))
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn choices_hold_at_runtime() {
+    let choices = choices();
+    let prepared: Vec<(String, String, &str)> = choices
+        .iter()
+        .map(|probe| {
+            let header = if probe.module.contains("merge(") {
+                HEADER.replace("import {", "import { merge,")
+            } else {
+                HEADER.to_owned()
+            };
+            (
+                probe.name.to_owned(),
+                format!("{header}{}", probe.module),
+                probe.props,
+            )
+        })
+        .collect();
+    // Every build: DOM, DOM hydratable rendering fresh, and the SSR hydratable build's markup
+    // hydrated; each in production and development.
+    let ran = run_with(&prepared, true);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    for (index, (probe, (_, source, _))) in choices.iter().zip(&prepared).enumerate() {
+        let (fact, chooses) = answers(source, "App");
+        if fact != probe.fact || chooses != probe.chooses {
+            failures.push(format!(
+                "{}: the fact says {fact} {chooses}, declared {} {}",
+                probe.name, probe.fact, probe.chooses
+            ));
+        }
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        let mut flips = Vec::new();
+        for ran in runs {
+            // A server render that throws leaves nothing to hydrate (`ssr: no html`): no flip.
+            if ran.errors.iter().any(|error| error.starts_with("bundle")) {
+                failures.push(format!("{}: {:?}", probe.name, ran.errors));
+            }
+            flips.push(chose(&ran.client));
+            flips.push(chose(&ran.hydrate));
+            flips.push(chose(&ran.rehydrate));
+        }
+        let always = flips.iter().all(|&flip| flip);
+        let never = flips.iter().all(|&flip| !flip);
+        let held = match probe.flips {
+            Some(true) => always,
+            Some(false) => never,
+            None => !always && !never,
+        };
+        if !held {
+            failures.push(format!(
+                "{}: flips {flips:?}, declared {:?}: {:?}",
+                probe.name,
+                probe.flips,
+                runs.iter()
+                    .map(|ran| (&ran.client, &ran.hydrate, &ran.rehydrate, &ran.errors))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        if fact != '-' && !always && !probe.premise {
+            failures.push(format!(
+                "{}: proven, and the branch did not flip",
+                probe.name
+            ));
+        }
+        table.push(format!(
+            "{} | fact {fact}{} | runtime {} | flips (client, hydrate, rehydrate) x (prod, dev) {flips:?} | rehydrate {:?}",
+            probe.name,
+            if chooses { "C" } else { "-" },
+            if always {
+                "flips, early return never rendered"
+            } else if never {
+                "no flip"
+            } else {
+                "flips in some builds"
+            },
+            runs[0].rehydrate
+        ));
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

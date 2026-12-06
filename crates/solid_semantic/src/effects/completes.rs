@@ -162,6 +162,51 @@ enum Hazard {
     Call(Callee),
     /// `const [a, b] = call(…)`: iterates what the call returns; a proven primitive's tuple.
     Tuple(bool),
+    /// A read the list does not prove, recorded apart for a caller that vouches for it
+    /// ([`Oracle::completes_vouched`]); `Abrupt` everywhere else, as before it was recorded.
+    Read(Read),
+}
+
+/// A read the list does not prove completes normally ([`Hazard::Read`]): only a caller that
+/// vouches for it, for one question, goes on past it ([`Vouch::read`]). What a caller vouches
+/// for is its own claim, with its own premises: Solid 2.0.4's `read` of a signal calls the
+/// development read hook first (`setReadWatch`, which may throw), so a caller vouching for a
+/// signal's read proves no code of its module installs one; a member of a component's props
+/// runs the parent's getter (which may throw: a plain accessor, `merge`'s or `omit`'s over
+/// one, a proxy's trap, a store's accessor), so a caller vouching for one takes the unseen
+/// parent's as a premise, and proves its module is no parent (`writes::Scan::passes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    /// `g()`: a direct call (no `?.`, no argument) of a binding that holds no function of
+    /// the module (no [`Calls::bound`]: a signal's accessor, a parameter, an import), not one
+    /// of Solid's primitives. [`Kind::Call`].
+    Call(SymbolId),
+    /// `p.name`: a static member (no `?.`) of a parameter's binding, read. [`Kind::Getter`].
+    Member(SymbolId),
+}
+
+/// What a caller vouches for, for one question ([`Oracle::completes_vouched`]): its own
+/// claim, as [`super::Oracle::allow`]'s is.
+pub struct Vouch<'v> {
+    /// The reads it proves complete normally where they run.
+    pub read: &'v dyn Fn(Read) -> bool,
+    /// The functions of the module whose call in the asked function's own code completes
+    /// when their own steps do, on the chain through that call (their reads of the asked
+    /// function's bindings initialized as the call's are); followed one level, with the same
+    /// [`Vouch::read`]. Their `return`s are how they complete.
+    pub inline: &'v dyn Fn(FnId) -> bool,
+    /// Regions of the asked function's own code the run provably does not evaluate (an `if`'s
+    /// branch the caller proves not taken): no step inside one is judged. Disjoint, sorted by
+    /// start ([`skipped`] searches them).
+    pub skip: &'v [Span],
+}
+
+/// Whether `span` lies inside one of `skip` (disjoint spans sorted by start): one binary
+/// search.
+pub fn skipped(skip: &[Span], span: Span) -> bool {
+    solid_kernel::work::tick();
+    let after = skip.partition_point(|region| region.start <= span.start);
+    after > 0 && span.end <= skip[after - 1].end
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -456,7 +501,100 @@ impl Oracle<'_> {
                 None => true,
             },
             Hazard::Tuple(proven) => !proven,
+            Hazard::Read(_) => true,
         })
+    }
+
+    /// [`Oracle::completes`], with what the caller vouches for ([`Vouch`]): the first step of
+    /// `range.function`'s own code before the point that may complete abruptly, outside
+    /// [`Vouch::skip`], neither a read [`Vouch::read`] accepts nor a call of a function
+    /// [`Vouch::inline`] names whose own steps all complete (each such step judged as here,
+    /// on the chain through the call). Nothing is kept: a called function's proof is
+    /// [`Oracle::completes`]' own. A vouched read is the caller's claim, with its premises
+    /// ([`Read`]: no read hook of the module's; an unseen parent's props getter returns). Only
+    /// the range's own steps are judged: what an effect or `onSettled` registered on the way
+    /// does at the first flush (install Solid's write hook, remove an element) is the caller's
+    /// to prove (F2: `writes::Scan::harmless`).
+    pub fn completes_vouched(
+        &self,
+        completion: &Completion,
+        range: Upto,
+        via: Via<'_>,
+        ask: Ask,
+        vouch: &Vouch<'_>,
+    ) -> Completes {
+        let function = range.function;
+        if !completion.walked[function.index()] {
+            return Completes::Abrupt(Runs {
+                span: Span::empty(0),
+                kind: Kind::Unlisted,
+            });
+        }
+        let point = Span::new(range.start, range.end);
+        let mut proving = Vec::new();
+        // Each inlined callee proven once: from the earliest call start its steps were proven
+        // on (a later call's bindings are initialized wherever an earlier one's are).
+        let mut proven: FxHashMap<FnId, u32> = FxHashMap::default();
+        for item in &completion.items[function.index()] {
+            solid_kernel::work::tick();
+            if !before(item.span, point) || skipped(vouch.skip, item.span) {
+                continue;
+            }
+            let abrupt = match &item.hazard {
+                Hazard::Read(read) if (vouch.read)(*read) => false,
+                Hazard::Call(Callee::Function(Some(callee)))
+                    if (vouch.inline)(*callee) && (self.reach)(item.span) != Run::Never =>
+                {
+                    let start = item.span.start;
+                    if proven
+                        .get(callee)
+                        .is_some_and(|&earliest| earliest <= start)
+                    {
+                        continue;
+                    }
+                    let through = |of: FnId| {
+                        if of == *callee {
+                            Some((function, start))
+                        } else {
+                            via(of)
+                        }
+                    };
+                    !completion.walked[callee.index()]
+                        || completion.lazy[callee.index()]
+                        || completion.items[callee.index()].iter().any(|inner| {
+                            solid_kernel::work::tick();
+                            match &inner.hazard {
+                                Hazard::Read(read) if (vouch.read)(*read) => false,
+                                Hazard::Exit(_) => false,
+                                _ => self
+                                    .abrupt(
+                                        completion,
+                                        *callee,
+                                        inner,
+                                        Some(&through),
+                                        ask,
+                                        &mut proving,
+                                    )
+                                    .unwrap_or(true),
+                            }
+                        })
+                        || {
+                            proven.insert(*callee, start);
+                            false
+                        }
+                }
+                _ => self
+                    .abrupt(completion, function, item, Some(via), ask, &mut proving)
+                    .unwrap_or(true),
+            };
+            if abrupt {
+                return Completes::Abrupt(Runs {
+                    span: item.span,
+                    kind: item.kind(),
+                });
+            }
+        }
+        Completes::Completes
     }
 
     /// The lexical binding `symbol` is initialized when `function` reads it at `at`: declared
@@ -596,7 +734,8 @@ impl Item {
         match &self.hazard {
             Hazard::Always(kind) | Hazard::Exit(kind) => kind.clone(),
             Hazard::Lexical(_) | Hazard::Import(_) => Kind::Uninitialized,
-            Hazard::Call(_) => Kind::Call,
+            Hazard::Call(_) | Hazard::Read(Read::Call(_)) => Kind::Call,
+            Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
         }
     }
@@ -776,8 +915,22 @@ impl Items<'_> {
             }
             _ => false,
         };
-        if !plain {
-            self.always(member.span, Kind::Getter);
+        if plain {
+            return;
+        }
+        // A parameter's member, recorded apart (`Hazard::Read`): abrupt but where a caller
+        // vouches for it.
+        match &member.object {
+            Expression::Identifier(object)
+                if !member.optional
+                    && self
+                        .symbol(object)
+                        .is_some_and(|symbol| self.params.contains(&symbol)) =>
+            {
+                let symbol = self.symbol(object).expect("resolved above");
+                self.push(member.span, Hazard::Read(Read::Member(symbol)));
+            }
+            _ => self.always(member.span, Kind::Getter),
         }
     }
 
@@ -852,7 +1005,20 @@ impl Items<'_> {
                 callee => literal(callee).and_then(|node| self.calls.function(node)),
             }),
         };
-        self.push(call.span, Hazard::Call(callee));
+        // A direct call of a binding holding no function of the module, recorded apart
+        // (`Hazard::Read`): abrupt but where a caller vouches for it.
+        let read = match (callee, call.callee.get_inner_expression()) {
+            (Callee::Function(None), Expression::Identifier(identifier))
+                if !call.optional && call.arguments.is_empty() =>
+            {
+                self.symbol(identifier).map(Read::Call)
+            }
+            _ => None,
+        };
+        match read {
+            Some(read) => self.push(call.span, Hazard::Read(read)),
+            None => self.push(call.span, Hazard::Call(callee)),
+        }
         for argument in &call.arguments {
             if let Some(expression) = argument.as_expression()
                 && literal(expression).is_some()
