@@ -37,9 +37,9 @@
 //! 6. **Timers only**: a canceller named anywhere (`clearTimeout`, as a global, a member, a key
 //!    or in a string): its handle is guessable (`for (let i = 0; i < 99; i++) clearTimeout(i)`);
 //!    a timer's name in a string; `Promise` written or shadowed, a member of it written
-//!    (`Promise.resolve = …`), `Promise` held other than called, constructed or read through
-//!    `.name` (`const P = Promise`), or `then`/`catch`/`finally` written (the microtask queue
-//!    and the timers interleave).
+//!    (`Promise.resolve = …`), `Promise` held other than called, constructed, read through
+//!    `.name` or as `instanceof`'s right side (`const P = Promise`), or `then`/`catch`/`finally`
+//!    written (the microtask queue and the timers interleave).
 //! 7. **The DOM only**: an observer named anywhere (`MutationObserver`, any `…Observer`, as a
 //!    global, a member or in a string); a custom element (a tag with `-`, an `is` attribute,
 //!    `<slot>` or `slot`, `customElements`, `createElement` of a name with `-` or with options,
@@ -52,7 +52,8 @@
 //! A member's name counts wherever the module reads it: a static or spelled computed member
 //! (`x.constructor`, `x["constructor"]`), or a key of a destructuring pattern, a binding's or an
 //! assignment's, nested or with a default (`const { constructor: F } = f`,
-//! `({ defaultView: { eval: e } } = document)`).
+//! `({ defaultView: { eval: e } } = document)`). A computed key spells its name, read or
+//! written, when it is a `const` initialized with a string (`const k = "count"; s[k] = 1`).
 //!
 //! - **The global object**: an unresolved `globalThis`, `window`, `self`, `top`, `parent`,
 //!   `frames`, `opener`, `open`, `global`, `Function` or `eval`; the global object's own
@@ -71,15 +72,29 @@
 //!   of those six held other than as a direct callee (`el.setAttribute.call(…)`, an alias, a
 //!   destructuring key); a
 //!   `<script>` element; a JSX `on…` attribute (any case) given a string, or any `attr:on…`;
+//!   a JSX attribute's value the compiler folds into the markup (its static evaluation, taken
+//!   wide: a binding never written for its initializer, wherever it is read), under an `on…`
+//!   name other than `prop:on…` (an inline handler, #274), or as a string that is code
+//!   (`<a href={"javasc" + "ript:…"}>`), on any element, or where the evaluation cannot tell
+//!   (past its budget, a `var` initialized twice); a JSX string's character references
+//!   decoded as the compiler decodes them (`href="jav&#97;script:…"`); a JSX `on…` attribute
+//!   whose name is not Solid's event (`onerror`, `ONCLICK`: `setAttribute`'s) given anything but
+//!   `null`, `undefined`, a function written in place, or a binding proven to hold one where no
+//!   member named `toString` or `valueOf` and no key the module does not spell is written;
 //!   `setTimeout`/`setInterval` (a global or a member) read other than as a direct callee (an
 //!   alias, `setTimeout.call`, `(0, setTimeout)`, an argument, a destructuring key), or called
 //!   with a first argument other than a function, an arrow or a binding the module proves holds
 //!   one (a function declaration with a body or a `const` initialized with a function or an
-//!   arrow, never written nor redeclared): a whitelist, so a call, a member, a `let`, a
+//!   arrow, never written nor redeclared; or one of the first two plain parameters of an arrow
+//!   passed straight to the global `new Promise`, never written nor redeclared, where `Promise`
+//!   is not assigned, no member named `Promise` and no key the module does not spell is
+//!   written: the resolving functions): a whitelist, so a call, a member, a `let`, another
 //!   parameter, a global or a spread is taken for a string; an `import()` of a
 //!   specifier the module does not spell, or of a `data:`, `blob:` or `javascript:` one; a
 //!   navigation to a URL the module does not spell (`location`, `href`, `src`, `action` or
-//!   `formAction` assigned anything but a string literal; `location.assign`/`replace` given
+//!   `formAction`, by name or by a `const` key, written in any position (a pattern, a loop's
+//!   head, an update, a compound assignment) other than a direct `=` or a logical assignment of
+//!   a string literal; `location.assign`/`replace` given
 //!   anything else, or held other than as a direct callee; the global `location` or `document.location`
 //!   held other than as a member's object or a written member; `setAttribute(NS)` of one of
 //!   those names, `xlink:href` too, given a value the module does not spell, or
@@ -93,17 +108,27 @@
 //! what it yields is as unseen as an import's value);
 //! a `Proxy` or an instance's own type (the receiver's question, not the built-in's).
 //!
-//! **Cost.** One walk of the module, constant work per node, and one pass over its symbols.
+//! **Cost.** Two walks of the module (its declarators first), constant work per node (a JSX
+//! attribute's static evaluation visits at most `FOLD_BUDGET` nodes, a binding's fold is
+//! computed once, and a folded string is a constant-size summary of its names and ends, so a
+//! long one is read once), and one pass over its symbols and their references.
 
+use std::cell::RefCell;
+
+use oxc_ast::StaticPropertyName;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
+use oxc_str::JSStr;
 use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::entities::decode_jsx_attribute_entities;
+use crate::jsx::is_event_name;
 use crate::shadowing::shadows;
+use crate::static_value::format_number;
 
 /// A group of built-ins a consumer relies on ([module documentation](self)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -234,18 +259,131 @@ fn starts_on(name: &str) -> bool {
         .is_some_and(|on| on.eq_ignore_ascii_case("on"))
 }
 
-/// A string that is or makes code: a `javascript:` (or any `…script:`) URL, markup with a
-/// script, or a script's tag name; case, white space and control characters ignored.
-fn runs_code(text: &str) -> bool {
-    let folded: String = text
-        .chars()
+/// What [`Scan::text`] looks for in a string, as bits of [`Text::found`].
+const CODE: u8 = 1;
+const TIMER_NAME: u8 = 2;
+const LISTENER_NAME: u8 = 4;
+const OBSERVER_NAME: u8 = 8;
+
+/// A string as code reads it: case, white space and control characters ignored.
+fn plain(text: &str) -> String {
+    solid_kernel::work::add(text.len());
+    text.chars()
         .filter(|c| !c.is_whitespace() && !c.is_control())
         .flat_map(char::to_lowercase)
-        .collect();
-    folded.contains("script:")
-        || folded.contains("<script")
-        || folded == "script"
-        || folded.ends_with(":script")
+        .collect()
+}
+
+/// The names found anywhere in a string (`raw`, and `plain` its [plain](plain) form): a
+/// `javascript:` (or any `…script:`) URL or markup with a script, a timer's, a listener's or an
+/// observer's name.
+fn found(raw: &str, plain: &str) -> u8 {
+    solid_kernel::work::add(raw.len() + plain.len());
+    let mut found = 0;
+    if plain.contains("script:") || plain.contains("<script") {
+        found |= CODE;
+    }
+    if TIMERS
+        .split_ascii_whitespace()
+        .any(|name| raw.contains(name))
+    {
+        found |= TIMER_NAME;
+    }
+    if LISTENERS
+        .split_ascii_whitespace()
+        .any(|name| raw.contains(name))
+    {
+        found |= LISTENER_NAME;
+    }
+    if raw.contains("Observer") {
+        found |= OBSERVER_NAME;
+    }
+    found
+}
+
+/// The characters a string's ends keep: more than the longest name [`found`] looks for
+/// (`requestAnimationFrame`), so a name across the seam of a concatenation is in the ends.
+const SEAM: usize = 32;
+
+/// A string's first and last [`SEAM`] characters.
+#[derive(Clone, Debug, PartialEq)]
+struct Ends {
+    head: String,
+    tail: String,
+    /// `head` is the whole string.
+    whole: bool,
+}
+
+impl Ends {
+    fn of(text: &str) -> Ends {
+        let count = text.chars().count();
+        Ends {
+            head: text.chars().take(SEAM).collect(),
+            tail: text.chars().skip(count.saturating_sub(SEAM)).collect(),
+            whole: count <= SEAM,
+        }
+    }
+
+    /// `self` then `next`, and the seam between them (`self`'s tail and `next`'s head).
+    fn join(&self, next: &Ends) -> (Ends, String) {
+        let seam = format!("{}{}", self.tail, next.head);
+        let head = if self.whole {
+            format!("{}{}", self.head, next.head)
+        } else {
+            self.head.clone()
+        };
+        let tail = if next.whole {
+            format!("{}{}", self.tail, next.tail)
+        } else {
+            next.tail.clone()
+        };
+        let whole = self.whole && next.whole && head.chars().count() <= SEAM;
+        let head: String = head.chars().take(SEAM).collect();
+        let count = tail.chars().count();
+        let tail = tail.chars().skip(count.saturating_sub(SEAM)).collect();
+        (Ends { head, tail, whole }, seam)
+    }
+}
+
+/// A folded string in constant space: what [`found`] finds in it, and its ends as written and
+/// [plain](plain), enough for a concatenation's.
+#[derive(Clone, Debug, PartialEq)]
+struct Text {
+    found: u8,
+    raw: Ends,
+    plain: Ends,
+}
+
+impl Text {
+    fn of(text: &str) -> Text {
+        let plain = plain(text);
+        Text {
+            found: found(text, &plain),
+            raw: Ends::of(text),
+            plain: Ends::of(&plain),
+        }
+    }
+
+    fn join(&self, next: &Text) -> Text {
+        let (raw, raw_seam) = self.raw.join(&next.raw);
+        let (plain, plain_seam) = self.plain.join(&next.plain);
+        Text {
+            found: self.found | next.found | found(&raw_seam, &plain_seam),
+            raw,
+            plain,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.raw.whole && self.raw.head.is_empty()
+    }
+
+    /// Whether the string is or makes code: [`CODE`], or a script's tag name.
+    fn runs_code(&self) -> bool {
+        self.found & CODE != 0
+            || (self.plain.whole && self.plain.head == "script")
+            || self.plain.tail.ends_with(":script")
+    }
 }
 
 /// What the module may replace or reach ([module documentation](self)), computed once.
@@ -257,8 +395,10 @@ pub struct Intrinsics {
 }
 
 impl Intrinsics {
-    /// One walk of `program` and one pass over its symbols.
-    pub fn find(program: &Program<'_>, scoping: &Scoping) -> Intrinsics {
+    /// Two walks of `program` (its declarators, then the routes) and one pass over its symbols.
+    pub fn find<'a>(program: &Program<'a>, scoping: &Scoping) -> Intrinsics {
+        let mut declarators = Declarators::default();
+        declarators.visit_program(program);
         let mut scan = Scan {
             scoping,
             script: crate::script::is_script(program),
@@ -271,8 +411,23 @@ impl Intrinsics {
             places: FxHashSet::default(),
             code: Vec::new(),
             functions: FxHashSet::default(),
+            declarators: declarators.found,
+            resolvers: FxHashSet::default(),
+            promise_written: false,
+            stringified: Vec::new(),
+            stringifier_written: false,
+            written: FxHashSet::default(),
+            folds: RefCell::default(),
+            spelled_targets: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
+            for reference in scoping.get_resolved_references(symbol) {
+                solid_kernel::work::tick();
+                if reference.is_write() {
+                    scan.written.insert(symbol);
+                    break;
+                }
+            }
             if shadows(scoping, symbol) {
                 let name = scoping.symbol_name(symbol);
                 for group in Builtin::ALL {
@@ -290,14 +445,20 @@ impl Intrinsics {
                 None => scan.all(),
             }
         }
-        let proven = |symbol: &SymbolId| {
-            scan.functions.contains(symbol)
-                && scoping.symbol_redeclarations(*symbol).is_empty()
-                && scoping
-                    .get_resolved_references(*symbol)
-                    .all(|reference| !reference.is_write())
+        let clean = |symbol: &SymbolId| {
+            scoping.symbol_redeclarations(*symbol).is_empty() && !scan.written.contains(symbol)
         };
-        if !scan.code.iter().all(proven) {
+        let function = |symbol: &SymbolId| scan.functions.contains(symbol) && clean(symbol);
+        let resolver = |symbol: &SymbolId| {
+            scan.resolvers.contains(symbol) && !scan.promise_written && clean(symbol)
+        };
+        if !scan
+            .code
+            .iter()
+            .all(|symbol| function(symbol) || resolver(symbol))
+            || (!scan.stringified.is_empty()
+                && (scan.stringifier_written || !scan.stringified.iter().all(function)))
+        {
             scan.found.opaque = true;
         }
         scan.found
@@ -324,7 +485,82 @@ impl Intrinsics {
     }
 }
 
-struct Scan<'s> {
+/// The first walk: each binding declared alone by a declarator with an initializer, whether by
+/// a `const`, and the initializer (`None` when several declarators initialize it: a `var`).
+#[derive(Default)]
+struct Declarators<'a> {
+    found: FxHashMap<SymbolId, (bool, Option<&'a Expression<'a>>)>,
+}
+
+impl<'a> Visit<'a> for Declarators<'a> {
+    fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+        if let oxc_ast::AstKind::VariableDeclaration(declaration) = kind {
+            let constant = declaration.kind == VariableDeclarationKind::Const;
+            for declarator in &declaration.declarations {
+                if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+                    && let Some(symbol) = binding.symbol_id.get()
+                    && let Some(init) = &declarator.init
+                {
+                    self.found
+                        .entry(symbol)
+                        .and_modify(|(_, init)| *init = None)
+                        .or_insert((constant, Some(init)));
+                }
+            }
+        }
+    }
+}
+
+/// What an expression folds to under the JSX transform's static evaluation
+/// (`solid_plan::confident`, Babel's `evaluateAndInline`), over-approximated: [`Folded::Any`]
+/// where this module cannot tell.
+#[derive(Clone, Debug, PartialEq)]
+enum Folded {
+    Text(Text),
+    Number(f64),
+    Flag(bool),
+    Nullish,
+    Object,
+    Any,
+}
+
+impl Folded {
+    fn truthy(&self) -> Option<bool> {
+        Some(match self {
+            Folded::Text(text) => !text.is_empty(),
+            Folded::Number(value) => *value != 0.0 && !value.is_nan(),
+            Folded::Flag(value) => *value,
+            Folded::Nullish => false,
+            Folded::Object => true,
+            Folded::Any => return None,
+        })
+    }
+
+    /// Its text in a template or a concatenation: `None` where the evaluation gives up.
+    fn text(self) -> Option<Folded> {
+        match self {
+            Folded::Text(_) | Folded::Any => Some(self),
+            Folded::Number(value) => Some(Folded::Text(Text::of(&format_number(value)))),
+            Folded::Flag(_) | Folded::Nullish | Folded::Object => None,
+        }
+    }
+
+    /// One of two branches, either of which may be taken.
+    fn either(first: Option<Folded>, second: Option<Folded>) -> Option<Folded> {
+        match (first, second) {
+            (None, None) => None,
+            (Some(first), Some(second)) if first == second => Some(first),
+            _ => Some(Folded::Any),
+        }
+    }
+}
+
+/// The nodes one attribute's evaluation may visit, bindings' initializers included: past it,
+/// the value is [`Folded::Any`].
+const FOLD_BUDGET: u32 = 64;
+
+struct Scan<'s, 'a> {
     scoping: &'s Scoping,
     /// The file may be a classic script, whose `this` may be the global object.
     script: bool,
@@ -347,15 +583,246 @@ struct Scan<'s> {
     /// The function declarations with a body, and the `const`s initialized with a function or
     /// an arrow.
     functions: FxHashSet<SymbolId>,
+    /// The first walk's declarators ([`Declarators`]).
+    declarators: FxHashMap<SymbolId, (bool, Option<&'a Expression<'a>>)>,
+    /// The first two plain parameters of an arrow passed straight to `new Promise`: the
+    /// resolving functions, whatever the executor does.
+    resolvers: FxHashSet<SymbolId>,
+    /// The global `Promise` may be written: assigned, a member named so written on any
+    /// receiver (an alias of the global object), or a key the module does not spell written.
+    /// `new Promise` may then call its executor with anything.
+    promise_written: bool,
+    /// The bindings given to `setAttribute` as an `on…` attribute's value: each must be one of
+    /// `functions`, whose string is its own source.
+    stringified: Vec<SymbolId>,
+    /// A member named `toString` or `valueOf` written, or a key the module does not spell: a
+    /// function's string may be anything.
+    stringifier_written: bool,
+    /// The bindings some reference writes (one pass over the references).
+    written: FxHashSet<SymbolId>,
+    /// Each binding's fold, once ([`Scan::fold_binding`]).
+    folds: RefCell<FxHashMap<SymbolId, Option<Folded>>>,
+    /// The targets (a member's span, or a global's) a direct `=`, `||=`, `&&=` or `??=` gives a
+    /// string the module spells: any other write of a navigating name may be a URL.
+    spelled_targets: FxHashSet<Span>,
 }
 
-impl Scan<'_> {
+/// The member a simple assignment target writes, through TypeScript's wrappers.
+fn target_member<'t, 'a>(
+    target: &'t SimpleAssignmentTarget<'a>,
+) -> Option<&'t MemberExpression<'a>> {
+    target.as_member_expression().or_else(|| {
+        target
+            .get_expression()
+            .and_then(|expression| expression.get_inner_expression().as_member_expression())
+    })
+}
+
+impl<'a> Scan<'_, 'a> {
+    /// A computed key that is a `const` initialized with a string (`const k = "count"`), as
+    /// the name it spells.
+    fn spelled_key(&self, key: &Expression<'a>) -> Option<JSStr<'a>> {
+        let Expression::Identifier(identifier) = key.get_inner_expression() else {
+            return None;
+        };
+        let &(true, Some(init)) = self.declarators.get(&self.symbol(identifier)?)? else {
+            return None;
+        };
+        match init.get_inner_expression() {
+            Expression::StringLiteral(literal) => Some(literal.value),
+            Expression::TemplateLiteral(template) => template.single_quasi(),
+            _ => None,
+        }
+    }
+
+    /// A member's name: static, or a [spelled key](Scan::spelled_key).
+    fn member_name(&self, member: &MemberExpression<'a>) -> Option<JSStr<'a>> {
+        member.static_property_name().or_else(|| match member {
+            MemberExpression::ComputedMemberExpression(computed) => {
+                self.spelled_key(&computed.expression)
+            }
+            _ => None,
+        })
+    }
+
+    /// A property key's name: static, or a [spelled key](Scan::spelled_key).
+    fn key_name(&self, key: &PropertyKey<'a>) -> Option<StaticPropertyName<'a>> {
+        key.static_name().or_else(|| {
+            self.spelled_key(key.as_expression()?)
+                .map(StaticPropertyName::from)
+        })
+    }
+
+    /// What a JSX attribute's expression folds to in the markup (`solid_plan`'s `fold`): a
+    /// string, a number or a boolean, or [`Folded::Any`]; `None` when it is written at runtime.
+    fn folds(&self, expression: &Expression<'a>) -> Option<Folded> {
+        let mut budget = FOLD_BUDGET;
+        self.fold(expression, &mut budget)
+            .filter(|folded| !matches!(folded, Folded::Nullish | Folded::Object))
+    }
+
+    /// A binding's fold, computed once: its initializer's, unless a reference writes it (never
+    /// known) or several declarators initialize it (either).
+    fn fold_binding(&self, symbol: SymbolId, budget: &mut u32) -> Option<Folded> {
+        if let Some(folded) = self.folds.borrow().get(&symbol) {
+            return folded.clone();
+        }
+        let &(_, init) = self.declarators.get(&symbol)?;
+        if self.written.contains(&symbol) {
+            return None;
+        }
+        let folded = match init {
+            Some(init) => self.fold(init, budget),
+            None => Some(Folded::Any),
+        };
+        self.folds.borrow_mut().insert(symbol, folded.clone());
+        folded
+    }
+
+    /// `evaluate_confident`, over-approximated: a binding never written is taken for its
+    /// initializer wherever it is read, and TypeScript's wrappers are looked through.
+    fn fold(&self, expression: &Expression<'a>, budget: &mut u32) -> Option<Folded> {
+        solid_kernel::work::tick();
+        if *budget == 0 {
+            return Some(Folded::Any);
+        }
+        *budget -= 1;
+        Some(match expression {
+            Expression::StringLiteral(literal) => Folded::Text(Text::of(literal.value.as_str()?)),
+            Expression::NumericLiteral(literal) => Folded::Number(literal.value),
+            Expression::BooleanLiteral(literal) => Folded::Flag(literal.value),
+            Expression::NullLiteral(_) => Folded::Nullish,
+            Expression::Identifier(identifier) => {
+                let symbol = self.symbol(identifier);
+                match identifier.name.as_str() {
+                    // By name, as the compiler reads them (`NaN` and `Infinity` at any depth;
+                    // `undefined` only where it does not resolve: an initializer's binding
+                    // table answers a local `undefined`).
+                    "undefined" if symbol.is_none() => Folded::Nullish,
+                    "NaN" => Folded::Number(f64::NAN),
+                    "Infinity" => Folded::Number(f64::INFINITY),
+                    _ => return self.fold_binding(symbol?, budget),
+                }
+            }
+            Expression::TemplateLiteral(template) => {
+                let (mut text, mut any) = (Text::of(""), false);
+                let mut expressions = template.expressions.iter();
+                for (index, quasi) in template.quasis.iter().enumerate() {
+                    text = text.join(&Text::of(match quasi.value.cooked {
+                        Some(cooked) => cooked.as_str()?,
+                        None => quasi.value.raw.as_str(),
+                    }));
+                    if index + 1 < template.quasis.len() {
+                        match self.fold(expressions.next()?, budget)?.text()? {
+                            Folded::Text(part) => text = text.join(&part),
+                            _ => any = true,
+                        }
+                    }
+                }
+                if any { Folded::Any } else { Folded::Text(text) }
+            }
+            Expression::BinaryExpression(binary) => {
+                let left = self.fold(&binary.left, budget)?;
+                let right = self.fold(&binary.right, budget)?;
+                match (binary.operator, left, right) {
+                    (operator, Folded::Number(left), Folded::Number(right)) => {
+                        Folded::Number(match operator {
+                            BinaryOperator::Addition => left + right,
+                            BinaryOperator::Subtraction => left - right,
+                            BinaryOperator::Multiplication => left * right,
+                            BinaryOperator::Division => left / right,
+                            _ => return None,
+                        })
+                    }
+                    (BinaryOperator::Addition, left, right) => {
+                        match (left.text()?, right.text()?) {
+                            (Folded::Text(left), Folded::Text(right)) => {
+                                Folded::Text(left.join(&right))
+                            }
+                            _ => Folded::Any,
+                        }
+                    }
+                    (
+                        BinaryOperator::Subtraction
+                        | BinaryOperator::Multiplication
+                        | BinaryOperator::Division,
+                        left,
+                        right,
+                    ) if left == Folded::Any || right == Folded::Any => Folded::Any,
+                    _ => return None,
+                }
+            }
+            Expression::UnaryExpression(unary) => {
+                let value = self.fold(&unary.argument, budget)?;
+                match unary.operator {
+                    UnaryOperator::LogicalNot => value
+                        .truthy()
+                        .map_or(Folded::Any, |truthy| Folded::Flag(!truthy)),
+                    // `+` folds in a binding's initializer (`static_value`).
+                    UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus => match value {
+                        Folded::Number(value) if unary.operator == UnaryOperator::UnaryPlus => {
+                            Folded::Number(value)
+                        }
+                        Folded::Number(value) => Folded::Number(-value),
+                        Folded::Any => Folded::Any,
+                        _ => return None,
+                    },
+                    UnaryOperator::Void => Folded::Nullish,
+                    // A string: which one does not matter here.
+                    UnaryOperator::Typeof => Folded::Any,
+                    _ => return None,
+                }
+            }
+            Expression::ParenthesizedExpression(_)
+            | Expression::TSAsExpression(_)
+            | Expression::TSSatisfiesExpression(_)
+            | Expression::TSNonNullExpression(_)
+            | Expression::TSTypeAssertion(_)
+            | Expression::TSInstantiationExpression(_) => {
+                return self.fold(expression.get_inner_expression(), budget);
+            }
+            Expression::ConditionalExpression(conditional) => {
+                return match self.fold(&conditional.test, budget)?.truthy() {
+                    Some(true) => self.fold(&conditional.consequent, budget),
+                    Some(false) => self.fold(&conditional.alternate, budget),
+                    None => Folded::either(
+                        self.fold(&conditional.consequent, budget),
+                        self.fold(&conditional.alternate, budget),
+                    ),
+                };
+            }
+            Expression::LogicalExpression(logical) => {
+                let left = self.fold(&logical.left, budget)?;
+                let right = match logical.operator {
+                    LogicalOperator::Or => left.truthy().map(|truthy| !truthy),
+                    LogicalOperator::And => left.truthy(),
+                    LogicalOperator::Coalesce => match left {
+                        Folded::Any => None,
+                        ref left => Some(*left == Folded::Nullish),
+                    },
+                };
+                return match right {
+                    Some(true) => self.fold(&logical.right, budget),
+                    Some(false) => Some(left),
+                    None => Folded::either(Some(left), self.fold(&logical.right, budget)),
+                };
+            }
+            // Its members may not fold: taken for one that does.
+            Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => Folded::Object,
+            _ => return None,
+        })
+    }
+
     fn touch(&mut self, group: Builtin) {
         self.found.touched |= group.bit();
     }
 
     fn all(&mut self) {
         self.found.touched = ALL;
+        // A key the module does not spell may be `Promise`, on an alias of the global object,
+        // or a function's `toString`.
+        self.promise_written = true;
+        self.stringifier_written = true;
     }
 
     fn opaque(&mut self) {
@@ -378,16 +845,16 @@ impl Scan<'_> {
 
     /// A built-in prototype as a value: `G.prototype` (`G` a global), `x.__proto__`,
     /// `Object.getPrototypeOf(x)`, `Reflect.getPrototypeOf(x)`.
-    fn is_prototype(&self, expression: &Expression<'_>) -> bool {
+    fn is_prototype(&self, expression: &Expression<'a>) -> bool {
         match expression.get_inner_expression() {
             Expression::CallExpression(call) => call
                 .callee
                 .get_inner_expression()
                 .as_member_expression()
-                .and_then(MemberExpression::static_property_name)
+                .and_then(|member| self.member_name(member))
                 .is_some_and(|name| name == "getPrototypeOf"),
             expression => expression.as_member_expression().is_some_and(|member| {
-                member.static_property_name().is_some_and(|name| {
+                self.member_name(member).is_some_and(|name| {
                     name == "__proto__"
                         || (name == "prototype"
                             && matches!(member.object().get_inner_expression(),
@@ -421,7 +888,7 @@ impl Scan<'_> {
     }
 
     /// A member written, updated or deleted (routes 3, 5, 6 and code writes).
-    fn write(&mut self, member: &MemberExpression<'_>) {
+    fn write(&mut self, member: &MemberExpression<'a>) {
         if let MemberExpression::ComputedMemberExpression(computed) = member
             && matches!(computed.expression, Expression::NumericLiteral(_))
         {
@@ -433,13 +900,16 @@ impl Scan<'_> {
         if self.is_global(member.object(), "Promise") {
             self.touch(Builtin::Timer);
         }
-        match member.static_property_name().map(|name| name.as_str()) {
+        match self.member_name(member).map(JSStr::as_str) {
             Some(Some(name)) => {
                 for group in Builtin::ALL {
                     if group.member(name) {
                         self.touch(group);
                     }
                 }
+                // On any receiver: an alias of the global object (`import g from "global"`).
+                self.promise_written |= name == "Promise";
+                self.stringifier_written |= name == "toString" || name == "valueOf";
                 if name == "__proto__" {
                     self.all();
                 }
@@ -474,22 +944,21 @@ impl Scan<'_> {
 
     /// A string anywhere: code, or a timer's, listener's or observer's name.
     fn text(&mut self, text: &str) {
-        if runs_code(text) {
+        self.summary(&Text::of(text));
+    }
+
+    /// What a string [summarized](Text) is: code, or a timer's, listener's or observer's name.
+    fn summary(&mut self, text: &Text) {
+        if text.runs_code() {
             self.opaque();
         }
-        if TIMERS
-            .split_ascii_whitespace()
-            .any(|name| text.contains(name))
-        {
+        if text.found & TIMER_NAME != 0 {
             self.touch(Builtin::Timer);
         }
-        if LISTENERS
-            .split_ascii_whitespace()
-            .any(|name| text.contains(name))
-        {
+        if text.found & LISTENER_NAME != 0 {
             self.touch(Builtin::Listener);
         }
-        if text.contains("Observer") {
+        if text.found & OBSERVER_NAME != 0 {
             self.touch(Builtin::Dom);
         }
     }
@@ -525,19 +994,71 @@ impl Scan<'_> {
     }
 
     /// `location`, or a member named so (`document.location`).
-    fn is_location(&self, expression: &Expression<'_>) -> bool {
+    fn is_location(&self, expression: &Expression<'a>) -> bool {
         let expression = expression.get_inner_expression();
         self.is_global(expression, "location")
             || expression
                 .as_member_expression()
-                .and_then(MemberExpression::static_property_name)
+                .and_then(|member| self.member_name(member))
                 .is_some_and(|name| name == "location")
+    }
+
+    /// A JSX attribute's value other than a string. Folded into the markup (the compiler's
+    /// static evaluation), its text may be a URL that runs code, and under an `on…` name it is
+    /// an inline handler. Written at runtime, an `on…` name that is not Solid's event
+    /// (`onerror`, `ONCLICK`) is `setAttribute`'s: given anything but `null`, `undefined` or a
+    /// function (whose string is its own source, which only makes the function), a string or a
+    /// value whose string is one (a component's element, a fragment).
+    fn attribute_value(
+        &mut self,
+        namespace: Option<&str>,
+        name: &str,
+        value: &JSXAttributeValue<'a>,
+    ) {
+        // An inline handler's name is `on` and an event's (`on` alone is a prop).
+        let handler = name.len() > 2 && starts_on(name) && namespace != Some("prop");
+        let mut written = true;
+        if let JSXAttributeValue::ExpressionContainer(container) = value {
+            let Some(expression) = container.expression.as_expression() else {
+                return;
+            };
+            match self.folds(expression) {
+                Some(Folded::Text(text)) => {
+                    self.summary(&text);
+                    if handler {
+                        self.opaque();
+                    }
+                }
+                Some(Folded::Any) => self.opaque(),
+                Some(_) if handler => self.opaque(),
+                _ => {}
+            }
+            if handler && !is_event_name(name) {
+                written = match expression.get_inner_expression() {
+                    Expression::NullLiteral(_)
+                    | Expression::ArrowFunctionExpression(_)
+                    | Expression::FunctionExpression(_) => false,
+                    Expression::UnaryExpression(unary) => unary.operator != UnaryOperator::Void,
+                    Expression::Identifier(identifier) => match self.symbol(identifier) {
+                        Some(symbol) => {
+                            self.stringified.push(symbol);
+                            false
+                        }
+                        None => identifier.name != "undefined",
+                    },
+                    _ => true,
+                };
+            }
+        }
+        if handler && !is_event_name(name) && written {
+            self.opaque();
+        }
     }
 
     /// A member read by name (`span` the member's, `object` its receiver): a key writer, an
     /// evaluating timer, a call whose arguments are checked ([`SPELLED_CALLS`]) or a navigation
     /// held as a value instead of called.
-    fn named(&mut self, span: Span, object: &Expression<'_>, name: &str) {
+    fn named(&mut self, span: Span, object: &Expression<'a>, name: &str) {
         let called = self.callees.contains(&span);
         let statics = self.is_global(object, "Object") || self.is_global(object, "Reflect");
         if !called && ((statics && listed(KEY_WRITERS, name)) || listed(DEFINERS, name)) {
@@ -569,7 +1090,7 @@ impl Scan<'_> {
     }
 }
 
-impl<'a> Visit<'a> for Scan<'_> {
+impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
@@ -616,6 +1137,7 @@ impl<'a> Visit<'a> for Scan<'_> {
             if handler(name) {
                 self.opaque();
             }
+            self.promise_written |= name == "Promise";
             for group in Builtin::ALL {
                 if group.global(name) || (group == Builtin::Listener && handler(name)) {
                     self.touch(group);
@@ -644,7 +1166,11 @@ impl<'a> Visit<'a> for Scan<'_> {
             self.consumed.insert(object.span());
         }
         self.places.insert(object.span());
-        if let Some(name) = member.static_property_name().and_then(|name| name.as_str()) {
+        if let Some(name) = member
+            .static_property_name()
+            .or_else(|| self.spelled_key(&member.expression))
+            .and_then(JSStr::as_str)
+        {
             self.named(member.span, object, name);
         }
         walk::walk_computed_member_expression(self, member);
@@ -653,33 +1179,50 @@ impl<'a> Visit<'a> for Scan<'_> {
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
         if let Some(member) = target.as_member_expression() {
             self.places.insert(member.span());
+        }
+        if let Some(member) = target_member(target) {
             self.write(member);
-        } else if let Some(member) = target
-            .get_expression()
-            .and_then(|expression| expression.get_inner_expression().as_member_expression())
+        }
+        // A navigation, in every write position (a pattern, a loop's head, an update, a
+        // compound assignment), to anything but a string the module spells.
+        let navigation = match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
+                (self.symbol(identifier).is_none())
+                    .then(|| (identifier.span, identifier.name.as_str()))
+            }
+            target => target_member(target)
+                .and_then(|member| Some((member.span(), self.member_name(member)?.as_str()?))),
+        };
+        if let Some((span, name)) = navigation
+            && listed(NAVIGATES, name)
+            && !self.spelled_targets.contains(&span)
         {
-            self.write(member);
+            self.opaque();
         }
         walk::walk_simple_assignment_target(self, target);
     }
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        let target = match &assignment.left {
-            AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
-                (self.symbol(identifier).is_none()).then(|| identifier.name.as_str())
-            }
-            target => target
-                .as_member_expression()
-                .and_then(MemberExpression::static_property_name)
-                .and_then(|name| name.as_str()),
-        };
-        let spelled = match assignment.right.get_inner_expression() {
+        // The value a direct `=` or a logical assignment may store is its right side.
+        let spelled = matches!(
+            assignment.operator,
+            AssignmentOperator::Assign
+                | AssignmentOperator::LogicalOr
+                | AssignmentOperator::LogicalAnd
+                | AssignmentOperator::LogicalNullish
+        ) && match assignment.right.get_inner_expression() {
             Expression::StringLiteral(_) => true,
             Expression::TemplateLiteral(template) => template.single_quasi().is_some(),
             _ => false,
         };
-        if target.is_some_and(|name| listed(NAVIGATES, name)) && !spelled {
-            self.opaque();
+        if spelled && let Some(target) = assignment.left.as_simple_assignment_target() {
+            let span = match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
+                    Some(identifier.span)
+                }
+                target => target_member(target).map(GetSpan::span),
+            };
+            self.spelled_targets.extend(span);
         }
         walk::walk_assignment_expression(self, assignment);
     }
@@ -713,8 +1256,8 @@ impl<'a> Visit<'a> for Scan<'_> {
             }
             callee => callee
                 .as_member_expression()
-                .and_then(MemberExpression::static_property_name)
-                .and_then(|name| name.as_str()),
+                .and_then(|member| self.member_name(member))
+                .and_then(JSStr::as_str),
         };
         let receiver = callee.as_member_expression().map(MemberExpression::object);
         let statics = receiver.is_some_and(|receiver| {
@@ -777,7 +1320,35 @@ impl<'a> Visit<'a> for Scan<'_> {
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
         self.constructed
             .insert(new.callee.get_inner_expression().span());
+        // `new Promise((resolve, reject) => …)`: the executor is called with two functions.
+        if self.is_global(&new.callee, "Promise")
+            && let Some(Expression::ArrowFunctionExpression(executor)) = new
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+        {
+            for parameter in executor.params.items.iter().take(2) {
+                if parameter.initializer.is_none()
+                    && let BindingPattern::BindingIdentifier(binding) = &parameter.pattern
+                    && let Some(symbol) = binding.symbol_id.get()
+                {
+                    self.resolvers.insert(symbol);
+                }
+            }
+        }
         walk::walk_new_expression(self, new);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        // `x instanceof Promise` reads `Promise[Symbol.hasInstance]` and `Promise.prototype`:
+        // `Promise` is not held.
+        if binary.operator == BinaryOperator::Instanceof && self.is_global(&binary.right, "Promise")
+        {
+            self.consumed
+                .insert(binary.right.get_inner_expression().span());
+        }
+        walk::walk_binary_expression(self, binary);
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -791,7 +1362,7 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
-        if let Some(name) = property.key.static_name()
+        if let Some(name) = self.key_name(&property.key)
             && let Some(name) = name.as_str()
         {
             self.pattern(name);
@@ -811,7 +1382,7 @@ impl<'a> Visit<'a> for Scan<'_> {
         &mut self,
         property: &AssignmentTargetPropertyProperty<'a>,
     ) {
-        if let Some(name) = property.name.static_name()
+        if let Some(name) = self.key_name(&property.name)
             && let Some(name) = name.as_str()
         {
             self.pattern(name);
@@ -902,7 +1473,7 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-        if let Some(name) = key.static_name()
+        if let Some(name) = self.key_name(key)
             && let Some(name) = name.as_str()
         {
             for group in [Builtin::Timer, Builtin::Listener] {
@@ -981,6 +1552,18 @@ impl<'a> Visit<'a> for Scan<'_> {
         {
             self.opaque();
         }
+        match &attribute.value {
+            // A string reaches the markup with its character references decoded.
+            Some(JSXAttributeValue::StringLiteral(value)) => {
+                if let Some(text) = value.value.as_str()
+                    && text.contains('&')
+                {
+                    self.text(&decode_jsx_attribute_entities(text));
+                }
+            }
+            Some(value) => self.attribute_value(namespace, name, value),
+            None => {}
+        }
         if name == "is" || name == "slot" {
             self.touch(Builtin::Dom);
         }
@@ -992,6 +1575,8 @@ impl<'a> Visit<'a> for Scan<'_> {
                     self.touch(group);
                 }
             }
+            self.promise_written |= name == "Promise";
+            self.stringifier_written |= name == "toString" || name == "valueOf";
             if name == "__proto__" {
                 self.all();
             }
