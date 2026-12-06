@@ -77,7 +77,7 @@ what guarantees a check is read-only.
   a project's exported constants (#115, #125) never reach the pass. Without module summaries, or
   where they prove no import of the module a constant (`Values::answered_outside`), it is this
   slot; debug builds assert the two equal there.
-- `CheckCx::dead(span, build)` (`src/cx/dead.rs`, research D0–D1, ruling M): `true` only where
+- `CheckCx::dead(span, build)` (`src/cx/dead.rs`, research D0–D2, ruling M): `true` only where
   a fact proves the node never runs in that build, development and production, hydratable or
   not; `false` is "not proven dead". The one place dead-code knowledge is gathered: the mode
   facts' `Never`; literal control flow (`Modes::find_with_control`: the children of a proven
@@ -86,11 +86,19 @@ what guarantees a check is read-only.
   parameters and body of a function literal written as a `<For each={[]}>`'s child), in a
   module Solid's transform compiles, and only where the transform puts the part behind a
   getter (the compiler's own dynamic test, `JsxFacts`; a value passed as it is runs where the
-  element is created, a function literal so passed has only its parameters and body dead); and the call graph on those answers in every module
-  (`Called::find_every`: a function with no site needs no `Never` elsewhere). Apart from
-  `CheckCx::reach`, whose answers stay; nothing until asked, then one more walk only where a
-  proven `Show`, `Switch` or `For` is rendered. `solid_equiv`'s `dead` holds each shape and a
-  twin that runs to Solid 2.0.4 in every build. No rule reads it yet.
+  element is created, a function literal so passed has only its parameters and body dead; a
+  value a comment reading `@…` precedes, anywhere in the run of comments before it, is taken
+  as passed as it is, whatever the compiler's marker); certain throws (`Modes::find_dead`, D2: what follows, straight-line in its own
+  function and outside a `try` whose `catch` completes, a member read of the literal `null` or
+  `undefined` (not a TDZ read, which Vite's default build deletes), a call of a closed local function or IIFE
+  whose own code never returns (one level), or a component tag naming one, and the later
+  component elements of its JSX list; a top-level binding named like a component is not read,
+  since solid-refresh may wrap it; a module whose body never completes makes the functions it
+  only exports never run, the converse of ruling L); and the call graph on those answers in
+  every module (`Called::find_every`: a function with no site needs no `Never` elsewhere).
+  Apart from `CheckCx::reach`, whose answers stay; nothing until asked, then two more walks.
+  `solid_equiv`'s `dead` holds each shape and a twin that runs to Solid 2.0.4 in every build.
+  No rule reads it yet.
 - `CheckCx::effects()` (`cx/effects.rs`, research C5): the effects oracle
   (`solid_semantic::effects`). Of a function body, a range of statements or an expression, in
   one build or every build: `Effect::Pure` (runs no user code and completes normally) or

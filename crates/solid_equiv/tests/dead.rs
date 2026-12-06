@@ -1,4 +1,4 @@
-//! Dead code (research D0–D1, ruling M: `CheckCx::dead`) against Solid 2.0.4.
+//! Dead code (research D0–D2, ruling M: `CheckCx::dead`) against Solid 2.0.4.
 //!
 //! Each shape the fact proves never runs, beside a twin one token apart that runs. Wherever the
 //! fact says dead in a build, the marker must run in none of that build's runs; a twin the fact
@@ -16,6 +16,12 @@
 //! - `ssr`: SSR hydratable, `renderToString`.
 //!
 //! The facts judge the client build by the first three, the server build by the last two.
+//!
+//! A probe named `throws:` throws by design (a component tag, or the module at load): its run's
+//! error is expected, and its twins need not run in `rehydrate`, which hydrates the markup its
+//! server build never rendered. A probe named `unclaimed:` is a shape the fact does not claim
+//! although this harness's unminified bundle never runs it (a TDZ read, which Vite's default
+//! build deletes): only the fact's answer is checked.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -251,6 +257,16 @@ const PROBES: &[Probe] = &[
         "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ f(S(a))}</Show></div>; }",
         &["a - -"],
     ),
+    (
+        "twin show false, a spaced static marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* @static */ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show false, a static marker then a note",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ /* note */ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
     // `<Match>` written directly among a `<Switch>`'s children.
     (
         "match false",
@@ -353,6 +369,171 @@ const PROBES: &[Probe] = &[
         "twin rendered local component",
         "const Row = () => { S(a); return <i />; };\nexport function App() { return <p><Row /></p>; }",
         &["a - -"],
+    ),
+    // D2: a certain throw ends the path (the helper runs under a `try`, so the render goes on).
+    (
+        "null.x before",
+        "function f() { null.x; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin null?.x before",
+        "function f() { null?.x; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "undefined.x before",
+        "function f() { undefined.x; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "void null.x before",
+        "function f() { void null.x; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "typeof null.x before",
+        "function f() { typeof null.x; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "delete null.x before",
+        "function f() { delete null.x; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin a namespace's export read first",
+        "namespace N { x; S(a); export const x = 1; }\nexport function App() { return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin typeof undeclared before",
+        "function f() { typeof undeclared; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "null.x in an argument before a callback",
+        "function f() { [null.x].forEach(() => S(a)); S(b); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D", "b D D"],
+    ),
+    (
+        "twin a throw in a callback",
+        "function f() { const g = () => { throw new Error(\"cb\"); }; S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin null.x in a for-in target",
+        "function f() { for (null.x.y in {}) {} S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin null.x in a class field",
+        "function f() { class K { x = null.x; } S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin null.x in a destructuring target",
+        "function f() { [null.x.y] = [S(a)]; }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    // Not a step (Vite's default build deletes a TDZ read): the fact claims nothing.
+    (
+        "unclaimed: TDZ read",
+        "function f() { x; S(a); let x = 1; }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "unclaimed: TDZ typeof in a block",
+        "function f() { { typeof x; S(a); const x = 1; } }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin TDZ in a function called later",
+        "function f() { const g = () => x; let x = 1; g(); S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "throwing local helper",
+        "const boom = () => { throw new Error(\"boom\"); };\nfunction f() { boom(); S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "throwing helper declared after",
+        "function f() { boom(); S(a); }\nexport function App() { try { f(); } catch {} return <p />; }\nfunction boom() { null.x; }",
+        &["a D D"],
+    ),
+    (
+        "twin helper that returns first",
+        "const boom = () => { return; throw new Error(\"boom\"); };\nfunction f() { boom(); S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin async helper",
+        "const boom = async () => { throw new Error(\"boom\"); };\nfunction f() { boom().catch(() => {}); S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "a site after the throw",
+        "const g = () => { S(a); };\nfunction f() { null.x; g(); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "throwing IIFE in try",
+        "function f() { try { (() => { throw new Error(\"boom\"); })(); S(a); } catch {} S(b); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a D D", "b - -"],
+    ),
+    (
+        "twin throwing IIFE caught",
+        "function f() { try { (() => { throw new Error(\"boom\"); })(); } catch {} S(a); }\nexport function App() { try { f(); } catch {} return <p />; }",
+        &["a - -"],
+    ),
+    // A component tag that certainly throws: the render throws (`throws:`), and no later sibling
+    // is built. Defined in `App`: solid-refresh may register a top-level one.
+    (
+        "throws: tag before a sibling",
+        "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const C = () => { S(a); return <i />; };\n  return <div><Boom /><C /></div>; }",
+        &["a D D"],
+    ),
+    (
+        "throws: twin tag after a sibling",
+        "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const C = () => { S(a); return <i />; };\n  return <div><C /><Boom /></div>; }",
+        &["a - -"],
+    ),
+    (
+        "throws: tag in a component's children",
+        "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const C = () => { S(a); return <i />; };\n  return <Show when={true}><Boom />x<C /></Show>; }",
+        &["a D D"],
+    ),
+    (
+        "throws: twin tag in a component's children, after",
+        "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const C = () => { S(a); return <i />; };\n  return <Show when={true}><C />x<Boom /></Show>; }",
+        &["a - -"],
+    ),
+    (
+        "throws: tag in a fragment",
+        "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const C = () => { S(a); return <i />; };\n  return <><Boom /><C /></>; }",
+        &["a D D"],
+    ),
+    (
+        "throws: tag as a statement",
+        "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const b = <Boom />; S(a); return b; }",
+        &["a D D"],
+    ),
+    // The module throws at load: nothing imports it, its exports never run.
+    (
+        "throws: module throws at load",
+        "export function App() { S(a); return <p />; }\nnull.x;",
+        &["a D D"],
+    ),
+    (
+        "twin module that loads",
+        "export function App() { S(a); return <p />; }\nnull?.x;",
+        &["a - -"],
+    ),
+    (
+        "throws: module throws at load on the server",
+        "import { isServer } from \"@solidjs/web\";\nexport function App() { S(a); return <p />; }\nif (isServer) throw new Error(\"client only\");",
+        &["a - D"],
     ),
 ];
 
@@ -561,11 +742,15 @@ fn dead_holds_at_runtime() {
                 .iter()
                 .flat_map(|marks| marks.iter())
                 .find(|mark| mark.starts_with("error:"));
-            if let Some(error) = thrown {
+            // A probe named `throws:` throws by design (a component, the module at load).
+            let throws = name.starts_with("throws:");
+            if let Some(error) = thrown.filter(|_| !throws) {
                 failures.push(format!("{name}: a run threw: {error}"));
             }
             if run.errors.iter().any(|error| {
-                error.starts_with("bundle") || error.contains("compile:") || error.contains("eval:")
+                error.starts_with("bundle")
+                    || error.contains("compile:")
+                    || (error.contains("eval:") && !throws)
             }) {
                 failures.push(format!("{name}: {:?}", run.errors));
             }
@@ -576,6 +761,8 @@ fn dead_holds_at_runtime() {
                 "{name}: the fact says {found:?}, declared {declared:?}"
             ));
         }
+        let thrown_by_design = name.starts_with("throws:");
+        let unclaimed = name.starts_with("unclaimed:");
         for (key, answer) in keys.iter().zip(&found) {
             let mark = format!("s:{key}");
             let hit = |marks: &[String]| marks.contains(&mark);
@@ -596,7 +783,13 @@ fn dead_holds_at_runtime() {
                             "{name} `{key}`: dead in the {build} build, which ran it: {ran:?} (production then development: client, hydrate, rehydrate / server, ssr)"
                         ));
                     }
-                } else if !ran.iter().all(|ran| *ran) {
+                } else if !unclaimed
+                    && !ran.iter().enumerate().all(|(index, ran)| {
+                        // `rehydrate` hydrates the markup the server build rendered, which a
+                        // `throws:` probe's server build never renders.
+                        *ran || (thrown_by_design && build == "client" && index % 3 == 2)
+                    })
+                {
                     failures.push(format!(
                         "{name} `{key}`: a twin, not run in every {build} run: {ran:?}"
                     ));
@@ -610,5 +803,5 @@ fn dead_holds_at_runtime() {
     }
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-    assert!(dead >= 40, "{dead} dead answers");
+    assert!(dead >= 80, "{dead} dead answers");
 }
