@@ -58,6 +58,10 @@ builds it. Each dead form beside its twin a token
 apart, run under Solid 2.0.4 (`dead_forms_never_build_the_sink`): the dead one's element is in
 no run of the dead build, the twin's in every run, reported.
 
+A module whose body never completes (a certain throw at module scope) counts as never loaded,
+so its exports are never called: the premise is that no other module calls an export while this
+one is still loading, as an import cycle could (ruling L, `modes.rs`).
+
 Still reported though it never runs, where no fact proves it (the bank audit's rows): an empty
 array's callback holding an `innerHTML` attribute (F4 does not take `Array.prototype` as intact
 in a module that writes markup, which may run code), a function replaced before its call (S8),
