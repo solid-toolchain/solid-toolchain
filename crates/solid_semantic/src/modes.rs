@@ -140,13 +140,10 @@
 //! operands are evaluated:
 //!
 //! - a member read, not optional, of the literal `null` or of `undefined` no binding declares
-//!   (`null.x`, `null[k]`, under `void`, `typeof` or `delete` too; `null?.x` does not throw);
-//! - a read of a `let`, `const` or class binding written before its declaration, in the scope
-//!   declaring it (not a function it holds, which may run later), below the module's scope (a
-//!   bundler may make a top-level one a `var`): a TDZ error; not a TypeScript namespace's (it
-//!   becomes a property), an enum, an ambient or a `catch` binding. A premise: the build keeps
-//!   lexical bindings (an ES2015 target or later; a transpile to `var`, such as a legacy
-//!   bundle's, reads `undefined` instead);
+//!   (`null.x`, `null[k]`, under `void`, `typeof` or `delete` too; `null?.x` does not throw).
+//!   A premise: no optimizer of the build deletes the read (Rolldown's and esbuild's defaults
+//!   keep it; Rollup's or Rolldown's `treeshake.propertyReadSideEffects: false` and terser's
+//!   `pure_getters`, both opt-in, do not);
 //! - a call, not optional, of a function literal (an IIFE) or of a binding the caller proves
 //!   always holds one function ([`Dead::bound`]), neither `async` nor a generator nor holding a
 //!   directive but `"use strict"` (a pass may leave a stub in its place), whose own
@@ -170,6 +167,10 @@
 //! of ruling L; a module in an import cycle may have a hoisted export called before its body
 //! throws, a premise of L's own). In a classic script nothing is read.
 //!
+//! A read of a `let`, `const` or class binding before its declaration (a TDZ error) is not a
+//! step: Vite's default production build (Rolldown) deletes such a read as an unused
+//! identifier, and a minifier a call of one, so the code after it runs in the built output.
+//!
 //! # Cost
 //!
 //! At most two walks of the module, each node visited once, with one condition stack: no fixed
@@ -189,7 +190,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::{
     node::NodeId,
     scope::{ScopeFlags, ScopeId},
-    symbol::{SymbolFlags, SymbolId},
+    symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -603,6 +604,7 @@ impl Modes {
             environment: &flow,
             unreferenced: &unreferenced,
             source: program.source_text,
+            comments: &program.comments,
             throws,
             exporting: false,
             reach: Reach::RUNS,
@@ -1483,6 +1485,7 @@ struct Walk<'s> {
     environment: &'s Environment,
     unreferenced: &'s Unreferenced,
     source: &'s str,
+    comments: &'s [oxc_ast::Comment],
     /// Certain throws ([`Modes::find_dead`]); `None`: not read.
     throws: Option<Throws<'s>>,
     /// The function the walk meets next is an exported declaration.
@@ -1942,20 +1945,47 @@ impl Walk<'_> {
     /// (`solid_plan::component`). A value that is not dynamic (a literal, an identifier, an
     /// assignment, `new`, a function literal) is evaluated where the props object is built,
     /// whatever the component does with it.
-    /// An expression a block comment `/*@…*/` precedes is taken as passed as it is, whatever
-    /// marker the facts were given: the compiler's may differ from the check's.
+    /// An expression a comment reading `@…` precedes is taken as passed as it is, whatever
+    /// marker the facts were given: the compiler's may differ from the check's ([`Walk::marked`]).
     fn deferred(&self, expression: &Expression<'_>, spread: bool) -> bool {
-        let before = self.source[..expression.span().start as usize]
-            .trim_end_matches(|c: char| c.is_whitespace() || c == '(');
-        let marked = before.ends_with("*/")
-            && before
-                .rfind("/*")
-                .is_some_and(|open| before[open + 2..].starts_with('@'));
-        !marked
+        !self.marked(expression.span().start)
             && self
                 .jsx
                 .and_then(|jsx| jsx.get(expression.node_id()))
                 .is_some_and(|dynamic| dynamic.is_dynamic(!spread, !spread))
+    }
+
+    /// Whether a comment whose trimmed text starts with `@` is among the run of comments right
+    /// before `position` (only whitespace, `(` or a spread's `...` between): the compiler reads
+    /// the first of the run, trimmed, as the static marker (`Module::is_marked`), whichever
+    /// marker it was given.
+    fn marked(&self, position: u32) -> bool {
+        let trivia = |c: char| c.is_whitespace() || matches!(c, '(' | '.' | '\u{feff}');
+        let mut index = self
+            .comments
+            .partition_point(|comment| comment.span.end <= position);
+        let mut boundary = position;
+        while index > 0 {
+            let span = self.comments[index - 1].span;
+            if !self.source[span.end as usize..boundary as usize]
+                .chars()
+                .all(trivia)
+            {
+                return false;
+            }
+            let raw = &self.source[span.start as usize..span.end as usize];
+            let body = raw
+                .strip_prefix("/*")
+                .and_then(|rest| rest.strip_suffix("*/"))
+                .or_else(|| raw.strip_prefix("//"))
+                .unwrap_or(raw);
+            if body.trim_matches(trivia).starts_with('@') {
+                return true;
+            }
+            boundary = span.start;
+            index -= 1;
+        }
+        false
     }
 
     /// Whether the transform puts a component's JSX children behind its `children` getter (DOM
@@ -2887,8 +2917,9 @@ impl Walk<'_> {
             return [false; 2];
         };
         let symbol = |identifier: &IdentifierReference<'_>| {
-            let reference = self.scoping.get_reference(identifier.reference_id.get()?);
-            Some((reference.symbol_id()?, reference.scope_id()))
+            self.scoping
+                .get_reference(identifier.reference_id.get()?)
+                .symbol_id()
         };
         let both = |certain: bool| [certain; 2];
         match expression {
@@ -2898,35 +2929,12 @@ impl Walk<'_> {
             Expression::ComputedMemberExpression(member) if !member.optional => {
                 both(self.nullish_literal(&member.object))
             }
-            // A read of a lexical binding before its declaration, in the scope declaring it
-            // (not the module's: a bundler may make a top-level one a `var`; not a namespace's,
-            // whose export becomes a property).
-            Expression::Identifier(identifier) => {
-                both(symbol(identifier).is_some_and(|(symbol, scope)| {
-                    let flags = self.scoping.symbol_flags(symbol);
-                    let declared = self.scoping.symbol_scope_id(symbol);
-                    flags.intersects(SymbolFlags::BlockScopedVariable | SymbolFlags::Class)
-                        && !flags.intersects(
-                            SymbolFlags::Ambient
-                                | SymbolFlags::Enum
-                                | SymbolFlags::ValueModule
-                                | SymbolFlags::CatchVariable,
-                        )
-                        && scope == declared
-                        && declared != self.scoping.root_scope_id()
-                        && !self
-                            .scoping
-                            .scope_flags(declared)
-                            .contains(ScopeFlags::TsModuleBlock)
-                        && identifier.span.start < self.scoping.symbol_span(symbol).start
-                }))
-            }
             Expression::CallExpression(call) if !call.optional && !throws.first => {
                 let start = match call.callee.get_inner_expression() {
                     Expression::ArrowFunctionExpression(arrow) => Some(arrow.span.start),
                     Expression::FunctionExpression(function) => Some(function.span.start),
                     Expression::Identifier(identifier) => {
-                        symbol(identifier).and_then(|(symbol, _)| (throws.bound)(symbol))
+                        symbol(identifier).and_then(|symbol| (throws.bound)(symbol))
                     }
                     _ => None,
                 };

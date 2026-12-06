@@ -17,10 +17,12 @@
 //!   transform puts behind a getter is dead (the compiler's own dynamic test, the module's JSX
 //!   facts): a value it passes as it is (a literal, an identifier, an assignment, `new`) runs
 //!   where the element is created, and a function literal so passed is created, only its
-//!   parameters and body dead. A value a `/*@…*/` comment precedes is taken as passed as it is,
-//!   whichever static marker the compiler was given.
+//!   parameters and body dead. A value a comment reading `@…` precedes (anywhere in the run of
+//!   comments before it, trimmed) is taken as passed as it is, whichever static marker the
+//!   compiler was given.
 //! - **Certain throws** (D2, `Modes::find_dead`): what follows, straight-line in its own
-//!   function, a member read of the literal `null` or `undefined`, a TDZ read, a call of a
+//!   function, a member read of the literal `null` or `undefined` (not a TDZ read: Vite's
+//!   default build deletes one), a call of a
 //!   function the binding always holds (or an IIFE) whose own code never completes normally,
 //!   or a component tag naming one (and the later component elements of its JSX list), unless a
 //!   `catch` that completes stands between. A binding named like a component at the module's

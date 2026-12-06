@@ -238,6 +238,10 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin other jsx runtime", format!("/** @jsxImportSource react */\n{}", show("when={false}")), vec!["a - -"]),
         // A static marker the compiler may read, whichever it is: passed as it is (N1).
         ("twin marked child", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin marked child, spaced", app("const g = (x) => x;", "<Show when={false}>{/* @once */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin marked child, then a note", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ /* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin marked child, after a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ /*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("unmarked child, a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ g(\"@a\")}</Show>"), vec!["a D D"]),
         ("twin marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>"), vec!["a - -"]),
         // D2: a certain throw ends the path.
         ("null.x", helper("null.x; void \"@a\";"), vec!["a D D"]),
@@ -257,8 +261,11 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin null.x in a native element", "export function App() { return <div>{null.x}{\"@a\"}</div>; }".to_owned(), vec!["a - -"]),
         ("twin null.x caught", helper("try { null.x; } catch {} void \"@a\";"), vec!["a - -"]),
         ("null.x in try", helper("try { null.x; void \"@a\"; } catch {} void \"@b\";"), vec!["a D D", "b - -"]),
-        ("TDZ", helper("x; void \"@a\"; let x = 1;"), vec!["a D D"]),
-        ("TDZ in a block", helper("{ typeof x; void \"@a\"; const x = 1; }"), vec!["a D D"]),
+        // Not a TDZ read: Vite's default build (Rolldown) deletes it, and what follows runs.
+        ("twin TDZ", helper("x; void \"@a\"; let x = 1;"), vec!["a - -"]),
+        ("twin TDZ in a block", helper("{ typeof x; void \"@a\"; const x = 1; }"), vec!["a - -"]),
+        ("twin a helper whose TDZ read throws", "function boom() { x(); const x = () => 1; }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin a module whose TDZ read throws at load", "export function App() { void \"@a\"; return <p />; }\n{ y; let y; }".to_owned(), vec!["a - -"]),
         ("twin TDZ in a function called later", helper("const g = () => x; let x = 1; g(); void \"@a\";"), vec!["a - -"]),
         ("twin a parameter default naming the body's binding", "const x = 0;\nfunction f(a = (x, (() => { void \"@a\"; })())) { let x = 1; return a; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("delete null.x", helper("delete null.x; void \"@a\";"), vec!["a D D"]),
@@ -373,7 +380,7 @@ fn dead_is_linear() {
 }
 
 /// The cost of certain throws (D2): two walks and the call graph, linear whatever the number of
-/// throwing helpers, of siblings after a throwing tag, or of reads before their declarations.
+/// throwing helpers, of siblings after a throwing tag, or of reads of `null`.
 #[test]
 fn dead_throws_is_linear() {
     use support::scaling::assert_linear;
@@ -398,13 +405,12 @@ fn dead_throws_is_linear() {
             "export function App() {{ const Boom = () => {{ throw new Error(\"boom\"); }};\n{components}return <div><Boom />{tags}</div>; }}"
         )
     };
-    // n reads, each before the declaration it reads, in one block.
-    let tdz = |n: usize| {
-        let reads: String = (0..n).map(|k| format!("x{k}; void \"@t{k}\";")).collect();
-        let declarations: String = (0..n).map(|k| format!("let x{k} = {k};")).collect();
-        format!(
-            "function f() {{ {{ {reads} {declarations} }} }}\nexport function App() {{ f(); return <p />; }}"
-        )
+    // n reads of `null`, each followed by a marker, in one function.
+    let reads = |n: usize| {
+        let reads: String = (0..n)
+            .map(|k| format!("null.x{k}; void \"@t{k}\";"))
+            .collect();
+        format!("function f() {{ {reads} }}\nexport function App() {{ f(); return <p />; }}")
     };
     for (name, n, prepare) in [
         (
@@ -413,7 +419,7 @@ fn dead_throws_is_linear() {
             &helpers as &dyn Fn(usize) -> String,
         ),
         ("dead: n siblings after a throwing tag", 32, &siblings),
-        ("dead: n TDZ reads", 32, &tdz),
+        ("dead: n reads of null", 32, &reads),
     ] {
         assert_linear(name, n, prepare, |source| {
             let found = answers(source);

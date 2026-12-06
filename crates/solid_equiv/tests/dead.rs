@@ -19,7 +19,9 @@
 //!
 //! A probe named `throws:` throws by design (a component tag, or the module at load): its run's
 //! error is expected, and its twins need not run in `rehydrate`, which hydrates the markup its
-//! server build never rendered.
+//! server build never rendered. A probe named `unclaimed:` is a shape the fact does not claim
+//! although this harness's unminified bundle never runs it (a TDZ read, which Vite's default
+//! build deletes): only the fact's answer is checked.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -255,6 +257,16 @@ const PROBES: &[Probe] = &[
         "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ f(S(a))}</Show></div>; }",
         &["a - -"],
     ),
+    (
+        "twin show false, a spaced static marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* @static */ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show false, a static marker then a note",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ /* note */ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
     // `<Match>` written directly among a `<Switch>`'s children.
     (
         "match false",
@@ -424,15 +436,16 @@ const PROBES: &[Probe] = &[
         "function f() { [null.x.y] = [S(a)]; }\nexport function App() { try { f(); } catch {} return <p />; }",
         &["a - -"],
     ),
+    // Not a step (Vite's default build deletes a TDZ read): the fact claims nothing.
     (
-        "TDZ read",
+        "unclaimed: TDZ read",
         "function f() { x; S(a); let x = 1; }\nexport function App() { try { f(); } catch {} return <p />; }",
-        &["a D D"],
+        &["a - -"],
     ),
     (
-        "TDZ typeof in a block",
+        "unclaimed: TDZ typeof in a block",
         "function f() { { typeof x; S(a); const x = 1; } }\nexport function App() { try { f(); } catch {} return <p />; }",
-        &["a D D"],
+        &["a - -"],
     ),
     (
         "twin TDZ in a function called later",
@@ -749,6 +762,7 @@ fn dead_holds_at_runtime() {
             ));
         }
         let thrown_by_design = name.starts_with("throws:");
+        let unclaimed = name.starts_with("unclaimed:");
         for (key, answer) in keys.iter().zip(&found) {
             let mark = format!("s:{key}");
             let hit = |marks: &[String]| marks.contains(&mark);
@@ -769,11 +783,13 @@ fn dead_holds_at_runtime() {
                             "{name} `{key}`: dead in the {build} build, which ran it: {ran:?} (production then development: client, hydrate, rehydrate / server, ssr)"
                         ));
                     }
-                } else if !ran.iter().enumerate().all(|(index, ran)| {
-                    // `rehydrate` hydrates the markup the server build rendered, which a
-                    // `throws:` probe's server build never renders.
-                    *ran || (thrown_by_design && build == "client" && index % 3 == 2)
-                }) {
+                } else if !unclaimed
+                    && !ran.iter().enumerate().all(|(index, ran)| {
+                        // `rehydrate` hydrates the markup the server build rendered, which a
+                        // `throws:` probe's server build never renders.
+                        *ran || (thrown_by_design && build == "client" && index % 3 == 2)
+                    })
+                {
                     failures.push(format!(
                         "{name} `{key}`: a twin, not run in every {build} run: {ran:?}"
                     ));

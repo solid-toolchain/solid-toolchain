@@ -87,10 +87,10 @@ what guarantees a check is read-only.
   module Solid's transform compiles, and only where the transform puts the part behind a
   getter (the compiler's own dynamic test, `JsxFacts`; a value passed as it is runs where the
   element is created, a function literal so passed has only its parameters and body dead; a
-  value a `/*@…*/` comment precedes is taken as passed as it is, whatever the compiler's
-  marker); certain throws (`Modes::find_dead`, D2: what follows, straight-line in its own
+  value a comment reading `@…` precedes, anywhere in the run of comments before it, is taken
+  as passed as it is, whatever the compiler's marker); certain throws (`Modes::find_dead`, D2: what follows, straight-line in its own
   function and outside a `try` whose `catch` completes, a member read of the literal `null` or
-  `undefined`, a TDZ read below the module's scope, a call of a closed local function or IIFE
+  `undefined` (not a TDZ read, which Vite's default build deletes), a call of a closed local function or IIFE
   whose own code never returns (one level), or a component tag naming one, and the later
   component elements of its JSX list; a top-level binding named like a component is not read,
   since solid-refresh may wrap it; a module whose body never completes makes the functions it
