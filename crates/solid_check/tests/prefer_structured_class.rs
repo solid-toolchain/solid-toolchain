@@ -1052,18 +1052,51 @@ fn a_derived_accessors_call_re_runs_the_class() {
             on,
             "<button onClick={() => setO(true)}>x</button>{o() ? 'y' : 'n'}",
         ),
-    ] {
-        assert_eq!(reports(&source), 1, "{source}");
-    }
-    let silent = [
-        // F2 counts a read in the returned template's children only, and a calm template
-        // holds no `+`, comparison or other call (not proven: recall).
+        // F2-b: the class's own read counts (the compiler computes it as the element is
+        // created, in the run), and `+` and comparisons of primitives are calm.
         el(open, on, "<button onClick={() => setO(true)}>x</button>"),
         el(open, "'btn ' + (on() ? 'active' : '')", &button),
+        el(
+            open,
+            "'btn ' + (on() ? 'active' : '')",
+            "<button onClick={() => setO(true)}>x</button>",
+        ),
         el(
             "const many = () => c() > 1;",
             "`btn ${many() ? 'many' : ''}`",
             "<button onClick={() => setC(2)}>x</button>{many() ? 'y' : 'n'}",
+        ),
+        el(
+            "const many = () => c() > 1;",
+            "`btn ${many() ? 'many' : ''}`",
+            "<button onClick={() => setC(2)}>x</button>",
+        ),
+    ] {
+        assert_eq!(reports(&source), 1, "{source}");
+    }
+    let silent = [
+        // F2-b's twins, one token apart: the value held, the same truthiness, the read in a
+        // branch of the class (no read when the element is created), an object's `+`.
+        el(open, on, "<button onClick={() => setO(false)}>x</button>"),
+        el(
+            open,
+            "'btn ' + (on() ? 'active' : '')",
+            "<button onClick={() => setO(false)}>x</button>",
+        ),
+        el(
+            "const many = () => c() > 1;",
+            "`btn ${many() ? 'many' : ''}`",
+            "<button onClick={() => setC(0)}>x</button>",
+        ),
+        el(
+            open,
+            "`btn ${c() ? on() : ''}`",
+            "<button onClick={() => setO(true)}>x</button>",
+        ),
+        el(
+            open,
+            "'btn ' + (on() ? 'active' : '') + {}",
+            "<button onClick={() => setO(true)}>x</button>",
         ),
         // Not a derived accessor read where it is initialized.
         el("const on = () => o(); untrack(on);", on, &button),
@@ -1173,6 +1206,23 @@ fn derived_classes_cost_linear_time() {
         "prefer-structured-class: derived classes, one per component",
         32,
         components,
+        |source| reports(source),
+    );
+    // F2-b: the class each component's only read, built with `+`.
+    let only_classes = |n: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..n {
+            source.push_str(&format!(
+                "export function A{index}() {{\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={{'btn ' + (on() ? 'active' : '')}}><button onClick={{() => setO(true)}}>x</button></div>;\n}}\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(reports(&only_classes(17)), 17);
+    support::scaling::assert_linear(
+        "prefer-structured-class: classes the only reads, one per component",
+        32,
+        only_classes,
         |source| reports(source),
     );
     // One component with n signals, each read by a class (the review of #293's B1): F2

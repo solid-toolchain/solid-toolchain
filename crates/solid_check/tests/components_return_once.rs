@@ -2011,6 +2011,20 @@ fn a_derived_accessor_reported_where_f2_proves_the_choice_flips() {
             yes,
             "<b class=\"x\">{'label'}<i onClick={() => setB(true)}>no {`n`}</i></b>",
         ),
+        // F2-b: `!` however many, and `+` and comparisons of primitives in the template.
+        (open, "!!open()", yes, no),
+        (
+            "const open = () => !!b();",
+            "!!!open()",
+            "<i onClick={() => setB(true)}>yes</i>",
+            "<b>no</b>",
+        ),
+        (
+            open,
+            "open()",
+            yes,
+            "<b title={'n: ' + (b() === false)} onClick={() => setB(true)}>no</b>",
+        ),
     ] {
         let source = page(accessors, test, yes, no);
         let diagnostics = check(RULE, &source);
@@ -2062,6 +2076,14 @@ fn a_derived_accessor_silent_where_f2_declines() {
         // A body that may never flip, or not a direct read (C7 round 1: `b() === b()`, a
         // comparison of another kind, a memo re-running to the same value, JSX in it).
         ("const open = () => (b());", "open() && 1", yes, no),
+        // F2-b's twins: `!!` of another read; `+` of an object in the template taken.
+        (open, "!!open(1)", yes, no),
+        (
+            open,
+            "open()",
+            yes,
+            "<b title={'n: ' + props} onClick={() => setB(true)}>no</b>",
+        ),
         ("const open = () => b() === b();", "open()", yes, no),
         ("const open = () => b() === 'on';", "open()", yes, no),
         ("const open = () => b() && t();", "open()", yes, no),

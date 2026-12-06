@@ -67,6 +67,7 @@ globalThis.done = (async () => {
     try { __fl(); } catch (e) { m("flush:" + (e && e.message)); }
     m("before:" + document.body.textContent);
     m("before-class:" + __classes());
+    m("before-html:" + document.body.innerHTML);
     // The browser fails to load each <img src="data:,"> and fires `error` (jsdom loads none).
     document.querySelectorAll("img").forEach((i) => i.dispatchEvent(new Event("error")));
     await __wait(0);
@@ -91,6 +92,7 @@ globalThis.done = (async () => {
     try { __fl(); } catch (e) { m("flush2:" + (e && e.message)); }
     m("after:" + document.body.textContent);
     m("after-class:" + __classes());
+    m("after-html:" + document.body.innerHTML);
   } catch (error) {
     m("error:" + (error && error.message));
   }
@@ -506,15 +508,24 @@ fn run_with(probes: &[(String, String, &str)], rehydrate: bool) -> Vec<Ran> {
         .collect()
 }
 
-/// Whether a build's marks show the branch flipping after the read.
+/// Whether a build's marks show the branch flipping after the read: in the page's text, or in
+/// its markup (an attribute's value: `title={open() ? "yes" : "no"}`).
 fn flipped(marks: &[String]) -> bool {
     let read = |prefix: &str| {
         marks
             .iter()
             .find_map(|mark| mark.strip_prefix(prefix).map(str::to_owned))
     };
-    matches!((read("before:"), read("after:")), (Some(before), Some(after))
-        if before.contains("no") && !before.contains("yes") && after.contains("yes") && !after.contains("no"))
+    let flips = |before: &str, after: &str| match (read(before), read(after)) {
+        (Some(before), Some(after)) => {
+            before.contains("no")
+                && !before.contains("yes")
+                && after.contains("yes")
+                && !after.contains("no")
+        }
+        _ => false,
+    };
+    flips("before:", "after:") || flips("before-html:", "after-html:")
 }
 
 #[test]
@@ -699,6 +710,90 @@ fn choices() -> Vec<Choice> {
             false,
         ),
         choice("the accessor used twice", early("if (on()) return <b>early</b>;\nreturn <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;"), 'L', true, true),
+        // F2-b: an attribute's read, computed as the element is created (the compiler's
+        // render effect, or the server's markup hydrated); `!!`; `+` and comparisons of
+        // primitives. Each yes with its twin one token apart.
+        choice(
+            "a read only in an attribute",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p title={open() ? \"yes\" : \"no\"}>p</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "twin: the read in the attribute's `?:` branch",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p title={props.x ? open() : \"no\"}>p</p></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a derived read only in a class",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p class={`c ${on() ? \"yes\" : \"no\"}`}>p</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "twin: the class's value held",
+            early("return <div><button id=\"t\" onClick={() => setOpen(false)}>x</button><p class={`c ${on() ? \"yes\" : \"no\"}`}>p</p></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a read only in the root's attribute",
+            early("return <button id=\"t\" data-state={\"is \" + (open() ? \"yes\" : \"no\")} onClick={() => setOpen(true)}>x</button>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "twin: disabled",
+            early("return <button id=\"t\" disabled data-state={\"is \" + (open() ? \"yes\" : \"no\")} onClick={() => setOpen(true)}>x</button>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "`+` in a child",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{\"is \" + (open() ? \"yes\" : \"no\")}</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "twin: `+` of an object",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{\"is \" + (open() ? \"yes\" : \"no\") + {}}</p></div>;"),
+            '-',
+            false,
+            true,
+        ),
+        choice(
+            "`===` in a child",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{open() === false ? \"no\" : \"yes\"}</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "`<` in the accessor's body, a timer",
+            early("setTimeout(() => setOpen(true));\nreturn <p>{on() ? \"no\" : \"yes\"}</p>;")
+                .replace("() => open()", "() => open() < 1"),
+            'T',
+            false,
+            true,
+        ),
+        choice(
+            "twin: a delay past 10 s",
+            early("setTimeout(() => setOpen(true), 10001);\nreturn <p>{on() ? \"no\" : \"yes\"}</p>;")
+                .replace("() => open()", "() => open() < 1"),
+            '-',
+            false,
+            false,
+        ),
+        choice("`if (!!open()) return`", with("if (!!open()) return <b>early</b>;"), 'L', true, true),
+        choice("twin: `!!open(1)`", with("if (!!open(1)) return <b>early</b>;"), '-', false, true),
         // Traps: the runtime does not flip after the read, or the run takes another return.
         choice("a write in the run", with("setOpen(true); flush(); if (open()) return <b>early</b>;"), '-', false, false),
         choice(
@@ -1242,6 +1337,56 @@ fn consumers() -> Vec<Consumer> {
             false,
             Some(false),
         ),
+        // F2-b: `!!`, and `+` and a comparison of primitives in the template taken.
+        cro(
+            "cro: `!!open()`",
+            early_pair("b()", "!!open()", "<i>yes</i>", "", no),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: `!!open()`, the same truthiness",
+            early_pair(
+                "b()",
+                "!!open()",
+                "<i>yes</i>",
+                "",
+                "<b id=\"t\" onClick={() => setB(0)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: `+` and `===` in the template taken",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "",
+                "<b id=\"t\" title={'n: ' + (b() === false)} onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: `+` of an object",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "",
+                "<b id=\"t\" title={'n: ' + (b() === false) + {}} onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(true),
+        ),
+        // A text-free branch: side B's markup changes (`changed`).
+        cro(
+            "cro: the other return has no text",
+            early_pair("b()", "open()", "<br />", "", no),
+            true,
+            Some(true),
+        ),
         // Silent, stale: the two returns' output is not proven different (one tag), or F2
         // does not prove a final conditional (recall).
         cro(
@@ -1292,7 +1437,8 @@ fn consumers() -> Vec<Consumer> {
             true,
             Some(true),
         ),
-        // Silent, computed again: F2 counts no read in an attribute (recall).
+        // F2-b: the class the only read (computed as the element is created), `+` and
+        // comparisons of primitives; each with its twin one token apart.
         psc(
             "psc: no child read",
             classed(
@@ -1300,8 +1446,59 @@ fn consumers() -> Vec<Consumer> {
                 class,
                 "<button id=\"t\" onClick={() => setO(true)}>x</button>",
             ),
-            false,
+            true,
             Some(true),
+        ),
+        psc(
+            "psc: no child read, the value held",
+            classed(
+                "o()",
+                class,
+                "<button id=\"t\" onClick={() => setO(false)}>x</button>",
+            ),
+            false,
+            Some(false),
+        ),
+        psc(
+            "psc: `+`",
+            classed(
+                "o()",
+                "'btn ' + (on() ? 'active' : '')",
+                "<button id=\"t\" onClick={() => setO(true)}>x</button>",
+            ),
+            true,
+            Some(true),
+        ),
+        psc(
+            "psc: `+`, disabled",
+            classed(
+                "o()",
+                "'btn ' + (on() ? 'active' : '')",
+                "<button id=\"t\" disabled onClick={() => setO(true)}>x</button>",
+            ),
+            false,
+            Some(false),
+        ),
+        psc(
+            "psc: a comparison in the accessor",
+            classed(
+                "o() === false",
+                "`btn ${on() ? 'off' : 'on'}`",
+                "<button id=\"t\" onClick={() => setO(true)}>x</button>",
+            ),
+            true,
+            Some(true),
+        ),
+        psc(
+            "psc: a comparison, an ancestor writes it back",
+            classed(
+                "o() === false",
+                "`btn ${on() ? 'off' : 'on'}`",
+                "<button id=\"t\" onClick={() => setO(true)}>x</button>",
+            )
+            .replace("<div class", "<div onClick={() => setO(false)} class"),
+            false,
+            Some(false),
         ),
     ]
 }
@@ -1341,10 +1538,18 @@ fn mark<'m>(marks: &'m [String], prefix: &str) -> Option<&'m str> {
     marks.iter().find_map(|mark| mark.strip_prefix(prefix))
 }
 
-/// Whether side A's text stayed (`no` before and after, never `yes`) in a build.
+/// Whether side A's text stayed (`no` before and after, never `yes`) in a build: the branch
+/// taken stays (its attributes may follow the signal).
 fn held(marks: &[String]) -> bool {
     matches!((mark(marks, "before:"), mark(marks, "after:")), (Some(before), Some(after))
         if before == after && before.contains("no") && !before.contains("yes"))
+}
+
+/// Whether side B's markup changed between the two reads in a build (a branch with no text:
+/// `<br />`, a hidden `input`).
+fn changed(marks: &[String]) -> bool {
+    matches!((mark(marks, "before-html:"), mark(marks, "after-html:")), (Some(before), Some(after))
+        if before != after)
 }
 
 /// Whether a class attribute changed between the two reads in a build.
@@ -1399,7 +1604,7 @@ fn consumers_hold_at_runtime() {
                     (&a.hydrate, &b.hydrate),
                     (&a.rehydrate, &b.rehydrate),
                 ] {
-                    verdicts.push(held(a) && flipped(b));
+                    verdicts.push(held(a) && (flipped(b) || changed(b)));
                 }
             }
             at += 2;

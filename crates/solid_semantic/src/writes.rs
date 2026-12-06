@@ -22,9 +22,14 @@
 //!    depend on it. **One read runs in the first run** ([`Scan::read`]): a certain call
 //!    (`Use::certain`) of the getter, or of a derived accessor whose body certainly calls it,
 //!    in `owner`'s own code before the `return` taken and outside the branches skipped; or one
-//!    at the top of a child expression of the returned template that every evaluation of the
-//!    template evaluates (`{open() ? … : …}`; not in a `?:` branch, the right of `&&`, or an
-//!    attribute). A use in dead code (`if (false) on()`) is no read.
+//!    at the top of a child expression, or of an attribute's expression (not a listener's), of
+//!    an element of the returned template that every evaluation of the template creates
+//!    (`{open() ? … : …}`, ``class={`btn ${open() ? … : …}`}``; not in a `?:` branch or the
+//!    right of `&&`). The compiler evaluates both during the run, in every build: in the DOM
+//!    and hydratable builds inline or in the template's render effects (the attributes' one
+//!    `effect`, each child's `insert`), whose compute Solid 2.0.4 runs as it creates them
+//!    (`createRenderEffect`'s first `recompute`); in the server build as it renders the
+//!    markup. A use in dead code (`if (false) on()`) is no read.
 //! 2. **The owner**: an exported component held by a plain binding whose only use is the export
 //!    (the importer renders it and keeps it mounted: the owner's premise; a parent unmounting
 //!    it is the unseen caller's), whose own code calls `createSignal` at most [`SIGNALS`]
@@ -840,7 +845,7 @@ struct Scan<'s, 'w, 'a> {
     /// A read of the getter is proven to run in the first run, before its `return`: a certain
     /// call in the owner's own code before the `return` taken, outside the skipped branches,
     /// of the getter or of a derived accessor whose body certainly calls it; or one at the
-    /// top of a child expression of the returned template ([`Template::sure`]).
+    /// top of a child or attribute expression of the returned template ([`Template::reads`]).
     read: bool,
     /// The `return` the first run takes ([`Scan::walk`]).
     taken: Option<Span>,
@@ -1162,8 +1167,9 @@ impl<'a> Scan<'_, '_, 'a> {
         Walked::Through
     }
 
-    /// Whether `test` reads the getter directly ([`read_of`]: `getter()`, `!getter()`), or
-    /// through one of `accessors` whose body does (`on()`, `!on()`): `Some(true)` when the
+    /// Whether `test` reads the getter directly ([`read_of`]: `getter()`, `!getter()`,
+    /// `!!getter()`...), or through one of `accessors` whose body does (`on()`, `!on()`,
+    /// `!!on()`...): `Some(true)` when the
     /// test's truthiness is the getter's value's, `Some(false)` when it is the other.
     fn decided(&self, test: &Expression<'a>, accessors: &Accessors<'_, 'a>) -> Option<bool> {
         let scoping = self.writes.scoping;
@@ -1450,6 +1456,24 @@ fn data(expression: &Expression<'_>) -> bool {
     }
 }
 
+/// The binary operators a calm template may apply to two primitives ([`Template::expression`]):
+/// `+` and the comparisons. On primitives that are neither BigInts nor symbols none runs code
+/// or throws; on an object each may call its `valueOf`, `toString` or `Symbol.toPrimitive`.
+fn calm_operator(operator: BinaryOperator) -> bool {
+    matches!(
+        operator,
+        BinaryOperator::Addition
+            | BinaryOperator::Equality
+            | BinaryOperator::Inequality
+            | BinaryOperator::StrictEquality
+            | BinaryOperator::StrictInequality
+            | BinaryOperator::LessThan
+            | BinaryOperator::LessEqualThan
+            | BinaryOperator::GreaterThan
+            | BinaryOperator::GreaterEqualThan
+    )
+}
+
 /// Whether a tag is one of [`LEAVES`]: drawn, its content not.
 fn leaf(element: &JSXOpeningElement<'_>) -> bool {
     matches!(&element.name, JSXElementName::Identifier(tag) if listed(LEAVES, tag.name.as_str()))
@@ -1527,9 +1551,10 @@ fn renders(element: &JSXOpeningElement<'_>) -> bool {
 /// universal renderer's) with no `ref`, no namespaced attribute (`use:`, `on:`, `attr:`...),
 /// no spread; each attribute bare, a string, an `on…` listener written in place, or a calm
 /// expression; each child text, such an element or fragment, or a calm expression: a primitive
-/// literal, a template of calm parts, `!`, `?:`, `&&`, `||`, `??`, a call with no argument of
-/// a source whose every value is a primitive literal (`Calls::range`), or calm JSX. Nothing in
-/// it runs code that could reach an element, dispatch an event or throw.
+/// literal, a template of calm parts, `!`, `?:`, `&&`, `||`, `??`, `+` or a comparison of two
+/// primitives ([`calm_operator`]), a call with no argument of a source whose every value is a
+/// primitive literal (`Calls::range`), or calm JSX. Nothing in it runs code that could reach
+/// an element, dispatch an event or throw.
 struct Template<'t, 'w, 'a> {
     writes: &'t Writes<'w, 'a>,
     /// The owner's derived accessors ([`Scan::accessors`]): a call of one evaluates its body.
@@ -1540,9 +1565,11 @@ struct Template<'t, 'w, 'a> {
     /// What is being visited is evaluated whenever the template is: in no branch of a `?:`,
     /// and not the right side of `&&`, `||` or `??`.
     sure: bool,
-    /// A child expression evaluated whenever the template is calls the getter first thing
-    /// ([`Template::first_read`]): Solid 2.0.4 computes each child's value as it creates the
-    /// template, in the owner's run (`solid_equiv`'s `writes` shows the value it read).
+    /// A child expression, or an attribute's expression (not a listener's), evaluated
+    /// whenever the template is calls the getter first thing ([`Template::first_read`]): Solid
+    /// 2.0.4 computes each child's and each attribute's value as it creates the template, in
+    /// the owner's run (module documentation, point 1; `solid_equiv`'s `writes` shows the value
+    /// it read).
     reads: bool,
     setter: SymbolId,
     /// The listeners written in place in it.
@@ -1555,8 +1582,9 @@ struct Template<'t, 'w, 'a> {
     quiet: bool,
     /// Its `dialog`s.
     dialogs: Vec<Span>,
-    /// Whether each derived accessor's body walked so far is calm.
-    bodies: FxHashMap<SymbolId, bool>,
+    /// Whether each derived accessor's body walked so far is calm, and whether its value is
+    /// always a primitive ([`Template::expression`]).
+    bodies: FxHashMap<SymbolId, (bool, bool)>,
 }
 
 impl<'a> Template<'_, '_, 'a> {
@@ -1624,7 +1652,9 @@ impl<'a> Template<'_, '_, 'a> {
                             None => self.calm = false,
                         }
                     } else {
-                        // Only children count as reads ([`Template::reads`]).
+                        // The attribute's own first read counts where the element is always
+                        // created ([`Template::reads`]); JSX inside its value does not.
+                        self.reads |= self.sure && self.first_read(value);
                         let sure = std::mem::replace(&mut self.sure, false);
                         self.expression(value);
                         self.sure = sure;
@@ -1653,41 +1683,58 @@ impl<'a> Template<'_, '_, 'a> {
         }
     }
 
-    fn expression(&mut self, expression: &Expression<'a>) {
+    /// Walks a calm expression ([`Template`]), clearing `calm` where it is not one; returns
+    /// whether its value is always a primitive (never an object: a primitive literal, a string
+    /// built by a template, a boolean from `!` or a comparison, a call of a source whose every
+    /// value is a primitive literal, `Calls::range`; never a BigInt or a symbol), which is what
+    /// [`calm_operator`]'s operands must be: converting one runs no code and never throws.
+    fn expression(&mut self, expression: &Expression<'a>) -> bool {
         solid_kernel::work::tick();
         match expression.get_inner_expression() {
             Expression::StringLiteral(_)
             | Expression::NumericLiteral(_)
             | Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_) => {}
+            | Expression::NullLiteral(_) => true,
             Expression::TemplateLiteral(template) => {
-                template
-                    .expressions
-                    .iter()
-                    .for_each(|part| self.expression(part));
+                template.expressions.iter().for_each(|part| {
+                    self.expression(part);
+                });
+                true
             }
             Expression::UnaryExpression(unary)
                 if unary.operator == oxc_syntax::operator::UnaryOperator::LogicalNot =>
             {
                 self.expression(&unary.argument);
+                true
+            }
+            // Both operands primitives: `+` adds or concatenates, a comparison compares, and
+            // neither calls `valueOf` or `toString` nor throws (no BigInt beside a number, no
+            // symbol). An object's operand may run its methods: not calm.
+            Expression::BinaryExpression(binary) if calm_operator(binary.operator) => {
+                let left = self.expression(&binary.left);
+                let right = self.expression(&binary.right);
+                self.calm &= left && right;
+                true
             }
             Expression::LogicalExpression(logical) => {
-                self.expression(&logical.left);
+                let left = self.expression(&logical.left);
                 let sure = std::mem::replace(&mut self.sure, false);
-                self.expression(&logical.right);
+                let right = self.expression(&logical.right);
                 self.sure = sure;
+                left && right
             }
             Expression::ConditionalExpression(conditional) => {
                 self.expression(&conditional.test);
                 let sure = std::mem::replace(&mut self.sure, false);
-                self.expression(&conditional.consequent);
-                self.expression(&conditional.alternate);
+                let consequent = self.expression(&conditional.consequent);
+                let alternate = self.expression(&conditional.alternate);
                 self.sure = sure;
+                consequent && alternate
             }
             Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
                 let symbol = self.writes.symbol(&call.callee);
                 if symbol.is_some_and(|source| self.writes.calls.range(source).is_some()) {
-                    return;
+                    return true;
                 }
                 // A derived accessor's call: its body, evaluated there (a plain expression,
                 // calling no other accessor: `evaluation::derived_accessor`), walked once
@@ -1697,30 +1744,41 @@ impl<'a> Template<'_, '_, 'a> {
                     symbol.and_then(|symbol| Some((symbol, accessors.get(&symbol)?)))
                 else {
                     self.calm = false;
-                    return;
+                    return false;
                 };
-                let calm = match self.bodies.get(&symbol) {
-                    Some(&calm) => calm,
+                let (calm, primitive) = match self.bodies.get(&symbol) {
+                    Some(&body) => body,
                     None => {
                         let outer = std::mem::replace(&mut self.calm, true);
-                        self.expression(body);
+                        let primitive = self.expression(body);
                         let calm = std::mem::replace(&mut self.calm, outer);
-                        self.bodies.insert(symbol, calm);
-                        calm
+                        self.bodies.insert(symbol, (calm, primitive));
+                        (calm, primitive)
                     }
                 };
                 self.calm &= calm;
+                primitive
             }
-            Expression::JSXElement(element) => self.element(element),
-            Expression::JSXFragment(fragment) => self.children(&fragment.children),
-            _ => self.calm = false,
+            Expression::JSXElement(element) => {
+                self.element(element);
+                false
+            }
+            Expression::JSXFragment(fragment) => {
+                self.children(&fragment.children);
+                false
+            }
+            _ => {
+                self.calm = false;
+                false
+            }
         }
     }
 
     /// Whether evaluating `expression` calls the getter before anything else it might skip:
     /// `getter()`, or a call of a derived accessor whose body certainly does
     /// ([`Scan::readers`]); through `!`, a `?:`'s test, the left side of `&&`, `||` or `??`,
-    /// and any part of a template literal (a calm template's parts all complete).
+    /// any part of a template literal, and either operand of a [`calm_operator`] (a calm
+    /// template's parts all complete).
     fn first_read(&self, expression: &Expression<'a>) -> bool {
         solid_kernel::work::tick();
         match expression.get_inner_expression() {
@@ -1735,6 +1793,10 @@ impl<'a> Template<'_, '_, 'a> {
             }
             Expression::ConditionalExpression(conditional) => self.first_read(&conditional.test),
             Expression::LogicalExpression(logical) => self.first_read(&logical.left),
+            // Both operands always evaluated, each completing (calm).
+            Expression::BinaryExpression(binary) if calm_operator(binary.operator) => {
+                self.first_read(&binary.left) || self.first_read(&binary.right)
+            }
             Expression::TemplateLiteral(template) => template
                 .expressions
                 .iter()
@@ -2089,17 +2151,18 @@ pub fn decides(test: &Expression<'_>, scoping: &Scoping) -> Option<SymbolId> {
         .symbol_id()
 }
 
-/// The binding a test reads by a direct call with no argument, and whether through one `!`:
-/// `f()` or `!f()` (parentheses and TypeScript's wrappers aside), nothing else (`!!f()`, a
-/// comparison, `&&`, a member).
+/// The binding a test reads by a direct call with no argument, and whether through an odd
+/// number of `!`: `f()`, `!f()`, `!!f()`... (parentheses and TypeScript's wrappers aside; `!`
+/// converts to a boolean and runs no code), nothing else (a comparison, `&&`, a member).
 fn read_of(test: &Expression<'_>, scoping: &Scoping) -> Option<(SymbolId, bool)> {
     let mut read = test.get_inner_expression();
     let mut negated = false;
-    if let Expression::UnaryExpression(unary) = read
+    while let Expression::UnaryExpression(unary) = read
         && unary.operator == oxc_syntax::operator::UnaryOperator::LogicalNot
     {
+        solid_kernel::work::tick();
         read = unary.argument.get_inner_expression();
-        negated = true;
+        negated = !negated;
     }
     let Expression::CallExpression(call) = read else {
         return None;

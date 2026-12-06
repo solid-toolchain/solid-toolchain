@@ -1029,11 +1029,27 @@ fn choices_the_review_tried() {
             '-',
             false,
         ),
+        // F2-b: `!` converts and runs no code, however many.
         (
             "`!!open()`",
             ret("if (!!open()) return <p>a</p>;"),
+            'L',
+            true,
+        ),
+        (
+            "twin: `!!open(1)`",
+            ret("if (!!open(1)) return <p>a</p>;"),
             '-',
             false,
+        ),
+        (
+            "`!!!on()`, the accessor `!!`",
+            ret("if (!!!on()) return <p>a</p>;")
+                .replace("() => open()", "() => !!open()")
+                .replace("createSignal(false)", "createSignal(true)")
+                .replace("setOpen(true)", "setOpen(false)"),
+            'L',
+            true,
         ),
         (
             "a snapshot",
@@ -1596,11 +1612,108 @@ fn the_review_repros() {
             '-',
             false,
         ),
+        // F2-b: an attribute's expression is computed as the element is created, in the run.
         (
             "a read only in an attribute",
             early(
                 "return <button title={open() ? \"a\" : \"b\"} onClick={() => setOpen(true)}>x</button>;",
             ),
+            'L',
+            false,
+        ),
+        (
+            "twin: a read only in an attribute's `?:` branch",
+            early(
+                "return <button title={props.x ? open() : \"b\"} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read only in a class template",
+            early(
+                "return <div class={`btn ${open() ? \"on\" : \"\"}`}><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "a derived read only in a nested element's class",
+            early(
+                "return <div><p class={on() ? \"on\" : \"off\"}>a</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "twin: the element in a `?:` branch",
+            early(
+                "return <div>{props.x ? <p class={on() ? \"on\" : \"off\"}>a</p> : null}<button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: the read only in a listener",
+            early("return <button onClick={() => { open(); setOpen(true); }}>x</button>;"),
+            '-',
+            false,
+        ),
+        // F2-b: `+` and comparisons of primitives run no code.
+        (
+            "`+` of a string and a read",
+            early("return <button onClick={() => setOpen(true)}>{\"x\" + open()}</button>;"),
+            'L',
+            false,
+        ),
+        (
+            "`+` in a class",
+            early(
+                "return <button class={\"btn \" + (on() ? \"on\" : \"\")} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "twin: `+` of an element",
+            early("return <button onClick={() => setOpen(true)}>{<b>x</b> + open()}</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "twin: `+` of a prop",
+            early("return <button onClick={() => setOpen(true)}>{props.x + open()}</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "`===` of a read",
+            early(
+                "return <button onClick={() => setOpen(true)}>{open() === false ? \"no\" : \"yes\"}</button>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "`<` in an accessor's body",
+            early(
+                "return <button onClick={() => setOpen(true)}>{on() ? \"no\" : \"yes\"}</button>;",
+            )
+            .replace("() => open()", "() => open() < 1"),
+            'L',
+            false,
+        ),
+        (
+            "twin: `in`",
+            early(
+                "return <button onClick={() => setOpen(true)}>{\"a\" in open() ? \"no\" : \"yes\"}</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: `-`",
+            early("return <button onClick={() => setOpen(true)}>{1 - open()}</button>;"),
             '-',
             false,
         ),
@@ -1890,6 +2003,40 @@ fn both_questions_are_linear() {
     };
     assert_eq!(choice_letter(&inlined(4)), ('L', false));
     scaling::assert_linear("writes: inlined bodies", 256, inlined, |module| ask(module));
+    // F2-b: n elements whose only reads are their attributes (each a derived call in a `+`):
+    // each attribute's first read found once, the accessor's body walked once.
+    let attributes = |n: usize| {
+        let elements: String = (0..n)
+            .map(|i| {
+                format!(
+                    "<p class={{\"c{i} \" + (on() ? \"on\" : \"\")}} title={{`t${{open()}}`}}>a</p>"
+                )
+            })
+            .collect();
+        early(&format!(
+            "return <div>{elements}<button onClick={{() => setOpen(true)}}>x</button></div>;"
+        ))
+    };
+    assert_eq!(
+        choice_letter(&attributes(4)),
+        ('L', false),
+        "{}",
+        attributes(4)
+    );
+    scaling::assert_linear("writes: attribute reads", 256, attributes, |module| {
+        ask(module)
+    });
+    // One attribute of n `+` and comparisons, the read last: each operand walked once. Up to
+    // 16 terms: past the checker's depth gate (`MAX_PLANNED_DEPTH`) the call graph is opaque
+    // and F2 answers nothing, so the gate bounds the chain.
+    let chain = |n: usize| {
+        let terms: String = (0..n).map(|i| format!("\"{i}\" + ({i} < 1) + ")).collect();
+        early(&format!(
+            "return <button title={{{terms}(open() === false)}} onClick={{() => setOpen(true)}}>x</button>;"
+        ))
+    };
+    assert_eq!(choice_letter(&chain(16)), ('L', false), "{}", chain(16));
+    scaling::assert_linear("writes: a `+` chain", 4, chain, |module| ask(module));
 }
 
 /// n exported components, each with its signal and its listener, each asked both questions:
