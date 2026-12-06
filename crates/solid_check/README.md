@@ -449,6 +449,7 @@ push behind `CheckCx::report` and every `report_*`/`ask*` helper); the opt-outs
 <!-- rule-list:check-executes begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 | Rule | Executes |
 | --- | --- |
+| `solid/no-module-scope-reactive-primitive` | silent unless proven to run in the server build |
 | `solid/no-store-mutation-outside-setter` | silent unless proven to run in the client build |
 | `solid/no-write-in-pure-computation` | silent unless proven to run in the client build |
 | `solid/prefer-structured-class` | silent unless proven to run in the client build |

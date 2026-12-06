@@ -25,9 +25,12 @@
 //!   (`PrimitiveCall::from` is the module) in the standard tuple shape with its setter bound
 //!   (`PrimitiveCall::setter`: a plain `const`, never reassigned), that runs whenever the module
 //!   is evaluated in the server build (`CheckCx::reach`: `Runs`, no undecided condition, no
-//!   earlier `return` or `throw`). Not `createStore`: Solid 2.0.4's server setter takes only a
-//!   draft function (a value throws: `fn is not a function`, `solid_equiv`), and functions
-//!   written in place are not followed (below).
+//!   earlier `return` or `throw`), and proven to run there (`CheckCx::executes`, research F1:
+//!   what the module evaluates before it completes normally; the rule declares
+//!   `Needs::executes(Build::Server)`, so its report there is dropped otherwise). Not
+//!   `createStore`: Solid 2.0.4's server setter takes only a draft function (a value throws:
+//!   `fn is not a function`, `solid_equiv`), and functions written in place are not followed
+//!   (below).
 //! - **Written by a server render** (`Calls::uses`, `Calls::runs`, `Calls::sites`, M): the
 //!   setter's only use (a second write may put the value back in the same render: a `finally`,
 //!   a reset at the start of a render; an exported or passed setter may be written anywhere)
@@ -35,10 +38,14 @@
 //!   module renders as a component and nothing else runs (`Runs::when` is `Scheduled(Render)`:
 //!   its every site a tag), at a point M proves runs in the server build whenever that body
 //!   does (an `isServer`-guarded or early-returned write is `Never` there; a component
-//!   element's children are data: silent). One of its tags must be proven to run in the server
-//!   build within its holder (not in a foreign component's props), and that holder is an
-//!   exported function (`Unrun::Escapes(Escape::Exported)`): one step, since a component
-//!   between is not proven to run (a dead branch, a handler, a detached cycle). The value
+//!   element's children are data: silent), with everything the body evaluates before it proven
+//!   to complete normally in the server build (research F1's shared list, through `executes`'
+//!   chains: a throwing IIFE or helper, `null.x`, a temporal dead zone, a loop, or a call,
+//!   member read or operator the list does not prove before the write: silent, #267;
+//!   `proven_run`). One of its tags must be proven to run in the server build within its
+//!   holder (not in a foreign component's props), and that holder is an exported function
+//!   (`Unrun::Escapes(Escape::Exported)`): one step, since a component between is not proven
+//!   to run (a dead branch, a handler, a detached cycle). The value
 //!   written is a parameter or a member read (`CheckCx::value`'s source: a component's props),
 //!   never a constant, a call (`a()`, a helper returning it), a function (an updater may
 //!   return the current value) or anything else the facts do not trace. A read of `props.key`
@@ -82,11 +89,12 @@ use rustc_hash::FxHashMap;
 use solid_semantic::calls::{
     Escape, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Unrun, UseKind, When,
 };
+use solid_semantic::executes::Chains;
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::Run;
 use solid_semantic::values::{Source, Value};
 
-use crate::{Check, CheckCx, Loads};
+use crate::{Check, CheckCx, Loads, Needs};
 
 pub struct NoModuleScopeReactivePrimitive;
 
@@ -104,6 +112,12 @@ impl Check for NoModuleScopeReactivePrimitive {
         "a signal created once at the top level of a module the server build runs, written by a component the server renders (in an SSR compile, or where a project's graph proves the server renders it per request)"
     }
 
+    fn needs(&self) -> Needs {
+        // Silent unless the reported creation is proven to run in the server build (research
+        // F1); the write it reports for is held to the same proof in the run (below).
+        Needs::JSX | Needs::executes(Build::Server)
+    }
+
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         // The server build of a host that renders on the server: an SSR compile, or, in a
         // project host, a holder its graph proves a server build renders per request (asked
@@ -113,12 +127,12 @@ impl Check for NoModuleScopeReactivePrimitive {
             Loads::Asked => true,
             Loads::Proven | Loads::Unproven => return,
         };
-        // Each proven write, by its call's node, with the creation it writes and the exported
-        // function rendering its component.
-        let mut writes: FxHashMap<NodeId, (Span, Span)> = FxHashMap::default();
+        // Each write every other premise holds for, before `executes`' proof that the server
+        // build runs it ([`proven_run`]).
+        let mut candidates: Vec<Candidate> = Vec::new();
         // Each function's answer, asked once: a component's sites are read once whatever the
         // number of writes in it.
-        let mut rendered: FxHashMap<FnId, Option<Span>> = FxHashMap::default();
+        let mut rendered: FxHashMap<FnId, Option<Tag>> = FxHashMap::default();
         {
             let calls = cx.calls();
             for (_, primitive) in calls.primitive_calls() {
@@ -144,16 +158,23 @@ impl Check for NoModuleScopeReactivePrimitive {
                 let (true, UseKind::Call { call }) = (*symbol == setter, used.kind) else {
                     continue;
                 };
-                let holder = *rendered
+                let tag = *rendered
                     .entry(used.from)
                     .or_insert_with(|| rendered_on_server(cx, used.from));
-                if let Some(holder) = holder
+                if let Some(tag) = tag
                     && cx.reach(used.span).server == Run::Runs
                 {
-                    writes.insert(call, (primitive.span, holder));
+                    candidates.push(Candidate {
+                        call,
+                        created: primitive.span,
+                        tag,
+                        component: used.from,
+                        callee: used.span,
+                    });
                 }
             }
         }
+        let writes = proven_run(cx, candidates);
         if writes.is_empty() {
             return;
         }
@@ -180,6 +201,102 @@ impl Check for NoModuleScopeReactivePrimitive {
     }
 }
 
+/// A write every other premise holds for: its call's node, the creation it writes, the tag
+/// rendering its component, that component, and the setter's name at the call.
+struct Candidate {
+    call: NodeId,
+    created: Span,
+    tag: Tag,
+    component: FnId,
+    callee: Span,
+}
+
+/// The tag rendering a component on the server ([`rendered_on_server`]): the exported function
+/// holding it, that function's node's span, and the tag's name.
+#[derive(Clone, Copy)]
+struct Tag {
+    holder: FnId,
+    holder_span: Span,
+    site: Span,
+}
+
+/// The candidates whose write the server build is proven to reach once the component runs
+/// (research F1), by their call's node, with the creation each writes and the exported
+/// function rendering its component: everything the component's own code evaluates before the
+/// setter's name completes normally, and the write is in no loop or `catch` clause of its own
+/// (a throwing IIFE, a throwing helper, `null.x`, a read in its temporal dead zone before it:
+/// silent). `executes`' chains and completion oracle (`solid_semantic::executes::Chains`,
+/// `CheckCx::completes_oracle`), the component entered from its tag in the export and the
+/// export from the module once its own code completes normally (as `executes`' entries: an
+/// importer renders the export only then, its bindings initialized; a module that may throw at
+/// load, after the signal too: silent), neither `async`, a generator nor in a derived class's
+/// constructor.
+///
+/// That the export runs to the tag stays the premise's, with M's reach of the tag: not
+/// `CheckCx::executes` at the write, which also judges, before the component runs, every
+/// component tag before its tag (`<Header />` before `<Profile />`: a component may throw), the
+/// component's own props (`v={props.v}`, a getter the compiler
+/// defers) and the write's argument (`props.v`, a member read): every write this rule reports
+/// reads a prop, so it proves none. The props read is the premise's too (a component's props
+/// are the request's data), as it is for the value written.
+fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<NodeId, (Span, Span)> {
+    let mut writes = FxHashMap::default();
+    if candidates.is_empty() {
+        return writes;
+    }
+    let Some(completion) = cx.completion() else {
+        return writes;
+    };
+    let calls = cx.calls();
+    cx.completes_oracle(Build::Server, |oracle, ask| {
+        let mut chains = Chains::new(calls);
+        // An importer renders the export only once the module's own code completed (a module
+        // that may throw at load exports nothing anyone renders).
+        chains.enter(FnId::MODULE, None, completion, oracle, ask);
+        if chains.first(FnId::MODULE).is_some() {
+            return;
+        }
+        let entry = |function: FnId| {
+            let info = calls.get(function);
+            !info.deferred && !info.derived
+        };
+        for candidate in candidates {
+            solid_kernel::work::tick();
+            let Tag {
+                holder,
+                holder_span,
+                site,
+            } = candidate.tag;
+            if !entry(holder) || !entry(candidate.component) {
+                continue;
+            }
+            if !chains.reached(holder) {
+                chains.enter(
+                    holder,
+                    Some((FnId::MODULE, u32::MAX)),
+                    completion,
+                    oracle,
+                    ask,
+                );
+            }
+            // One tag per component ([`rendered_on_server`]): entered by it, once.
+            if !chains.reached(candidate.component) {
+                chains.enter(
+                    candidate.component,
+                    Some((holder, site.start)),
+                    completion,
+                    oracle,
+                    ask,
+                );
+            }
+            if chains.runs_to(calls, completion, candidate.component, candidate.callee) {
+                writes.insert(candidate.call, (candidate.created, holder_span));
+            }
+        }
+    });
+    writes
+}
+
 /// The exported function (its node's span) rendering `function`, when `function` is a component
 /// this module renders and that nothing else runs (its every
 /// site a tag; `Runs::outside` is not asked: a component an exported one renders is run from
@@ -187,7 +304,7 @@ impl Check for NoModuleScopeReactivePrimitive {
 /// the server build where its holder runs, a holder that is an export (another module renders
 /// it: the premise). One step only: a component between the export and the tag is not proven
 /// to run (it may sit in a dead branch, a handler or a detached cycle), so is silent.
-fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> Option<Span> {
+fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> Option<Tag> {
     let calls = cx.calls();
     let runs = calls.runs(function);
     if function == FnId::MODULE || runs.when != When::Scheduled(Scheduled::Render) {
@@ -205,8 +322,12 @@ fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> Option<Span> {
                 && calls.runs(site.from).when == When::Unknown(Unrun::Escapes(Escape::Exported))
                 && cx.reach(site.span).server == Run::Runs
         })
-        .map(|site| calls.get(site.from).span)
-        .min_by_key(|span| (span.start, span.end))
+        .map(|site| Tag {
+            holder: site.from,
+            holder_span: calls.get(site.from).span,
+            site: site.span,
+        })
+        .min_by_key(|tag| (tag.holder_span.start, tag.holder_span.end, tag.site.start))
 }
 
 /// Whether the value written can differ between requests: one the facts trace ([`written`]) to
