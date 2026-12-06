@@ -261,9 +261,16 @@ pub const QUIET_ATTRIBUTES: &str = "alt class classname dir for htmlfor id lang 
 /// The attributes whose expression the compiler evaluates as the element is created, in every
 /// build ([`Template::reads`]), as written (an allowlist; besides `aria-…` and `data-…`): each
 /// a plain attribute or property write in the template's one render `effect` (DOM and
-/// hydratable; `value` of a `textarea` its content's `insert`), or the server's markup. Not
-/// the ones the compiler drops or moves (`_hk`, `$ServerOnly`, a `children` attribute beside
-/// JSX children, `textContent`...), nor a listener, `ref`, `style` or namespaced one.
+/// hydratable; `value` of a `textarea` its content's `insert`; inline under a static marker),
+/// or the server's markup. Only the last attribute of its exact name on the element: the
+/// compiler drops every earlier one unevaluated, in every build (`title={…} title="x"`, two
+/// `class`es, two `data-a`s; `class` beside `className`, `title` beside `TITLE` are two
+/// names). Not the ones the compiler drops or moves (`_hk`, `$ServerOnly`, a `children` or
+/// `textContent` attribute beside JSX children...), nor a listener, `ref`, `style` or
+/// namespaced one. An element in a `?:` branch, on the right of `&&`, `||` or `??`, or in JSX
+/// inside an attribute's value is not always created: its attributes are no read; nor are a
+/// `noscript`'s or a `template`'s elements, whose content is never created as written (the
+/// question declines them: `tests/writes.rs`).
 pub const EVALUATED: &str = "alt autofocus checked class className dir for hidden htmlFor id \
     lang name open placeholder role src tabindex title type value";
 
@@ -1621,7 +1628,17 @@ impl<'a> Template<'_, '_, 'a> {
             }
             self.quiet &= tag == "dialog" || listed(RENDERS, tag) || listed(QUIET_TAGS, tag);
         }
-        for item in &opening.attributes {
+        // Each name's last attribute: the compiler drops the earlier ones ([`EVALUATED`]).
+        let mut last: FxHashMap<&str, usize> = FxHashMap::default();
+        for (index, item) in opening.attributes.iter().enumerate() {
+            solid_kernel::work::tick();
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && let JSXAttributeName::Identifier(name) = &attribute.name
+            {
+                last.insert(name.name.as_str(), index);
+            }
+        }
+        for (index, item) in opening.attributes.iter().enumerate() {
             let JSXAttributeItem::Attribute(attribute) = item else {
                 self.calm = false;
                 return;
@@ -1664,9 +1681,10 @@ impl<'a> Template<'_, '_, 'a> {
                         // The attribute's own first read counts where the element is always
                         // created and the compiler evaluates it there ([`EVALUATED`]); JSX
                         // inside its value does not.
-                        let evaluated = listed(EVALUATED, name)
+                        let evaluated = (listed(EVALUATED, name)
                             || name.starts_with("aria-")
-                            || name.starts_with("data-");
+                            || name.starts_with("data-"))
+                            && last.get(name) == Some(&index);
                         self.reads |= self.sure && evaluated && self.first_read(value);
                         let sure = std::mem::replace(&mut self.sure, false);
                         self.expression(value);

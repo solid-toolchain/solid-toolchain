@@ -727,6 +727,22 @@ fn choices() -> Vec<Choice> {
             false,
             false,
         ),
+        // The review of #297 (B1): the compiler drops every attribute but the last of a name,
+        // unevaluated; the last one counts.
+        choice(
+            "twin: a read only in a repeated title",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p title={open() ? \"yes\" : \"no\"} title=\"x\">p</p></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a read in the last of two titles",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p title=\"x\" title={open() ? \"yes\" : \"no\"}>p</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
         choice(
             "a derived read only in a class",
             early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p class={`c ${on() ? \"yes\" : \"no\"}`}>p</p></div>;"),
@@ -1545,11 +1561,14 @@ fn held(marks: &[String]) -> bool {
         if before == after && before.contains("no") && !before.contains("yes"))
 }
 
-/// Whether side B's markup changed between the two reads in a build (a branch with no text:
-/// `<br />`, a hidden `input`).
+/// Whether side B switched to a branch with no text (`<br />`, a hidden `input`) in a build:
+/// its text, `no` before, is gone after, and its markup changed. An attribute of the same
+/// branch following the signal changes neither the text nor, alone, this answer.
 fn changed(marks: &[String]) -> bool {
-    matches!((mark(marks, "before-html:"), mark(marks, "after-html:")), (Some(before), Some(after))
-        if before != after)
+    matches!((mark(marks, "before:"), mark(marks, "after:")), (Some(before), Some(""))
+        if before.contains("no"))
+        && matches!((mark(marks, "before-html:"), mark(marks, "after-html:")), (Some(before), Some(after))
+            if before != after)
 }
 
 /// Whether a class attribute changed between the two reads in a build.

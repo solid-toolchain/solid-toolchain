@@ -1654,6 +1654,64 @@ fn the_review_repros() {
             '-',
             false,
         ),
+        // The review of #297 (B1): the compiler drops every attribute but the last of a name.
+        (
+            "twin: a read only in a repeated `title`",
+            early(
+                "return <div><p title={open() ? \"a\" : \"b\"} title=\"x\">t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in a repeated `data-a`",
+            early(
+                "return <div><p data-a={open() ? \"a\" : \"b\"} data-a=\"x\">t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in the first of two classes",
+            early(
+                "return <div><p class={open() ? \"a\" : \"b\"} class={\"c\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read in the last of two titles",
+            early(
+                "return <div><p title=\"x\" title={open() ? \"a\" : \"b\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "a read in `class` beside `className` (two names)",
+            early(
+                "return <div><p class={open() ? \"a\" : \"b\"} className=\"x\">t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        // Content the template never creates as written.
+        (
+            "twin: a read only in a `noscript`'s element",
+            early(
+                "return <div><noscript><p title={open() ? \"a\" : \"b\"}>t</p></noscript><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in a `template`'s element",
+            early(
+                "return <div><template><p title={open() ? \"a\" : \"b\"}>t</p></template><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
         (
             "a read only in a class template",
             early(
@@ -2049,6 +2107,17 @@ fn both_questions_are_linear() {
         attributes(4)
     );
     scaling::assert_linear("writes: attribute reads", 256, attributes, |module| {
+        ask(module)
+    });
+    // One element of n attributes of one name, the last reading: each name's last found once.
+    let repeated = |n: usize| {
+        let titles: String = (0..n).map(|i| format!(" title=\"t{i}\"")).collect();
+        early(&format!(
+            "return <div><p{titles} title={{open() ? \"a\" : \"b\"}}>t</p><button onClick={{() => setOpen(true)}}>x</button></div>;"
+        ))
+    };
+    assert_eq!(choice_letter(&repeated(4)), ('L', false), "{}", repeated(4));
+    scaling::assert_linear("writes: repeated attributes", 256, repeated, |module| {
         ask(module)
     });
     // One attribute of n `+` and comparisons, the read last: each operand walked once. Up to
