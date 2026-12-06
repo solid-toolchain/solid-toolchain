@@ -572,8 +572,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   module able to stop it), and the run would then take another `return`; each of the two that
   is an early return is reported where both render different output (single native elements
   of different tags, C8's `same_tree`; the other's markup static). A final `return on() ? a :
-  b` is not answered (F2 proves a returned template only). F2 is asked only in a module of at
-  most 16 Solid primitive calls (`rules::flips_affordable`: each question visits the module).
+  b` is not answered (F2 proves a returned template only).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
@@ -802,8 +801,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   nothing writes are not; or a derived accessor's call, `const on = () => open()`, fact C7's
   `Slots::derived`, whose plain signal fact F2 proves flips after the component's run read it,
   `CheckCx::flips`: a lone pointer listener of its calm returned template or a timer it
-  registers, nothing in the module able to stop the write; asked only in a module of at most
-  16 Solid primitive calls, `rules::flips_affordable`) and the printed text (FACTS2 P: each piece's result leaves,
+  registers, nothing in the module able to stop the write) and the printed text (FACTS2 P: each piece's result leaves,
   `Values::leaves`, every one known; `print::class_item`: each outcome's token sequence, the
   same as a class array's item prints in the DOM and on the server, no inherited name, index
   or repeat; `print::class_array`: the array's writes keep that order, one piece changing, the

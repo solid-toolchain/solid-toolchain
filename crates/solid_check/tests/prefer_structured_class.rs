@@ -1150,10 +1150,10 @@ fn a_derived_accessors_call_re_runs_the_class() {
     }
 }
 
-/// Fact F2's question visits the module: asked once per signal and component (memoized), and
-/// only in a module of at most 16 primitive calls (`rules::flips_affordable`). n exported
-/// components each with such a class: never asked past the bound; one component with n classes
-/// reading one signal: asked once.
+/// Fact F2's questions share one visit of the module (`solid_semantic::writes::Module`), and
+/// each reads only its component's code: asked once per signal and component (memoized), with
+/// no bound on the module's primitive calls. n exported components each with such a class,
+/// each reported; one component with n classes reading one signal: asked once.
 #[test]
 fn derived_classes_cost_linear_time() {
     let components = |n: usize| {
@@ -1165,8 +1165,9 @@ fn derived_classes_cost_linear_time() {
         }
         source
     };
-    assert_eq!(reports(&components(16)), 16);
-    assert_eq!(reports(&components(17)), 0);
+    // Past the 16 primitive calls #288 bounded F2 to.
+    assert_eq!(reports(&components(17)), 17);
+    assert_eq!(reports(&components(40)), 40);
     support::scaling::assert_linear(
         "prefer-structured-class: derived classes, one per component",
         32,

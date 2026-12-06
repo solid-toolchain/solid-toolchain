@@ -263,9 +263,9 @@ impl<'a> Scan<'_, '_, 'a> {
     /// component's first run takes and the different one a run would take once the signal's
     /// write committed, a write F2 proves runs after the run read it (a pointer listener of the
     /// returned template, a timer). Only where both `return`s render different output
-    /// ([`outputs_differ`]): the stale branch shows. One F2 question per signal, at most
-    /// [`ASKED`] per component, asked only when there is a candidate, in a module F2 is
-    /// affordable in (`rules::flips_affordable`: a bounded number of questions).
+    /// ([`outputs_differ`]): the stale branch shows. One F2 question per signal, asked only
+    /// when there is a candidate; each reads the component's own code (F2 shares the rest of
+    /// the module between its questions: `solid_semantic::writes::Module`).
     fn flipped(
         &self,
         component: ComponentFn<'_, 'a>,
@@ -274,7 +274,7 @@ impl<'a> Scan<'_, '_, 'a> {
         getters: &[SymbolId],
     ) -> Vec<Span> {
         let mut flipped = Vec::new();
-        if candidates.is_empty() || !super::flips_affordable(self.cx) {
+        if candidates.is_empty() {
             return flipped;
         }
         let cx = self.cx;
@@ -1398,10 +1398,6 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
     }
 }
 
-/// How many signals one component asks fact F2 about ([`Scan::flipped`]): each question visits
-/// the module.
-const ASKED: usize = 2;
-
 /// Whether the `return`s at `taken` and `other` (two `return` statements of the component's own
 /// code, in `statements`) render different output, in every build: each returns a single
 /// native element (`<b>…</b>`, through parentheses and TypeScript's wrappers) of a different
@@ -1729,7 +1725,7 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     /// accessor reading a plain signal (fact C7, `Slots::derived`): that signal, for fact F2.
     derived: Vec<SymbolId>,
     /// The returns under such an `if` ([`Returns::derived`]) and no changing condition, and
-    /// the signals read there (at most [`ASKED`]): F2's candidates ([`Scan::flipped`]).
+    /// the signals read there: F2's candidates ([`Scan::flipped`]).
     flip_candidates: Vec<Span>,
     getters: Vec<SymbolId>,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
@@ -1802,7 +1798,7 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         if !changes && !self.derived.is_empty() {
             self.flip_candidates.push(statement.span);
             for &getter in &self.derived {
-                if self.getters.len() < ASKED && !self.getters.contains(&getter) {
+                if !self.getters.contains(&getter) {
                     self.getters.push(getter);
                 }
             }

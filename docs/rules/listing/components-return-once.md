@@ -79,8 +79,7 @@
   module able to stop it), and the run would then take another `return`; each of the two that
   is an early return is reported where both render different output (single native elements
   of different tags, C8's `same_tree`; the other's markup static). A final `return on() ? a :
-  b` is not answered (F2 proves a returned template only). F2 is asked only in a module of at
-  most 16 Solid primitive calls (`rules::flips_affordable`: each question visits the module).
+  b` is not answered (F2 proves a returned template only).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;

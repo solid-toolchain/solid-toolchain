@@ -219,15 +219,13 @@ impl Check for PreferStructuredClass {
 /// a derived accessor's call whose body makes one (`Slots::derived`, fact C7: `const on = () =>
 /// open(); … on()`), of a plain signal fact F2 proves flips after the enclosing component's
 /// run read it (`CheckCx::flips`: a write of the other truthiness commits once the run
-/// returned, the component staying mounted), in a module F2 is affordable in
-/// (`rules::flips_affordable`). The class's effect, created with the element,
+/// returned, the component staying mounted). The class's effect, created with the element,
 /// read the first value; the write changes it, and the class is computed again.
 fn reruns(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> bool {
     let slots = cx.slots(expression);
     slots.certain.is_some()
         || slots.derived.is_some_and(|evidence| {
             evidence.kind == Tracked::Accessor
-                && super::flips_affordable(cx)
                 && cx
                     .flips(
                         evidence.symbol,
