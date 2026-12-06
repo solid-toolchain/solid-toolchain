@@ -27,8 +27,16 @@
 //!      spread: a `lazy` memo runs when read), from a call that runs: both builds compute it at
 //!      creation ([`computes_at_creation`]).
 //!
-//!    Not a direct call, a callback of any other kind (an event handler, a timer, an array
-//!    method, `createRoot`), a function stored or passed: `Unknown`.
+//!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
+//!      site that registers it), from a site that runs with nothing before its start in the
+//!      function holding it that may complete abruptly: the reader claims the site's own
+//!      evaluation completes and the callback is then invoked, at once or later (the store
+//!      rule's global timers, under its premise that they are the host's native ones). Nothing
+//!      is followed from it: its own code, not the sites it holds. A registration has no site
+//!      in the call graph ([`Site`]), so [`Executes::find_with`]'s `also` never sees one.
+//!
+//!    Not a direct call, a callback of any other kind (an event handler, a timer no reader
+//!    vouches for, an array method, `createRoot`), a function stored or passed: `Unknown`.
 //! 2. **Reach and place.** The mode facts prove the node runs whenever its function's body runs
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
 //!    children, a native element's expression container: `Completion::deferred`), and not in
@@ -388,6 +396,53 @@ impl Executes {
         };
         let accept = |site: &Site| default(site) || also(site);
         chains.spread(calls, completion, oracle, ask, &accept);
+        Executes { chains }
+    }
+
+    /// [`Executes::find`], with `vouched`: callbacks the reader claims are invoked once the site
+    /// at each span (in the function holding it) is evaluated, in order (a callback a vouched
+    /// one holds comes after it). Each is entered when its site runs (the mode facts, not in a
+    /// loop, a `catch`, a destructuring pattern or where the renderer defers it), and nothing
+    /// its function evaluates before the site's start may complete abruptly (the site's own
+    /// evaluation is the reader's claim). Nothing is followed from a vouched callback.
+    pub fn find_vouched(
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        component: &dyn Fn(NodeId) -> bool,
+        vouched: &[(FnId, Span)],
+    ) -> Self {
+        let Executes { mut chains } = Self::find(calls, completion, oracle, ask, component);
+        for &(callback, site) in vouched {
+            solid_kernel::work::tick();
+            let holder = calls.enclosing(site.start);
+            let info = calls.get(callback);
+            if chains.reached(callback)
+                || !chains.reached(holder)
+                || info.kind != FunctionKind::Function
+                || info.deferred
+                || info.derived
+                || completion.lazy(callback)
+                || chains
+                    .first(holder)
+                    .is_some_and(|runs| runs.span.start < site.start)
+                || completion.looped(calls, site.start)
+                || completion.reordered(site)
+                || completion.deferred(site)
+                || (oracle.reach)(site) != Run::Runs
+            {
+                continue;
+            }
+            chains.enter(
+                callback,
+                Some((holder, site.start)),
+                completion,
+                oracle,
+                ask,
+            );
+        }
+        chains.pending.clear();
         Executes { chains }
     }
 
