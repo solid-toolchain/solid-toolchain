@@ -572,8 +572,17 @@ every one tested reported and not reported, every fix applied and re-checked):
   template the run returns, or a timer it registers right before that `return`, nothing in the
   module able to stop it), and the run would then take another `return`; each of the two that
   is an early return is reported where both render different output (single native elements
-  of different tags, C8's `same_tree`; the other's markup static). A final `return on() ? a :
-  b` is not answered (F2 proves a returned template only).
+  of different tags, C8's `same_tree`, or one such element and a primitive that renders none:
+  `return null;`, `return;`; the other's markup static). A final `return` of a `?:`, `&&` or
+  `||` whose first test (the logical's left) calls such an accessor, or the signal, through
+  `!` (TypeScript's wrappers aside) is reported where F2 proves the run would then return the
+  other branch from it (`Choice::other_value`, F2-a: the compiler leaves a `return`'s
+  conditional plain JavaScript in every build, and only the selected branch runs), the two
+  rendering different output the same way (`open() && <b>yes</b>` returns `false` first);
+  fixed as any final conditional, but not where only a timer's write is proven (it commits as
+  the first render settles: the fix would change what that render settles to).
+  Not `??` (its nullishness is not its truthiness), nor the signal's own value returned by
+  `||` once written (a literal not read there: a string may be markup on the server).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;

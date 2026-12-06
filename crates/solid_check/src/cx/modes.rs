@@ -285,7 +285,8 @@ impl CheckCx<'_, '_> {
 
     /// [`CheckCx::flips`], and the choice of `return` the flip changes
     /// (`solid_semantic::writes::Writes::flips_choice`): the one `owner`'s first run takes, and
-    /// the different one a run would take with the signal at its other literal.
+    /// the different one a run would take with the signal at its other literal, or the same
+    /// one returning another branch of its conditional (`Choice::other_value`).
     pub fn flips_choice(&self, getter: SymbolId, owner: FnId) -> Option<Choice> {
         let cells = &self.shared.modes;
         if let Some(&choice) = cells.choices.borrow().get(&(getter, owner)) {

@@ -810,6 +810,72 @@ fn choices() -> Vec<Choice> {
         ),
         choice("`if (!!open()) return`", with("if (!!open()) return <b>early</b>;"), 'L', true, true),
         choice("twin: `!!open(1)`", with("if (!!open(1)) return <b>early</b>;"), '-', false, true),
+        // F2-a: a returned conditional the signal decides (`?:`, `&&`, `||`, through `!`): the
+        // compiler leaves it plain JavaScript, so the first run's branch stays. Each yes with
+        // its twin one token apart.
+        choice(
+            "a returned `?:`",
+            early("return open() ? <b>early</b> : <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>;"),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "twin: the same truthiness",
+            early("return open() ? <b>early</b> : <div><button id=\"t\" onClick={() => setOpen(0)}>x</button><p>OPEN</p></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a returned `?:` through the accessor's `!`",
+            early("return !on() ? <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div> : <b>early</b>;"),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "a nested returned `?:`",
+            early("return open() ? <b>early</b> : !open() ? <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div> : null;"),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "twin: disabled",
+            early("return open() ? <b>early</b> : !open() ? <div><button id=\"t\" disabled onClick={() => setOpen(true)}>x</button><p>OPEN</p></div> : null;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a returned `!x && …`, a timer",
+            early("setTimeout(() => setOpen(true));\nreturn !open() && <p>OPEN</p>;"),
+            'T',
+            true,
+            true,
+        ),
+        choice(
+            "twin: a delay past 10 s",
+            early("setTimeout(() => setOpen(true), 10001);\nreturn !open() && <p>OPEN</p>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a listener only in the branch not taken writes too",
+            early("return open() ? <b onClick={() => setOpen(true)}>early</b> : <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>;"),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "an early `return null`",
+            early("if (open()) return null;\nreturn <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>;"),
+            'L',
+            true,
+            true,
+        ),
         // Traps: the runtime does not flip after the read, or the run takes another return.
         choice("a write in the run", with("setOpen(true); flush(); if (open()) return <b>early</b>;"), '-', false, false),
         choice(
@@ -1159,6 +1225,15 @@ fn early_pair(
     )
 }
 
+/// A final `return` of `value` (side A) and of `value` in a fragment (side B), `before` it in
+/// both.
+fn final_pair(accessor: &str, before: &str, value: &str) -> (String, String) {
+    (
+        derived(accessor, &format!("{before}\nreturn {value};")),
+        derived(accessor, &format!("{before}\nreturn <>{{{value}}}</>;")),
+    )
+}
+
 /// 17 exported components beside `App`, each creating a signal it renders: a module past the
 /// 16 primitive calls #288 bounded F2's questions to.
 fn crowd() -> String {
@@ -1411,6 +1486,200 @@ fn consumers() -> Vec<Consumer> {
             false,
             Some(true),
         ),
+        // F2-a: a final `return` of a conditional the signal decides, through a derived
+        // accessor (side B: the same expression in a fragment, which the compiler memoizes).
+        cro(
+            "cro: a returned `?:`",
+            final_pair(
+                "b()",
+                "",
+                "open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `?:`, the same truthiness",
+            final_pair(
+                "b()",
+                "",
+                "open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(0)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: the returned `?:` in a fragment",
+            {
+                let (_, fragment) = final_pair(
+                    "b()",
+                    "",
+                    "open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(true)}>no</b>",
+                );
+                (fragment.clone(), fragment)
+            },
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: a returned `?:` under `as`",
+            final_pair(
+                "b()",
+                "",
+                "(open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(true)}>no</b>) as any",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a nested returned `?:`",
+            final_pair(
+                "b()",
+                "",
+                "open() ? <i>yes</i> : !open() ? <b id=\"t\" onClick={() => setB(true)}>no</b> : null",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `?:` with a `null` branch",
+            final_pair(
+                "b()",
+                "",
+                "open() ? null : <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `!x && …`",
+            final_pair(
+                "b()",
+                "",
+                "!open() && <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `!x && …`, disabled",
+            final_pair(
+                "b()",
+                "",
+                "!open() && <button id=\"t\" disabled onClick={() => setB(true)}>no</button>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: a returned `&&`, a timer",
+            final_pair(
+                "b()",
+                "setTimeout(() => setB(true));",
+                "open() && <b>yes</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `&&`, a delay past 10 s",
+            final_pair(
+                "b()",
+                "setTimeout(() => setB(true), 10001);",
+                "open() && <b>yes</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: a returned `!x || …`",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "!open() || <b id=\"t\" onClick={() => setB(false)}>no</b>",
+                );
+                let start =
+                    |side: String| side.replace("createSignal(false)", "createSignal(true)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        // Recall: `||` returning the signal's own value once it is written (a literal not
+        // read here: a string may be markup on the server).
+        cro(
+            "cro: a returned `x || …`",
+            final_pair(
+                "b()",
+                "",
+                "open() || <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(true),
+        ),
+        cro(
+            "cro: a listener in the branch not taken",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() ? <i id=\"t\" onClick={() => setB(1)}>yes</i> : <b id=\"t\" onClick={() => setB(1)}>no</b>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal(0)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a listener in the branch not taken, another literal",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() ? <i id=\"t\" onClick={() => setB(1)}>yes</i> : <b id=\"t\" onClick={() => setB(0)}>no</b>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal(0)");
+                (start(a), start(b))
+            },
+            false,
+            Some(false),
+        ),
+        // The fix reproduction's `Choice` (`crates/solid_fuzz/fixes/`), as written there.
+        cro(
+            "cro: the reproduction's final conditional",
+            {
+                let (a, b) = final_pair(
+                    "!b()",
+                    "",
+                    "open() ? <b id=\"t\" onClick={() => setB(1)}>no</b> : <i onClick={() => setB(1)}>yes</i>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal(0)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        // An early return of a primitive (F2's `Returned::primitive`).
+        cro(
+            "cro: an early `return null`",
+            early_pair("b()", "open()", "null", "", no),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: an early `return null`, the same truthiness",
+            early_pair(
+                "b()",
+                "open()",
+                "null",
+                "",
+                "<b id=\"t\" onClick={() => setB(0)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
         // Prefer-structured-class: the class computed again after the click.
         psc(
             "psc: a listener",
@@ -1571,6 +1840,15 @@ fn changed(marks: &[String]) -> bool {
             if before != after)
 }
 
+/// Whether side A's text stayed what both sides first rendered while side B's changed, in a
+/// build (a branch with no text first: `open() && <b>yes</b>`).
+fn still(a: &[String], b: &[String]) -> bool {
+    matches!(
+        (mark(a, "before:"), mark(a, "after:"), mark(b, "before:"), mark(b, "after:")),
+        (Some(a0), Some(a1), Some(b0), Some(b1)) if a0 == a1 && a0 == b0 && b1 != b0
+    )
+}
+
 /// Whether a class attribute changed between the two reads in a build.
 fn reclassed(marks: &[String]) -> bool {
     matches!((mark(marks, "before-class:"), mark(marks, "after-class:")), (Some(before), Some(after))
@@ -1623,7 +1901,7 @@ fn consumers_hold_at_runtime() {
                     (&a.hydrate, &b.hydrate),
                     (&a.rehydrate, &b.rehydrate),
                 ] {
-                    verdicts.push(held(a) && (flipped(b) || changed(b)));
+                    verdicts.push((held(a) && (flipped(b) || changed(b))) || still(a, b));
                 }
             }
             at += 2;

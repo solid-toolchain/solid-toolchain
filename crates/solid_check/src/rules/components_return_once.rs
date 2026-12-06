@@ -8,7 +8,7 @@
 //! `switch` whose discriminant is one, against a `case`; a loop whose test or iterated value is
 //! one, but a `do … while`'s first pass and a loop over an array literal run whatever they
 //! hold); a final `return cond ? a : b`, `return cond && a` or `return a || b` whose first test
-//! (the logical's left) is one. A condition changes when it reads, whenever it is evaluated, a
+//! (the logical's left) is one (TypeScript's wrappers aside: `return (c ? a : b) as T`). A condition changes when it reads, whenever it is evaluated, a
 //! source that changes (the evaluation fact's certain slot, `Slots::certain`: an accessor's call, a store's
 //! member, whose writer the module shows, a memo's whose value `Timing::changes` shows changes,
 //! not one that re-runs to the same value, #149; through a proven `untrack(fn)` too, read once
@@ -47,10 +47,16 @@
 //! the run registers), with nothing in the module able to stop the write; the run takes one
 //! early `return` and, with the signal at its other literal, would take another. Each of the
 //! two is reported when it is an early return and the two render different output
-//! ([`outputs_differ`]: single native elements of different tags, the other's markup static).
-//! A final `return on() ? a : b` is not answered by F2 (it proves only a returned template):
-//! silent. F2's premises are the owner's: the importer renders the component and keeps it
-//! mounted; a user's pointer reaches the listener; the unseen parent's props complete.
+//! ([`outputs_differ`]: single native elements of different tags, or one and a primitive F2
+//! proves renders none, `return null;`; the other's markup static). A final `return` of a
+//! `?:`, `&&` or `||` (TypeScript's wrappers aside) whose first test calls such an accessor or
+//! the signal is reported where F2 proves a run would then return the other branch from it
+//! (`Choice::other_value`, F2-a; [`Scan::final_flipped`]): the compiler leaves a `return`'s
+//! conditional plain JavaScript in every build, only `<>{…}</>` is memoized, and the two
+//! values render different output the same way; no fix where only a timer's write is proven
+//! (it commits as the first render settles). F2's premises are the owner's: the importer
+//! renders the component and keeps it mounted; a user's pointer reaches the listener; the
+//! unseen parent's props complete.
 //!
 //! The lifetime premise: every report assumes the component may still be mounted when the
 //! source changes (Solid's contract: a component lives while its sources change). One its
@@ -93,7 +99,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 use solid_semantic::snapshots::Captures;
-use solid_semantic::writes::{QUIET_TAGS, RENDERS, branches_differ};
+use solid_semantic::writes::{Choice, QUIET_TAGS, RENDERS, Returned, Via, branches_differ};
 
 use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
@@ -219,23 +225,27 @@ impl<'a> Scan<'_, '_, 'a> {
                 self.found.push((span, EARLY, suggestions));
             }
         }
-        let Some(argument) = last.and_then(|last| last.argument.as_ref()) else {
+        let Some((last, argument)) =
+            last.and_then(|last| Some((last, super::unwrap_ts(last.argument.as_ref()?))))
+        else {
             return;
         };
         let suggestions = match argument {
             // The first test is evaluated whenever the return is; a later one only when the
             // tests before it are falsy, which nothing proves of a test that does not change.
             Expression::ConditionalExpression(conditional) => {
-                if !evidence.decides(&conditional.test) {
+                let Some(fixable) =
+                    self.final_evidence(&evidence, component, statements, last, &conditional.test)
+                else {
                     return;
-                }
+                };
                 let mut tests = vec![&conditional.test];
                 let mut next = &conditional.alternate;
                 while let Expression::ConditionalExpression(inner) = next {
                     tests.push(&inner.test);
                     next = &inner.alternate;
                 }
-                if evidence.stale(&tests) {
+                if !fixable || evidence.stale(&tests) {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -243,10 +253,12 @@ impl<'a> Scan<'_, '_, 'a> {
                 }
             }
             Expression::LogicalExpression(logical) => {
-                if !evidence.decides(&logical.left) {
+                let Some(fixable) =
+                    self.final_evidence(&evidence, component, statements, last, &logical.left)
+                else {
                     return;
-                }
-                if evidence.stale(&[&logical.left]) {
+                };
+                if !fixable || evidence.stale(&[&logical.left]) {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -286,7 +298,9 @@ impl<'a> Scan<'_, '_, 'a> {
             let Some(choice) = cx.flips_choice(getter, owner) else {
                 continue;
             };
-            if !outputs_differ(cx, statements, choice.taken, choice.other) {
+            // Two `return`s: one returning both values is the final conditional's
+            // ([`Scan::final_flipped`]).
+            if choice.taken == choice.other || !outputs_differ(cx, statements, &choice) {
                 continue;
             }
             flipped.extend(
@@ -296,6 +310,60 @@ impl<'a> Scan<'_, '_, 'a> {
             );
         }
         flipped
+    }
+
+    /// Whether the final `return`'s first `test` is evidence ([`Evidence::decides`], else
+    /// [`Scan::final_flipped`]), and whether a fix may then be offered: not where only F2's
+    /// timer write is proven (`Via::Timer`): it commits as the page settles after the first
+    /// render, so the fix would change what the first render settles to (the fix check's
+    /// contract compares that state).
+    fn final_evidence(
+        &self,
+        evidence: &Evidence<'_, '_, 'a, '_>,
+        component: ComponentFn<'_, 'a>,
+        statements: &[Statement<'a>],
+        last: &ReturnStatement<'a>,
+        test: &Expression<'a>,
+    ) -> Option<bool> {
+        if evidence.decides(test) {
+            return Some(true);
+        }
+        self.final_flipped(component, statements, last, test)
+            .map(|via| via != Via::Timer)
+    }
+
+    /// The way the write runs, where fact F2 proves the final `return`'s choice stale (`CheckCx::flips_choice`,
+    /// `solid_semantic::writes::Returned`): `test`, its conditional's first test or its
+    /// logical's left, calls a plain signal's getter, or a derived accessor reading one
+    /// (`Slots::derived`, fact C7), through `!`; F2 proves a write of the other truthiness
+    /// commits after the run read it, and a run would then return another value from this
+    /// same `return` (the other branch); the two values render different output
+    /// ([`outputs_differ`]). The compiler leaves a `return`'s conditional plain JavaScript in
+    /// every build, and Solid 2.0.4 runs the component once: the branch stays.
+    fn final_flipped(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        statements: &[Statement<'a>],
+        last: &ReturnStatement<'a>,
+        test: &Expression<'a>,
+    ) -> Option<Via> {
+        let cx = self.cx;
+        let owner = cx.calls().function(component.node_id())?;
+        let slots = cx.slots(test);
+        let derived = slots
+            .derived
+            .filter(|evidence| evidence.kind == Tracked::Accessor)
+            .map(|evidence| evidence.symbol);
+        let direct = solid_semantic::writes::decides(test, &cx.facts.scoping);
+        [derived, direct].into_iter().flatten().find_map(|getter| {
+            cx.flips_choice(getter, owner)
+                .filter(|choice| {
+                    choice.taken == last.span
+                        && choice.other == last.span
+                        && outputs_differ(cx, statements, choice)
+                })
+                .map(|choice| choice.flip.via)
+        })
     }
 
     /// Reads the component's props objects into [`Scan::props`], once a fix is to be built:
@@ -1399,35 +1467,44 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
     }
 }
 
-/// Whether the `return`s at `taken` and `other` (two `return` statements of the component's own
-/// code, in `statements`) render different output, in every build: each returns a single
-/// native element (`<b>…</b>`, through parentheses and TypeScript's wrappers) of a different
-/// tag, both tags of fact F2's [`RENDERS`] or [`QUIET_TAGS`] (flow and phrasing elements, and
-/// a few void ones, a parser never renames or drops, whatever their parent), C8's `same_tree` telling the two elements apart
-/// ([`branches_differ`]); and the other's element evaluates nothing ([`inert_root`]): F2 proves
-/// only the entry into that `return`, so its expression must complete, as a template of static
-/// markup and listener functions does. The first run's template is F2's (calm). Never read off
-/// the syntax tree beyond the root tags: `<b>x</b>` and `<b>{"x"}</b>` render alike.
-fn outputs_differ(
-    cx: &CheckCx<'_, '_>,
-    statements: &[Statement<'_>],
-    taken: Span,
-    other: Span,
-) -> bool {
-    let root = |span: Span| {
-        let mut found = ReturnAt { span, found: None };
+/// Whether the two values of `choice` (fact F2's: what the first run returns, and what a run
+/// with the signal at its other literal would; two `return` statements of the component's own
+/// code, in `statements`, or one returning a branch of a conditional each) render different
+/// output, in every build: one a single native element (`<b>…</b>`, through parentheses and
+/// TypeScript's wrappers), its tag one of fact F2's [`RENDERS`] or [`QUIET_TAGS`] (flow and
+/// phrasing elements, and a few void ones, a parser never renames or drops, whatever their
+/// parent), and the other a single native element of a different tag, C8's `same_tree`
+/// telling the two apart ([`branches_differ`]), or a primitive F2 proves renders no element
+/// (`Returned::primitive`: nothing, or text). The other's element evaluates nothing
+/// ([`inert_root`]): F2 proves only the entry into that `return`, so its expression must
+/// complete, as a template of static markup and listener functions does; the first run's
+/// template is F2's (calm). Never read off the syntax tree beyond the root tags: `<b>x</b>`
+/// and `<b>{"x"}</b>` render alike.
+fn outputs_differ(cx: &CheckCx<'_, '_>, statements: &[Statement<'_>], choice: &Choice) -> bool {
+    // A side's root element, or `None` for a primitive; `Err` when it is neither.
+    let side = |at: Span, value: Returned| -> Result<Option<&JSXElement<'_>>, ()> {
+        if value.primitive {
+            return Ok(None);
+        }
+        let mut found = ReturnAt {
+            span: at,
+            found: None,
+        };
         for statement in statements {
             if found.found.is_some() {
                 break;
             }
             found.visit_statement(statement);
         }
-        match found.found? {
-            Expression::JSXElement(element) => Some(element),
-            _ => None,
+        match value_at(found.found.ok_or(())?, value.span) {
+            Some(Expression::JSXElement(element)) => Ok(Some(element)),
+            _ => Err(()),
         }
     };
-    let (Some(taken), Some(other)) = (root(taken), root(other)) else {
+    let (Ok(taken), Ok(other)) = (
+        side(choice.taken, choice.taken_value),
+        side(choice.other, choice.other_value),
+    ) else {
         return false;
     };
     fn tag<'e>(element: &'e JSXElement<'_>) -> Option<&'e str> {
@@ -1436,9 +1513,6 @@ fn outputs_differ(
             _ => None,
         }
     }
-    let (Some(a), Some(b)) = (tag(taken), tag(other)) else {
-        return false;
-    };
     let render = cx.render_config();
     let rendered = |tag: &str| {
         (RENDERS.split_ascii_whitespace().any(|word| word == tag)
@@ -1446,15 +1520,47 @@ fn outputs_differ(
             && !cx.options.universal_tag(tag)
             && !render.may_be_universal(tag)
     };
-    a != b
-        && rendered(a)
-        && rendered(b)
-        && inert_root(other)
-        && branches_differ(
-            solid_html::content::Context::html("div"),
-            &format!("<{a}></{a}>"),
-            &format!("<{b}></{b}>"),
-        )
+    let markup = |element: Option<&JSXElement<'_>>| match element {
+        None => Some(String::new()),
+        Some(element) => tag(element)
+            .filter(|tag| rendered(tag))
+            .map(|tag| format!("<{tag}></{tag}>")),
+    };
+    let (Some(a), Some(b)) = (markup(taken), markup(other)) else {
+        return false;
+    };
+    (taken.is_some() || other.is_some())
+        && other.is_none_or(inert_root)
+        && branches_differ(solid_html::content::Context::html("div"), &a, &b)
+}
+
+/// The expression of `root` (a `return`'s argument) whose span, inside parentheses and
+/// TypeScript's wrappers, is `span`: `root` itself, or one in a conditional's branch or a
+/// logical's operand (fact F2's selected value, `Returned::span`).
+fn value_at<'b, 'a>(root: &'b Expression<'a>, span: Span) -> Option<&'b Expression<'a>> {
+    let mut work = vec![root];
+    while let Some(node) = work.pop() {
+        solid_kernel::work::tick();
+        let node = super::unwrap_ts(node);
+        if node.span() == span {
+            return Some(node);
+        }
+        if !(node.span().start <= span.start && span.end <= node.span().end) {
+            continue;
+        }
+        match node {
+            Expression::ConditionalExpression(conditional) => {
+                work.push(&conditional.consequent);
+                work.push(&conditional.alternate);
+            }
+            Expression::LogicalExpression(logical) => {
+                work.push(&logical.left);
+                work.push(&logical.right);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether evaluating `root` only creates its static markup: native elements (lower case, no

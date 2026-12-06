@@ -35,7 +35,9 @@ export function Later() {
   return <section>done</section>;
 }
 
-// A final conditional: F2 proves only a returned template, silent.
+// A final conditional (F2-a): the run returns the branch the signal's first value selects (`no`),
+// whose lone listener writes the other truthiness; the other branch's listener is never created.
+// Reported, with both fixes.
 export function Choice() {
   const [open, setOpen] = createSignal(0);
   const closed = () => !open();
