@@ -80,7 +80,14 @@ fn questions<T>(
     let imports = Imports::find(program);
     let modes = Modes::find(program, &scoping, &imports, None);
     let calls = Calls::find(program, &scoping, &imports, Host::SOLID);
-    let completion = Completion::of(program, &scoping, &calls, &imports, false);
+    let completion = Completion::of(
+        program,
+        &scoping,
+        &calls,
+        &imports,
+        &solid_semantic::JsxFacts::default(),
+        false,
+    );
     let context = Context::default();
     let reach = |span| modes.of(span).client;
     let ready = |symbol| imports.from_solid(symbol);

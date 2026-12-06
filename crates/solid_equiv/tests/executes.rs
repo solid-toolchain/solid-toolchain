@@ -9,6 +9,15 @@
 //! - **`executes`** (`CheckCx::executes`): the checklist's section S rows S1 (dead paths), S2 (an
 //!   abrupt predecessor) and S3 (a function never invoked), and controls that hold. Wherever the
 //!   fact says `Proven` in a build, the marker must run there.
+//! - **anchors** ([`ANCHORS`]): a destructuring pattern runs after the value it destructures
+//!   (a declarator's initializer, a parameter's default), a local component's getter props and
+//!   children run when it reads them, not before its tag's step, and a function is created where
+//!   its expression or declaration runs (`CheckCx::created`). Each probe has twins a token or
+//!   two apart, and each marker's runtime is declared too: the six client runs (DOM, DOM
+//!   hydratable, and a real hydration of the SSR hydratable build's markup, in production and
+//!   development) and the four server runs (SSR, SSR hydratable). A key may be asked at a range
+//!   `/*<key*/ … /*>*/` (`executes`) or `/*{key*/ … /*}*/` (`created`) instead of its marker,
+//!   whose running then witnesses the node's.
 //!
 //! A marker `S(key)` is `(__s_<key> = 1)`, an assignment to a `let` the module declares first
 //! (the list proves it completes). The probe is compiled by this compiler; after it, outside the
@@ -38,6 +47,13 @@ const HEADER: &str = "import { createSignal, createStore, createMemo, createEffe
 /// (`@MARKS@`) once one more task has run.
 const FOOTER: &str = "\nimport { createComponent as __cc, createRoot as __cr, flush as __fl } from \"solid-js\";\ntry { if (typeof App === \"function\") { __cr(() => __cc(App, {})); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
 
+/// [`FOOTER`] for the SSR hydratable build: `App` rendered to a string (`html:` and the
+/// markup, `modes.cjs`'s real hydration), which the DOM hydratable build then hydrates.
+const SSR_FOOTER: &str = "\nimport { createComponent as __cc } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") m(\"html:\" + __rts(() => __cc(App, {}))); } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// [`FOOTER`] for the hydration of [`SSR_FOOTER`]'s markup in `#root`.
+const REHYDRATE_FOOTER: &str = "\nimport { createComponent as __cc, flush as __fl } from \"solid-js\";\nimport { hydrate as __hy } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") { __hy(() => __cc(App, {}), document.getElementById(\"root\")); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
 /// The question a probe asks at its markers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact {
@@ -45,6 +61,8 @@ enum Fact {
     Completes,
     /// `executes` at the marker.
     Executes,
+    /// [`Fact::Executes`], or `created` at a key's `/*{key*/ … /*}*/` range.
+    Anchors,
 }
 
 /// (name, body after [`HEADER`] with `S(key)` markers, the answers each key must have:
@@ -345,18 +363,18 @@ const EXECUTES: &[Probe] = &[
         "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row>x</Row></div>; }",
         &["a P P"],
     ),
-    // Not proven, the same answers as the self-closing forms (`<Row children={<Row />} />`,
-    // `<Row children={((Row) => <Row />)(Other)} />`): a recall limit of F1 (a render site in
-    // the props of a component other than Solid's own) that closing tags do not change.
+    // The outer `Row` runs before its children (a getter, F1 G): `a` proven by the outer
+    // tag. A render site in the props of a component other than Solid's own is still a recall
+    // limit of F1 (`b`: `Other` is rendered only inside the getter).
     (
         "a local component given children, nested in itself",
         "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row><Row>x</Row></Row></div>; }",
-        &["a U U"],
+        &["a P P"],
     ),
     (
         "a local component given children under a shadowing parameter",
         "function Row(props) { S(a); return <i>{props.children}</i>; }\nfunction Other(props) { S(b); return <b>{props.children}</b>; }\nexport function App() { return <div><Row>{((Row) => <Row>x</Row>)(Other)}</Row></div>; }",
-        &["a U U", "b U U"],
+        &["a P P", "b U U"],
     ),
     (
         "a local component given children that call a function",
@@ -653,6 +671,285 @@ const EXECUTES: &[Probe] = &[
     ),
 ];
 
+/// (name, body after [`HEADER`], each key's answers `key client server` and runtime `client
+/// server`: `R` ran in every run of that side, `-` in none, `~` in some).
+type Anchored = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// What throws when called.
+const T: &str = "const t = () => { throw new Error(\"t\"); };\n";
+
+/// The anchors ([module documentation](self)), each beside its twins: O1, a declarator's
+/// pattern after its initializer; O2, a parameter's pattern when its function is invoked; G,
+/// a local component's getter props and children; the creation anchor.
+const ANCHORS: &[Anchored] = &[
+    (
+        "O1 a marker in the initializer runs before the pattern throws",
+        "export function App() { try { const { label } = (S(a), undefined); } catch (e) {} return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "O1 a marker in the initializer runs before the array pattern throws",
+        "export function App() { try { const [first] = (S(a), null); } catch (e) {} return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "O1 twin: a marker after the pattern waits for it",
+        "export function App() { try { const { label } = undefined, x = S(a); } catch (e) {} try { const [first] = null, y = S(b); } catch (e) {} return <p />; }",
+        &[("a U U", "- -"), ("b U U", "- -")],
+    ),
+    (
+        "O2 a parameter's pattern runs when the component is invoked",
+        "const mark = () => (S(a), 1);\nfunction Row(/*<a*/{ label }/*>*/) { return null; }\nexport function App() { return <div><Row label={mark()} /></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "O2 twin: a parameter's pattern in a component never rendered",
+        "const mark = () => (S(a), 1);\nfunction Row(/*<a*/{ label }/*>*/) { return null; }\nexport function App() { return <div>{false && <Row label={mark()} />}</div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "O2 twin: a parameter's pattern after a default that throws",
+        "const mark = () => (S(a), 1);\nfunction Row(props, x = t(), /*<a*/{ label }/*>*/ = props) { return null; }\nexport function App() { return <div><Row label={mark()} /></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "O2 control: the same, the default not throwing",
+        "const mark = () => (S(a), 1);\nfunction Row(props, x = 1, /*<a*/{ label }/*>*/ = props) { return null; }\nexport function App() { return <div><Row label={mark()} /></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G a local component runs before its getter props",
+        "function Row(props) { S(a); return null; }\nexport function App() { return <div><Row label={t()} item={t().x} /></div>; }",
+        &[("a P P", "R R")],
+    ),
+    // Review of F1 G (B1): the SSR compiler's `hoistProps` passes the bindings a getter closes
+    // over to a module-level constructor, read at the tag: one in its temporal dead zone throws
+    // before the component runs there. The DOM builds keep the getter lazy.
+    (
+        "G hoisted props: a getter's capture in its temporal dead zone, called",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props: a getter's capture in its temporal dead zone, a member",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; const late = { x: 1 }; function Inner() { return <Row label={late.x} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props control: the capture initialized before the tag",
+        "function Row(props) { S(a); return null; }\nexport function App() { let late = () => 1; const v = <Inner />; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G hoisted props: a getter child's capture in its temporal dead zone",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row>{late()}</Row>; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    // Re-review of F1 G (B2): `hoistProps` collects the captures of the functions nested in a
+    // getter too.
+    (
+        "G hoisted props: a capture of a function nested in a getter, in its temporal dead zone",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; const late = 1; function Inner() { return <Row label={[0].map(() => late)} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props: a capture of a function passed through a call, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        // Conservative: the compiler evaluates a ref in the component's setup and the method
+        // reads its temp, so the arrow's capture stays inside it; the fact counts a `ref`'s
+        // nested captures all the same.
+        "G hoisted props: a capture of a function nested in a `ref`, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row ref={(el) => late} label={id(1)} />; } return <div>{v}</div>; }",
+        &[("a P U", "R R")],
+    ),
+    // Re-review of F1 G (B3): an element or fragment prop value is a getter too. The element
+    // value's client U is the native element's own step (a dynamic child), not the capture's.
+    (
+        "G hoisted props: a capture of a function nested in a fragment prop, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; const late = 1; function Inner() { return <Row label=<>{id(() => late)}</> />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props: a capture of a function nested in an element prop, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row label=<b>{id(() => late)}</b> />; } return <div>{v}</div>; }",
+        &[("a U U", "R -")],
+    ),
+    (
+        "G hoisted props control: a fragment prop's nested capture initialized before the tag",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const late = 1; const v = <Inner />; function Inner() { return <Row label=<>{id(() => late)}</> />; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G hoisted props control: an element prop's nested capture initialized before the tag",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { let late = 1; const v = <Inner />; function Inner() { return <Row label=<b>{id(() => late)}</b> />; } return <div>{v}</div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "G hoisted props: a capture of a handler in an element prop (dropped on the server)",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row label=<b onClick={() => late} /> />; } return <div>{v}</div>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "G hoisted props control: a nested function's capture initialized before the tag",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { let late = 1; const v = <Inner />; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G hoisted props control: a nested function's module-level capture is not hoisted",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }\nlet late = 1;",
+        &[("a P P", "R R")],
+    ),
+    // Since #296 (a closing tag is part of its element) a local component given children is
+    // reached: a module-level capture of its child, initialized before the component renders,
+    // is read in no build before it runs.
+    (
+        "G a local component given a child reading a module binding declared after it",
+        "function E(props) { S(a); return null; }\nexport function App() { return <div><E>{late}</E></div>; }\nlet late = 1;",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G twin: ref is evaluated with the tag",
+        "function Row(props) { S(a); return null; }\nexport function App() { return <div><Row ref={t()} /></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "G twin: a static marker passes the value as it is",
+        "function Row(props) { S(a); return null; }\nexport function App() { return <div><Row label={/*@static*/ t()} /></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "G twin: a conversion is evaluated with the tag",
+        "const o = { valueOf() { throw new Error(\"o\"); } };\nfunction Row(props) { S(a); return null; }\nexport function App() { return <div><Row label={1 + o} /></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "G a local component's tag runs before its getter children",
+        "function Kid(props) { S(a); return null; }\nexport function App() { const v = /*<a*/<Kid>{t()}</Kid>/*>*/; return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G a local component's tag runs before its getter element child",
+        "function Kid(props) { S(a); return null; }\nexport function App() { const v = /*<a*/<Kid><p class={t()} /></Kid>/*>*/; return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G a local component's tag runs before its several children",
+        "function Kid(props) { S(a); return null; }\nexport function App() { const v = /*<a*/<Kid>text{undeclared}</Kid>/*>*/; return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G twin: a static child is evaluated with the tag",
+        "function Kid(props) { S(a); return null; }\nexport function App() { const v = /*<a*/<Kid>{/*@static*/ t()}</Kid>/*>*/; return <div>{v}</div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "created where an expression creates it",
+        "const save = (S(b), /*{b*/async () => 1/*}*/);\nexport function App() { const f = (S(a), /*{a*/() => 1/*}*/); return <p />; }",
+        &[("b P P", "R R"), ("a P P", "R R")],
+    ),
+    (
+        "created twin: after a throw",
+        "export function App() { const f = (t(), S(a), /*{a*/() => 1/*}*/); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "created where a declaration is written",
+        "export function App() { S(a); /*{a*/function get() { return 1; }/*}*/ return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "created twin: a declaration after a return",
+        "export function App() { return <p />; S(a); /*{a*/function get() { return 1; }/*}*/ }",
+        &[("a U U", "- -")],
+    ),
+];
+
+/// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
+/// its side.
+fn check_anchors() {
+    let prepared: Vec<(String, String, Vec<String>)> = ANCHORS
+        .iter()
+        .map(|(name, body, _)| {
+            let (source, keys) = source(&format!("{T}{body}"));
+            ((*name).to_owned(), source, keys)
+        })
+        .collect();
+    let ran = run_with(&prepared, true);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    for (index, ((name, _, declared), (_, source, keys))) in
+        ANCHORS.iter().zip(&prepared).enumerate()
+    {
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        for run in runs {
+            if run
+                .errors
+                .iter()
+                .any(|error| error.starts_with("bundle") || error.contains("compile:"))
+            {
+                failures.push(format!("{name}: {:?}", run.errors));
+            }
+        }
+        let found = answers(source, Fact::Anchors);
+        let facts: Vec<&str> = declared.iter().map(|(fact, _)| *fact).collect();
+        if found != facts {
+            failures.push(format!(
+                "{name}: the fact says {found:?}, declared {facts:?}"
+            ));
+        }
+        for ((key, answer), (_, runtime)) in keys.iter().zip(&found).zip(declared.iter()) {
+            let mark = format!("s:{key}");
+            let side = |marks: &dyn Fn(&Ran) -> Vec<&Vec<String>>| {
+                let hits: Vec<bool> = runs
+                    .iter()
+                    .flat_map(|run| marks(run).into_iter().map(|list| list.contains(&mark)))
+                    .collect();
+                if hits.iter().all(|hit| *hit) {
+                    "R"
+                } else if hits.iter().any(|hit| *hit) {
+                    "~"
+                } else {
+                    "-"
+                }
+            };
+            // A real hydration only of markup the server rendered: none where its render threw.
+            let client = side(&|run| {
+                let mut lists = vec![&run.client, &run.hydrate];
+                if run.ssr.iter().any(|mark| mark.starts_with("html:")) {
+                    lists.push(&run.rehydrate);
+                }
+                lists
+            });
+            let server = side(&|run| vec![&run.server, &run.ssr]);
+            let fields: Vec<&str> = answer.split(' ').collect();
+            if (fields[1] == "P" && client != "R") || (fields[2] == "P" && server != "R") {
+                failures.push(format!(
+                    "{name} `{key}`: proven ({answer}) where it did not run everywhere: client {client} server {server}: {runs:?}"
+                ));
+            }
+            let observed = format!("{client} {server}");
+            if observed != *runtime {
+                failures.push(format!(
+                    "{name} `{key}`: ran {observed}, declared {runtime}: {runs:?}"
+                ));
+            }
+            table.push(format!(
+                "{name} `{key}` | fact client {} server {} | runtime client {client} server {server}",
+                fields[1], fields[2]
+            ));
+        }
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The probe's source the facts read: [`HEADER`], the markers' flags, the body.
 fn source(body: &str) -> (String, Vec<String>) {
     let mut body = body.to_owned();
@@ -695,9 +992,21 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
                 let end = source[start..].find(')').unwrap() + start + 1;
                 let key = &source[start + 5..source[start..].find(' ').unwrap() + start];
                 let span = Span::new(start as u32, end as u32);
+                // A range asked instead of the marker: `/*<key*/ … /*>*/`, `/*{key*/ … /*}*/`.
+                let range = |open: &str, close: &str| {
+                    let open = format!("/*{open}{key}*/");
+                    let from = source.find(&open)? + open.len();
+                    let to = source[from..].find(close)? + from;
+                    Some(Span::new(from as u32, to as u32))
+                };
                 let answer = |build: Build| -> &'static str {
                     let proven = match self.0 {
                         Fact::Executes => cx.executes(span, build) == Exec::Proven,
+                        Fact::Anchors => match (range("<", "/*>*/"), range("{", "/*}*/")) {
+                            (Some(range), _) => cx.executes(range, build) == Exec::Proven,
+                            (None, Some(range)) => cx.created(range, build) == Exec::Proven,
+                            (None, None) => cx.executes(span, build) == Exec::Proven,
+                        },
                         Fact::Completes => cx.completion().is_some_and(|completion| {
                             cx.completes_oracle(build, |oracle, ask| {
                                 oracle.completes(
@@ -744,9 +1053,11 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     static COMPLETES: Ask = Ask(Fact::Completes);
     static EXECUTES: Ask = Ask(Fact::Executes);
+    static ANCHORED: Ask = Ask(Fact::Anchors);
     let probe: &'static Ask = match fact {
         Fact::Completes => &COMPLETES,
         Fact::Executes => &EXECUTES,
+        Fact::Anchors => &ANCHORED,
     };
     solid_check::run(
         &module,
@@ -768,10 +1079,20 @@ struct Ran {
     client: Vec<String>,
     hydrate: Vec<String>,
     server: Vec<String>,
+    /// The SSR hydratable build's, and the DOM hydratable build's hydrating its markup (with
+    /// `rehydrate` only).
+    ssr: Vec<String>,
+    rehydrate: Vec<String>,
     errors: Vec<String>,
 }
 
 fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
+    run_with(probes, false)
+}
+
+/// [`run`], with `rehydrate` a real hydration too: the SSR hydratable build renders `App` to a
+/// string, and the DOM hydratable build hydrates it.
+fn run_with(probes: &[(String, String, Vec<String>)], rehydrate: bool) -> Vec<Ran> {
     let mut input: Vec<serde_json::Value> = Vec::new();
     for (name, source, keys) in probes {
         let marks: String = keys
@@ -781,17 +1102,24 @@ fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
         let footer = FOOTER.replace("@MARKS@", &marks);
         for (env, side) in ENVIRONMENTS {
             let backend = Backend::parse(side).unwrap();
-            let compile = |mode: Mode| match backend.compile(name, "probe.tsx", source, mode) {
-                Ok(code) => format!("{code}{footer}"),
-                Err(error) => panic!("{name}: compile: {error}"),
-            };
-            input.push(serde_json::json!({
+            let compile_with =
+                |mode: Mode, footer: &str| match backend.compile(name, "probe.tsx", source, mode) {
+                    Ok(code) => format!("{code}{}", footer.replace("@MARKS@", &marks)),
+                    Err(error) => panic!("{name}: compile: {error}"),
+                };
+            let compile = |mode: Mode| compile_with(mode, &footer);
+            let mut case = serde_json::json!({
                 "key": name,
                 "env": env,
                 "client": compile(Mode::Dom),
                 "hydrate": compile(Mode::DomHydratable),
                 "server": compile(Mode::Ssr),
-            }));
+            });
+            if rehydrate {
+                case["ssr"] = compile_with(Mode::SsrHydratable, SSR_FOOTER).into();
+                case["rehydrate"] = compile_with(Mode::DomHydratable, REHYDRATE_FOOTER).into();
+            }
+            input.push(case);
         }
     }
     let mut child = std::process::Command::new("node")
@@ -829,6 +1157,8 @@ fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
             client: strings(result, "client"),
             hydrate: strings(result, "hydrate"),
             server: strings(result, "server"),
+            ssr: strings(result, "ssr"),
+            rehydrate: strings(result, "rehydrate"),
             errors: strings(result, "errors"),
         })
         .collect()
@@ -914,4 +1244,10 @@ fn completes_holds_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn executes_holds_at_runtime() {
     check(EXECUTES, Fact::Executes);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn anchors_hold_at_runtime() {
+    check_anchors();
 }
