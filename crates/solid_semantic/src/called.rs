@@ -72,9 +72,12 @@ const CROSSING: [&str; 3] = ["use server", "use client", "callee"];
 
 const BUILDS: [(u8, Mode); 2] = [(1, Mode::Client), (2, Mode::Server)];
 
-/// Whether `info`'s every way to run is one of its sites.
-fn closed(info: &FnInfo) -> bool {
-    info.kind == FunctionKind::Function && info.escape.is_none() && info.node.is_some()
+/// Whether `info`'s every way to run is one of its sites; with `unloaded`, an export is not one
+/// (nothing imports a module whose body never completes).
+fn closed(info: &FnInfo, unloaded: bool, exported_only: bool) -> bool {
+    info.kind == FunctionKind::Function
+        && (info.escape.is_none() || (unloaded && exported_only))
+        && info.node.is_some()
 }
 
 /// Whether `program` holds a directive but `"use strict"`, on itself or on a function's body
@@ -124,17 +127,31 @@ impl Called {
         if !modes.any_never() {
             return None;
         }
-        Called::find_every(program, modes, calls, directive)
+        Called::find_inner(program, modes, calls, directive, false)
     }
 
     /// [`Called::find`] in a module the mode facts rule nothing out in too: a function that
     /// does not escape and has no site is never run (research D0). Asked on demand, for a
     /// question that needs it (`solid_check`'s `CheckCx::dead`).
+    ///
+    /// A module whose body never completes in a build ([`Modes::load`]: it certainly throws at
+    /// load, research D2) is never imported there: an export is then no way to run (the
+    /// converse of ruling L).
     pub fn find_every(
         program: &Program<'_>,
         modes: &Modes,
         calls: &Calls,
         directive: Known<Option<&str>>,
+    ) -> Option<Called> {
+        Called::find_inner(program, modes, calls, directive, true)
+    }
+
+    fn find_inner(
+        program: &Program<'_>,
+        modes: &Modes,
+        calls: &Calls,
+        directive: Known<Option<&str>>,
+        load: bool,
     ) -> Option<Called> {
         let source = program.source_text;
         if calls.opaque() || CROSSING.iter().any(|text| source.contains(text)) {
@@ -170,13 +187,15 @@ impl Called {
         }
         let mut never = vec![0u8; count];
         for (bit, mode) in BUILDS {
+            let unloaded = load && modes.load().of(mode) == Run::Never;
+            let closed = |id: FnId| closed(calls.get(id), unloaded, calls.exported_only(id));
             let open = |site: &crate::calls::Site| modes.of(site.span).of(mode) != Run::Never;
             // The sites not yet ruled out, for each function whose every way to run is one.
             let mut pending = vec![0u32; count];
             let mut work = Vec::new();
             for id in calls.ids() {
                 solid_kernel::work::tick();
-                if !closed(calls.get(id)) {
+                if !closed(id) {
                     continue;
                 }
                 let left = calls.sites(id).iter().filter(|site| open(site)).count() as u32;
@@ -198,7 +217,7 @@ impl Called {
                     for site in calls.sites_from(function) {
                         solid_kernel::work::tick();
                         let to = site.to.index();
-                        if open(site) && closed(calls.get(site.to)) && never[to] & bit == 0 {
+                        if open(site) && closed(site.to) && never[to] & bit == 0 {
                             pending[to] -= 1;
                             if pending[to] == 0 {
                                 work.push(site.to);

@@ -70,6 +70,11 @@ fn answers(body: &str) -> Vec<String> {
     .collect()
 }
 
+/// A helper `f` with `body`, called by `<App>`.
+fn helper(body: &str) -> String {
+    format!("function f() {{ {body} }}\nexport function App() {{ f(); return <p />; }}")
+}
+
 /// `<App>` returning `jsx` (with `before` in its body).
 fn app(before: &str, jsx: &str) -> String {
     format!("export function App() {{ {before} return <div>{jsx}</div>; }}")
@@ -231,6 +236,67 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("isServer", "export function App() { if (isServer) { void \"@a\"; } return <p />; }".to_owned(), vec!["a D - (reach D -)"]),
         // Not in a module Solid's transform does not compile.
         ("twin other jsx runtime", format!("/** @jsxImportSource react */\n{}", show("when={false}")), vec!["a - -"]),
+        // A static marker the compiler may read, whichever it is: passed as it is (N1).
+        ("twin marked child", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin marked child, spaced", app("const g = (x) => x;", "<Show when={false}>{/* @once */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin marked child, then a note", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ /* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin marked child, after a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ /*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("unmarked child, a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ g(\"@a\")}</Show>"), vec!["a D D"]),
+        ("twin marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>"), vec!["a - -"]),
+        // D2: a certain throw ends the path.
+        ("null.x", helper("null.x; void \"@a\";"), vec!["a D D"]),
+        ("null[k]", helper("(null)[0]; void \"@a\";"), vec!["a D D"]),
+        ("undefined.x", helper("undefined.x; void \"@a\";"), vec!["a D D"]),
+        ("void null.x", helper("void null.x; void \"@a\";"), vec!["a D D"]),
+        ("typeof null.x", helper("typeof null.x; void \"@a\";"), vec!["a D D"]),
+        ("null.x in an argument", helper("console.log(null.x, () => \"@a\"); void \"@b\";"), vec!["a D D", "b D D"]),
+        ("twin null?.x", helper("null?.x; void \"@a\";"), vec!["a - -"]),
+        ("twin typeof undeclared", helper("typeof undeclared; void \"@a\";"), vec!["a - -"]),
+        ("twin undefined declared", helper("const undefined = { x: 1 }; undefined.x; void \"@a\";"), vec!["a - -"]),
+        ("twin null.x in an arm", helper("const c = Math.random() > 2; c ? null.x : 0; void \"@a\";"), vec!["a - -"]),
+        ("twin null.x in a callback", helper("const g = () => { null.x; }; void \"@a\";"), vec!["a - -"]),
+        ("twin null.x in a class field", helper("class K { x = null.x; } void \"@a\";"), vec!["a - -"]),
+        ("twin null.x in a for-in target", helper("for (null.x.y in {}) {} void \"@a\";"), vec!["a - -"]),
+        ("twin null.x in a destructuring target", helper("[null.x.y] = [Math.random() < 2 ? \"@a\" : 0];"), vec!["a - -"]),
+        ("twin null.x in a native element", "export function App() { return <div>{null.x}{\"@a\"}</div>; }".to_owned(), vec!["a - -"]),
+        ("twin null.x caught", helper("try { null.x; } catch {} void \"@a\";"), vec!["a - -"]),
+        ("null.x in try", helper("try { null.x; void \"@a\"; } catch {} void \"@b\";"), vec!["a D D", "b - -"]),
+        // Not a TDZ read: Vite's default build (Rolldown) deletes it, and what follows runs.
+        ("twin TDZ", helper("x; void \"@a\"; let x = 1;"), vec!["a - -"]),
+        ("twin TDZ in a block", helper("{ typeof x; void \"@a\"; const x = 1; }"), vec!["a - -"]),
+        ("twin a helper whose TDZ read throws", "function boom() { x(); const x = () => 1; }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin a module whose TDZ read throws at load", "export function App() { void \"@a\"; return <p />; }\n{ y; let y; }".to_owned(), vec!["a - -"]),
+        ("twin TDZ in a function called later", helper("const g = () => x; let x = 1; g(); void \"@a\";"), vec!["a - -"]),
+        ("twin a parameter default naming the body's binding", "const x = 0;\nfunction f(a = (x, (() => { void \"@a\"; })())) { let x = 1; return a; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("delete null.x", helper("delete null.x; void \"@a\";"), vec!["a D D"]),
+        ("twin TDZ in a namespace", "namespace N { x; void \"@a\"; export const x = 1; }\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin TDZ at the module's scope", "x; void \"@a\"; let x = 1;\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("throwing helper", "const boom = () => { throw new Error(\"boom\"); };\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("throwing helper declared after", "function f() { boom(); void \"@a\"; }\nfunction boom() { null.x; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("throwing helper, an expression body", "const boom = () => null.x;\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("twin helper that may return", "const boom = (c) => { if (c) return 1; throw new Error(\"boom\"); };\nfunction f() { boom(true); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin async helper", "const boom = async () => { throw new Error(\"boom\"); };\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin reassigned helper", "let boom = () => { throw new Error(\"boom\"); };\nboom = () => 0;\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin a helper holding a directive", "function boom() { \"use server\"; throw new Error(\"boom\"); }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin two levels", "const boom = () => { throw new Error(\"boom\"); };\nconst wrap = () => { boom(); };\nfunction f() { wrap(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("throwing IIFE", helper("(() => { throw new Error(\"boom\"); })(); void \"@a\";"), vec!["a D D"]),
+        ("twin throwing IIFE caught", helper("try { (() => { throw new Error(\"boom\"); })(); } catch {} void \"@a\";"), vec!["a - -"]),
+        ("a call after the throw never runs", "const g = () => { void \"@a\"; };\nfunction f() { null.x; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        // A component tag that certainly throws (one defined in a function: solid-refresh may
+        // register a top-level one, and its proxy runs it in a memo).
+        ("throwing tag before a sibling", "export function App() { const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nreturn <div><Boom /><C /></div>; }".to_owned(), vec!["a D D"]),
+        ("throwing tag in a component's children", "export function App() { const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nreturn <Show when={true}><Boom />x<C /></Show>; }".to_owned(), vec!["a D D"]),
+        ("throwing tag as a statement", "export function App() { const Boom = () => { throw new Error(\"boom\"); }; const b = <Boom />; void \"@a\"; return b; }".to_owned(), vec!["a D D"]),
+        ("twin throwing tag after", "export function App() { const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nreturn <div><C /><Boom /></div>; }".to_owned(), vec!["a - -"]),
+        ("twin throwing tag in another parent", "export function App() { const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nreturn <div><p><Boom /></p><C /></div>; }".to_owned(), vec!["a - -"]),
+        ("twin a top-level throwing tag (refresh)", "const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nexport function App() { return <div><Boom /><C /></div>; }".to_owned(), vec!["a - -"]),
+        ("twin a top-level throwing component called (refresh)", "function Boom() { throw new Error(\"boom\"); }\nfunction f() { Boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("a top-level throwing helper, lower case", "function boom() { throw new Error(\"boom\"); }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("module throws at load", "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load on the server", "export function App() { void \"@a\"; return <p />; }\nif (isServer) throw new Error(\"client only\");".to_owned(), vec!["a - D"]),
+        ("twin module that loads", "export function App() { void \"@a\"; return <p />; }\nnull?.x;".to_owned(), vec!["a - -"]),
+        ("twin export called before the throw", "export function App() { void \"@a\"; return <p />; }\nApp();\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin export passed before the throw", "export function App() { void \"@a\"; return <p />; }\nsetTimeout(App);\nnull.x;".to_owned(), vec!["a - -"]),
     ]
 }
 
@@ -311,4 +377,53 @@ fn dead_is_linear() {
         });
     }
     assert_eq!(answers(&nested(256)), ["a - -"], "past the depth gate");
+}
+
+/// The cost of certain throws (D2): two walks and the call graph, linear whatever the number of
+/// throwing helpers, of siblings after a throwing tag, or of reads of `null`.
+#[test]
+fn dead_throws_is_linear() {
+    use support::scaling::assert_linear;
+    // n helpers that throw, each called by its own function, a marker after each call.
+    let helpers = |n: usize| {
+        let mut source = String::new();
+        for k in 0..n {
+            source.push_str(&format!(
+                "const boom{k} = () => {{ null.x; }};\nfunction f{k}() {{ boom{k}(); void \"@h{k}\"; }}\n"
+            ));
+        }
+        let calls: String = (0..n).map(|k| format!("f{k}();")).collect();
+        format!("{source}export function App() {{ {calls} return <p />; }}")
+    };
+    // A tag that throws, then n component siblings, each holding a marker.
+    let siblings = |n: usize| {
+        let components: String = (0..n)
+            .map(|k| format!("const C{k} = () => {{ void \"@c{k}\"; return <i />; }};\n"))
+            .collect();
+        let tags: String = (0..n).map(|k| format!("<C{k} />")).collect();
+        format!(
+            "export function App() {{ const Boom = () => {{ throw new Error(\"boom\"); }};\n{components}return <div><Boom />{tags}</div>; }}"
+        )
+    };
+    // n reads of `null`, each followed by a marker, in one function.
+    let reads = |n: usize| {
+        let reads: String = (0..n)
+            .map(|k| format!("null.x{k}; void \"@t{k}\";"))
+            .collect();
+        format!("function f() {{ {reads} }}\nexport function App() {{ f(); return <p />; }}")
+    };
+    for (name, n, prepare) in [
+        (
+            "dead: n throwing helpers",
+            32,
+            &helpers as &dyn Fn(usize) -> String,
+        ),
+        ("dead: n siblings after a throwing tag", 32, &siblings),
+        ("dead: n reads of null", 32, &reads),
+    ] {
+        assert_linear(name, n, prepare, |source| {
+            let found = answers(source);
+            assert!(found.iter().all(|line| line.ends_with(" D D")), "{found:?}");
+        });
+    }
 }
