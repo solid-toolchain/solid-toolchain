@@ -359,19 +359,25 @@ fn follows_re_export_chains_and_stars() {
 
 #[test]
 fn a_dependency_edit_reruns_only_cross_module_results() {
+    // The single-file report is one whose facts read nothing of the imports (`self-closing-comp`):
+    // a rule asking the mode or dead-code facts reads the imports' constants, and its results
+    // are recomputed when they change (`solid/no-destructure` since #262).
     let mut p = checked(&[
         ("/src/state.ts", STATE),
         ("/src/barrel.ts", "export * from './state';\n"),
         (
             "/src/view.tsx",
             "import { count } from './barrel';\n\
-             export const V = ({ a }) => <a data-title={count}>{a}</a>;\n",
+             export const V = () => <a data-title={count}></a>;\n",
         ),
     ]);
     let view = id(&p, "/src/view.tsx");
     let analysis = Arc::clone(p.analysis(view).unwrap());
     let local = p.local_diagnostics(view).to_vec();
-    assert!(local.iter().any(|d| d.code == "solid/no-destructure"));
+    assert!(
+        local.iter().any(|d| d.code == "solid/self-closing-comp"),
+        "{local:?}"
+    );
     assert_eq!(flagged(&p, "/src/view.tsx"), ["count"]);
 
     // A body edit of the dependency: its summary holds, the view is not even dirty.

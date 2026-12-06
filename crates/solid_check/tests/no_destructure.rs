@@ -183,7 +183,7 @@ fn hoc_argument_is_a_component() {
 #[test]
 fn a_props_value_destructured_and_read_in_jsx() {
     // smail's `Mailbox`: an object of accessors passed as one prop, destructured once.
-    let source = "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const { inbox, address, pending } = props.inbox;\n  const busy = () => pending() !== null;\n  return <Show when={address()}>{inbox().status}{busy()}</Show>;\n}";
+    let source = "import { Show } from 'solid-js';\nexport function Mailbox(props) {\n  const { inbox, address, pending } = props.inbox;\n  const busy = () => pending() !== null;\n  return <Show when={address()}>{inbox().status}{busy()}</Show>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["{ inbox, address, pending }"]);
     assert!(
@@ -263,7 +263,7 @@ fn a_called_local_stays_unbound() {
 #[test]
 fn a_props_value_destructured_forms() {
     // An array pattern, a string key, a shorthand use, a merged props object.
-    let source = "import { merge } from 'solid-js';\nfunction List(_props) {\n  const props = merge({ items: [] }, _props);\n  const [first, second] = props.items;\n  const { 'aria-label': label, tone } = props.style.text;\n  return <ul aria-label={label} style={{ tone }}>{first}{second.name}</ul>;\n}";
+    let source = "import { merge } from 'solid-js';\nexport function List(_props) {\n  const props = merge({ items: [] }, _props);\n  const [first, second] = props.items;\n  const { 'aria-label': label, tone } = props.style.text;\n  return <ul aria-label={label} style={{ tone }}>{first}{second.name}</ul>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(
         spans(source, &diagnostics),
@@ -348,15 +348,15 @@ fn a_props_value_destructured_not_reported() {
 fn the_props_object_derived_by_solid() {
     for (source, span) in [
         (
-            "import { merge } from 'solid-js';\nfunction A(_props) { const props = merge({ a: 1 }, _props); const { a } = props; return <i>{a}</i>; }",
+            "import { merge } from 'solid-js';\nexport function A(_props) { const props = merge({ a: 1 }, _props); const { a } = props; return <i>{a}</i>; }",
             "{ a }",
         ),
         (
-            "import { splitProps } from 'solid-js';\nfunction A(props) { const [local, rest] = splitProps(props, ['a']); const { a } = local; return <i {...rest}>{a}</i>; }",
+            "import { splitProps } from 'solid-js';\nexport function A(props) { const [local, rest] = splitProps(props, ['a']); const { a } = local; return <i {...rest}>{a}</i>; }",
             "{ a }",
         ),
         (
-            "import { omit } from 'solid-js';\nfunction A(props) { const rest = omit(props, 'a'); const { b } = rest; return <i>{b}</i>; }",
+            "import { omit } from 'solid-js';\nexport function A(props) { const rest = omit(props, 'a'); const { b } = rest; return <i>{b}</i>; }",
             "{ b }",
         ),
     ] {
@@ -403,7 +403,7 @@ fn a_parameter_named_props_and_a_string_key() {
 #[test]
 fn called_directly_with_reactive_props_still_reports() {
     for source in [
-        "import { createSignal } from 'solid-js';\nfunction Card({ value }) { return <p>{value}</p>; }\nfunction App() { const [n, setN] = createSignal(1); const node = Card({ get value() { return n(); } }); return node; }",
+        "import { createSignal } from 'solid-js';\nfunction Card({ value }) { return <p>{value}</p>; }\nexport function App() { const [n, setN] = createSignal(1); const node = Card({ get value() { return n(); } }); return node; }",
         "function Card({ title }) { return <h1>{title}</h1>; }\nexport function Outer(props) { return Card(props); }",
         "function Card({ title }) { return <h1>{title}</h1>; }\nexport function Outer(props) { return Card({ ...props }); }",
         // Called with a fresh literal, and also rendered or passed on.
@@ -1025,8 +1025,9 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
                 0,
             ),
         ] {
+            // No render site seen: exported (one nothing renders never runs, #262).
             let site = if tag.is_empty() {
-                String::new()
+                "\nexport { A };".to_owned()
             } else {
                 signal_site(tag)
             };
@@ -1179,9 +1180,8 @@ fn a_path_not_proven_plain_data_withholds_the_member_fix() {
     let app = |tag: &str| format!("\nexport const App = () => {tag};");
     // Withheld for both locals.
     for site in [
-        // No render site seen: an exported component, or one nothing renders.
+        // No render site seen: an exported component.
         "\nexport { Mailbox };".to_owned(),
-        String::new(),
         // #195: two props alias one object; a parent closure mutates it.
         app("<Mailbox inbox={BOX} target={BOX} />"),
         app("<Mailbox inbox={BOX} bump={() => { BOX.value = { text: 'after' }; }} />"),
@@ -1208,6 +1208,8 @@ fn a_path_not_proven_plain_data_withholds_the_member_fix() {
         assert_eq!(fixes(shallow, &site), [0], "{site}");
         assert_eq!(fixes(deep, &site), [0], "{site}");
     }
+    // One nothing renders never runs: not reported (#262).
+    assert!(fixes(shallow, "").is_empty());
     // The last value changing (a getter), the path's objects literals: the shallow local's
     // value is not the same at every read; the deep one's object is built again at each.
     let site = app("<Mailbox inbox={{ value: { text: t() } }} />");
@@ -1559,5 +1561,206 @@ fn a_handler_read_of_a_signal_key_or_a_ref_withholds_the_fix() {
         "function Panel({ r, open }) { return <Child ref={r}>{open}</Child>; }",
     ] {
         assert_eq!(fixes(body, element), [0], "{body}");
+    }
+}
+
+/// #262, ruling M: reported unless the facts prove the destructuring never runs in either build
+/// (`CheckCx::dead`); silent, so never fixed, there. Each dead form beside a twin a token apart
+/// that runs, reported. `solid_equiv/tests/no_destructure.rs` (`dead_forms_never_destructure`)
+/// runs each under Solid 2.0.4. (forms, dead, twin): `TAG` renders the component, `PRE` is the
+/// body's code before the destructuring (B, M), `POST` the module's end.
+const DEAD_FORMS: &[(&str, [&str; 4], [&str; 4])] = &[
+    // S1, Solid's control flow with a literal condition, a folded path, code after `return`.
+    (
+        "PBM",
+        ["", "", "<Show when={false}>TAG</Show>", ""],
+        ["", "", "<Show when={true}>TAG</Show>", ""],
+    ),
+    (
+        "PBM",
+        ["", "", "{false && TAG}", ""],
+        ["", "", "{true && TAG}", ""],
+    ),
+    (
+        "P",
+        ["", "", "{false ? TAG : null}", ""],
+        ["", "", "{true ? TAG : null}", ""],
+    ),
+    (
+        "P",
+        [
+            "",
+            "",
+            "<Switch><Match when={false}>TAG</Match></Switch>",
+            "",
+        ],
+        [
+            "",
+            "",
+            "<Switch><Match when={true}>TAG</Match></Switch>",
+            "",
+        ],
+    ),
+    (
+        "BM",
+        ["", "return;", "TAG", ""],
+        ["", "if (false) return;", "TAG", ""],
+    ),
+    (
+        "B",
+        ["", "if (true) return null;", "TAG", ""],
+        ["", "if (false) return null;", "TAG", ""],
+    ),
+    // S2, after a certain throw: in the component, in a helper it calls, in its parent, in the
+    // module.
+    (
+        "BM",
+        ["", "null.x;", "TAG", ""],
+        ["", "void null;", "TAG", ""],
+    ),
+    (
+        "B",
+        ["", "throw new Error(\"x\");", "TAG", ""],
+        ["", "if (false) throw new Error(\"x\");", "TAG", ""],
+    ),
+    (
+        "BM",
+        [
+            "const boom = () => { throw new Error(\"x\"); };",
+            "boom();",
+            "TAG",
+            "",
+        ],
+        [
+            "const boom = () => { if (false) throw new Error(\"x\"); };",
+            "boom();",
+            "TAG",
+            "",
+        ],
+    ),
+    ("P", ["", "", "APP_NULL", ""], ["", "", "APP_VOID", ""]),
+    (
+        "P",
+        ["", "", "TAG", "null.x;"],
+        ["", "", "TAG", "void null;"],
+    ),
+    // S3, never rendered: by no one, under a wrapper that drops its children, an empty
+    // `<For>`, a function never called.
+    ("PBM", ["", "", "", ""], ["", "", "TAG", ""]),
+    (
+        "PB",
+        ["const Wrap = (p) => <div />;", "", "<Wrap>TAG</Wrap>", ""],
+        [
+            "const Wrap = (p) => <div>{p.children}</div>;",
+            "",
+            "<Wrap>TAG</Wrap>",
+            "",
+        ],
+    ),
+    (
+        "PB",
+        ["", "", "<For each={[]}>{() => TAG}</For>", ""],
+        ["", "", "<For each={[1]}>{() => TAG}</For>", ""],
+    ),
+    (
+        "PB",
+        ["const make = () => TAG;", "", "", ""],
+        ["const make = () => TAG;", "", "{make()}", ""],
+    ),
+];
+
+/// The probe of [`DEAD_FORMS`] in `form` (`P` the parameter, `B` the props object in the body,
+/// `M` a prop's value in the body).
+fn dead_form_probe(form: char, [module, pre, app, post]: [&str; 4]) -> String {
+    let tag = if form == 'M' {
+        "<C inbox={{ value: n() }} />"
+    } else {
+        "<C label={n()} />"
+    };
+    let component = match form {
+        'P' => "const C = ({ label }) => {\n  return <div>{label}</div>;\n};".to_owned(),
+        'B' => format!(
+            "const C = (props) => {{\n  {pre}\n  const {{ label }} = props;\n  return <div>{{label}}</div>;\n}};"
+        ),
+        _ => format!(
+            "const C = (props) => {{\n  {pre}\n  const {{ value }} = props.inbox;\n  return <div>{{value}}</div>;\n}};"
+        ),
+    };
+    let app = match app {
+        "APP_NULL" => {
+            "export const App = () => {\n  null.x;\n  return <main>TAG</main>;\n};".to_owned()
+        }
+        "APP_VOID" => {
+            "export const App = () => {\n  void null;\n  return <main>TAG</main>;\n};".to_owned()
+        }
+        app => format!(
+            "export const App = () => <main>{app}<button onClick={{() => setN(\"c\")}}>w</button></main>;"
+        ),
+    };
+    format!(
+        "// @ts-nocheck\nimport {{ createSignal, For, Match, Show, Switch }} from \"solid-js\";\nconst [n, setN] = createSignal(\"a\");\n{module}\n{component}\n{app}\n{post}\n"
+    )
+    .replace("TAG", tag)
+}
+
+#[test]
+fn code_that_never_runs_is_not_reported() {
+    for (forms, dead, twin) in DEAD_FORMS {
+        for form in forms.chars() {
+            let source = dead_form_probe(form, *dead);
+            assert_eq!(check(RULE, &source), [], "{source}");
+            let source = dead_form_probe(form, *twin);
+            let pattern = if form == 'M' {
+                "{ value }"
+            } else {
+                "{ label }"
+            };
+            assert_eq!(spans(&source, &check(RULE, &source)), [pattern], "{source}");
+        }
+    }
+    // Still reported where no fact proves the destructuring never runs (the bank audit's
+    // probes, each never run under Solid 2.0.4): a TDZ read before it (Vite's default build
+    // deletes it), a sibling component that throws (solid-refresh may catch it in development),
+    // and a component only the server or only the client renders, which reads its props once
+    // there.
+    for (form, source) in [
+        (
+            'B',
+            dead_form_probe('B', ["", "later;", "TAG", ""])
+                .replace("return <div>", "const later = 1;\n  return <div>"),
+        ),
+        (
+            'P',
+            dead_form_probe(
+                'P',
+                [
+                    "const Boom = () => { throw new Error(\"x\"); };",
+                    "",
+                    "<Boom />TAG",
+                    "",
+                ],
+            ),
+        ),
+        (
+            'P',
+            dead_form_probe('P', ["", "", "{isServer ? TAG : null}", ""]).replace(
+                "const [n",
+                "import { isServer } from \"@solidjs/web\";\nconst [n",
+            ),
+        ),
+        (
+            'B',
+            dead_form_probe('B', ["", "", "{!isServer ? TAG : null}", ""]).replace(
+                "const [n",
+                "import { isServer } from \"@solidjs/web\";\nconst [n",
+            ),
+        ),
+    ] {
+        let pattern = if form == 'M' {
+            "{ value }"
+        } else {
+            "{ label }"
+        };
+        assert_eq!(spans(&source, &check(RULE, &source)), [pattern], "{source}");
     }
 }
