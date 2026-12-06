@@ -593,7 +593,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build the mode
   facts do not rule out; the value from the compiler's folded text, the printed text of a
   constant, or the constants' known start (`Values::prefix`). No fix; nothing TypeScript
-  rejects; not a component's prop nor an imported constant.
+  rejects; a component's prop only as a string written at the site, forwarded unchanged and
+  unconditionally; not an imported constant.
 - `solid/no-boolean-enumerated-attribute`: a boolean on `draggable` (`true` bare or `{true}`,
   `{false}`; the constants' attribute value, `CheckCx::attribute_value`) on an HTML element by
   the parser's breakout list (`solid_plan::breaks_out`, not a universal tag), where the state
@@ -834,22 +835,33 @@ every one tested reported and not reported, every fix applied and re-checked):
   a `createRoot` callback and what it calls), code whose timing the facts do not show (a
   callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
   module that may be a classic script.
-  A second kind: a source read after an `await` in an async computation (the `async` compute
-  function written in place in a proven `createMemo`, `createEffect` or `createRenderEffect`):
-  in its own code (not a callback, a nested function or JSX), in a top-level statement after
-  one that awaits whenever it completes (`await x;`, `const v = await x;`), a signal's call
-  whose setter is used, a memo's call that changes (`Calls::changes`, `Timing::changes`), a
-  store's member at a path the module writes, a rendered component's prop (not one constant at
-  every render site, `CheckCx::parameter_member_constant`); not when the code
-  before the `await` may read the same source under any name (Solid tracks the source, not the
-  name): it names the binding or a plain alias of it (`const q = props`, `const get = s`:
-  `Calls::canonical`), or may run code the module declares: calls it (a derived function, a
-  helper, a memo, a local object's method) or reads a member of a non-source binding it declares
-  (a getter, a `merge`/`omit` props object's); not an import's or a global's, unless the source
-  escaped the module (it, or a function that reads it, is passed, stored, returned, exported or
-  handed to a component's props; for a store, also a member of it passed on, not only converted:
-  a nested proxy; `Calls::escaped_sources`), when code the module does not see
-  may read it. Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
+  A second kind: a signal read after an `await` in an async computation (the `async` compute
+  function written in place in a proven `createMemo`, `createEffect` or `createRenderEffect`
+  created by a top-level statement of a component's body): in its own code (not a callback, a
+  nested function or JSX), in a top-level statement after one that awaits whenever it completes
+  (`await x;`, `const v = await x;`), a call of the accessor of a signal the same body creates
+  before it (`const [s, setS] = createSignal(literal);`, a top-level statement, no options), its
+  getter handed to no one (`CheckCx::escaped`; every use a direct call outside a component's
+  props) and its setter only called, in a native element's event handler's own code, with a
+  primitive literal other than the initial one. Not a prop's member, a store's or a memo's: a
+  tracker outside the component may recreate it. Not when the code before the `await` reads
+  anything tracked (a source read there may be written with the one read after it): the effects
+  oracle (`CheckCx::effects`, every build) follows that code to the `await` and accepts only a
+  read of a binding it does not prove initialized, which names it (with its plain alias:
+  `Calls::canonical`; a read rooted at either is silent); any other step (an accessor's call, a
+  member read, any call, code the module does not see, a conversion, JSX, a class, a loop,
+  `try`, an undecided branch, an `await` of another value; also a compute function whose
+  parameters are not plain names) silences the computation. Only a read the client build runs
+  whenever the body runs to it (`CheckCx::reach`: not after an unconditional `return`, nor in a
+  branch the mode facts rule out or do not decide); never in a module that may rerun the
+  computation by hand (Solid's `refresh` or `Errored` imported under any name, `Errored`
+  unbound, a Solid namespace, the memo's binding escaped or not plain). And main's walk of the
+  code before the `await` (nested functions included, at most 256 nodes, no code of the
+  module's run, the accessor never named): every report is one `main` makes. Known false
+  reports (pre-existing on `main`, #246): a helper that throws after the computation, the writer
+  never mounted or under `<Show when={false}>`, the memo never read, the writer `disabled`, a
+  `ref` that stops the click, a read that does not change the value.
+  Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
   A third kind: a member of a rendered component's props object (the parameter, `merge`/`omit`
   of it, an alias) assigned or updated, the object itself the target's object (not a member of a
   member, `delete` or a destructuring target, nor a write the modes fact proves never runs in

@@ -797,7 +797,7 @@ fn unchanged_values_not_reported() {
     }
     // An async memo that reads its source only after its `await` never runs again: `late` is
     // no stale capture. The read itself is the after-`await` kind's report, and the only one.
-    let source = "import { createSignal, createMemo } from 'solid-js';\nconst [s, setS] = createSignal('OLD');\nexport const write = () => setS('NEW');\nexport function Probe() { const m = createMemo(async () => { await 0; return s(); }); const late = m(); return <button onClick={() => log(late)} />; }";
+    let source = "import { createSignal, createMemo } from 'solid-js';\nexport function Probe() { const [s, setS] = createSignal('OLD'); const m = createMemo(async () => { await 0; return s(); }); const late = m(); return <button onClick={() => { setS('NEW'); log(late); }} />; }";
     assert_eq!(after_await(source), ["s()"]);
     assert_eq!(check(RULE, source).len(), 1);
     // The same shapes at a path the module writes.
@@ -1380,38 +1380,55 @@ fn after_await(source: &str) -> Vec<String> {
 
 const AWAIT_PRELUDE: &str = "import { createSignal, createMemo, createEffect, createRenderEffect, createStore } from 'solid-js';\nconst [s, setS] = createSignal(1);\nconst [k] = createSignal(1);\nconst [st, setSt] = createStore({ v: 1, w: 1 });\nconst mm = createMemo(() => s() + 1);\nexport const write = () => { setS(2); setSt((d) => { d.v = 2; }); };\n";
 
+/// The signal the after-`await` tests read: created by a top-level statement of the
+/// component's body (`LOCAL`), written only by a native element's event handler (`WRITER`).
+const LOCAL: &str = "const [s, setS] = createSignal(1);";
+const WRITER: &str = "<button onClick={() => setS(2)} />";
+
 #[test]
 fn reads_after_await_reported() {
     let source = format!(
         "{AWAIT_PRELUDE}export function Data(props) {{
+  {LOCAL}
   const data = createMemo(async () => {{
-    const response = await fetch('/api');
-    if (response.ok) return s() + props.suffix;
-    return st.v + mm() + (await response.json())[props.key];
+    const response = await null;
+    return s() + String(response);
+  }});
+  const more = createMemo(async () => {{
+    await null;
+    return props.suffix + st.v + props.key + mm();
   }});
   createEffect(async () => {{ await null; return s(); }}, (v) => console.log(v));
-  createRenderEffect(async function () {{ await 1; return props.p; }}, (v) => console.log(v));
-  return <p>{{data()}}</p>;
+  createRenderEffect(async function () {{ await 1; return s(); }}, (v) => console.log(v));
+  return <p>{{data()}}{{more()}}{WRITER}</p>;
 }}
 export const App = () => <Data />;"
     );
-    assert_eq!(
-        after_await(&source),
-        [
-            "s()",
-            "props.suffix",
-            "st.v",
-            "mm()",
-            "props.key",
-            "s()",
-            "props.p"
-        ]
-    );
+    // A signal's read only: not a prop's, a store's member, a memo's.
+    assert_eq!(after_await(&source), ["s()", "s()", "s()"]);
     let message = &check(RULE, &source)[0].message;
     assert_eq!(
         message,
         "`s()` is read after an `await`: Solid tracks an async memo's reads only until its first `await`, so this read does not make the memo run again when it changes. Read it before the first `await` (or wrap it in `untrack()` if a one-time value is meant)"
     );
+}
+
+/// Main's walk of the code before the `await` stops at 256 nodes (silent past it), which the
+/// effects oracle alone would not (round 5: C5's gain, for a later change); under it, code that
+/// runs nothing is reported, and a step that may run the module's code silences the computation.
+#[test]
+fn reads_after_await_past_a_long_prefix() {
+    for (count, last, reported) in [
+        (400, "", Vec::new()),
+        (100, "", vec!["s()"]),
+        (100, "mm()", Vec::new()),
+    ] {
+        let zeros = "0, ".repeat(count);
+        let source = format!(
+            "{AWAIT_PRELUDE}export function Data(props) {{\n  {LOCAL}\n  const m = createMemo(async () => {{ const a = [{zeros}{last}]; await null; return a.length + s(); }});\n  return <p>{{m()}}{WRITER}</p>;\n}}\nexport const App = () => <Data />;"
+        );
+        assert_eq!(after_await(&source), reported, "{count} {last}");
+    }
 }
 
 /// Research 2.2: a read after an `await` of an accessor whose source is not shown to change
@@ -1421,21 +1438,44 @@ export const App = () => <Data />;"
 #[test]
 fn reads_after_await_of_sources_not_shown_to_change() {
     let source = "import { createSignal, createOptimistic, createMemo } from 'solid-js';
-const [s, setS] = createSignal(1);
-export const write = () => setS(2);
-const [never] = createSignal(1);
-const [unused, setUnused] = createSignal(1);
-const [hopeful] = createOptimistic(1);
-const [derived] = createSignal(() => 1);
 export function Data() {
+  const [s, setS] = createSignal(1);
+  const [never] = createSignal(1);
+  const [unused, setUnused] = createSignal(1);
+  const [hopeful, setHopeful] = createOptimistic(1);
+  const [derived, setDerived] = createSignal(() => 1);
   const data = createMemo(async () => {
-    await fetch('/api');
+    await null;
     return never() + unused() + hopeful() + derived() + s();
   });
-  return <p>{data()}</p>;
+  return <p onClick={() => { setS(2); setHopeful(2); setDerived(2); }}>{data()}</p>;
 }
 export const App = () => <Data />;";
     assert_eq!(after_await(source), ["s()"]);
+}
+
+/// A computation the module can run again by hand is silent (sol round 2): Solid's `refresh`
+/// under another name, a namespace of a Solid module, a boundary's reset passed down as a prop;
+/// the same module without them is reported.
+#[test]
+fn reads_after_await_rerun_by_hand_not_reported() {
+    let body = format!(
+        "{LOCAL}\n  const m = createMemo(async () => {{ await null; return s(); }});\n  return <p>{{m()}}{WRITER}</p>;"
+    );
+    for imports in [
+        "import { refresh as again } from 'solid-js';",
+        "import * as solid from 'solid-js';",
+        "import { Errored } from 'solid-js';\nfunction Retry(p) { return <button onClick={() => p.reset()} />; }\nexport const Guard = () => <Errored fallback={(e, reset) => <Retry reset={reset} />}><Data /></Errored>;",
+    ] {
+        let source = format!(
+            "{AWAIT_PRELUDE}{imports}\nexport function Data(props) {{\n  {body}\n}}\nexport const App = () => <Data />;"
+        );
+        assert_eq!(after_await(&source), Vec::<String>::new(), "{imports}");
+    }
+    let source = format!(
+        "{AWAIT_PRELUDE}export function Data(props) {{\n  {body}\n}}\nexport const App = () => <Data />;"
+    );
+    assert_eq!(after_await(&source), ["s()"]);
 }
 
 #[test]
@@ -1504,66 +1544,141 @@ fn reads_after_await_not_reported() {
         // through a local component's props that pass it on.
         "register(st.list); const m = createMemo(async () => { await load(); return 'n' + st.v; });",
         "const Pass = (p) => { register(p.list); return <i />; }; const el = <Pass list={st.list} />; const m = createMemo(async () => { await load(); return 'n' + st.v; });",
+        // What the effects oracle stops at before the `await` (CheckCx::effects): a step it
+        // does not prove runs no code of the module's. A conversion (`+`, a template's
+        // substitution, a computed key) may run a `valueOf` the module wrote.
+        "const m = createMemo(async () => { await fetch(location.href + location.hash); return s(); });",
+        "const m = createMemo(async () => { await fetch(`/api/${k()}`); return s(); });",
+        // A store's member, a prop: a store's getter, or the getter a render site wrote, may
+        // read any source.
+        "const m = createMemo(async () => { const a = st.w; await null; return a + s(); });",
+        "const m = createMemo(async () => { await fetch(props.url); return s(); });",
+        // A derived or optimistic signal's accessor runs its own function; a memo's.
+        "const [d] = createSignal(() => s()); const m = createMemo(async () => { const a = d(); await null; return a + s(); });",
+        "const [o] = createOptimistic(() => s()); const m = createMemo(async () => { const a = o(); await null; return a + s(); });",
+        // A callee that is no name; JSX; a class; a loop; `try`; a branch the modes do not
+        // fold.
+        "const m = createMemo(async () => { await (load || api.load)(); return s(); });",
+        "const m = createMemo(async () => { const el = <b />; await null; return s(); });",
+        "const m = createMemo(async () => { class C {} await null; return s(); });",
+        "const m = createMemo(async () => { for (;;) break; await null; return s(); });",
+        "const m = createMemo(async () => { try { k(); } finally {} await null; return s(); });",
+        "const m = createMemo(async () => { if (props.x) k(); await null; return s(); });",
+        // An `await` of a value the module made: resolving it reads its `then` (or a promise's
+        // `constructor`), a getter the module may have written; of an accessor's value.
+        "const t = { get then() { s(); return undefined; } }; const m = createMemo(async () => { await t; return s(); });",
+        "const m = createMemo(async () => { await k(); return s(); });",
+        // A hoisted function called before the `await` (declared after it); a parameter
+        // list with a default, which runs in the tracked part on some runs only.
+        "const m = createMemo(async () => { read(); await null; return s(); function read() { s(); } });",
+        "const m = createMemo(async (v = s()) => { await null; return v + s(); });",
+        "const m = createMemo(async ({ v }) => { await null; return v + s(); });",
+        // A source read before the `await` (an accessor called, or code the module does not
+        // see run), and after it a read that may be computed from that source: a memo's, a
+        // prop's (its render site's getter), a store's member. The computation tracks that
+        // source, so it runs again when the read changes with it (F1, F2, F4).
+        "const m = createMemo(async () => { const a = s(); await null; return a + mm(); });",
+        "const m = createMemo(async () => { const a = s(); await null; return a + props.p; });",
+        "const m = createMemo(async () => { await Promise.resolve(String(s())); return mm(); });",
+        "const m = createMemo(async () => { await fetch(String(k())); return `${st.v}`; });",
+        "const m = createMemo(async () => { await load(k()); return props.p; });",
+        "fetch(props.url); const m = createMemo(async () => { await load(); return props.p; });",
+        "const Use = (p) => <i>{'n' + p.list.length}</i>; const el = <Use list={st.list} />; const m = createMemo(async () => { await load(); return 'n' + st.v; });",
+        "register(readS); const m = createMemo(async () => { await api.load(readS); return mm(); });",
+        // A memo created and read in place before the `await` (the review's blocker): the
+        // memo's function reads the signal, and reading the memo tracks it. Through a call's
+        // value in any spelling, or handed to code the module does not see.
+        "const m = createMemo(async () => { createMemo(() => s())(); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { createMemo(() => s()).call(); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { (0, createMemo(() => s()))(); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { (() => createMemo(() => s())())(); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { api.peek(createMemo(() => s())); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { createRoot(() => s()); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { load()(); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { createMemo(() => s())?.(); await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { createMemo(() => s())`x`; await null; return 'm:' + s(); });",
+        "const m = createMemo(async () => { api.peek?.(createMemo(() => s())); await null; return 'm:' + s(); });",
+        // The self-review's aliases: a props alias, a store alias, a memo alias read after a
+        // source read before; a read under `untrack` before a prop read.
+        "const q = props; const m = createMemo(async () => { const a = s(); await null; return a + q.p; });",
+        "const q = st; const m = createMemo(async () => { const a = s(); await null; return a + q.v; });",
+        "const al = mm; const m = createMemo(async () => { const a = s(); await null; return a + al(); });",
+        "const m = createMemo(async () => { untrack(() => s()); await null; return 'm:' + props.p; });",
+        // A memo over the signal that code the module does not see may read (F7): its binding
+        // handed out, a memo made in place and handed out, a memo made in a function handed
+        // out, a memo a memo reads, a memo a component's props read; through a helper.
+        "const m = createMemo(async () => { api.peek(mm); await null; return 'm:' + s(); });",
+        "register(mm); const m = createMemo(async () => { await load(); return 'm:' + s(); });",
+        "register(createMemo(() => s())); const m = createMemo(async () => { await load(); return 'm:' + s(); });",
+        "register(() => createMemo(() => s())()); const m = createMemo(async () => { await load(); return 'm:' + s(); });",
+        "const top = createMemo(() => mm() + 1); register(top); const m = createMemo(async () => { await load(); return 'm:' + s(); });",
+        "const via = createMemo(() => readS()); register(via); const m = createMemo(async () => { await load(); return 'm:' + s(); });",
+        "const Child = (p) => { const c = createMemo(() => p.v); register(c); return <i />; }; const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return 'm:' + s(); });",
+        // Anything before the `await` that may read a tracked source silences the computation
+        // (sol round 2): a source read there may be written with the one read after it, and
+        // code the module does not see may read one. A signal's call, an import's or a
+        // global's call, member or awaited value, a read under `runWithOwner`.
+        "const m = createMemo(async () => { const a = k(); await null; return a + s(); });",
+        "const el = <button onClick={() => log(s())} />; const m = createMemo(async () => { await load(); return s(); });",
+        "const el = <p>{() => s()}</p>; const m = createMemo(async () => { await load(); return s(); });",
+        "const [t, setT] = createSignal(1); log(t()); setT(2); const m = createMemo(async () => { await load(); return t(); });",
+        "const Child = (p) => <i>{p.v}</i>; const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
+        "const m = createMemo(async () => { const c = config; await load(c); return s(); });",
+        "const m = createMemo(async () => { runWithOwner(null, () => s()); await null; return s(); });",
+        "const m = createMemo(async () => { await globalThis.ready; return s(); });",
+        "const m = createMemo(async () => { await config?.load?.(); return s(); });",
+        // Not reached in the client build: after an unconditional `return`, in a branch the
+        // mode facts rule out, in one they do not decide (sol round 2).
+        "const m = createMemo(async () => { await null; return 'OLD'; s(); });",
+        "const m = createMemo(async () => { await null; if (false) s(); return 'OLD'; });",
+        "const m = createMemo(async () => { const a = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; await null; return 'OLD'; s(); });",
+        "const m = createMemo(async () => { await null; if (k()) return s(); return 'OLD'; });",
+        // A computation the module can run again by hand (sol round 2): `refresh` imported
+        // under any name, an `Errored` boundary (imported, or the compiler's built-in), a Solid
+        // namespace; the memo handed out, or kept by no binding.
+        "const m = createMemo(async () => { await null; return s(); }); const el = <Errored fallback={(e, reset) => <Retry onRetry={reset} />}><p>{m()}</p></Errored>;",
+        "const m = createMemo(async () => { await null; return s(); }); const el = <Errored fallback='x'><p>{m()}</p></Errored>;",
+        "const m = createMemo(async () => { await null; return s(); }); register(m);",
+        "register(createMemo(async () => { await null; return s(); }));",
+        // Not a signal's read (round 4): a memo's, a prop's, a store's member.
+        "const m = createMemo(async () => { const q = props; await null; return mm(); });",
+        "const m = createMemo(async () => { const q = props; await null; return props.p; });",
+        "const m = createMemo(async () => { await null; return st.v; });",
+        // Main's walk of the code before the `await` (round 5): a function created there that
+        // names the signal, calls the module's code or reads a member of a binding it declares,
+        // even uncalled. Each is stale at run time (stale_captures), and reported once the
+        // effects oracle alone decides (C5's gains, for a later change).
+        "const m = createMemo(async () => { const later = () => s(); await null; return s(); });",
+        "const m = createMemo(async () => { function f() { return s(); } await null; return s(); });",
+        "const m = createMemo(async () => { const g = () => readS(); await null; return s(); });",
+        "const m = createMemo(async () => { const g = () => theme.x; await null; return s(); });",
     ];
     for body in silent {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ untrack, merge }} from 'solid-js';\nimport {{ register, load, api }} from './api';\nconst readS = () => s();\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ untrack, merge, createOptimistic, createRoot }} from 'solid-js';\nimport {{ register, load, api }} from './api';\nconst readS = () => s();\nconst theme = {{ x: 1 }};\nexport function Data(props) {{\n  {LOCAL}\n  {body}\n  return {WRITER};\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
     }
-    // Other sources, and globals' and imports' calls and members, before the `await` do not
-    // read these: still reported.
+    // Nothing tracked read before the `await`: reported.
     let reported = [
         (
-            "const m = createMemo(async () => { const a = k(); await null; return a + s(); });",
+            "const m = createMemo(async () => { await null; return s(); });",
             "s()",
         ),
+        // A binding only named before the `await` (the props).
         (
-            "const m = createMemo(async () => { await fetch(String(k())); return `${st.v}`; });",
-            "st.v",
-        ),
-        (
-            "const m = createMemo(async () => { await load(k()); return props.p; });",
-            "props.p",
-        ),
-        // Nothing escaped: a native handler, an inserted child, a prop's value passed on hand out
-        // no reader, and the exported component that declares a signal declares a new one when
-        // run again.
-        (
-            "const el = <button onClick={() => log(s())} />; const m = createMemo(async () => { await load(); return s(); });",
+            "const m = createMemo(async () => { const q = props; await null; return s(); });",
             "s()",
         ),
+        // Reached in the client build: a condition the mode facts fold in its favour.
         (
-            "const el = <p>{() => s()}</p>; const m = createMemo(async () => { await load(); return s(); });",
-            "s()",
-        ),
-        (
-            "const [t, setT] = createSignal(1); log(t()); setT(2); const m = createMemo(async () => { await load(); return t(); });",
-            "t()",
-        ),
-        (
-            "fetch(props.url); const m = createMemo(async () => { await load(); return props.p; });",
-            "props.p",
-        ),
-        // A store's member read as an operand, and a local component that only consumes its
-        // props' member: nothing handed out.
-        (
-            "const Use = (p) => <i>{'n' + p.list.length}</i>; const el = <Use list={st.list} />; const m = createMemo(async () => { await load(); return 'n' + st.v; });",
-            "st.v",
-        ),
-        // Passed to a local component that keeps its props: the getter stays in the module.
-        (
-            "const Child = (p) => <i>{p.v}</i>; const el = <Child v={s()} />; const m = createMemo(async () => { await load(); return s(); });",
-            "s()",
-        ),
-        (
-            "const m = createMemo(async () => { await fetch(location.href + config.base); return s(); });",
+            "const m = createMemo(async () => { await null; if (true) return s(); return 1; });",
             "s()",
         ),
     ];
     for (body, read) in reported {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ load, config }} from './load';\nexport function Data(props) {{\n  {body}\n  return <p />;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ runWithOwner }} from 'solid-js';\nimport {{ load, config }} from './load';\nexport function Data(props) {{\n  {LOCAL}\n  {body}\n  return {WRITER};\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), [read], "{body}");
     }
@@ -1848,68 +1963,93 @@ export const App = () => <Child label={{s()}} />;"
     );
 }
 
-/// Audit 3 FP-2: a props member read after an `await` is not reported when the prop is
-/// constant at every render site (`CheckCx::parameter_member_constant`).
+/// Round 4: only a signal created by a top-level statement of the same component's body before
+/// the computation, the computation itself created by a top-level statement, the signal handed
+/// to no one and written only by a native element's event handler with a literal other than its
+/// initial value. Every other shape is silent; each reported twin above differs in that alone.
 #[test]
-fn reads_after_await_of_constant_props_not_reported() {
-    let component = "function User(props) {\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\n";
-    for app in [
-        "export const App = () => <><User suffix=\"!\" b={1} /><User suffix={LABEL} /></>;",
-        "export const App = () => <For each={items()}>{(item) => <User suffix={item} />}</For>;",
-        "export const App = () => <><User suffix=\"!\" b={1} />{User({ suffix: \"?\", b: 2 })}</>;",
+fn reads_after_await_of_signals_not_local_not_reported() {
+    let memo = "const m = createMemo(async () => { await null; return s(); });";
+    // (top-level statements of `Data`'s body, the returned JSX), each silent.
+    let silent: Vec<(String, String)> = [
+        // A module-level signal, shared by two components (the prelude's `s`).
+        ("", memo.to_owned(), "<p>{m()}</p>"),
+        // Created after the computation (a TDZ binding when the memo first runs).
+        ("", format!("{memo}\n  const [s, setS] = createSignal(1);"), WRITER),
+        // `let`, options (a custom `equals`), a value not a primitive literal, a derived signal.
+        ("", "let [s, setS] = createSignal(1);\n  const m = createMemo(async () => { await null; return s(); });".to_owned(), WRITER),
+        ("", format!("const [s, setS] = createSignal(1, {{ equals: () => true }});\n  {memo}"), WRITER),
+        ("", format!("const [s, setS] = createSignal(props.p);\n  {memo}"), WRITER),
+        ("", format!("const [s, setS] = createSignal([1]);\n  {memo}"), WRITER),
+        // Not a top-level statement: in an IIFE, a callback, another computation, a branch, a
+        // JSX container, a nested function's body.
+        ("", format!("{LOCAL}\n  (() => {{ {memo} }})();"), WRITER),
+        ("", format!("{LOCAL}\n  [1].forEach(() => {{ {memo} }});"), WRITER),
+        ("", format!("{LOCAL}\n  createMemo(() => {{ s(); {memo} return 1; }});"), WRITER),
+        ("", format!("{LOCAL}\n  if (props.on) {{ {memo} }}"), WRITER),
+        ("", LOCAL.to_owned(), "<b>{createMemo(async () => { await null; return s(); })()}<button onClick={() => setS(2)} /></b>"),
+        ("", format!("{LOCAL}\n  function inner() {{ {memo} return m; }}\n  inner();"), WRITER),
+        // The getter handed out: to an import, put in a context, captured by a function that
+        // escapes.
+        ("", format!("{LOCAL}\n  register(s);\n  {memo}"), WRITER),
+        ("", format!("{LOCAL}\n  {memo}"), "<Ctx value={s}><button onClick={() => setS(2)} /></Ctx>"),
+        ("", format!("{LOCAL}\n  register(() => s());\n  {memo}"), WRITER),
+        // Passed as a local component's prop, as its value read in one, returned, aliased.
+        ("const Child = (p) => <i>{p.v()}</i>;\n", format!("{LOCAL}\n  {memo}"), "<><Child v={s} /><button onClick={() => setS(2)} /></>"),
+        ("const Child = (p) => <i>{p.v}</i>;\n", format!("{LOCAL}\n  {memo}"), "<><Child v={s()} /><button onClick={() => setS(2)} /></>"),
+        ("", format!("{LOCAL}\n  const t = s;\n  {memo}"), WRITER),
+        // The setter: passed up as a callback prop, through an arrow in a component's props,
+        // handed to an import, called from a timer, an effect, the body, a nested callback, with
+        // a function, a computed value, the initial literal; never called.
+        ("const Child = (p) => <button onClick={() => p.onSet(2)} />;\n", format!("{LOCAL}\n  {memo}"), "<Child onSet={setS} />"),
+        ("const Child = (p) => <button onClick={() => p.onSet(2)} />;\n", format!("{LOCAL}\n  {memo}"), "<Child onSet={(v) => setS(v)} />"),
+        ("", format!("{LOCAL}\n  register(setS);\n  {memo}"), WRITER),
+        ("", format!("{LOCAL}\n  {memo}\n  setTimeout(() => setS(2));"), "<p />"),
+        ("", format!("{LOCAL}\n  {memo}\n  createEffect(() => 0, () => setS(2));"), "<p />"),
+        ("", format!("{LOCAL}\n  {memo}\n  setS(2);"), "<p />"),
+        ("", format!("{LOCAL}\n  {memo}"), "<button onClick={() => [1].forEach(() => setS(2))} />"),
+        ("", format!("{LOCAL}\n  {memo}"), "<button onClick={() => setS((v) => v + 1)} />"),
+        ("", format!("{LOCAL}\n  {memo}"), "<button onClick={() => setS(props.n)} />"),
+        ("", format!("{LOCAL}\n  {memo}"), "<button onClick={() => setS(1)} />"),
+        ("", format!("{LOCAL}\n  {memo}"), "<button onClick={() => { setS(2); setS(1); }} />"),
+        ("", format!("{LOCAL}\n  {memo}"), "<p />"),
+        // Its handler also called by the module's own code.
+        ("", format!("{LOCAL}\n  const bump = () => setS(2);\n  bump();\n  {memo}"), "<button onClick={bump} />"),
+    ]
+    .into_iter()
+    .map(|(declare, body, jsx)| (declare.to_owned(), format!("{body}\n  return {jsx};")))
+    .collect();
+    for (declare, body) in &silent {
+        let source = format!(
+            "{AWAIT_PRELUDE}import {{ register, Ctx }} from './api';\n{declare}export function Data(props) {{\n  {body}\n}}\nexport const Other = () => <i>{{s()}}</i>;\nexport const App = () => <Data />;"
+        );
+        assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
+    }
+    // Reported: the getter read in native JSX, the setter called by two handlers, a `function`
+    // handler.
+    for (declare, body, jsx) in [
+        (
+            "",
+            format!("{LOCAL}\n  {memo}"),
+            "<p>{s()}<button onClick={() => setS(2)} /></p>".to_owned(),
+        ),
+        (
+            "",
+            format!("{LOCAL}\n  {memo}"),
+            "<><button onClick={() => setS(2)} /><button onClick={() => { setS(3); }} /></>"
+                .to_owned(),
+        ),
+        (
+            "",
+            format!("{LOCAL}\n  {memo}"),
+            "<button onClick={function () { setS('x'); }} />".to_owned(),
+        ),
     ] {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ For }} from 'solid-js';\nconst LABEL = 'l';\nconst [items] = createSignal(['a']);\n{component}{app}"
+            "{AWAIT_PRELUDE}{declare}export function Data(props) {{\n  {body}\n  return {jsx};\n}}\nexport const App = () => <Data />;"
         );
-        assert_eq!(after_await(&source), Vec::<String>::new(), "{app}");
+        assert_eq!(after_await(&source), ["s()"], "{body} {jsx}");
     }
-    // Every hole keeps the report: a value not proven at one tag, a spread, an exported
-    // component, an alias of the props, a write, a hand-off, `arguments`, a computed key.
-    for (component, app) in [
-        (
-            component,
-            "export const App = () => <><User suffix=\"!\" /><User suffix={s()} b={s()} /></>;",
-        ),
-        (
-            component,
-            "export const App = (p) => <User suffix=\"!\" b={1} {...p} />;",
-        ),
-        (
-            component,
-            "export const App = () => <><User suffix=\"!\" b={1} />{User({ suffix: s(), b: s() })}</>;",
-        ),
-        (
-            "export function User(props) {\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\n",
-            "export const App = () => <User suffix=\"!\" b={1} />;",
-        ),
-        (
-            "function User(props) {\n  const p = props;\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}{p.x}</p>;\n}\n",
-            "export const App = () => <User suffix=\"!\" b={1} />;",
-        ),
-        (
-            "function User(props) {\n  props.x = 1;\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\n",
-            "export const App = () => <User suffix=\"!\" b={1} />;",
-        ),
-        (
-            "function User(props) {\n  keep(props);\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}</p>;\n}\nfunction keep(p) { p.suffix = s(); }\n",
-            "export const App = () => <User suffix=\"!\" b={1} />;",
-        ),
-        (
-            "function User(props) {\n  const a = arguments;\n  const d = createMemo(async () => { await 0; return props.suffix + props['b']; });\n  return <p>{d()}{a.length}</p>;\n}\n",
-            "export const App = () => <User suffix=\"!\" b={1} />;",
-        ),
-    ] {
-        let source = format!("{AWAIT_PRELUDE}const LABEL = 'l';\n{component}{app}");
-        assert_eq!(
-            after_await(&source),
-            ["props.suffix", "props['b']"],
-            "{component}{app}"
-        );
-    }
-    let source = format!(
-        "{AWAIT_PRELUDE}const K = 'b';\nfunction User(props) {{\n  const d = createMemo(async () => {{ await 0; return props[K]; }});\n  return <p>{{d()}}</p>;\n}}\nexport const App = () => <User b={{1}} />;"
-    );
-    assert_eq!(after_await(&source), ["props[K]"]);
 }
 
 /// Audit 3 FP-3 and FP-4: a direct call with an object literal of constants, a row callback

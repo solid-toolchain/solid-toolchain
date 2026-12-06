@@ -92,7 +92,6 @@ fn run_under(setup: &Setup, render: Option<&RenderConfig>, source: &str) -> Vec<
         let resolved = case.resolve(|question| {
             // TypeScript's codes over the whole attribute: the only question the rule asks.
             let text = &source[question.span.start as usize..question.span.end as usize];
-            let _ = text;
             match question.ask {
                 Ask::Rejected(codes) => {
                     assert_eq!(codes.as_slice(), [2322]);
@@ -102,6 +101,17 @@ fn run_under(setup: &Setup, render: Option<&RenderConfig>, source: &str) -> Vec<
                         _ => Answer::Unknown,
                     }
                 }
+                // The gate form, a forwarded site's: does TypeScript report anything starting
+                // in the attribute (any code)? It does where it rejects the attribute.
+                Ask::Reported => match setup.accepted {
+                    // Asked over the site's whole element: its tag, attributes and children.
+                    _ if !(text.starts_with('<') && text.ends_with('>')) => {
+                        panic!("asked over {text:?}")
+                    }
+                    Some(Answer::Yes) => Answer::No,
+                    Some(Answer::No) => Answer::Yes,
+                    _ => Answer::Unknown,
+                },
                 other => panic!("asked {other:?}"),
             }
         });
@@ -577,7 +587,7 @@ export const V = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:x" /> 
 #[test]
 fn components_and_universal_elements_are_out() {
     for source in [
-        r#"function Link(props: { to: string }) { return <a href={props.to}>x</a>; }
+        r#"export function Link(props: { to: string }) { return <a href={props.to}>x</a>; }
 export const A = () => <Link to="javascript:x" />;"#,
         r#"export const A = () => <Foo href="javascript:x" />;"#,
     ] {
@@ -592,6 +602,363 @@ export const A = () => <Link to="javascript:x" />;"#,
         r#"export const A = () => <a href="javascript:x">x</a>;"#,
         &[],
     );
+}
+
+/// A prop a component of this module writes unchanged into a native URL sink (#80 item 1):
+/// reported at the render site's attribute, where the value is judged and where TypeScript
+/// judges it against the component's props.
+#[test]
+fn forwarded_by_a_component() {
+    const LINK: &str = "function Link(props) { return <a href={props.to}>x</a>; }\n";
+    // Reported, `.tsx` and `.jsx` alike (a `.jsx` with no import is a module: #220).
+    for (site, span) in [
+        (r#"<Link to="javascript:x" />"#, r#"to="javascript:x""#),
+        (r#"<Link to={"javascript:x"} />"#, r#"to={"javascript:x"}"#),
+        // Written in the element: parentheses, a template of literals.
+        (
+            r#"<Link to={("javascript:x")} />"#,
+            r#"to={("javascript:x")}"#,
+        ),
+        (
+            r#"<Link to={`${"javascript:"}x`} />"#,
+            r#"to={`${"javascript:"}x`}"#,
+        ),
+        (
+            r#"<Link to="&#106;avascript&#58;x" />"#,
+            r#"to="&#106;avascript&#58;x""#,
+        ),
+        // Only the site whose value is proven: a safe and an unknown one elsewhere.
+        (
+            r#"<><Link to="/" /><Link to={unknown()} /><Link to="javascript:x" /></>"#,
+            r#"to="javascript:x""#,
+        ),
+        // The site's last writer of the key.
+        (
+            r#"<Link to="/" to="javascript:x" />"#,
+            r#"to="javascript:x""#,
+        ),
+    ] {
+        let source = format!("{LINK}export const A = () => {site};");
+        assert_reports(&JSX, &source, &[span]);
+        // Where TypeScript may check, only where the type layer accepts the attribute, even a
+        // value written in place: the component's props type judges it (TS2322), not `string`.
+        assert_reports(&TSX, &source, &[]);
+        let expected: &[&str] = if site.contains(r#"to="/" to="#) {
+            &[]
+        } else {
+            &[span]
+        };
+        assert_reports(&TYPED, &source, expected);
+    }
+    for source in [
+        // An arrow, a deeper element, parentheses.
+        "const Link = (props) => <div><span><a href={(props.to)}>x</a></span></div>;\nexport const A = () => <Link to=\"javascript:x\" />;",
+        // Read elsewhere too, each use a JSX expression container's whole value.
+        "import { Show } from \"solid-js\";\nfunction Link(props) { return <div title={props.title}><Show when={props.on}>{props.to}</Show><a href={props.to}>x</a></div>; }\nexport const A = () => <Link to=\"javascript:x\" />;",
+        // A key `Object.prototype` holds: the site's own property shadows it.
+        "function Link(props) { return <a href={props.toString}>x</a>; }\nexport const A = () => <Link toString=\"javascript:x\" />;",
+    ] {
+        assert_eq!(reported(&JSX, source).len(), 1, "{source}");
+    }
+    // The message names the site and the sink; a form's other attributes are not read here.
+    let diagnostics = run(
+        &JSX,
+        "function Go(props) { return <div><a href={props.to}>x</a><form action={props.to} /></div>; }\nexport const A = () => <Go to=\"javascript:x\" />;",
+    );
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        diagnostics[0].message,
+        "A `javascript:` URL in `<Go to>`, which writes it into `<a href>`: the browser runs it as script. For security, don't use `javascript:` URLs: use an event handler instead."
+    );
+    let diagnostics = run(
+        &JSX,
+        "function Go(props) { return <div><form action={props.to} /></div>; }\nexport const A = () => <Go to=\"javascript:x\" />;",
+    );
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].message.ends_with(
+        "the attribute holds a URL, and this one is script. Don't use `javascript:` URLs: use a real URL."
+    ));
+    // TypeScript at the caller, for every value: reported only where it reports nothing starting
+    // in the attribute, whatever the code (TS2322 against the component's props, TS2820 for a
+    // near-miss literal union, TS1360 for a `satisfies`). With no type layer, silent: a props
+    // type may reject even a string written in place (tsc 6.0.3: TS2322 at `to`).
+    let typed = "function Link(props: { to: string }) { return <a href={props.to}>x</a>; }\n";
+    let rejected = Setup {
+        accepted: Some(Answer::No),
+        ..TSX
+    };
+    let source = format!("{typed}export const A = () => <Link to=\"javascript:x\" />;");
+    assert_reports(&TYPED, &source, &[r#"to="javascript:x""#]);
+    assert_reports(&TSX, &source, &[]);
+    assert_reports(&rejected, &source, &[]);
+    for narrow in [
+        "function Link(props: { to: `https://${string}` }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;",
+        // TS2820 at `to`.
+        "function Link(props: { to: \"/safe\" | \"javascript:void(0);\" }) { return <a href={props.to} />; }\nexport const A = () => <Link to=\"javascript:void(0)\" />;",
+        // TS1360 inside `to`, at the `satisfies` type.
+        "function Link(props: { to: string }) { return <a href={props.to} />; }\nexport const A = () => <Link to={\"javascript:void(0)\" satisfies `https://${string}`} />;",
+    ] {
+        assert_reports(&TSX, narrow, &[]);
+        assert_reports(&rejected, narrow, &[]);
+    }
+    // A props type TypeScript resolves per call (generic, overloaded) may reject the value at
+    // the tag or at another attribute (a branded `Safe<T>`, TS2769 at `kind`): silent even where
+    // the type layer answers that it reports nothing in the element.
+    for per_call in [
+        "type Safe<T extends string> = T extends `javascript:${string}` ? { error: \"no\" } : unknown;\nfunction Link<T extends string>(props: { to: T } & Safe<T>) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;",
+        "const Link = <T extends string = string,>(props: { to: T }) => <a href={props.to}>x</a>;\nexport const A = () => <Link<\"javascript:x\"> to=\"javascript:x\" />;",
+        "function Link(props: { to: `https://${string}`; kind?: \"a\" }): any;\nfunction Link(props: { to: string; kind: \"b\" }): any;\nfunction Link(props: any) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" kind=\"a\" />;",
+    ] {
+        assert_reports(&TYPED, per_call, &[]);
+    }
+    // `@ts-expect-error` above the attribute: TypeScript then reports nothing there, so the
+    // gate's answer is the type layer's (accepted: reported, the URL still lands).
+    let expected = "function Link(props: { to: number }) { return <a href={String(props.to)} />; }\nfunction Go(props: { to: string }) { return <a href={props.to} />; }\nexport const A = () => (\n  <Go\n    // @ts-expect-error a test\n    to=\"javascript:x\"\n  />\n);";
+    assert_reports(&TYPED, expected, &[r#"to="javascript:x""#]);
+    assert_reports(&rejected, expected, &[]);
+    let source =
+        format!("{typed}const U = \"javascript:x\";\nexport const A = () => <Link to={{U}} />;");
+    // A `const`: not written in the element (its declaration may carry TypeScript's error).
+    assert_reports(&TYPED, &source, &[]);
+    assert_reports(&TSX, &source, &[]);
+    assert_reports(&rejected, &source, &[]);
+    // A sink spelling TypeScript rejects at the element is its own error where it checks.
+    let source = "function Link(props) { return <a HREF={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;";
+    assert_reports(&TSX, source, &[]);
+    assert_reports(&JSX, source, &[r#"to="javascript:x""#]);
+}
+
+/// Where a forwarded prop is not proven to reach the sink unchanged, or the site's value is not
+/// what the props object reads: silent.
+#[test]
+fn forwarded_but_unproven() {
+    for source in [
+        // The issue's reproducers: an alias, `arguments`, a method's `this`, comment-only
+        // children.
+        r#"function Link(props) { const p = props; p.to = "/"; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { arguments[0].to = "/"; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { const read = () => arguments[0]; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { props.init(); return <a href={props.to}>x</a>; }
+export const A = () => <Link init={() => 1} to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props.children}>x</a>; }
+export const A = () => <Link children="javascript:x">{/* c */}</Link>;"#,
+        // Every other use of the parameter.
+        r#"function Link(props) { props.to = "/"; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { delete props.to; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { props.tag`x`; return <a href={props.to}>x</a>; }
+export const A = () => <Link tag={function () { this.to = "/"; }} to="javascript:x" />;"#,
+        r#"function Link(props) { props.f.call(props); return <a href={props.to}>x</a>; }
+export const A = () => <Link f={function () { this.to = "/"; }} to="javascript:x" />;"#,
+        r#"function Link(props) { props.f?.(); return <a href={props.to}>x</a>; }
+export const A = () => <Link f={function () { this.to = "/"; }} to="javascript:x" />;"#,
+        r#"function Link(props) { (0, props.f)(); props["f"](); return <a href={props.to}>x</a>; }
+export const A = () => <Link f={() => 1} to="javascript:x" />;"#,
+        r#"function Link(props) { for (const k in props) {} return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { const f = () => props; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props.to}>{props}</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { Object.assign(props, { to: "/" }); return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { const { to, ...rest } = props; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a {...props} href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { console.log(props); return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { merge } from "solid-js";
+function Link(props) { const p = merge({ to: "/" }, props); return <a href={p.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { omit } from "solid-js";
+function Link(props) { const p = omit(props, "x"); return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        // Sites not all seen: exported, `<Dynamic>`, passed on, stored, called.
+        r#"export function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { Dynamic } from "@solidjs/web";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Dynamic component={Link} to="javascript:x" />;"#,
+        r#"import { Dynamic } from "@solidjs/web";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <><Link to="javascript:x" /><Dynamic component={Link} /></>;"#,
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+export const L = [Link];
+export const A = () => <Link to="javascript:x" />;"#,
+        // A site whose keys are not all known: a spread, `__proto__`, a namespaced name; a later
+        // writer of the key.
+        r#"const rest = { title: "t" }; function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link {...rest} to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+export const A = (p) => <Link to="javascript:x" {...p} />;"#,
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link __proto__={{ title: "t" }} to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link on:click={() => 1} to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" {...{ to: "/" }} />;"#,
+        // The value changed on the way, or read elsewhere than a native URL sink.
+        r#"function Link(props) { return <a href={props.to + ""}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={`${props.to}`}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const clean = (u) => u; function Link(props) { return <a href={clean(props.to)}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props?.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props["to"]}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a title={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <button onClick={() => { location.href = props.to; }}>x</button>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <Other href={props.to} />; }
+function Other(props) { return <b />; }
+export const A = () => <Link to="javascript:x" />;"#,
+        // Two levels: the outer site passes a member read.
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+function Outer(props) { return <Link to={props.to} />; }
+export const A = () => <Outer to="javascript:x" />;"#,
+        // A value the constants do not prove.
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+let u = "javascript:x"; export const set = () => { u = "/"; };
+export const A = () => <Link to={u} />;"#,
+        // A value not written in the element (round 4): a `const`, a template of one, a
+        // conditional the constants decide, a member; its declaration may carry TypeScript's
+        // error (`const U: SafeUrl = "javascript:x"`, TS2322 at `U`).
+        r#"const U = "javascript:x";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={U} />;"#,
+        r#"const K = "x";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={`javascript:${K}`} />;"#,
+        r#"const U = "javascript:x"; const T = 1;
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={T ? U : "/"} />;"#,
+        r#"const C = { u: "javascript:x" };
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={C.u} />;"#,
+        // A site that may never run (round 2): under a `<Show>`, a `<For>`, a wrapper that
+        // drops its children, a data condition; a value the site may not pass: a validator's
+        // conditional, a logical whose test is undecided, a known start only.
+        r#"import { Show } from "solid-js";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Show when={false}><Link to="javascript:x" /></Show>;"#,
+        r#"function Hide() { return <span />; }
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Hide><Link to="javascript:x" /></Hide>;"#,
+        r#"import { For } from "solid-js";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <For each={[]}>{() => <Link to="javascript:x" />}</For>;"#,
+        r#"const show = () => false;
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => (show() ? <Link to="javascript:x" /> : <span />);"#,
+        r#"import { Loading } from "solid-js";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Loading><Link to="javascript:x" /></Loading>;"#,
+        r#"const u = "javascript:x"; const ok = (u) => !/^javascript:/i.test(u);
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={ok(u) ? u : "/blocked"} />;"#,
+        r#"const u = "javascript:x"; const ok = (u) => u !== "javascript:x";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={ok(u) ? u : "/blocked"} />;"#,
+        r#"const u = "javascript:x"; export let blocked = false;
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={(blocked && "/blocked") || u} />;"#,
+        r#"let code = "x"; export const touch = () => { code = "y"; };
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to={`javascript:${code}`} />;"#,
+        // The component decides whether the sink renders (review B2): a condition, a throw, a
+        // component element or a loop between its body's start and the sink, on the prop or on
+        // anything else; a use of the parameter other than a container's whole value.
+        r#"function Link(props) { if (/^javascript:/i.test(props.to)) return <span />; return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const ok = (u) => !/^javascript:/i.test(u);
+function Link(props) { return ok(props.to) ? <a href={props.to}>x</a> : <span />; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { Show } from "solid-js";
+function Link(props) { return <Show when={props.to !== "javascript:x"}><a href={props.to}>x</a></Show>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { Show } from "solid-js";
+function Link(props) { return <Show when={props.show}><a href={props.to}>x</a></Show>; }
+export const A = () => <><Link show to="/" /><Link show={false} to="javascript:x" /></>;"#,
+        r#"import { Show } from "solid-js";
+function Link(props) { return <Show when={props.show}>{() => <a href={props.to}>x</a>}</Show>; }
+export const A = () => <Link show={false} to="javascript:x" />;"#,
+        r#"import { Switch, Match } from "solid-js";
+function Link(props) { return <Switch><Match when={props.show}><a href={props.to}>x</a></Match></Switch>; }
+export const A = () => <Link show={false} to="javascript:x" />;"#,
+        r#"function Link(props) { if (props.hide) return null; return <a href={props.to}>x</a>; }
+export const A = () => <><Link to="/" /><Link hide to="javascript:x" /></>;"#,
+        r#"function Link(props) { return props.ok ? <a href={props.to}>x</a> : <span />; }
+export const A = () => <Link ok={false} to="javascript:x" />;"#,
+        r#"const assertSafe = (u) => { if (/^javascript:/i.test(u)) throw new Error(u); };
+function Link(props) { assertSafe(props.to); return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const assertSafe = (u) => { if (/^javascript:/i.test(u)) throw new Error(u); };
+function Link(props) { try { assertSafe(props.to); } catch { return null; } return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const check = (u) => { if (/^javascript:/i.test(u)) throw new Error(u); };
+function Link(props) { const run = () => check(props.to); run(); return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const ok = (u) => !/^javascript:/i.test(u);
+function Link(props) { const el = <a href={props.to}>x</a>; return ok(props.to) ? el : null; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const ok = (u) => !/^javascript:/i.test(u);
+function Link(props) { const make = () => <a href={props.to}>x</a>; return ok(props.to) ? make() : null; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { for (const u of [props.to].filter((u) => u.startsWith("/"))) return <a href={props.to}>x</a>; return null; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { For } from "solid-js";
+function Link(props) { return <For each={props.items}>{() => <a href={props.to}>x</a>}</For>; }
+export const A = () => <Link items={[]} to="javascript:x" />;"#,
+        r#"function Hide(props) { return <span />; }
+function Link(props) { return <Hide><a href={props.to}>x</a></Hide>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const [open] = [() => false];
+function Link(props) { return open() && <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <a href={props.to} onClick={() => props.to.length}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        // An element inside a closure, a callback or a timer of the component runs only if
+        // that function is called: never judged, called or not.
+        r#"function Link(props) { const f = () => <a href={props.to}>x</a>; return <span />; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { setTimeout(() => <a href={props.to}>x</a>, 0); return <span />; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { return <button onClick={() => <a href={props.to}>x</a>}>b</button>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        // Unreached: an element after a folded return, a site neither build takes.
+        // Unreached: an element after a folded return, a site neither build takes.
+        r#"function Link(props) { if (false) { return <a href={props.to}>x</a>; } return <b />; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { isServer } from "@solidjs/web";
+function Link(props) { return <div><a href={props.to}>x</a></div>; }
+export const A = () => <div>{isServer && !isServer ? <Link to="javascript:x" /> : null}</div>;"#,
+        // A site in a component nothing renders; a name declared twice (the later one runs).
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+function Dead() { return <Link to="javascript:x" />; }
+export const A = () => <Link to="/" />;"#,
+        r#"export function App() {
+  function Link(props) { return <a href={props.to}>x</a>; }
+  function Link(props) { return <b>{props.to}</b>; }
+  return <Link to="javascript:x" />;
+}"#,
+        // Another JSX runtime.
+        r#"/** @jsxImportSource react */
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        // A writer the element keeps over it.
+        r#"function Link(props) { return <a href={props.to} {...props.rest}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+    ] {
+        assert_silent(source);
+    }
 }
 
 #[test]
@@ -742,6 +1109,40 @@ fn linear() {
                 source.push_str("${c}");
             }
             source.push_str("`} />;\n");
+            source
+        },
+        |source| run(&TYPED, source).len(),
+    );
+    // A prop forwarded by a component: n render sites of it, and one site passing n keys it
+    // forwards (each site's writers listed once per component and key, the module walked once).
+    assert_linear(
+        "jsx-no-script-url, many sites of a forwarding component",
+        128,
+        |n| {
+            let mut source = String::from(
+                "function L(p) { return <a href={p.to} title={p.t} />; }\nexport const App = () => <div>",
+            );
+            for index in 0..n {
+                source.push_str(&format!("<L to=\"javascript:{index}\" t=\"t\" />"));
+            }
+            source.push_str("</div>;\n");
+            source
+        },
+        |source| run(&TYPED, source).len(),
+    );
+    assert_linear(
+        "jsx-no-script-url, many forwarded keys at one site",
+        128,
+        |n| {
+            let mut source = String::from("function L(p) { return <div>");
+            for index in 0..n {
+                source.push_str(&format!("<a href={{p.u{index}}} />"));
+            }
+            source.push_str("</div>; }\nexport const App = () => <L");
+            for index in 0..n {
+                source.push_str(&format!(" u{index}=\"javascript:{index}\""));
+            }
+            source.push_str(" />;\n");
             source
         },
         |source| run(&TYPED, source).len(),

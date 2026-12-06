@@ -1,9 +1,10 @@
 //! `solid/jsx-no-script-url` against the real checker (the typed probe, #80): every report must
 //! stand where TypeScript accepts the attribute, so a new diagnostic is never a duplicate of
-//! TypeScript's own error. The one type question the rule asks is TypeScript's verdict on the
-//! attribute (`Ask::Rejected` for TS2322 starting in it): a value TypeScript types `string` by
-//! construction is reported unless it is known to reject it, any other value only where it is
-//! known to accept it. The real rule runs through the project store with this type layer, on a
+//! TypeScript's own error. On a native element the type question is TypeScript's verdict on
+//! the attribute (`Ask::Rejected` for TS2322 starting in it): a value TypeScript types `string`
+//! by construction is reported unless it is known to reject it, any other value only where it
+//! is known to accept it. On a component's render site whose prop the component forwards, it is
+//! whether TypeScript reports anything starting in the site's element (`Ask::Reported`). The real rule runs through the project store with this type layer, on a
 //! scratch project with Solid 2.0.4's own types (the repository's `node_modules`: `pnpm
 //! install` first), compiled for the DOM, the server's build not ruled out.
 //!
@@ -235,9 +236,28 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
     let path = root.join("src/urls.ts");
     std::fs::write(&path, urls).unwrap();
     files.push((path.to_string_lossy().into_owned(), urls.to_owned()));
+    // Modules the forwarded rows import: props types, a component of another module.
+    for (name, text) in [
+        (
+            "types.ts",
+            "export type SafeUrl = `https://${string}`;\nexport interface BrandProps { to: string & { readonly __brand: \"safe\" } }\nexport interface TplProps { to: SafeUrl }\n",
+        ),
+        (
+            "ui.tsx",
+            "export function Link(props: { to: `https://${string}` }) { return <a href={props.to}>x</a>; }\n",
+        ),
+    ] {
+        let path = root.join(format!("src/{name}"));
+        std::fs::write(&path, text).unwrap();
+        files.push((path.to_string_lossy().into_owned(), text.to_owned()));
+    }
     let mut expected: Vec<(String, &'static str, Vec<&'static str>)> = Vec::new();
     let mut add = |name: &str, text: String, tsc: &'static str, reported: Vec<&'static str>| {
-        let path = root.join(format!("src/{name}.tsx"));
+        // A name with its extension (`.jsx`) as is, else a `.tsx` file.
+        let path = match name.ends_with(".jsx") {
+            true => root.join(format!("src/{name}")),
+            false => root.join(format!("src/{name}.tsx")),
+        };
         std::fs::write(&path, &text).unwrap();
         let path = path.to_string_lossy().into_owned();
         files.push((path.clone(), text));
@@ -278,6 +298,283 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
             "none (unchecked)",
             reported,
         );
+    }
+    // A prop a component forwards (#80 item 1), reported at the site only where TypeScript
+    // reports nothing starting in the site's element: its props type may reject the value at
+    // the attribute, at the tag (a branded or conditional type) or at another attribute (an
+    // overload, a prop typed from this one), and one resolved per call (generic, overloaded)
+    // is not judged at all. The `tsc` column: `typescript@7.0.2`, the same options.
+    for (name, text, tsc, reported) in [
+        (
+            "fw_plain",
+            "function Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "fw_brand",
+            "type Safe<T extends string> = T extends `javascript:${string}` ? { error: \"no script urls\" } : unknown;\nfunction Link<T extends string>(props: { to: T } & Safe<T>) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at the tag",
+            vec![],
+        ),
+        (
+            "fw_generic3",
+            "function Link<T extends string>(props: { to: T } & (T extends `javascript:${string}` ? { bad: never } : {})) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at the tag",
+            vec![],
+        ),
+        (
+            "fw_generic2",
+            "function Link<T extends string>(props: { to: T; ok: T extends `javascript:${string}` ? never : true }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" ok={true} />;\n",
+            "TS2322 at ok",
+            vec![],
+        ),
+        (
+            "fw_overload",
+            "function Link(props: { to: `https://${string}`; kind?: \"a\" }): any;\nfunction Link(props: { to: string; kind: \"b\" }): any;\nfunction Link(props: any) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" kind=\"a\" />;\n",
+            "TS2769 at kind",
+            vec![],
+        ),
+        (
+            "fw_overload_at",
+            "function Link(props: { to: string; kind: \"b\" }): any;\nfunction Link(props: { to: `https://${string}`; kind?: \"a\" }): any;\nfunction Link(props: any) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link kind=\"a\" to=\"javascript:x\" />;\n",
+            "TS2769 at to",
+            vec![],
+        ),
+        // A mapped type: rejected at the attribute.
+        (
+            "fw_mapped",
+            "type Urls = { [K in \"to\"]: `https://${string}` };\nfunction Link(props: { title?: string } & Urls) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "fw_mapped_ok",
+            "type Urls = { [K in \"to\"]: string };\nfunction Link(props: { title?: string } & Urls) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        // A `satisfies` on the site's props object: a spread, never judged.
+        (
+            "fw_satisfies",
+            "function Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link {...({ to: \"javascript:x\" } satisfies { to: `https://${string}` })} />;\n",
+            "TS2322 in the spread",
+            vec![],
+        ),
+        // JSDoc types in a checked `.jsx`.
+        (
+            "fw_jsdoc.jsx",
+            "// @ts-check\n/** @param {{ to: `https://${string}` }} props */\nfunction Link(props) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "fw_jsdoc_ok.jsx",
+            "// @ts-check\n/** @param {{ to: string }} props */\nfunction Link(props) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        // Generic, accepted: still not judged (a default type parameter, an explicit argument).
+        (
+            "fw_default",
+            "function Link<T extends string = string>(props: { to: T }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "none",
+            vec![],
+        ),
+        (
+            "fw_explicit",
+            "function Link<T extends string>(props: { to: T }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link<\"javascript:x\"> to=\"javascript:x\" />;\n",
+            "none",
+            vec![],
+        ),
+        // `Component<P>` of a union: rejected at the tag, not generic.
+        (
+            "fw_union",
+            "import type { Component } from \"solid-js\";\ntype P = { to: string; kind: \"a\" } | { to: `https://${string}`; kind: \"b\" };\nconst Link: Component<P> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" kind=\"b\" />;\n",
+            "TS2322 at the tag",
+            vec![],
+        ),
+        (
+            "fw_union_ok",
+            "import type { Component } from \"solid-js\";\ntype P = { to: string; kind: \"a\" } | { to: `https://${string}`; kind: \"b\" };\nconst Link: Component<P> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" kind=\"a\" />;\n",
+            "none",
+            vec![RUNS],
+        ),
+    ] {
+        add(name, text.to_owned(), tsc, reported);
+    }
+    // Round 4: props types from other modules, `Component`'s aliases, JSDoc, generics and
+    // overloads the syntactic refusal does not see (the element gate does), and a value
+    // declared outside the element (a `const`: never judged, its declaration may carry
+    // TypeScript's error). Written in the element: a template of literals, parentheses, `as
+    // const`, `as SafeUrl` (a cast `tsc` 7.0.2 allows: a string literal and the template type
+    // are comparable, so nothing is reported and the URL lands).
+    for (name, text, tsc, reported) in [
+        (
+            "r4_tpl_literals",
+            "function Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={`${\"javascript:\"}x`} />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r4_parens",
+            "function Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={(\"javascript:x\")} />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r4_as_const",
+            "function Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={\"javascript:x\" as const} />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r4_as_safe",
+            "type SafeUrl = `https://${string}`;\nfunction Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={\"javascript:x\" as SafeUrl} />;\n",
+            "none: TypeScript allows the cast",
+            vec![RUNS],
+        ),
+        (
+            "r4_annot_generic",
+            "import type { JSX } from \"@solidjs/web\";\ntype Safe<T extends string> = T extends `javascript:${string}` ? { error: \"no\" } : unknown;\nconst Link: <T extends string>(p: { to: T } & Safe<T>) => JSX.Element = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at the tag",
+            vec![],
+        ),
+        (
+            "r4_annot_generic_ok",
+            "import type { JSX } from \"@solidjs/web\";\nconst Link: <T extends string>(p: { to: T }) => JSX.Element = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r4_annot_overload",
+            "import type { JSX } from \"@solidjs/web\";\nconst Link: { (p: { to: `https://${string}`; kind?: \"a\" }): JSX.Element; (p: { to: string; kind: \"b\" }): JSX.Element } = (props: { to: string }) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" kind=\"a\" />;\n",
+            "TS2769 at kind",
+            vec![],
+        ),
+        (
+            "r4_child_err",
+            "function Link(props: { to: string; children?: any }) { return <a href={props.to}>{props.children}</a>; }\nexport const A = () => <div><Link to=\"javascript:x\">{(1 as string)}</Link></div>;\n",
+            "TS2352 in the child",
+            vec![],
+        ),
+        (
+            "r4_comp_safe",
+            "import type { Component } from \"solid-js\";\ntype SafeUrl = `https://${string}`;\nconst Link: Component<{ to: SafeUrl }> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_comp_safe_expr",
+            "import type { Component } from \"solid-js\";\ntype SafeUrl = `https://${string}`;\nconst Link: Component<{ to: SafeUrl }> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to={\"javascript:x\"} />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_compprops",
+            "import type { ComponentProps } from \"solid-js\";\nfunction Other(props: { to: `https://${string}` }) { return <b>{props.to}</b>; }\nfunction Link(props: ComponentProps<typeof Other>) { return <a href={props.to}>x</a>; }\nexport const A = () => <><Other to=\"https://x\" /><Link to=\"javascript:x\" /></>;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_const_annot",
+            "type SafeUrl = `https://${string}`;\nconst U: SafeUrl = \"javascript:x\";\nfunction Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={U} />;\n",
+            "TS2322 at U, outside the element",
+            vec![],
+        ),
+        // The native path's own limit (#244, filed): a duplicate there, not a forwarded site.
+        (
+            "r4_const_annot_native",
+            "type SafeUrl = `https://${string}`;\nconst U: SafeUrl = \"javascript:x\";\nexport const A = () => <a href={U}>x</a>;\n",
+            "TS2322 at U, outside the element",
+            vec![RUNS],
+        ),
+        (
+            "r4_const_satisfies",
+            "type SafeUrl = `https://${string}`;\nconst U = \"javascript:x\" satisfies SafeUrl;\nfunction Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={U} />;\n",
+            "TS1360 at the satisfies type, outside the element",
+            vec![],
+        ),
+        (
+            "r4_enum_to",
+            "enum U { S = \"javascript:x\" }\nfunction Link(props: { to: `https://${string}` }) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to={U.S} />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_fnexpr_generic",
+            "type Safe<T extends string> = T extends `javascript:${string}` ? { error: \"no\" } : unknown;\nconst Link = function <T extends string>(props: { to: T } & Safe<T>) { return <a href={props.to}>x</a>; };\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at the tag",
+            vec![],
+        ),
+        (
+            "r4_imp_brand",
+            "import type { BrandProps } from \"./types\";\nfunction Link(props: BrandProps) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_imp_tpl",
+            "import type { TplProps } from \"./types\";\nfunction Link(props: TplProps) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_jsdoc_imp.jsx",
+            "// @ts-check\n/** @param {import(\"./types\").TplProps} props */\nfunction Link(props) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_jsdoc_overload.jsx",
+            "// @ts-check\n/**\n * @overload\n * @param {{ to: `https://${string}`, kind?: \"a\" }} props\n * @returns {any}\n */\n/**\n * @overload\n * @param {{ to: string, kind: \"b\" }} props\n * @returns {any}\n */\n/** @param {any} props */\nfunction Link(props) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" kind=\"a\" />;\n",
+            "TS2769 at kind",
+            vec![],
+        ),
+        (
+            "r4_jsdoc_template.jsx",
+            "// @ts-check\n/** @template {string} T @param {{ to: T, ok: T extends `javascript:${string}` ? never : true }} props */\nfunction Link(props) { return <a href={props.to}>x</a>; }\nexport const A = () => <Link to=\"javascript:x\" ok={true} />;\n",
+            "TS2322 at ok",
+            vec![],
+        ),
+        (
+            "r4_jsdoc_type.jsx",
+            "// @ts-check\n/** @type {import(\"solid-js\").Component<{ to: `https://${string}` }>} */\nconst Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_ns_tag",
+            "import * as ui from \"./ui\";\nfunction Link(props: { to: string }) { return <a href={props.to}>x</a>; }\nconst loc = { Link };\nexport const A = () => <><ui.Link to=\"javascript:x\" /><loc.Link to=\"javascript:x\" /></>;\n",
+            "TS2322 at ui.Link's to",
+            vec![],
+        ),
+        (
+            "r4_parent_comp",
+            "import type { ParentComponent } from \"solid-js\";\ntype SafeUrl = `https://${string}`;\nconst Link: ParentComponent<{ to: SafeUrl }> = (props) => <a href={props.to}>{props.children}</a>;\nexport const A = () => <Link to=\"javascript:x\">hi</Link>;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_parent_comp_ok",
+            "import type { ParentComponent } from \"solid-js\";\nconst Link: ParentComponent<{ to: string }> = (props) => <a href={props.to}>{props.children}</a>;\nexport const A = () => <Link to=\"javascript:x\">hi</Link>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r4_void_comp",
+            "import type { VoidComponent } from \"solid-js\";\ntype SafeUrl = `https://${string}`;\nconst Link: VoidComponent<{ to: SafeUrl }> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+            "TS2322 at to",
+            vec![],
+        ),
+        (
+            "r4_void_comp_child",
+            "import type { VoidComponent } from \"solid-js\";\nconst Link: VoidComponent<{ to: string }> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\">hi</Link>;\n",
+            "TS2747 at the child",
+            vec![],
+        ),
+    ] {
+        add(name, text.to_owned(), tsc, reported);
     }
     let resolver = NodeResolver::new(ResolveOptions::default());
     resolver.set_workspace(vec![root.clone()]);

@@ -508,36 +508,6 @@ export const App = () => <p><C {...shared} /><C {...shared} t={t()} /></p>;
         reported: true,
         crossed: &[],
     },
-    // audit 3 FP-2: a prop constant at every render site, read after an `await` in an async
-    // memo, against the same read before it.
-    Probe {
-        name: "after-await-constant",
-        rule: "solid/reactivity",
-        once: r#"import { createMemo, Loading } from "solid-js";
-function User(props) { const d = createMemo(async () => { await Promise.resolve(); return "user" + props.suffix; }); return <b>{d()}</b>; }
-export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={LABEL} /></Loading>{t()}</p>;
-"#,
-        live: r#"import { createMemo, Loading } from "solid-js";
-function User(props) { const d = createMemo(async () => { const s = props.suffix; await Promise.resolve(); return "user" + s; }); return <b>{d()}</b>; }
-export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={LABEL} /></Loading>{t()}</p>;
-"#,
-        reported: false,
-        crossed: &[],
-    },
-    Probe {
-        name: "after-await-expression",
-        rule: "solid/reactivity",
-        once: r#"import { createMemo, Loading } from "solid-js";
-function User(props) { const d = createMemo(async () => { await Promise.resolve(); return "user" + props.suffix; }); return <b>{d()}</b>; }
-export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={t()} /></Loading></p>;
-"#,
-        live: r#"import { createMemo, Loading } from "solid-js";
-function User(props) { const d = createMemo(async () => { const s = props.suffix; await Promise.resolve(); return "user" + s; }); return <b>{d()}</b>; }
-export const App = () => <p><Loading fallback="..."><User suffix="!" /><User suffix={t()} /></Loading></p>;
-"#,
-        reported: true,
-        crossed: &[],
-    },
     // audit 3 FP-5 (L6): writes the modes fact proves never run, in a file TypeScript does
     // not check: no `TypeError`, and nothing differs from the module without them.
     Probe {
