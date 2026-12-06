@@ -1132,6 +1132,22 @@ fn consumers() -> Vec<Consumer> {
             true,
             Some(true),
         ),
+        // The fix gate's `Later`: a timer the early return's block registers (no fix).
+        cro(
+            "cro: a timer in the early return's block",
+            (
+                derived(
+                    "!b()",
+                    "if (open()) {\nsetTimeout(() => setB(true));\nreturn <p>no</p>;\n}\nreturn <section>yes</section>;",
+                ),
+                derived(
+                    "!b()",
+                    "setTimeout(() => setB(true));\nreturn <>{open() ? <p>no</p> : <section>yes</section>}</>;",
+                ),
+            ),
+            true,
+            Some(true),
+        ),
         // Silent: F2 declines (each with its runtime).
         cro(
             "cro: the same truthiness written",
