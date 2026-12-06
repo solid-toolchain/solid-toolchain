@@ -107,12 +107,22 @@ fn nested_ternary_to_switch() {
 
 #[test]
 fn logical() {
+    // `<Show>` for `&&` only where the left renders nothing whenever it is falsy: `{0 && x}`
+    // renders `0`, `<Show when={0}>` nothing. A prop may be `0` or `""`: the fragment only.
     let source =
         "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }";
     let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
+        "export function A(props) { return <>{props.open && <dialog>{props.children}</dialog>}</>; }"
+    );
+    let source =
+        "export function A(props) { return !props.closed && <dialog>{props.children}</dialog>; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!props.closed}><dialog>{props.children}</dialog></Show>; }"
     );
     let source = "export function A(props) { return props.content || <Empty />; }";
     let diagnostics = check(RULE, source);
@@ -292,8 +302,8 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
     // may narrow `s.a`, not `s`).
     for (source, show) in [
         (
-            "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }",
-            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }",
+            "export function A(props) { return !!props.open && <dialog>{props.children}</dialog>; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!!props.open}><dialog>{props.children}</dialog></Show>; }",
         ),
         (
             "export function A(props) { return !props.post() ? <p /> : <h2>{props.post().title}</h2>; }",
@@ -2211,14 +2221,20 @@ fn a_derived_accessor_silent_where_f2_declines() {
         assert_none(RULE, &body(&statements));
     }
     // Called before its declarator; shadowed; a signal of the module (another run may have
-    // written it); a component the module itself renders; a final conditional (F2 proves a
-    // returned template only).
+    // written it); a component the module itself renders.
     for source in [
-        format!("import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nif (open()) return {yes};\nconst open = () => b();\nreturn {no};\n}}"),
-        format!("import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n{{\nconst open = () => 1;\nif (open()) return {yes};\n}}\nreturn {no};\n}}"),
-        format!("import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const App = () => {{\nconst open = () => b();\nif (open()) return {yes};\nreturn {no};\n}};"),
-        format!("import {{ createSignal }} from 'solid-js';\nfunction App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return {yes};\nreturn {no};\n}}\nexport const Page = () => <App />;"),
-        "import { createSignal } from 'solid-js';\nexport function App() {\n  const [b, setB] = createSignal(0);\n  const open = () => b();\n  return open() ? <i onClick={() => setB(1)}>yes</i> : <b onClick={() => setB(1)}>no</b>;\n}".to_owned(),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nif (open()) return {yes};\nconst open = () => b();\nreturn {no};\n}}"
+        ),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n{{\nconst open = () => 1;\nif (open()) return {yes};\n}}\nreturn {no};\n}}"
+        ),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const App = () => {{\nconst open = () => b();\nif (open()) return {yes};\nreturn {no};\n}};"
+        ),
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nfunction App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return {yes};\nreturn {no};\n}}\nexport const Page = () => <App />;"
+        ),
     ] {
         assert_none(RULE, &source);
     }
@@ -2337,5 +2353,272 @@ fn f2b_literal_sources() {
     }
     for source in [DOUBLE_NOT_SAME, PLUS_SAME] {
         assert!(check(RULE, source).is_empty(), "{source}");
+    }
+}
+
+/// F2-a: a final `return` of a conditional (`?:`, `&&`, `||`; parentheses and TypeScript's
+/// wrappers aside) whose first test calls a derived accessor (or the signal), where fact F2
+/// proves the signal flips after the run read it and a run would then return the other branch
+/// (`CheckCx::flips_choice`, `Choice::other_value`), the two rendering different output (an
+/// element of another tag, or a primitive that renders none). The compiler leaves a
+/// `return`'s conditional plain JavaScript in every build; Solid 2.0.4 runs the component
+/// once. Runtime: `solid_equiv` `writes` `consumers_hold_at_runtime` (six builds), each with a
+/// twin one token apart.
+#[test]
+fn a_returned_conditional_reported_where_f2_proves_the_choice_flips() {
+    let page = |before: &str, value: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n{before}\nreturn {value};\n}}"
+        )
+    };
+    let no = "<b onClick={() => setB(true)}>no</b>";
+    for (before, value, reported) in [
+        (
+            "",
+            format!("open() ? <i>yes</i> : {no}"),
+            "open() ? <i>yes</i> : <b onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            format!("(open() ? <i>yes</i> : {no}) as any"),
+            "open() ? <i>yes</i> : <b onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            format!("!open() ? {no} : <i>yes</i>"),
+            "!open() ? <b onClick={() => setB(true)}>no</b> : <i>yes</i>",
+        ),
+        (
+            "",
+            format!("open() ? <i>yes</i> : !open() ? {no} : null"),
+            "open() ? <i>yes</i> : !open() ? <b onClick={() => setB(true)}>no</b> : null",
+        ),
+        (
+            "",
+            format!("open() ? null : {no}"),
+            "open() ? null : <b onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            format!("!open() && {no}"),
+            "!open() && <b onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            format!("open() ? <i onClick={{() => setB(true)}}>yes</i> : {no}"),
+            "open() ? <i onClick={() => setB(true)}>yes</i> : <b onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "setTimeout(() => setB(true));",
+            "open() && <b>yes</b>".to_owned(),
+            "open() && <b>yes</b>",
+        ),
+        (
+            "setTimeout(() => setB(true));",
+            "open() ? <b>yes</b> : null".to_owned(),
+            "open() ? <b>yes</b> : null",
+        ),
+    ] {
+        let source = page(before, &value);
+        assert_eq!(
+            spans(&source, &check(RULE, &source)),
+            [reported],
+            "{source}"
+        );
+    }
+    // `!x || …` from a truthy first literal: the other run returns `true`.
+    let source = page(
+        "",
+        &format!("!open() || {}", no.replace("setB(true)", "setB(false)")),
+    )
+    .replace("createSignal(false)", "createSignal(true)");
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    // Silent: F2 declines, or the two values may render alike.
+    for (before, value) in [
+        // The same truthiness written; a delay past 10 s; disabled.
+        (
+            "",
+            format!(
+                "open() ? <i>yes</i> : {}",
+                no.replace("setB(true)", "setB(0)")
+            ),
+        ),
+        (
+            "setTimeout(() => setB(true), 10001);",
+            "open() && <b>yes</b>".to_owned(),
+        ),
+        (
+            "",
+            "!open() && <button disabled onClick={() => setB(true)}>no</button>".to_owned(),
+        ),
+        // The choice already in JSX: the compiler memoizes it.
+        ("", format!("<>{{open() ? <i>yes</i> : {no}}}</>")),
+        // One tag; two primitives; a string the server inserts as markup; a branch that is
+        // not static markup; `??`; the getter's own value once written (`||`).
+        ("", format!("open() ? <b>yes</b> : {no}")),
+        (
+            "setTimeout(() => setB(true));",
+            "open() ? 'yes' : null".to_owned(),
+        ),
+        ("", format!("open() ? '<i>yes</i>' : {no}")),
+        ("", format!("open() ? <i>{{fail()}}</i> : {no}")),
+        ("", format!("open() ?? {no}")),
+        ("", format!("open() || {no}")),
+        // A later test only: the first decides nothing F2 proves.
+        (
+            "",
+            format!("fail() ? <i>yes</i> : open() ? <u>u</u> : {no}"),
+        ),
+    ] {
+        assert_none(RULE, &page(before, &value));
+    }
+    // No fix where only a timer's write is proven: it commits as the first render settles,
+    // which the fix would change (the fix check's contract).
+    let timer = page("setTimeout(() => setB(true));", "open() && <b>yes</b>");
+    assert!(check(RULE, &timer)[0].suggestions.is_empty(), "{timer}");
+    // The fixes, as on the certain path: `<Show>` and the fragment.
+    let source = page("", &format!("open() ? <i>yes</i> : {no}"));
+    let diagnostics = check(RULE, &source);
+    assert_eq!(
+        fixed_by(RULE, &source, &diagnostics[0], 0),
+        source
+            .replace("import { createSignal }", "import { createSignal, Show }")
+            .replace(
+                "return open() ? <i>yes</i> : <b onClick={() => setB(true)}>no</b>;",
+                "return <Show when={open()} fallback={<b onClick={() => setB(true)}>no</b>}><i>yes</i></Show>;"
+            )
+    );
+    assert_eq!(
+        fixed_by(RULE, &source, &diagnostics[0], 1),
+        source.replace(
+            "return open() ? <i>yes</i> : <b onClick={() => setB(true)}>no</b>;",
+            "return <>{open() ? <i>yes</i> : <b onClick={() => setB(true)}>no</b>}</>;"
+        )
+    );
+}
+
+/// F2-a's early returns of a primitive (`Returned::primitive`): `return null;` and `return;`
+/// render no element, the other `return` an element. Runtime: `solid_equiv` `writes`.
+#[test]
+fn an_early_primitive_return_reported_where_f2_proves_the_choice_flips() {
+    let page = |early: &str, write: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) {early}\nreturn <b onClick={{() => setB({write})}}>no</b>;\n}}"
+        )
+    };
+    for early in ["return null;", "return;", "return false;"] {
+        let source = page(early, "true");
+        assert_eq!(spans(&source, &check(RULE, &source)), [early], "{source}");
+        assert_none(RULE, &page(early, "0"));
+    }
+}
+
+/// F2-a's shapes as plain sources (the delta gate reads string literals, not `format!`): each
+/// reported, its twin one token apart silent; each a `solid_equiv` `writes` consumer probe.
+#[test]
+fn f2a_literal_sources() {
+    const TERNARY: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const TERNARY_SAME: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(0)}>no</b>;\n}\n";
+    const TERNARY_FRAGMENT: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn <>{open() ? <i>yes</i> : <b id=\"t\" onClick={() => setB(true)}>no</b>}</>;\n}\n";
+    const NOT_AND: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn !open() && <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const NOT_AND_DISABLED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn !open() && <button id=\"t\" disabled onClick={() => setB(true)}>no</button>;\n}\n";
+    const AND_TIMER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nsetTimeout(() => setB(true));\nreturn open() && <b>yes</b>;\n}\n";
+    const AND_LATE_TIMER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nsetTimeout(() => setB(true), 10001);\nreturn open() && <b>yes</b>;\n}\n";
+    const EARLY_NULL: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return null;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const EARLY_NULL_SAME: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return null;\nreturn <b id=\"t\" onClick={() => setB(0)}>no</b>;\n}\n";
+    const UNSELECTED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(0);\nconst open = () => b();\nreturn open() ? <i id=\"t\" onClick={() => setB(1)}>yes</i> : <b id=\"t\" onClick={() => setB(1)}>no</b>;\n}\n";
+    const UNSELECTED_OTHER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(0);\nconst open = () => b();\nreturn open() ? <i id=\"t\" onClick={() => setB(1)}>yes</i> : <b id=\"t\" onClick={() => setB(0)}>no</b>;\n}\n";
+    for source in [TERNARY, NOT_AND, AND_TIMER, EARLY_NULL, UNSELECTED] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+    for source in [
+        TERNARY_SAME,
+        TERNARY_FRAGMENT,
+        NOT_AND_DISABLED,
+        AND_LATE_TIMER,
+        EARLY_NULL_SAME,
+        UNSELECTED_OTHER,
+    ] {
+        assert!(check(RULE, source).is_empty(), "{source}");
+    }
+}
+
+/// F2-a's cost: n exported components each with a returned conditional, each reported; one
+/// component returning a chain of n conditionals the signal decides. Linear.
+#[test]
+fn returned_conditionals_cost_linear_time() {
+    let components = |n: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..n {
+            source.push_str(&format!(
+                "export function A{index}() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn open() ? <i>yes</i> : <b onClick={{() => setB(true)}}>no</b>;\n}}\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(check(RULE, &components(20)).len(), 20);
+    support::scaling::assert_linear(
+        "components-return-once: a returned conditional per component",
+        32,
+        components,
+        |source| check(RULE, source).len(),
+    );
+    let chain = |n: usize| {
+        let mut value = String::from("<b onClick={() => setB(true)}>no</b>");
+        for index in 0..n {
+            value = format!("open() ? <i>{index}</i> : !open() ? {value} : null");
+        }
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn {value};\n}}\n"
+        )
+    };
+    assert_eq!(check(RULE, &chain(3)).len(), 1);
+    support::scaling::assert_linear(
+        "components-return-once: a chain of returned conditionals",
+        32,
+        chain,
+        |source| check(RULE, source).len(),
+    );
+}
+
+/// The review of F2-a: `<Show when={left}>right</Show>` for a returned `left && right` only
+/// where `left` renders nothing whenever it is falsy (a boolean, or a source none of whose
+/// literals is `0` or `""`: `Range::blank`): `{0 && x}` renders `0`, `<Show when={0}>`
+/// nothing. The fragment fix always. Plain sources (the fix and delta gates read them);
+/// runtime: `solid_equiv` `writes` `and_fixes_render_what_the_expression_means`.
+#[test]
+fn the_and_show_fix_only_where_falsy_renders_nothing() {
+    const REVIEW: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(1);\nconst open = () => b();\nreturn open() && <b onClick={() => setB(0)}>yes</b>;\n}\n";
+    const REVIEW_BOOLEAN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(true);\nconst open = () => b();\nreturn open() && <b onClick={() => setB(false)}>yes</b>;\n}\n";
+    const DIRECT_NUMBER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(1);\nreturn b() && <b onClick={() => setB(0)}>yes</b>;\n}\n";
+    const DIRECT_BOOLEAN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(true);\nreturn b() && <b onClick={() => setB(false)}>yes</b>;\n}\n";
+    const EMPTY_STRING: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal('a');\nreturn b() && <b onClick={() => setB('')}>yes</b>;\n}\n";
+    const NEGATED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => !b();\nreturn open() && <b onClick={() => setB(true)}>yes</b>;\n}\n";
+    const COMPARED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(1);\nreturn b() > 0 && <b onClick={() => setB(0)}>yes</b>;\n}\n";
+    for (source, show) in [
+        (REVIEW, false),
+        (REVIEW_BOOLEAN, true),
+        (DIRECT_NUMBER, false),
+        (DIRECT_BOOLEAN, true),
+        (EMPTY_STRING, false),
+        (NEGATED, true),
+        (COMPARED, true),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let messages: Vec<&str> = diagnostics[0]
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.message.as_str())
+            .collect();
+        assert_eq!(
+            messages.iter().any(|message| message.contains("<Show>")),
+            show,
+            "{source}: {messages:?}"
+        );
+        assert!(
+            messages.iter().any(|message| message.contains("fragment")),
+            "{source}: {messages:?}"
+        );
     }
 }

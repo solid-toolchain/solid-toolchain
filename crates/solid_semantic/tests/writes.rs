@@ -48,9 +48,14 @@ fn ask(body: &str) -> (char, Option<(char, String, String)>) {
                 text(choice.other),
             )
         });
-        if let Some((via, taken, other)) = &chosen {
+        if let Some((via, _, _)) = &chosen {
             assert_eq!(*via, flips, "flips_choice implies flips");
-            assert_ne!(taken, other);
+        }
+        if let Some(choice) = choice {
+            assert_ne!(
+                (choice.taken, choice.taken_value),
+                (choice.other, choice.other_value)
+            );
         }
         (flips, chosen)
     })
@@ -2318,4 +2323,213 @@ fn every_question_answers_as_unshared() {
     for (_, module, _) in cases().into_iter().chain(review()) {
         every_question(&format!("{IMPORTS}{module}"));
     }
+}
+
+/// A choice's two values ([`a_returned_conditional_chooses`]): the taken one's source, whether
+/// it is a primitive, the other's source and whether it is one.
+type Values = (&'static str, bool, &'static str, bool);
+
+/// F2-a: a returned conditional the getter decides (`?:`, `&&`, `||`, through `!` and a
+/// derived accessor; parentheses and TypeScript's wrappers aside): the run returns the branch
+/// the signal's value selects, and `flips_choice` answers the other run's value from the same
+/// `return` (`Choice::taken_value`, `Choice::other_value`; `Returned::primitive` for a value
+/// that renders no element). The compiler leaves a `return`'s conditional plain JavaScript in
+/// every build. Each row: the answer, and the two values' source with whether each is a
+/// primitive. Runtime: `solid_equiv` `writes` (`choices_hold_at_runtime`,
+/// `consumers_hold_at_runtime`).
+#[test]
+fn a_returned_conditional_chooses() {
+    // `on`, a derived accessor, declared where the body calls it.
+    let app = |body: &str| {
+        let on = if body.contains("on()") {
+            "const on = () => open();\n"
+        } else {
+            ""
+        };
+        format!(
+            "export function App() {{\nconst [open, setOpen] = createSignal(false);\n{on}{body}\n}}"
+        )
+    };
+    let values = |source: String| {
+        let full = format!("{IMPORTS}{source}");
+        let text = |span: oxc_span::Span| full[span.start as usize..span.end as usize].to_owned();
+        questions(&full, |writes, module, symbol, calls| {
+            let owner = calls.bound(symbol("App")).expect("App is a function");
+            let flip = writes.flips(module, symbol("open"), owner);
+            let choice = writes.flips_choice(module, symbol("open"), owner);
+            assert_eq!(
+                writes.unshared(symbol("open"), owner),
+                (flip, choice),
+                "{full}"
+            );
+            (
+                letter(flip.map(|flip| flip.via)),
+                choice.map(|choice| {
+                    (
+                        text(choice.taken_value.span),
+                        choice.taken_value.primitive,
+                        text(choice.other_value.span),
+                        choice.other_value.primitive,
+                    )
+                }),
+            )
+        })
+    };
+    let no = "<b onClick={() => setOpen(true)}>no</b>";
+    let yes = "<i>yes</i>";
+    let rows: Vec<(String, char, Option<Values>)> = vec![
+        (
+            app(&format!("return open() ? {yes} : {no};")),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!("return on() ? {yes} : {no};")),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!("return !on() ? {no} : {yes};")),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!("return !!open() ? {yes} : {no};")),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!("return (open() ? {yes} : {no}) as any;")),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!(
+                "return (open() ? {yes} : ({no})!) satisfies object;"
+            )),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!("return open() ? {yes} : !open() ? {no} : null;")),
+            'L',
+            Some((no, false, yes, false)),
+        ),
+        (
+            app(&format!("return open() ? null : {no};")),
+            'L',
+            Some((no, false, "null", true)),
+        ),
+        (
+            app(&format!("return open() ? undefined : {no};")),
+            'L',
+            Some((no, false, "undefined", true)),
+        ),
+        (
+            app(&format!("return open() ? 0 : {no};")),
+            'L',
+            Some((no, false, "0", true)),
+        ),
+        (
+            app(&format!("return open() ? 'x' : {no};")),
+            'L',
+            Some((no, false, "'x'", true)),
+        ),
+        // A string the server would insert as markup is no primitive that renders nothing.
+        (
+            app(&format!("return open() ? '<i>x</i>' : {no};")),
+            'L',
+            Some((no, false, "'<i>x</i>'", false)),
+        ),
+        (
+            app(&format!("return open() ? 'a &amp; b' : {no};")),
+            'L',
+            Some((no, false, "'a &amp; b'", false)),
+        ),
+        (
+            app(&format!("return !open() && {no};")),
+            'L',
+            Some((no, false, "!open()", true)),
+        ),
+        (
+            app(&format!("return !on() && {no};")),
+            'L',
+            Some((no, false, "!on()", true)),
+        ),
+        // A listener of the branch the run does not select is never created: its write never runs.
+        (
+            app(&format!(
+                "return open() ? <i onClick={{() => setOpen(true)}}>yes</i> : {no};"
+            )),
+            'L',
+            Some((no, false, "<i onClick={() => setOpen(true)}>yes</i>", false)),
+        ),
+        (
+            app("setTimeout(() => setOpen(true));\nreturn open() && <b>yes</b>;"),
+            'T',
+            Some(("open()", true, "<b>yes</b>", false)),
+        ),
+        // `||` returning the getter's own value: a primitive by its first literal (taken), not
+        // known once written (the other run's).
+        (
+            app("setTimeout(() => setOpen(true));\nreturn open() || <b>no</b>;"),
+            'T',
+            Some(("<b>no</b>", false, "open()", false)),
+        ),
+        (
+            app("setTimeout(() => setOpen(false));\nreturn open() || <b>no</b>;")
+                .replace("createSignal(false)", "createSignal(true)"),
+            'T',
+            Some(("open()", true, "<b>no</b>", false)),
+        ),
+        (
+            app("setTimeout(() => setOpen(''));\nreturn open() || <b>no</b>;")
+                .replace("createSignal(false)", "createSignal('<b>x</b>')"),
+            '-',
+            None,
+        ),
+        // Early returns of a primitive.
+        (
+            app(&format!("if (open()) return null;\nreturn {no};")),
+            'L',
+            Some((no, false, "null", true)),
+        ),
+        (
+            app(&format!("if (open()) return;\nreturn {no};")),
+            'L',
+            Some((no, false, "return;", true)),
+        ),
+        // Declined: a test the getter does not decide alone, `??` (its nullishness is not its
+        // truthiness), the same truthiness written, the choice in JSX (no stale branch).
+        (app(&format!("return open() ?? {no};")), '-', None),
+        (
+            app(&format!("return open() === false ? {no} : {yes};")),
+            '-',
+            None,
+        ),
+        (
+            app(&format!("return open() ? {yes} : {no};")).replace("setOpen(true)", "setOpen(0)"),
+            '-',
+            None,
+        ),
+        (
+            app(&format!("return <>{{open() ? {yes} : {no}}}</>;")),
+            '-',
+            None,
+        ),
+        (app(&format!("return open(1) ? {yes} : {no};")), '-', None),
+    ];
+    let mut failures = Vec::new();
+    for (source, flips, choice) in rows {
+        let (got, chosen) = values(source.clone());
+        let chosen = chosen
+            .as_ref()
+            .map(|(a, b, c, d)| (a.as_str(), *b, c.as_str(), *d));
+        if got != flips || chosen != choice {
+            failures.push(format!(
+                "{source}\n  got {got} {chosen:?}, declared {flips} {choice:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

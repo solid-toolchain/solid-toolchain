@@ -21,7 +21,9 @@
 //!    component or module reads it, so no condition of this module that renders `owner` can
 //!    depend on it. **One read runs in the first run** ([`Scan::read`]): a certain call
 //!    (`Use::certain`) of the getter, or of a derived accessor whose body certainly calls it,
-//!    in `owner`'s own code before the `return` taken and outside the branches skipped; or one
+//!    in `owner`'s own code before the `return` taken and outside the branches skipped; a test
+//!    of the returned conditional the run selects through ([`Returned`]: `return on() ? … :
+//!    …`, evaluated whenever the `return` is, or past a test so evaluated); or one
 //!    at the top of a child expression, or of an attribute's expression ([`EVALUATED`]), of
 //!    an element of the returned template that every evaluation of the template creates
 //!    (`{open() ? … : …}`, ``class={`btn ${open() ? … : …}`}``; not in a `?:` branch or the
@@ -35,7 +37,11 @@
 //!    it is the unseen caller's), whose own code calls `createSignal` at most [`SIGNALS`]
 //!    times (a cost bound, read from the source: "Cost"). A component this module calls, renders or passes on (a local
 //!    one above all) may be run unmounted or under a condition: not proven. The `return` its
-//!    first run takes (or its expression body) gives a native element or a fragment of them
+//!    first run takes (or its expression body) gives, as [`Scan::select`] reads it (through a
+//!    returned `?:`, `&&` or `||` whose test the getter decides, the branch the first literal
+//!    selects: [`Returned`]; the compiler leaves a `return`'s conditional plain JavaScript in
+//!    every build), a primitive that renders no element ([`Returned::primitive`]: no template
+//!    at all), or a native element or a fragment of them
 //!    whose template is calm ([`Template`]: no `ref`, spread, namespaced attribute, component,
 //!    in-place style, or expression that runs code; a derived accessor's call counts as its
 //!    body), and runs: the run returns what it renders, with nothing that can reach an element
@@ -58,7 +64,9 @@
 //! 3. **Every write is late**: in the own code of a pointer listener written in place in that
 //!    template (only a user's pointer fires it, and nothing dispatches one before the run
 //!    returns), or of a function only the host's event loop runs (`Calls::runs`: a timer's or a
-//!    microtask's callback), never while `owner`'s synchronous run is on the stack.
+//!    microtask's callback), never while `owner`'s synchronous run is on the stack; or in a
+//!    branch of the returned conditional the run does not select ([`Scan::unselected`]: never
+//!    evaluated, and Solid 2.0.4 runs the component once).
 //! 4. **Nothing the module does can stop the write, the listener or the read** ([`Sweep`];
 //!    anywhere in it, whatever runs it: an importer may call any export, before or after the
 //!    render). It never writes, reads as a value, names as a member or in a string one of
@@ -105,11 +113,13 @@
 //!
 //! **Choice.** [`Writes::flips_choice`]`(getter, owner)`: all of the above, and the `return`
 //! a run would take with the signal at its other literal (the same walk, each such `if` taking
-//! the other branch; reached as the first run's is) is a different one: the write changes
-//! which `return` statement a run would enter, while Solid 2.0.4 runs the component once.
-//! `Some(`[`Choice`]`)` with the flip and both `return`s; `None` when the walk finds the same
-//! `return`, none, or one it cannot prove reached. Only the entry is proven: that the other
-//! `return`'s expression completes, or renders something different, is the consumer's to
+//! the other branch; reached as the first run's is), or what it returns there ([`Returned`],
+//! the returned conditional's other branch: F2-a), is a different one: the write changes
+//! which `return` statement a run would enter, or which branch of it, while Solid 2.0.4 runs
+//! the component once. `Some(`[`Choice`]`)` with the flip, both `return`s and both values;
+//! `None` when the walk finds the same `return` and value, none, or one it cannot prove
+//! reached (the same `return` past the same branches is the first run's path, proven). Only
+//! the entry is proven: that the other `return`'s expression completes, or renders something different, is the consumer's to
 //! prove (C8's [`branches_differ`]). [`Writes::flips`] keeps its own question.
 //!
 //! **Residuals** (premises, by the owner's criterion: an unseen caller, page or module
@@ -191,7 +201,8 @@ pub struct Flip {
     pub via: Via,
 }
 
-/// [`Writes::flips_choice`]' answer: the flip, and the two `return`s it chooses between.
+/// [`Writes::flips_choice`]' answer: the flip, and the two `return`s it chooses between, with
+/// the value each run returns there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub flip: Flip,
@@ -199,8 +210,35 @@ pub struct Choice {
     /// owner's expression body.
     pub taken: Span,
     /// The `return` statement a run would take with the signal at its other literal: a
-    /// different one.
+    /// different one, or the same one returning another value ([`Choice::other_value`]: a
+    /// branch of a returned conditional the signal decides).
     pub other: Span,
+    /// What the first run returns at [`Choice::taken`] ([`Returned`]).
+    pub taken_value: Returned,
+    /// What a run with the signal at its other literal returns at [`Choice::other`]: when
+    /// [`Choice::other`] is [`Choice::taken`], a different value.
+    pub other_value: Returned,
+}
+
+/// The value a run returns at a `return` ([`Choice`]): the `return`'s argument, or, where it
+/// is a `?:`, `&&` or `||` whose test (the logical's left) reads the getter ([`read_of`]: a
+/// call of it or of a derived accessor whose body is one, through `!`), the branch the
+/// signal's value selects, followed into each such choice the selected branch is in turn
+/// (parentheses and TypeScript's wrappers aside). A run evaluates only that branch: the test
+/// reads a value and completes, and Solid 2.0.4 runs the component once, so the compiler, which
+/// leaves a `return`'s conditional plain JavaScript in every build (only one inside JSX, `<>{…}
+/// </>`, is memoized), never decides it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Returned {
+    /// The value's span (inside parentheses and TypeScript's wrappers); the `return`'s own for
+    /// `return;`.
+    pub span: Span,
+    /// The value is a primitive that renders no element (nothing, or text): `null`, a boolean,
+    /// a number, `undefined` (the global), a string literal with no `<` or `&` (Solid 2.0.4's
+    /// server inserts a returned string unescaped), `return;`, or the test's own value where a
+    /// logical returns it: `&&`'s (falsy: `false`, `0`, `""`, `null`), one through an odd
+    /// number of `!` (a boolean), or the getter's first literal when it is such a primitive.
+    pub primitive: bool,
 }
 
 /// What a question needs of one module, in the client build ([module documentation](self)).
@@ -476,7 +514,7 @@ impl<'a> Writes<'_, 'a> {
         module: Option<&Module>,
         getter: SymbolId,
         owner: FnId,
-    ) -> Option<(Flip, Span, Option<Span>)> {
+    ) -> Option<(Flip, Ran, Option<Ran>)> {
         let calls = self.calls;
         if calls.opaque() || !calls.flips_once(getter) {
             return None;
@@ -579,6 +617,7 @@ impl<'a> Writes<'_, 'a> {
             taken: None,
             skipped: false,
             other: None,
+            unselected: Vec::new(),
         };
         // The owner's own code ([`Scan::owner`]): found by its span in the shared answer, met
         // by the module's visit in the reference.
@@ -628,14 +667,21 @@ impl<'a> Writes<'_, 'a> {
         // or a function only the host's event loop runs (`When::Scheduled`: no call of the
         // module's own runs it, and it does not escape; `outside` only says its holder may be
         // run from outside).
-        let late = |from: FnId| {
+        // A use in a branch of the returned conditional the run does not select never runs
+        // ([`Scan::unselected`]).
+        let late = |from: FnId, span: Span| {
             scan.late.contains(&from)
                 || matches!(
                     calls.runs(from).when,
                     When::Scheduled(Scheduled::Timer | Scheduled::Microtask)
                 )
+                || skipped(&scan.unselected, span)
         };
-        if !calls.uses(setter).iter().all(|(_, used)| late(used.from)) {
+        if !calls
+            .uses(setter)
+            .iter()
+            .all(|(_, used)| late(used.from, used.span))
+        {
             return None;
         }
         if scan.timers.iter().any(|&(callback, start)| {
@@ -825,14 +871,20 @@ impl<'a> Writes<'_, 'a> {
 
 /// [`Writes::flips_choice`]' answer from [`Writes::question`]'s: the flip and both `return`s,
 /// where the other run's differs.
-fn choice(answer: Option<(Flip, Span, Option<Span>)>) -> Option<Choice> {
-    let (flip, taken, other) = answer?;
+fn choice(answer: Option<(Flip, Ran, Option<Ran>)>) -> Option<Choice> {
+    let (flip, (taken, taken_value), other) = answer?;
+    let (other, other_value) = other?;
     Some(Choice {
         flip,
         taken,
-        other: other?,
+        other,
+        taken_value,
+        other_value,
     })
 }
+
+/// A `return` a run takes (its span, or the expression body's), and what it returns there.
+type Ran = (Span, Returned);
 
 /// A question's read of its owner's code ([`Scan::owner`]); what the rest of the module may
 /// do is [`Sweep`]'s, shared by every question ([`Module`]).
@@ -863,13 +915,19 @@ struct Scan<'s, 'w, 'a> {
     /// of the getter or of a derived accessor whose body certainly calls it; or one at the
     /// top of a child or attribute expression of the returned template ([`Template::reads`]).
     read: bool,
-    /// The `return` the first run takes ([`Scan::walk`]).
-    taken: Option<Span>,
-    /// That run skips a branch, or takes one, of an `if` the getter decides.
+    /// The `return` the first run takes ([`Scan::walk`]), and what it returns
+    /// ([`Scan::select`]).
+    taken: Option<Ran>,
+    /// That run skips a branch, or takes one, of an `if` the getter decides, or of the
+    /// returned conditional ([`Scan::select`]).
     skipped: bool,
-    /// The `return` a run would take with the signal at its other literal, when it differs
-    /// and the run provably reaches it.
-    other: Option<Span>,
+    /// The `return` a run would take with the signal at its other literal, and what it
+    /// returns there, when either differs and the run provably reaches it.
+    other: Option<Ran>,
+    /// The branches of the returned conditional the first run does not select
+    /// ([`Scan::select`]), sorted and disjoint: nothing in them is evaluated, and Solid 2.0.4
+    /// runs the component once.
+    unselected: Vec<Span>,
     /// The listeners written in place in the owner's returned template.
     late: FxHashSet<FnId>,
     /// A pointer listener of the returned template fires a write.
@@ -950,6 +1008,26 @@ enum Walked<'b, 'a> {
     Unknown,
 }
 
+/// What a run returns at a `return` ([`Scan::select`]).
+struct Selected<'b, 'a> {
+    /// The value's expression, where it is one of the `return`'s (not a logical's left value).
+    value: Option<&'b Expression<'a>>,
+    /// The branches not selected on the way (a conditional's other branch, a short-circuited
+    /// logical's right), in source order: disjoint.
+    unselected: Vec<Span>,
+    returned: Returned,
+    /// A test on the way calls the getter ([`Scan::reads`]): a read of the run's.
+    read: bool,
+    /// The value is inside a choice the getter decides.
+    decided: bool,
+}
+
+/// Whether a string, inserted as markup as Solid 2.0.4's server inserts a returned one, is
+/// only text: no `<` (no element) and no `&` (no character reference).
+fn inert_text(text: &str) -> bool {
+    !text.contains(['<', '&'])
+}
+
 impl<'a> Scan<'_, '_, 'a> {
     /// The owner's own code: the `return` its first run takes ([`Scan::walk`], the signal at
     /// its first literal), or its expression body; the timer statements right before that
@@ -964,16 +1042,23 @@ impl<'a> Scan<'_, '_, 'a> {
         self.props = self.props(params);
         let accessors = self.accessors(statements);
         if let Some(body) = body {
-            self.taken = Some(body.span());
-            return self.returned(body, &[], false, &accessors);
+            let selected = self.select(Some(body), body.span(), None, false, &accessors);
+            self.taken = selected
+                .as_ref()
+                .map(|chosen| (body.span(), chosen.returned));
+            return self.returned(selected, body.span().start, &[], false, &accessors);
         }
         let first = self.first(statements);
+        let (truthy, safe) = (
+            first.map(|(truthy, _)| truthy),
+            first.is_some_and(|(_, safe)| safe),
+        );
         let mut skip = Vec::new();
         let Walked::Returns {
             list,
             index,
             decided,
-        } = self.walk(statements, first, false, 0, &mut skip, &accessors)
+        } = self.walk(statements, truthy, false, 0, &mut skip, &accessors)
         else {
             return;
         };
@@ -1010,36 +1095,159 @@ impl<'a> Scan<'_, '_, 'a> {
             })
             .collect();
         self.timers.reverse();
-        self.taken = Some(ret.span);
+        let selected = self.select(ret.argument.as_ref(), ret.span, truthy, safe, &accessors);
+        let taken = selected.as_ref().map(|chosen| chosen.returned);
+        self.taken = taken.map(|value| (ret.span, value));
         self.skipped = decided || !skip.is_empty();
-        if let Some(argument) = &ret.argument {
-            self.returned(argument, &skip, decided, &accessors);
-        }
+        let start = ret
+            .argument
+            .as_ref()
+            .map_or(ret.span.start, |argument| argument.span().start);
+        self.returned(selected, start, &skip, decided, &accessors);
         self.read |= read;
+        let taken_skip = skip;
         let mut skip = Vec::new();
+        let other = truthy.map(|truthy| !truthy);
         if let Walked::Returns {
             list,
             index,
             decided,
-        } = self.walk(
-            statements,
-            first.map(|first| !first),
-            false,
-            0,
-            &mut skip,
-            &accessors,
-        ) {
-            let span = list[index].span();
+        } = self.walk(statements, other, false, 0, &mut skip, &accessors)
+            && let Statement::ReturnStatement(at) = &list[index]
+            // The getter then holds the setter's literal, not known here: its own value
+            // returned is a primitive only by its operator or a `!` ([`Returned`]).
+            && let Some(chosen) = self.select(at.argument.as_ref(), at.span, other, false, &accessors)
+        {
             skip.sort_unstable_by_key(|span| span.start);
-            if span != ret.span && self.reaches(span.start, &skip, decided) {
-                self.other = Some(span);
+            // The same `return` past the same branches: the first run's path, which the run
+            // was proven to take up to the `return`'s value ([`Scan::returned`], timers
+            // included; the getter's reads vouched for whatever value they return).
+            let same_path = at.span == ret.span && skip == taken_skip && self.mounted;
+            if (at.span != ret.span || Some(chosen.returned) != taken)
+                && (same_path || self.reaches(at.span.start, &skip, decided))
+            {
+                self.other = Some((at.span, chosen.returned));
             }
         }
     }
 
+    /// What a run returns from a `return` at `at` whose argument is `value` (`None`: `return;`),
+    /// the signal's value of truthiness `truthy` ([`Returned`]): through each `?:`, `&&` or
+    /// `||` whose test the getter decides ([`Scan::decided`]), the branch it selects (a
+    /// logical's left value where it short-circuits); `safe`: the getter's value is its first
+    /// literal, a primitive that renders no element ([`Scan::first`]). `None` where such a test
+    /// is met with `truthy` unknown. Each test evaluated on the way reads a value and completes
+    /// (a call of the getter, or of a derived accessor whose body is one, through `!`).
+    fn select<'b>(
+        &self,
+        value: Option<&'b Expression<'a>>,
+        at: Span,
+        truthy: Option<bool>,
+        safe: bool,
+        accessors: &Accessors<'_, 'a>,
+    ) -> Option<Selected<'b, 'a>> {
+        let Some(mut value) = value.map(Expression::get_inner_expression) else {
+            return Some(Selected {
+                value: None,
+                unselected: Vec::new(),
+                returned: Returned {
+                    span: at,
+                    primitive: true,
+                },
+                read: false,
+                decided: false,
+            });
+        };
+        let mut read = false;
+        let mut decided = false;
+        let mut unselected = Vec::new();
+        loop {
+            solid_kernel::work::tick();
+            let test = match value {
+                Expression::ConditionalExpression(conditional) => &conditional.test,
+                Expression::LogicalExpression(logical)
+                    if logical.operator != LogicalOperator::Coalesce =>
+                {
+                    &logical.left
+                }
+                _ => break,
+            };
+            let Some(same) = self.decided(test, accessors) else {
+                break;
+            };
+            let truthy = truthy?;
+            read |= self.reads(test);
+            decided = true;
+            // The test's truthiness in this run.
+            let holds = same == truthy;
+            value = match value {
+                Expression::ConditionalExpression(conditional) if holds => {
+                    unselected.push(conditional.alternate.span());
+                    &conditional.consequent
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    unselected.push(conditional.consequent.span());
+                    &conditional.alternate
+                }
+                Expression::LogicalExpression(logical)
+                    if holds == (logical.operator == LogicalOperator::And) =>
+                {
+                    &logical.right
+                }
+                Expression::LogicalExpression(logical) => {
+                    unselected.push(logical.right.span());
+                    // The test's own value: falsy past `&&` (`false`, `0`, `""`, `null`), a
+                    // boolean through an odd number of `!` (`same` false), else the getter's
+                    // value or a boolean.
+                    let primitive = logical.operator == LogicalOperator::And || !same || safe;
+                    unselected.sort_unstable_by_key(|span| span.start);
+                    return Some(Selected {
+                        value: None,
+                        unselected,
+                        returned: Returned {
+                            span: logical.left.get_inner_expression().span(),
+                            primitive,
+                        },
+                        read,
+                        decided,
+                    });
+                }
+                _ => break,
+            }
+            .get_inner_expression();
+        }
+        let primitive = match value {
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_) => true,
+            Expression::StringLiteral(literal) => literal.value.as_str().is_some_and(inert_text),
+            Expression::Identifier(_) => self.writes.global(value) == Some("undefined"),
+            _ => false,
+        };
+        unselected.sort_unstable_by_key(|span| span.start);
+        Some(Selected {
+            value: Some(value),
+            unselected,
+            returned: Returned {
+                span: value.span(),
+                primitive,
+            },
+            read,
+            decided,
+        })
+    }
+
+    /// Whether evaluating `test` (one [`Scan::decided`] answers) calls the getter: directly, or
+    /// through a derived accessor whose body certainly does ([`Scan::readers`]).
+    fn reads(&self, test: &Expression<'a>) -> bool {
+        read_of(test, self.writes.scoping)
+            .is_some_and(|(symbol, _)| symbol == self.getter || self.readers.contains(&symbol))
+    }
+
     /// The truthiness of the signal's first literal: its `createSignal` call the initializer
-    /// of a top-level declarator of the owner, given a primitive literal.
-    fn first(&self, statements: &[Statement<'a>]) -> Option<bool> {
+    /// of a top-level declarator of the owner, given a primitive literal; and whether that
+    /// literal renders no element as a value (not a string with `<` or `&`: [`Returned`]).
+    fn first(&self, statements: &[Statement<'a>]) -> Option<(bool, bool)> {
         statements.iter().find_map(|statement| {
             let Statement::VariableDeclaration(declaration) = statement else {
                 return None;
@@ -1053,7 +1261,14 @@ impl<'a> Scan<'_, '_, 'a> {
                 if call.span != self.signal {
                     return None;
                 }
-                Range::literal(call.arguments.first()?.as_expression()?)?.truthy
+                let literal = call.arguments.first()?.as_expression()?;
+                let safe = match literal.get_inner_expression() {
+                    Expression::StringLiteral(literal) => {
+                        literal.value.as_str().is_some_and(inert_text)
+                    }
+                    _ => true,
+                };
+                Some((Range::literal(literal)?.truthy?, safe))
             })
         })
     }
@@ -1296,19 +1511,29 @@ impl<'a> Scan<'_, '_, 'a> {
         }
     }
 
-    /// The owner's returned value: a native element or a fragment of them, whose template is
-    /// one nothing reaches into ([`Template`]), reached by the run ([`Scan::reaches`]) at its
-    /// start, or at the start of the timer statements right before it (each completes
-    /// normally).
+    /// The owner's returned value ([`Scan::select`]: the branch of a returned conditional the
+    /// signal selects): a native element or a fragment of them, whose template is one nothing
+    /// reaches into ([`Template`]), or a primitive ([`Returned::primitive`]: no template),
+    /// reached by the run ([`Scan::reaches`]) at `start` (the `return`'s argument, before any
+    /// test [`Scan::select`] read), or at the start of the timer statements right before it
+    /// (each completes normally).
     fn returned(
         &mut self,
-        value: &Expression<'a>,
+        selected: Option<Selected<'_, 'a>>,
+        start: u32,
         skip: &[Span],
         decided: bool,
         accessors: &Accessors<'_, 'a>,
     ) {
+        let Some(mut selected) = selected else {
+            self.timers.clear();
+            return;
+        };
+        self.unselected = std::mem::take(&mut selected.unselected);
+        // A branch the getter selects is one the mode facts do not decide (`Maybe`), as an
+        // `if`'s it decides is ([`Scan::skipped`]).
+        self.skipped |= selected.decided;
         let writes = self.writes;
-        let start = value.span().start;
         let mut template = Template {
             writes,
             accessors,
@@ -1324,12 +1549,13 @@ impl<'a> Scan<'_, '_, 'a> {
             dialogs: Vec::new(),
             bodies: FxHashMap::default(),
         };
-        let roots: Vec<&JSXElement<'a>> = match value.get_inner_expression() {
-            Expression::JSXElement(element) => {
+        let roots: Vec<&JSXElement<'a>> = match selected.value {
+            _ if selected.returned.primitive => Vec::new(),
+            Some(Expression::JSXElement(element)) => {
                 template.element(element);
                 vec![element]
             }
-            Expression::JSXFragment(fragment) => {
+            Some(Expression::JSXFragment(fragment)) => {
                 template.children(&fragment.children);
                 fragment
                     .children
@@ -1340,7 +1566,10 @@ impl<'a> Scan<'_, '_, 'a> {
                     })
                     .collect()
             }
-            _ => return,
+            _ => {
+                self.timers.clear();
+                return;
+            }
         };
         if !template.calm {
             self.timers.clear();
@@ -1353,7 +1582,7 @@ impl<'a> Scan<'_, '_, 'a> {
             return;
         }
         self.mounted = true;
-        self.read |= template.reads;
+        self.read |= template.reads || selected.read;
         // A listener only alone in a quiet template: any other may stop the pointer's event
         // first (remove, hide or disable the element; cancel `pointerdown`), with or without
         // a user.

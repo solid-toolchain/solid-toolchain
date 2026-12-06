@@ -534,7 +534,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns (the
   first such statement at the top of the body). Fixed with `<Show>` (`<Show
   when={!(t)}>` for an empty
-  consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
+  consequent; for `a && b` only where `a` renders nothing whenever it is falsy: a boolean,
+  `!`, a comparison, `Boolean(x)`, or a source none of whose literals is `0` or `""`,
+  `Range::blank`, directly or through a derived accessor, since `{0 && x}` renders `0` where
+  `<Show when={0}>` renders nothing), `<Switch>`/`<Match>` for a chain, when those names are
+  the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
   `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every
@@ -572,8 +576,17 @@ every one tested reported and not reported, every fix applied and re-checked):
   template the run returns, or a timer it registers right before that `return`, nothing in the
   module able to stop it), and the run would then take another `return`; each of the two that
   is an early return is reported where both render different output (single native elements
-  of different tags, C8's `same_tree`; the other's markup static). A final `return on() ? a :
-  b` is not answered (F2 proves a returned template only).
+  of different tags, C8's `same_tree`, or one such element and a primitive that renders none:
+  `return null;`, `return;`; the other's markup static). A final `return` of a `?:`, `&&` or
+  `||` whose first test (the logical's left) calls such an accessor, or the signal, through
+  `!` (TypeScript's wrappers aside) is reported where F2 proves the run would then return the
+  other branch from it (`Choice::other_value`, F2-a: the compiler leaves a `return`'s
+  conditional plain JavaScript in every build, and only the selected branch runs), the two
+  rendering different output the same way (`open() && <b>yes</b>` returns `false` first);
+  fixed as any final conditional, but not where only a timer's write is proven (it commits as
+  the first render settles: the fix would change what that render settles to).
+  Not `??` (its nullishness is not its truthiness), nor the signal's own value returned by
+  `||` once written (a literal not read there: a string may be markup on the server).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
