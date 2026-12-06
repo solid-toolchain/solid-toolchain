@@ -122,7 +122,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::modes::{MAX_DEPTH, Run};
 
 mod completes;
-pub use completes::{Completes, Completion, DEEPEST, Upto, Via, before, plain_object};
+pub use completes::{Completes, Completion, DEEPEST, Read, Upto, Via, Vouch, before, plain_object};
 
 /// What evaluating a range does (module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]

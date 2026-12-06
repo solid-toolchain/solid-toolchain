@@ -22,6 +22,10 @@
 //! string handlers, which `runScripts: "outside-only"` never runs) is the unit tests' only
 //! (`solid_semantic/tests/writes.rs`).
 //!
+//! The extension's probes ([`choices_hold_at_runtime`]: derived accessors, a run that returns
+//! early, `CheckCx::flips_choice`) also need the early return never rendered after the flip:
+//! Solid 2.0.4 runs a component once, so the `return` its first run took stays.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -304,6 +308,11 @@ fn probes() -> Vec<Probe> {
 
 /// The fact's answer for `open` and the owner `owner` of `source`.
 fn answer(source: &str, owner: &'static str) -> char {
+    answers(source, owner).0
+}
+
+/// [`answer`], and whether `flips_choice` answers too (it implies `flips`).
+fn answers(source: &str, owner: &'static str) -> (char, bool) {
     struct Ask(&'static str);
     impl Check for Ask {
         fn rule(&self) -> &'static str {
@@ -323,15 +332,23 @@ fn answer(source: &str, owner: &'static str) -> char {
                 symbol("open"),
                 symbol(self.0).and_then(|s| cx.calls().bound(s)),
             ) {
-                (Some(getter), Some(owner)) => match cx.flips(getter, owner).map(|flip| flip.via) {
-                    Some(Via::Listener) => "L",
-                    Some(Via::Timer) => "T",
-                    Some(Via::ArrayNow) => "A",
-                    None => "-",
-                },
-                _ => "?",
+                (Some(getter), Some(owner)) => {
+                    let flip = match cx.flips(getter, owner).map(|flip| flip.via) {
+                        Some(Via::Listener) => "L",
+                        Some(Via::Timer) => "T",
+                        Some(Via::ArrayNow) => "A",
+                        None => "-",
+                    };
+                    let chosen = cx.flips_choice(getter, owner);
+                    assert!(
+                        chosen.is_none() || flip != "-",
+                        "flips_choice implies flips"
+                    );
+                    format!("{flip}{}", if chosen.is_some() { "C" } else { "-" })
+                }
+                _ => "??".to_owned(),
             };
-            cx.report(Span::new(0, 0), found.to_owned(), Vec::new());
+            cx.report(Span::new(0, 0), found, Vec::new());
         }
     }
     let allocator = Allocator::default();
@@ -357,10 +374,12 @@ fn answer(source: &str, owner: &'static str) -> char {
         &options,
         &[RuleSetting::new(check, Severity::Warning)],
     );
-    found
+    let message = found
         .first()
-        .and_then(|diagnostic| diagnostic.message.chars().next())
-        .unwrap_or('?')
+        .map(|diagnostic| diagnostic.message.clone())
+        .unwrap_or_default();
+    let mut chars = message.chars();
+    (chars.next().unwrap_or('?'), chars.next() == Some('C'))
 }
 
 const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development", "ours+dev=true")];
@@ -491,4 +510,228 @@ fn flips_hold_at_runtime() {
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(yes >= 12, "{yes} yes answers");
+}
+
+/// A probe of the fact's extension (derived accessors, a run that returns early,
+/// `flips_choice`): its name, the module after [`HEADER`] (`App`'s; `OPEN` reads the signal,
+/// an early return renders `early`), `flips`' and `flips_choice`'s answers, and whether the
+/// branch flips after the read with the early return never rendered: Solid 2.0.4 runs a
+/// component once, so the return its first run took stays, whatever the signal becomes (the
+/// bug `solid/components-return-once` reports).
+struct Choice {
+    name: &'static str,
+    module: String,
+    fact: char,
+    chooses: bool,
+    flips: bool,
+}
+
+/// `App` declaring `open` and, where `body` calls it, its derived accessor `on`, then `body`.
+fn early(body: &str) -> String {
+    let on = if body.contains("on()") {
+        "const on = () => open();\n"
+    } else {
+        ""
+    };
+    format!(
+        "export function App(props) {{\nconst [open, setOpen] = createSignal(false);\n{on}{}\n}}",
+        body.replace("OPEN", "{open() ? \"yes\" : \"no\"}")
+    )
+}
+
+/// The template the first run takes.
+const TAKEN: &str =
+    "return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>;";
+
+fn choices() -> Vec<Choice> {
+    let choice = |name, module: String, fact, chooses, flips| Choice {
+        name,
+        module,
+        fact,
+        chooses,
+        flips,
+    };
+    let with = |before: &str| early(&format!("{before}\n{TAKEN}"));
+    vec![
+        // The consumers' rows, and each yes's twin one token apart.
+        choice(
+            "the template reads `on()`",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "twin: `let on`",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;")
+                .replace("const on", "let on"),
+            '-',
+            false,
+            true,
+        ),
+        choice("`const x = open();` first", with("const x = open();"), 'L', false, true),
+        choice("twin: `open(1)`", with("const x = open(1);"), '-', false, true),
+        choice("`if (props.x) { … }` first", with("if (props.x) { const y = 1; }"), 'L', false, true),
+        choice("twin: `props?.x`", with("if (props?.x) { const y = 1; }"), '-', false, true),
+        choice("`if (open()) return`", with("if (open()) return <b>early</b>;"), 'L', true, true),
+        choice("twin: `open(1)` in the test", with("if (open(1)) return <b>early</b>;"), '-', false, true),
+        choice("`if (on()) return`", with("if (on()) return <b>early</b>;"), 'L', true, true),
+        choice(
+            "twin: `let on` in the test",
+            with("if (on()) return <b>early</b>;").replace("const on", "let on"),
+            '-',
+            false,
+            true,
+        ),
+        choice(
+            "`if (!open())` returns the template",
+            early(&format!("if (!open()) {TAKEN}\nreturn <b>early</b>;")),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "twin: the same truthiness",
+            early(&format!("if (!open()) {TAKEN}\nreturn <b>early</b>;")).replace("setOpen(true)", "setOpen(0)"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "`if … else`",
+            early(&format!("if (open()) return <b>early</b>;\nelse {TAKEN}")),
+            'L',
+            true,
+            true,
+        ),
+        choice(
+            "twin: disabled",
+            early(&format!("if (open()) return <b>early</b>;\nelse {TAKEN}")).replace("<button ", "<button disabled "),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a timer, the early return first",
+            early("if (open()) return <b>early</b>;\nsetTimeout(() => setOpen(true));\nreturn <p>OPEN</p>;"),
+            'T',
+            true,
+            true,
+        ),
+        choice(
+            "twin: a delay past 10 s",
+            early("if (open()) return <b>early</b>;\nsetTimeout(() => setOpen(true), 10001);\nreturn <p>OPEN</p>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice("the accessor used twice", early("if (on()) return <b>early</b>;\nreturn <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>{on() ? \"yes\" : \"no\"}</p></div>;"), 'L', true, true),
+        // Traps: the runtime does not flip after the read, or the run takes another return.
+        choice("a write in the run", with("setOpen(true); flush(); if (open()) return <b>early</b>;"), '-', false, false),
+        choice(
+            "the write in the early return's listener",
+            early("if (open()) return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button></div>;\nreturn <p>OPEN</p>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a non-root element writes first, with flush",
+            early("if (on()) return <b>early</b>;\nreturn <div><button onMouseEnter={() => setOpen(true)} ref={(el) => { el.dispatchEvent(new MouseEvent(\"mouseenter\")); flush(); }}>x</button><p>OPEN</p></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "an ancestor's ref stops the click",
+            with("if (on()) return <b>early</b>;").replace(
+                "<div>",
+                "<div ref={(el) => el.addEventListener(\"click\", (e) => e.stopPropagation(), true)}>",
+            ),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "a merged props object whose getter throws",
+            with("const p = merge(props, { get x() { throw new Error(\"x\"); } }); if (p.x) return <b>early</b>;"),
+            '-',
+            false,
+            false,
+        ),
+    ]
+}
+
+/// Whether a build's marks show the branch flipping after the read, the early return never
+/// rendered.
+fn chose(marks: &[String]) -> bool {
+    flipped(marks)
+        && marks
+            .iter()
+            .all(|mark| !mark.contains("early") && !mark.starts_with("error:"))
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn choices_hold_at_runtime() {
+    let choices = choices();
+    let prepared: Vec<(String, String)> = choices
+        .iter()
+        .map(|probe| {
+            let header = if probe.module.contains("merge(") {
+                HEADER.replace("import {", "import { merge,")
+            } else {
+                HEADER.to_owned()
+            };
+            (probe.name.to_owned(), format!("{header}{}", probe.module))
+        })
+        .collect();
+    let ran = run(&prepared);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    for (index, (probe, (_, source))) in choices.iter().zip(&prepared).enumerate() {
+        let (fact, chooses) = answers(source, "App");
+        if fact != probe.fact || chooses != probe.chooses {
+            failures.push(format!(
+                "{}: the fact says {fact} {chooses}, declared {} {}",
+                probe.name, probe.fact, probe.chooses
+            ));
+        }
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        let mut flips = Vec::new();
+        for (client, hydrate, errors) in runs {
+            if errors.iter().any(|error| error.starts_with("bundle")) {
+                failures.push(format!("{}: {errors:?}", probe.name));
+            }
+            flips.push(chose(client));
+            flips.push(chose(hydrate));
+        }
+        let always = flips.iter().all(|&flip| flip);
+        let never = flips.iter().all(|&flip| !flip);
+        if (probe.flips && !always) || (!probe.flips && !never) {
+            failures.push(format!(
+                "{}: flips {flips:?}, declared {}: {runs:?}",
+                probe.name, probe.flips
+            ));
+        }
+        if fact != '-' && !always {
+            failures.push(format!(
+                "{}: proven, and the branch did not flip",
+                probe.name
+            ));
+        }
+        table.push(format!(
+            "{} | fact {fact}{} | runtime {} | client {:?}",
+            probe.name,
+            if chooses { "C" } else { "-" },
+            if always {
+                "flips, early return never rendered"
+            } else {
+                "no flip"
+            },
+            runs[0].0
+        ));
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

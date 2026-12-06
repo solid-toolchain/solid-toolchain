@@ -1472,12 +1472,7 @@ impl Walk<'_, '_> {
     /// calls (it does not escape: not exported, passed, read as a member, used as a value or a
     /// tag), in a module that is not opaque.
     fn candidate(&self, symbol: SymbolId) -> bool {
-        let calls = self.inputs.calls;
-        self.inputs.scoping.symbol_flags(symbol).is_const_variable()
-            && calls.canonical(symbol) == symbol
-            && calls
-                .bound(symbol)
-                .is_some_and(|id| !calls.escapes(id) && calls.rendered(id) == Rendered::No)
+        candidate(self.inputs.scoping, self.inputs.calls, symbol)
     }
 
     /// Whether the binding is initialized wherever `call` runs: the call is written after the
@@ -1486,23 +1481,7 @@ impl Walk<'_, '_> {
     /// most [`ENCLOSING`] deep. A call that may still run before (a `case` read from a later
     /// one) only throws (the binding's temporal dead zone), reading nothing.
     fn initialized(&self, call: Span, accessor: &Accessor) -> bool {
-        if call.start < accessor.declared.end {
-            return false;
-        }
-        let calls = self.inputs.calls;
-        let mut function = calls.enclosing(call.start);
-        for _ in 0..ENCLOSING {
-            solid_kernel::work::tick();
-            if function == accessor.scope {
-                return true;
-            }
-            let info = calls.get(function);
-            match info.parent {
-                Some(parent) if !info.hoisted => function = parent,
-                _ => return false,
-            }
-        }
-        false
+        initialized(self.inputs.calls, call, accessor.declared, accessor.scope)
     }
 
     /// The module's derived accessors: one walk of the program (under the depth gate the call
@@ -1941,6 +1920,66 @@ pub fn derived_body<'b, 'a>(init: &'b Expression<'a>) -> Option<&'b Expression<'
     arrow.get_expression()
 }
 
+/// The derived accessor a `const` declarator declares (see the module documentation, "Derived
+/// accessors"; the declaration's kind is the caller's to check): its binding and its body, when
+/// the call graph proves the binding a candidate ([`candidate`]), the arrow is the function it
+/// holds, and the body is plain ([`Plain`]). Shared with fact F2 ([`crate::writes`]), which
+/// reads a signal through such an accessor.
+pub fn derived_accessor<'b, 'a>(
+    scoping: &Scoping,
+    calls: &Calls,
+    declarator: &'b VariableDeclarator<'a>,
+) -> Option<(SymbolId, &'b Expression<'a>)> {
+    let BindingPattern::BindingIdentifier(local) = &declarator.id else {
+        return None;
+    };
+    let (symbol, init) = (local.symbol_id.get()?, declarator.init.as_ref()?);
+    let Expression::ArrowFunctionExpression(arrow) = strip(init) else {
+        return None;
+    };
+    let body = derived_body(strip(init))?;
+    (candidate(scoping, calls, symbol)
+        && calls.bound(symbol) == calls.function(arrow.node_id())
+        && Plain::holds(scoping, calls, body))
+    .then_some((symbol, body))
+}
+
+/// Whether `symbol` may be a derived accessor, by the call graph alone (constant time): a
+/// `const` holding a function written as its initializer (not an alias), used only by calls
+/// (it does not escape: not exported, passed, read as a member, used as a value or a tag), in
+/// a module that is not opaque.
+fn candidate(scoping: &Scoping, calls: &Calls, symbol: SymbolId) -> bool {
+    scoping.symbol_flags(symbol).is_const_variable()
+        && calls.canonical(symbol) == symbol
+        && calls
+            .bound(symbol)
+            .is_some_and(|id| !calls.escapes(id) && calls.rendered(id) == Rendered::No)
+}
+
+/// Whether a derived accessor declared at `declared` in `scope`'s code is initialized wherever
+/// `call` runs: the call is written after the declarator, in `scope` or in functions written
+/// inside it, none of them a function declaration (hoisted: it may run before the declarator),
+/// at most [`ENCLOSING`] deep. A call that may still run before (a `case` read from a later
+/// one) only throws (the binding's temporal dead zone), reading nothing. Shared with fact F2.
+pub fn initialized(calls: &Calls, call: Span, declared: Span, scope: FnId) -> bool {
+    if call.start < declared.end {
+        return false;
+    }
+    let mut function = calls.enclosing(call.start);
+    for _ in 0..ENCLOSING {
+        solid_kernel::work::tick();
+        if function == scope {
+            return true;
+        }
+        let info = calls.get(function);
+        match info.parent {
+            Some(parent) if !info.hoisted => function = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The walk of the program that builds the derived accessors' table ([`Walk::accessors`]).
 struct Finder<'w, 'f> {
     walk: Walk<'w, 'f>,
@@ -1966,25 +2005,11 @@ impl Finder<'_, '_> {
     /// `const f = () => expression`: a derived accessor when the call graph proves the binding
     /// a candidate, the arrow is the function it holds, and the body is plain ([`Plain`]).
     fn declarator(&mut self, declarator: &VariableDeclarator<'_>) {
-        let BindingPattern::BindingIdentifier(local) = &declarator.id else {
-            return;
-        };
-        let (Some(symbol), Some(init)) = (local.symbol_id.get(), &declarator.init) else {
-            return;
-        };
-        let Expression::ArrowFunctionExpression(arrow) = strip(init) else {
-            return;
-        };
-        let Some(body) = derived_body(strip(init)) else {
-            return;
-        };
         let calls = self.walk.inputs.calls;
-        if !self.walk.candidate(symbol)
-            || calls.bound(symbol) != calls.function(arrow.node_id())
-            || !Plain::holds(self.walk.inputs.scoping, calls, body)
-        {
+        let Some((symbol, body)) = derived_accessor(self.walk.inputs.scoping, calls, declarator)
+        else {
             return;
-        }
+        };
         let slots = self.walk.run(body, false);
         self.found.by_symbol.insert(
             symbol,

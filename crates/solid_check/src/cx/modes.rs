@@ -38,7 +38,7 @@ use solid_semantic::executes::{Exec, Executes, Why};
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{MetaEnv, Modes, Reach};
 use solid_semantic::values::Exported;
-use solid_semantic::writes::{Flip, Writes};
+use solid_semantic::writes::{Choice, Flip, Writes};
 
 use crate::CheckCx;
 
@@ -209,23 +209,34 @@ impl CheckCx<'_, '_> {
     /// write runs, `None` unless proven. The DOM lays out a tag unless a universal renderer may
     /// own it; `executes` is [`CheckCx::executes`] in the client build.
     pub fn flips(&self, getter: SymbolId, owner: FnId) -> Option<Flip> {
+        self.writes(|writes| writes.flips(getter, owner))
+    }
+
+    /// [`CheckCx::flips`], and the choice of `return` the flip changes
+    /// (`solid_semantic::writes::Writes::flips_choice`): the one `owner`'s first run takes, and
+    /// the different one a run would take with the signal at its other literal.
+    pub fn flips_choice(&self, getter: SymbolId, owner: FnId) -> Option<Choice> {
+        self.writes(|writes| writes.flips_choice(getter, owner))
+    }
+
+    /// Asks fact F2's question `ask` of this module, in the client build.
+    fn writes<T>(&self, ask: impl FnOnce(&Writes<'_, '_>) -> Option<T>) -> Option<T> {
         let completion = self.completion()?;
         let calls = self.calls();
         let executes = |span: Span| self.executes(span, Build::Client) == Exec::Proven;
         let render = self.render_config();
         let native = |tag: &str| !self.options.universal_tag(tag) && !render.may_be_universal(tag);
-        self.completes_oracle(Build::Client, |oracle, ask| {
-            Writes {
+        self.completes_oracle(Build::Client, |oracle, question| {
+            ask(&Writes {
                 program: &self.module.program,
                 scoping: &self.facts.scoping,
                 calls,
                 completion,
                 oracle,
-                ask,
+                ask: question,
                 executes: &executes,
                 native: &native,
-            }
-            .flips(getter, owner)
+            })
         })
     }
 

@@ -21,6 +21,12 @@ const IMPORTS: &str =
 /// The answer for the signal `open` and the component `App` of `body` (after [`IMPORTS`]):
 /// `L` (listener), `T` (timer) or `-` (`None`).
 fn answer(body: &str) -> char {
+    ask(body).0
+}
+
+/// Both answers: [`answer`], and `Writes::flips_choice`'s (the flip, and the source of the
+/// `return` the first run takes and of the other run's), checked to imply `flips`.
+fn ask(body: &str) -> (char, Option<(char, String, String)>) {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let document = Document::new(&source, "probe.tsx");
@@ -68,12 +74,26 @@ fn answer(body: &str) -> char {
         executes: &executes,
         native: &|_| true,
     };
-    match writes.flips(symbol("open"), owner).map(|flip| flip.via) {
+    let letter = |via: Option<Via>| match via {
         Some(Via::Listener) => 'L',
         Some(Via::Timer) => 'T',
         Some(Via::ArrayNow) => 'A',
         None => '-',
+    };
+    let flips = letter(writes.flips(symbol("open"), owner).map(|flip| flip.via));
+    let text = |span: oxc_span::Span| source[span.start as usize..span.end as usize].to_owned();
+    let chosen = writes.flips_choice(symbol("open"), owner).map(|choice| {
+        (
+            letter(Some(choice.flip.via)),
+            text(choice.taken),
+            text(choice.other),
+        )
+    });
+    if let Some((via, taken, other)) = &chosen {
+        assert_eq!(*via, flips, "flips_choice implies flips");
+        assert_ne!(taken, other);
     }
+    (flips, chosen)
 }
 
 /// `App` declaring `open`, rendering `template` (`OPEN` is the decision, `{open() ? "yes" :
@@ -673,4 +693,501 @@ fn branches_differ_by_the_parsed_tree() {
     assert!(!branches_differ(Html::html("div"), "<b>x</b>", "<b>x</b>"));
     // The parser drops what both leave alike: not a difference.
     assert!(!branches_differ(Html::html("div"), "<p>a</p>", "<p>a"));
+}
+
+/// `App` declaring `open` and, where `body` calls it, its derived accessor `on` (C7 knows no
+/// accessor nothing calls), then `body` (its `return`s).
+fn early(body: &str) -> String {
+    let on = if body.contains("on()") {
+        "const on = () => open();\n"
+    } else {
+        ""
+    };
+    format!(
+        "export function App(props) {{\nconst [open, setOpen] = createSignal(false);\n{on}{body}\n}}"
+    )
+}
+
+/// The template [`BUTTON`] returns, as the first run takes it.
+const TAKEN: &str = "return <div><button onClick={() => setOpen(true)}>x</button></div>;";
+
+/// A row of [`the_consumer_rows`]: its name, the module, `flips`' answer, `flips_choice`'s,
+/// and the twin one token apart that answers `None`.
+type Row = (
+    &'static str,
+    String,
+    char,
+    Option<(char, String, String)>,
+    Option<String>,
+);
+
+/// The consumers' probe table (`facts/c7-consumers`, a7f2d6cc): each row's answer, before
+/// this fact's extension and after, for `flips` and `flips_choice`, and for each yes a twin one
+/// token apart that answers `None`.
+#[test]
+fn the_consumer_rows() {
+    let choice_of = |taken: &str, other: &str| Some(('L', taken.to_owned(), other.to_owned()));
+    // (row, module, flips, flips_choice, the twin)
+    let rows: Vec<Row> = vec![
+        (
+            "BUTTON as is",
+            app("", BUTTON),
+            'L',
+            None,
+            Some(app("", BUTTON).replace("setOpen(true)", "setOpen(false)")),
+        ),
+        (
+            "`const f = () => 1;` before the return",
+            app("const f = () => 1;", BUTTON),
+            'L',
+            None,
+            Some(app("const f = () => open;", BUTTON)),
+        ),
+        (
+            "`const on = () => open();`, the template reads `on()`",
+            app(
+                "const on = () => open();",
+                "<div><button onClick={() => setOpen(true)}>x</button>{on() ? \"yes\" : \"no\"}</div>",
+            ),
+            'L',
+            None,
+            Some(app(
+                "let on = () => open();",
+                "<div><button onClick={() => setOpen(true)}>x</button>{on() ? \"yes\" : \"no\"}</div>",
+            )),
+        ),
+        (
+            "`if (open()) return <p/>;` before the template",
+            early(&format!("if (open()) return <p>a</p>;\n{TAKEN}")),
+            'L',
+            choice_of(TAKEN, "return <p>a</p>;"),
+            Some(early(&format!("if (open(1)) return <p>a</p>;\n{TAKEN}"))),
+        ),
+        (
+            "`if (props.x) return <p/>;` before the template",
+            app("if (props.x) return <p>a</p>;", BUTTON),
+            '-',
+            None,
+            None,
+        ),
+        (
+            "`const x = open();` before the template",
+            app("const x = open();", BUTTON),
+            'L',
+            None,
+            Some(app("const x = open(1);", BUTTON)),
+        ),
+        (
+            "`if (props.x) { const y = 1; }` before the template",
+            app("if (props.x) { const y = 1; }", BUTTON),
+            'L',
+            None,
+            Some(app("if (props?.x) { const y = 1; }", BUTTON)),
+        ),
+        // The derived accessor in the early return's test, and the first run's return first.
+        (
+            "`if (on()) return <p/>;` before the template",
+            early(&format!("if (on()) return <p>a</p>;\n{TAKEN}")),
+            'L',
+            choice_of(TAKEN, "return <p>a</p>;"),
+            Some(
+                early(&format!("if (on()) return <p>a</p>;\n{TAKEN}"))
+                    .replace("const on", "let on"),
+            ),
+        ),
+        (
+            "`if (!open()) return` the template, then `<p/>`",
+            early(&format!("if (!open()) {TAKEN}\nreturn <p>a</p>;")),
+            'L',
+            choice_of(TAKEN, "return <p>a</p>;"),
+            Some(
+                early(&format!("if (!open()) {TAKEN}\nreturn <p>a</p>;"))
+                    .replace("setOpen(true)", "setOpen(0)"),
+            ),
+        ),
+        (
+            "`if (open()) … else …`, both returns",
+            early(&format!("if (open()) return <p>a</p>;\nelse {TAKEN}")),
+            'L',
+            choice_of(TAKEN, "return <p>a</p>;"),
+            Some(
+                early(&format!("if (open()) return <p>a</p>;\nelse {TAKEN}"))
+                    .replace("<button ", "<button disabled "),
+            ),
+        ),
+        (
+            "a timer, the early return first",
+            early(
+                "if (open()) return <p>a</p>;\nsetTimeout(() => setOpen(true));\nreturn <p>b</p>;",
+            ),
+            'T',
+            Some((
+                'T',
+                "return <p>b</p>;".to_owned(),
+                "return <p>a</p>;".to_owned(),
+            )),
+            Some(early(
+                "if (open()) return <p>a</p>;\nsetTimeout(() => setOpen(true), 10001);\nreturn <p>b</p>;",
+            )),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (row, module, flips, chosen, twin) in rows {
+        let (found, found_choice) = ask(&module);
+        if found != flips || found_choice != chosen {
+            failures.push(format!(
+                "{row}: {found} {found_choice:?}, declared {flips} {chosen:?}\n{module}"
+            ));
+        }
+        if let Some(twin) = twin {
+            let (found, found_choice) = ask(&twin);
+            if found != '-' || found_choice.is_some() {
+                failures.push(format!("{row}, twin: {found} {found_choice:?}\n{twin}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The adversarial self-review's attempts at a `Some` where the runtime does not flip after
+/// the read, or where the early return is not the one the first run takes; and the round-3
+/// findings of `rules::client_flip` (parked, a7f2d6cc), ported to the early return and the
+/// derived accessor: each answers `None` for `flips_choice` (`flips` too where declared).
+#[test]
+fn choices_the_review_tried() {
+    let ret = |before: &str| early(&format!("{before}\n{TAKEN}"));
+    let template =
+        |template: &str| early(&format!("if (on()) return <p>a</p>;\nreturn {template};"));
+    // (attempt, module, flips, whether flips_choice answers)
+    let cases: Vec<(&str, String, char, bool)> = vec![
+        // Sound yeses.
+        (
+            "the accessor used twice",
+            template(
+                "<div><button onClick={() => setOpen(true)}>x</button>{on() ? \"y\" : \"n\"}</div>",
+            ),
+            'L',
+            true,
+        ),
+        (
+            "`!on()` takes the template",
+            early(&format!("if (!on()) {TAKEN}\nreturn <p>a</p>;")),
+            'L',
+            true,
+        ),
+        (
+            "an else that falls through",
+            ret("if (open()) return <p>a</p>; else { const y = 1; }"),
+            'L',
+            true,
+        ),
+        (
+            "nested ifs the getter decides",
+            ret("if (!open()) { if (open()) return <p>a</p>; }"),
+            'L',
+            false,
+        ),
+        (
+            "`on() === true` with no return",
+            ret("if (on() === true) { const y = 1; }"),
+            'L',
+            false,
+        ),
+        // The accessor.
+        (
+            "the accessor passed as a prop",
+            ret("props.expose(on); if (on()) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "the accessor called in a handler",
+            template("<div><button onClick={() => { on(); setOpen(true); }}>x</button></div>"),
+            '-',
+            false,
+        ),
+        (
+            "the accessor called in a timer",
+            ret("setTimeout(() => on()); if (on()) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "the accessor as a listener",
+            template("<div><button onClick={on}>x</button></div>"),
+            '-',
+            false,
+        ),
+        (
+            "`on` reassigned",
+            ret("if (on()) return <p>a</p>;").replace(
+                "const on = () => open();",
+                "let on = () => open(); on = () => true;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "the accessor called before its declaration",
+            early(&format!(
+                "if (on2()) return <p>a</p>;\nconst on2 = () => open();\n{TAKEN}"
+            )),
+            '-',
+            false,
+        ),
+        (
+            "a hoisted function reads the getter",
+            early(&format!(
+                "function on2() {{ return open(); }}\nif (on2()) return <p>a</p>;\n{TAKEN}"
+            )),
+            '-',
+            false,
+        ),
+        (
+            "an accessor of a comparison",
+            early(&format!(
+                "const big = () => open() || props.x;\nif (big()) return <p>a</p>;\n{TAKEN}"
+            )),
+            '-',
+            false,
+        ),
+        (
+            "an accessor in a block",
+            early(&format!(
+                "{{ const in2 = () => open(); if (in2()) return <p>a</p>; }}\n{TAKEN}"
+            )),
+            '-',
+            false,
+        ),
+        // Tests the getter does not decide.
+        (
+            "`&&`",
+            ret("if (open() && props.x) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "`||`",
+            ret("if (open() || props.x) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "`on() === true`",
+            ret("if (on() === true) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "`!!open()`",
+            ret("if (!!open()) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "a snapshot",
+            ret("const x = open(); if (x) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "`switch`",
+            ret("switch (open()) { case true: return <p>a</p>; }"),
+            '-',
+            false,
+        ),
+        (
+            "a nested return a prop decides",
+            ret("if (!open()) { if (props.x) return <p>a</p>; }"),
+            '-',
+            false,
+        ),
+        (
+            "an `else if` a prop decides",
+            ret("if (open()) return <p>a</p>; else if (props.x) return <p>b</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "a throw on the first run's way",
+            ret("if (!open()) throw new Error();"),
+            '-',
+            false,
+        ),
+        (
+            "a `try`",
+            ret("try { if (open()) return <p>a</p>; } finally {}"),
+            '-',
+            false,
+        ),
+        (
+            "a labeled block",
+            ret("out: { if (open()) break out; }"),
+            '-',
+            false,
+        ),
+        ("a loop", ret("while (open()) return <p>a</p>;"), '-', false),
+        (
+            "another signal's test",
+            ret("const [other] = createSignal(true); if (other()) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        // The signal and its writes.
+        (
+            "the same truthiness",
+            ret("if (open()) return <p>a</p>;").replace("setOpen(true)", "setOpen(0)"),
+            '-',
+            false,
+        ),
+        (
+            "the write in the early return's listener",
+            early(
+                "if (open()) return <div><button onClick={() => setOpen(true)}>x</button></div>;\nreturn <p>a</p>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a write in the run",
+            ret("setOpen(true); if (open()) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "a write before the test, flushed",
+            ret("setOpen(true); flush(); if (open()) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        // Props.
+        (
+            "a merged props object",
+            ret("const p = merge(props, { get x() { throw 1; } }); if (p.x) return <p>a</p>;"),
+            '-',
+            false,
+        ),
+        (
+            "a merged props object, read without return",
+            ret("const p = merge(props, { get x() { throw 1; } }); if (p.x) { const y = 1; }"),
+            '-',
+            false,
+        ),
+        (
+            "props given a default",
+            ret("if (props.x) { const y = 1; }")
+                .replace("App(props)", "App(props = merge({}, {}))"),
+            '-',
+            false,
+        ),
+        (
+            "props written",
+            ret("props = merge(props); if (props.x) { const y = 1; }"),
+            '-',
+            false,
+        ),
+        (
+            "a props member written",
+            ret("props.x = 1; if (props.x) { const y = 1; }"),
+            '-',
+            false,
+        ),
+        (
+            "a nested props member",
+            ret("if (props.x.y) { const y = 1; }"),
+            '-',
+            false,
+        ),
+        (
+            "a props method",
+            ret("if (props.x()) { const y = 1; }"),
+            '-',
+            false,
+        ),
+        // Round 3 (`client_flip.rs`), on the early return.
+        (
+            "R3 onclick string on the element",
+            early(&format!(
+                "if (on()) return <p>a</p>;\n{}",
+                TAKEN.replace("<button ", "<button onclick=\"event.stopPropagation()\" ")
+            )),
+            '-',
+            false,
+        ),
+        (
+            "R3 ONCLICK string on an ancestor",
+            early(&format!(
+                "if (on()) return <p>a</p>;\n{}",
+                TAKEN.replace("<div>", "<div ONCLICK=\"event.stopPropagation()\">")
+            )),
+            '-',
+            false,
+        ),
+        (
+            "R3 audio without controls",
+            template("<div><audio onClick={() => setOpen(true)} /></div>"),
+            '-',
+            false,
+        ),
+        (
+            "R3 svg defs",
+            template("<div><svg><defs><g onClick={() => setOpen(true)} /></defs></svg></div>"),
+            '-',
+            false,
+        ),
+        (
+            "R3 datalist",
+            template("<div><datalist onClick={() => setOpen(true)} /></div>"),
+            '-',
+            false,
+        ),
+        (
+            "R3 area",
+            template("<div><area onClick={() => setOpen(true)} /></div>"),
+            '-',
+            false,
+        ),
+        (
+            "R3 a non-root element writes first, with flush",
+            template(
+                "<div><button onMouseEnter={() => setOpen(true)} ref={(el) => { el.dispatchEvent(new MouseEvent(\"mouseenter\")); flush(); }}>x</button></div>",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "R3 an ancestor's ref stops the click",
+            template(
+                "<div ref={(el) => el.addEventListener(\"click\", (e) => e.stopPropagation(), true)}><button onClick={() => setOpen(true)}>x</button></div>",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "R3 a hidden ancestor of the class element",
+            template(
+                "<div hidden><button onClick={() => setOpen(true)}>x</button><p class={on() ? \"a\" : \"b\"}>t</p></div>",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "R3 twin: the class element shown",
+            template(
+                "<div><button onClick={() => setOpen(true)}>x</button><p class={on() ? \"a\" : \"b\"}>t</p></div>",
+            ),
+            'L',
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (attempt, module, flips, chooses) in cases {
+        let (found, found_choice) = ask(&module);
+        if found != flips || found_choice.is_some() != chooses {
+            failures.push(format!(
+                "{attempt}: {found} {found_choice:?}, declared {flips} {chooses}\n{module}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

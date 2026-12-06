@@ -13,17 +13,34 @@
 //!    and no options, its tuple plain `const`s, called in `owner`'s own top-level code, which
 //!    runs in the client build (`executes`, F1); every use of its setter a direct call writing
 //!    one and the same literal, of the other truthiness: no write order, batch or `equals`
-//!    nets it back. Every use of `getter` a direct call in `owner`'s own code, outside a
-//!    foreign component's props: no other function, component or module reads it, so no
-//!    condition of this module that renders `owner` can depend on it.
+//!    nets it back. Every use of `getter` a direct call in `owner`'s own code, or in the own
+//!    code of one of `owner`'s derived accessors (fact C7, `evaluation::derived_accessor`: a
+//!    `const` arrow with no parameter and a plain expression body, declared by a top-level
+//!    statement of `owner`) each of whose uses is a direct call in `owner`'s own code where
+//!    it is initialized; each outside a foreign component's props: no other function,
+//!    component or module reads it, so no condition of this module that renders `owner` can
+//!    depend on it.
 //! 2. **The owner**: an exported component held by a plain binding whose only use is the export
 //!    (the importer renders it and keeps it mounted: the owner's premise; a parent unmounting
 //!    it is the unseen caller's). A component this module calls, renders or passes on (a local
-//!    one above all) may be run unmounted or under a condition: not proven. Its first
-//!    top-level `return` (or its expression body) gives a native element or a fragment of them
+//!    one above all) may be run unmounted or under a condition: not proven. The `return` its
+//!    first run takes (or its expression body) gives a native element or a fragment of them
 //!    whose template is calm ([`Template`]: no `ref`, spread, namespaced attribute, component,
-//!    in-place style, or expression that runs code), and runs (`executes` at its start): the
-//!    run returns what it renders, with nothing that can reach an element before it returns.
+//!    in-place style, or expression that runs code; a derived accessor's call counts as its
+//!    body), and runs: the run returns what it renders, with nothing that can reach an element
+//!    before it returns. The `return` taken is found by path (`Scan::walk`): through the
+//!    top-level statements, each `if` whose test reads the getter (`getter()`, `!getter()`,
+//!    or a derived accessor's call or its `!` whose body is one of those) takes the branch the
+//!    first literal selects, and skips the other; the first `return` reached is taken. It runs
+//!    when the mode facts do not prove it never does (`Run::Runs` where nothing was skipped)
+//!    and everything before it outside the skipped branches completes normally
+//!    (`Oracle::completes_vouched`, F1, from `owner`'s entry; `executes` proves the signal's
+//!    call runs, so `owner` is invoked): a `return`, `throw`, `break` or loop anywhere else
+//!    on the way is declined there. The question vouches for what F1's list leaves
+//!    out ([`Scan::vouched`]): a call of `getter` (a plain signal's read returns its value),
+//!    a static member of `owner`'s props parameter (the caller's object, as Solid 2.0.4 hands
+//!    it on: a getter of it that throws is the unseen caller's), and a call of a derived
+//!    accessor whose own steps do.
 //! 3. **Every write is late**: in the own code of a pointer listener written in place in that
 //!    template (only a user's pointer fires it, and nothing dispatches one before the run
 //!    returns), or of a function only the host's event loop runs (`Calls::runs`: a timer's or a
@@ -59,6 +76,13 @@
 //!      `disabled` or `popover` (any case); and the element drawn whatever the style (a control
 //!      the browser sizes, or static text in its drawn content).
 //!
+//! **Choice.** [`Writes::flips_choice`]`(getter, owner)`: all of the above, and the `return`
+//! a run would take with the signal at its other literal (the same walk, each such `if` taking
+//! the other branch; reached as the first run's is) is a different one: the write changes
+//! which `return` a run would take, while Solid 2.0.4 runs the component once. `Some(`
+//! [`Choice`]`)` with the flip and both `return`s; `None` when the walk finds the same
+//! `return`, none, or one it cannot prove reached. [`Writes::flips`] keeps its own question.
+//!
 //! What a consumer then needs, outside this fact: a test that reads the getter directly
 //! ([`decides`]: `getter()` or `!getter()`; every other test declined), and two branches whose
 //! output differs as the browser parses it ([`branches_differ`], C8's `same_tree`), never by
@@ -76,8 +100,11 @@ use oxc_syntax::{scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::FxHashSet;
 use solid_html::content::{Context, Tree, same_tree};
 
-use crate::calls::{Calls, Escape, FnId, FunctionKind, Scheduled, SolidPrimitive, UseKind, When};
-use crate::effects::{Ask, Completes, Completion, Oracle, Upto};
+use crate::calls::{
+    Calls, Escape, FnId, FunctionKind, Range, Scheduled, SolidPrimitive, UseKind, When,
+};
+use crate::effects::{Ask, Completes, Completion, Oracle, Read, Upto, Vouch};
+use crate::evaluation::{derived_accessor, initialized};
 use crate::modes::Run;
 
 /// How the write that flips the signal runs ([`Flip::via`]).
@@ -95,6 +122,18 @@ pub enum Via {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flip {
     pub via: Via,
+}
+
+/// [`Writes::flips_choice`]' answer: the flip, and the two `return`s it chooses between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub flip: Flip,
+    /// The `return` statement the first run takes (the signal at its first literal), or the
+    /// owner's expression body.
+    pub taken: Span,
+    /// The `return` statement a run would take with the signal at its other literal: a
+    /// different one.
+    pub other: Span,
 }
 
 /// What a question needs of one module, in the client build ([module documentation](self)).
@@ -192,6 +231,23 @@ fn listed(table: &str, name: &str) -> bool {
 impl<'a> Writes<'_, 'a> {
     /// Whether `getter` flips after `owner`'s run read it ([module documentation](self)).
     pub fn flips(&self, getter: SymbolId, owner: FnId) -> Option<Flip> {
+        self.question(getter, owner).map(|(flip, _, _)| flip)
+    }
+
+    /// [`Writes::flips`], and the choice the flip changes ([module documentation](self),
+    /// "Choice"): the `return` the first run takes, and the different one a run would take
+    /// with the signal at its other literal.
+    pub fn flips_choice(&self, getter: SymbolId, owner: FnId) -> Option<Choice> {
+        let (flip, taken, other) = self.question(getter, owner)?;
+        Some(Choice {
+            flip,
+            taken,
+            other: other?,
+        })
+    }
+
+    /// The flip, the `return` the first run takes, and the other run's when it differs.
+    fn question(&self, getter: SymbolId, owner: FnId) -> Option<(Flip, Span, Option<Span>)> {
         let calls = self.calls;
         if calls.opaque() || !calls.flips_once(getter) {
             return None;
@@ -216,9 +272,6 @@ impl<'a> Writes<'_, 'a> {
                 calls.bound(symbol) == Some(owner)
                     && calls.uses(symbol).iter().any(|(_, used)| used.kind != UseKind::Export)
             })
-            || !calls.uses(getter).iter().all(|(_, used)| {
-                matches!(used.kind, UseKind::Call { .. }) && used.from == owner && !used.props
-            })
         {
             return None;
         }
@@ -226,7 +279,9 @@ impl<'a> Writes<'_, 'a> {
             writes: self,
             owner: info.node?,
             owner_id: owner,
+            getter,
             setter,
+            signal: signal.span,
             late: FxHashSet::default(),
             listener: false,
             mounted: false,
@@ -234,11 +289,27 @@ impl<'a> Writes<'_, 'a> {
             touched: false,
             dialogs: Vec::new(),
             callee: None,
+            derived: FxHashSet::default(),
+            props: None,
+            taken: None,
+            skipped: false,
+            other: None,
         };
         scan.visit_program(self.program);
-        if scan.touched || !scan.mounted {
+        // Every use of `getter` a direct call in `owner`'s own code, or in the own code of one
+        // of its derived accessors ([`Scan::accessors`]: each called only there), outside a
+        // foreign component's props.
+        if scan.touched
+            || !scan.mounted
+            || !calls.uses(getter).iter().all(|(_, used)| {
+                matches!(used.kind, UseKind::Call { .. })
+                    && (used.from == owner || scan.derived.contains(&used.from))
+                    && !used.props
+            })
+        {
             return None;
         }
+        let choice = |flip| Some((flip, scan.taken?, scan.other));
         // Every write in the own code of a late function: a listener of the returned template,
         // or a function only the host's event loop runs (`When::Scheduled`: no call of the
         // module's own runs it, and it does not escape; `outside` only says its holder may be
@@ -256,16 +327,29 @@ impl<'a> Writes<'_, 'a> {
         if scan
             .timers
             .iter()
-            .any(|&(callback, start)| self.fires(setter, callback, owner, start))
+            .any(|&(callback, start)| self.fires(setter, callback, owner, start, scan.skipped))
         {
-            return Some(Flip { via: Via::Timer });
+            return choice(Flip { via: Via::Timer });
         }
-        scan.listener.then_some(Flip { via: Via::Listener })
+        if scan.listener {
+            return choice(Flip { via: Via::Listener });
+        }
+        None
     }
 
     /// Whether `function` (reached from `owner` at `start`) writes `setter` in its own
-    /// top-level code, with everything before the write completing normally.
-    fn fires(&self, setter: SymbolId, function: FnId, owner: FnId, start: u32) -> bool {
+    /// top-level code, with everything before the write completing normally. `skipped`: the
+    /// owner's run reaches `start` past a branch it skips ([`Scan::walk`]), which the mode
+    /// facts do not decide: the write then needs only not to be `Run::Never` there (it is
+    /// `certain` in its function, after steps that all complete).
+    fn fires(
+        &self,
+        setter: SymbolId,
+        function: FnId,
+        owner: FnId,
+        start: u32,
+        skipped: bool,
+    ) -> bool {
         let via = |of: FnId| {
             if of == function {
                 Some((owner, start))
@@ -276,9 +360,10 @@ impl<'a> Writes<'_, 'a> {
             }
         };
         self.calls.uses(setter).iter().any(|(_, used)| {
+            let run = (self.oracle.reach)(used.span);
             used.from == function
                 && used.certain
-                && (self.oracle.reach)(used.span) == Run::Runs
+                && (run == Run::Runs || (skipped && run != Run::Never))
                 && !self.completion.looped(self.calls, used.span.start)
                 && self.oracle.completes(
                     self.completion,
@@ -363,7 +448,22 @@ struct Scan<'s, 'w, 'a> {
     writes: &'s Writes<'w, 'a>,
     owner: oxc_syntax::node::NodeId,
     owner_id: FnId,
+    getter: SymbolId,
     setter: SymbolId,
+    /// The `createSignal` call.
+    signal: Span,
+    /// The owner's derived accessors whose every use is a call in its own code
+    /// ([`Scan::accessors`]): a read of the getter in their own code is one in the owner's.
+    derived: FxHashSet<FnId>,
+    /// The owner's props parameter, a plain binding never written ([`Scan::props`]).
+    props: Option<SymbolId>,
+    /// The `return` the first run takes ([`Scan::walk`]).
+    taken: Option<Span>,
+    /// That run skips a branch, or takes one, of an `if` the getter decides.
+    skipped: bool,
+    /// The `return` a run would take with the signal at its other literal, when it differs
+    /// and the run provably reaches it.
+    other: Option<Span>,
     /// The listeners written in place in the owner's returned template.
     late: FxHashSet<FnId>,
     /// A pointer listener of the returned template fires a write.
@@ -382,28 +482,300 @@ struct Scan<'s, 'w, 'a> {
     callee: Option<Span>,
 }
 
+/// The owner's derived accessors ([`Scan::accessors`]): each binding with its body.
+type Accessors<'b, 'a> = Vec<(SymbolId, &'b Expression<'a>)>;
+
+/// How deep [`Scan::walk`] follows `if`s inside `if`s.
+const NESTED: usize = 16;
+
+/// A run of the owner's own code, each `if` the getter decides taken as its value says
+/// ([`Scan::walk`]).
+enum Walked<'b, 'a> {
+    /// It reaches the `return` at `index` of `list`; `decided`: inside a branch such an `if`
+    /// took.
+    Returns {
+        list: &'b [Statement<'a>],
+        index: usize,
+        decided: bool,
+    },
+    /// It runs past the end of the list.
+    Through,
+    /// Not followed: an `if` the getter decides with no first literal known, or too deep.
+    Unknown,
+}
+
 impl<'a> Scan<'_, '_, 'a> {
-    /// The owner's own code: its top-level statements up to its first `return`, or its
-    /// expression body. The timer statements right before the `return` are [`Scan::timers`].
-    fn owner(&mut self, statements: &[Statement<'a>], body: Option<&Expression<'a>>) {
+    /// The owner's own code: the `return` its first run takes ([`Scan::walk`], the signal at
+    /// its first literal), or its expression body; the timer statements right before that
+    /// `return` in its list are [`Scan::timers`]. Then the `return` a run would take with the
+    /// signal at its other literal ([`Scan::other`]).
+    fn owner(
+        &mut self,
+        params: &FormalParameters<'a>,
+        statements: &[Statement<'a>],
+        body: Option<&Expression<'a>>,
+    ) {
+        self.props = self.props(params);
+        let accessors = self.accessors(statements);
         if let Some(body) = body {
-            return self.returned(body);
+            self.taken = Some(body.span());
+            return self.returned(body, &[], false, &accessors);
         }
-        for statement in statements {
-            let timer = match statement {
-                Statement::ReturnStatement(ret) => {
-                    if let Some(argument) = &ret.argument {
-                        self.returned(argument);
-                    }
-                    return;
-                }
+        let first = self.first(statements);
+        let mut skip = Vec::new();
+        let Walked::Returns {
+            list,
+            index,
+            decided,
+        } = self.walk(statements, first, false, 0, &mut skip, &accessors)
+        else {
+            return;
+        };
+        let Statement::ReturnStatement(ret) = &list[index] else {
+            return;
+        };
+        self.timers = list[..index]
+            .iter()
+            .rev()
+            .map_while(|statement| match statement {
                 Statement::ExpressionStatement(statement) => self.timer(&statement.expression),
                 _ => None,
-            };
-            match timer {
-                Some(timer) => self.timers.push(timer),
-                None => self.timers.clear(),
+            })
+            .collect();
+        self.timers.reverse();
+        self.taken = Some(ret.span);
+        self.skipped = decided || !skip.is_empty();
+        if let Some(argument) = &ret.argument {
+            self.returned(argument, &skip, decided, &accessors);
+        }
+        let mut skip = Vec::new();
+        if let Walked::Returns {
+            list,
+            index,
+            decided,
+        } = self.walk(
+            statements,
+            first.map(|first| !first),
+            false,
+            0,
+            &mut skip,
+            &accessors,
+        ) {
+            let span = list[index].span();
+            if span != ret.span && self.reaches(span.start, &skip, decided) {
+                self.other = Some(span);
             }
+        }
+    }
+
+    /// The truthiness of the signal's first literal: its `createSignal` call the initializer
+    /// of a top-level declarator of the owner, given a primitive literal.
+    fn first(&self, statements: &[Statement<'a>]) -> Option<bool> {
+        statements.iter().find_map(|statement| {
+            let Statement::VariableDeclaration(declaration) = statement else {
+                return None;
+            };
+            declaration.declarations.iter().find_map(|declarator| {
+                let Expression::CallExpression(call) =
+                    declarator.init.as_ref()?.get_inner_expression()
+                else {
+                    return None;
+                };
+                if call.span != self.signal {
+                    return None;
+                }
+                Range::literal(call.arguments.first()?.as_expression()?)?.truthy
+            })
+        })
+    }
+
+    /// The owner's props parameter: its first, a plain binding with no default, never written
+    /// (no assignment, update or member write): the object the unseen caller's render passed
+    /// (Solid 2.0.4's `createComponent` hands it on as is).
+    fn props(&self, params: &FormalParameters<'a>) -> Option<SymbolId> {
+        let param = params.items.first()?;
+        let BindingPattern::BindingIdentifier(binding) = &param.pattern else {
+            return None;
+        };
+        let symbol = binding.symbol_id.get()?;
+        let calls = self.writes.calls;
+        (param.initializer.is_none()
+            && !calls.uses(symbol).iter().any(|(_, used)| {
+                matches!(used.kind, UseKind::Write | UseKind::Member { write: true })
+            }))
+        .then_some(symbol)
+    }
+
+    /// The owner's derived accessors (fact C7, [`derived_accessor`]: a `const` arrow with no
+    /// parameter whose body is a plain expression) declared by its top-level statements, each
+    /// of whose uses is a direct call in the owner's own code, outside a foreign component's
+    /// props, where the binding is initialized ([`initialized`]): each call runs its body
+    /// there, during the owner's run or in what its template evaluates, and nowhere else.
+    fn accessors<'b>(&mut self, statements: &'b [Statement<'a>]) -> Accessors<'b, 'a> {
+        let writes = self.writes;
+        let calls = writes.calls;
+        let mut found = Vec::new();
+        for statement in statements {
+            let Statement::VariableDeclaration(declaration) = statement else {
+                continue;
+            };
+            if declaration.kind != VariableDeclarationKind::Const {
+                continue;
+            }
+            for declarator in &declaration.declarations {
+                solid_kernel::work::tick();
+                let Some((symbol, body)) = derived_accessor(writes.scoping, calls, declarator)
+                else {
+                    continue;
+                };
+                let (Some(function), uses) = (calls.bound(symbol), calls.uses(symbol)) else {
+                    continue;
+                };
+                if uses.iter().all(|(_, used)| {
+                    matches!(used.kind, UseKind::Call { .. })
+                        && used.from == self.owner_id
+                        && !used.props
+                        && initialized(calls, used.span, declarator.span, self.owner_id)
+                }) {
+                    self.derived.insert(function);
+                    found.push((symbol, body));
+                }
+            }
+        }
+        found
+    }
+
+    /// Follows a run of `list` ([`Walked`]): each `if` whose test reads the getter directly,
+    /// or through one of `accessors` ([`Scan::decided`]), takes the branch the getter's value
+    /// (`truthy`) selects, the other added to `skip` (the run does not evaluate it); every
+    /// other statement is left to the completion question ([`Scan::reaches`]), which declines
+    /// any `return`, `throw` or loop it holds. Sound because every read of the getter during
+    /// the run sees its first literal: every write is late ([module documentation](self)).
+    fn walk<'b>(
+        &self,
+        list: &'b [Statement<'a>],
+        truthy: Option<bool>,
+        decided: bool,
+        depth: usize,
+        skip: &mut Vec<Span>,
+        accessors: &Accessors<'_, 'a>,
+    ) -> Walked<'b, 'a> {
+        if depth > NESTED {
+            return Walked::Unknown;
+        }
+        for (index, statement) in list.iter().enumerate() {
+            solid_kernel::work::tick();
+            let branch = match statement {
+                Statement::ReturnStatement(_) => {
+                    return Walked::Returns {
+                        list,
+                        index,
+                        decided,
+                    };
+                }
+                Statement::IfStatement(branch) => branch,
+                _ => continue,
+            };
+            let Some(same) = self.decided(&branch.test, accessors) else {
+                continue;
+            };
+            let Some(truthy) = truthy else {
+                return Walked::Unknown;
+            };
+            let (taken, not) = if same == truthy {
+                (Some(&branch.consequent), branch.alternate.as_ref())
+            } else {
+                (branch.alternate.as_ref(), Some(&branch.consequent))
+            };
+            skip.extend(not.map(GetSpan::span));
+            let Some(taken) = taken else {
+                continue;
+            };
+            let inner = match taken {
+                Statement::BlockStatement(block) => &block.body[..],
+                single => std::slice::from_ref(single),
+            };
+            match self.walk(inner, Some(truthy), true, depth + 1, skip, accessors) {
+                Walked::Through => {}
+                other => return other,
+            }
+        }
+        Walked::Through
+    }
+
+    /// Whether `test` reads the getter directly ([`read_of`]: `getter()`, `!getter()`), or
+    /// through one of `accessors` whose body does (`on()`, `!on()`): `Some(true)` when the
+    /// test's truthiness is the getter's value's, `Some(false)` when it is the other.
+    fn decided(&self, test: &Expression<'a>, accessors: &Accessors<'_, 'a>) -> Option<bool> {
+        let scoping = self.writes.scoping;
+        let (symbol, negated) = read_of(test, scoping)?;
+        if symbol == self.getter {
+            return Some(!negated);
+        }
+        let (_, body) = accessors.iter().find(|(accessor, _)| *accessor == symbol)?;
+        let (read, inner) = read_of(body, scoping)?;
+        (read == self.getter).then_some(negated == inner)
+    }
+
+    /// Whether the owner's run reaches `from` with everything before it completing normally,
+    /// `skip` aside (the branches the getter's first literal does not take): the mode facts
+    /// prove it runs (`Run::Runs`; past a skipped branch or inside a `decided` one, not
+    /// `Run::Never`), and
+    /// `Oracle::completes_vouched` (F1) answers `Completes` from the owner's entry (its
+    /// invocation is `executes`' at the signal's call), vouching for the getter's calls, the
+    /// props parameter's members ([`Scan::vouched`]), and the calls of its derived accessors.
+    fn reaches(&self, from: u32, skip: &[Span], decided: bool) -> bool {
+        let writes = self.writes;
+        let run = (writes.oracle.reach)(Span::empty(from));
+        // Past a branch the run skips, the mode facts may say `Maybe` (they do not decide the
+        // getter); what they leave open the completion question declines (a `return`, a
+        // `throw`, a loop), but what never runs.
+        if !(if decided || !skip.is_empty() {
+            run != Run::Never
+        } else {
+            run == Run::Runs
+        }) {
+            return false;
+        }
+        let owner = self.owner_id;
+        let via = |of: FnId| (of == owner).then_some((FnId::MODULE, u32::MAX));
+        let read = |read: Read| self.vouched(read);
+        let inline = |function: FnId| self.derived.contains(&function);
+        writes.oracle.completes_vouched(
+            writes.completion,
+            Upto {
+                function: owner,
+                start: from,
+                end: from,
+            },
+            &via,
+            writes.ask,
+            &Vouch {
+                read: &read,
+                inline: &inline,
+                skip,
+            },
+        ) == Completes::Completes
+    }
+
+    /// The reads [`Scan::reaches`] vouches for:
+    ///
+    /// - `getter()`: a proven `createSignal`'s accessor (`Calls::flips_once`: one primitive
+    ///   literal, no options; a `const` of a tuple nothing writes, so the module cannot replace
+    ///   it), called with no argument. Solid 2.0.4's `read` of a plain signal returns its value:
+    ///   it throws only for a pending or errored node (an async computation's), never a
+    ///   signal's whose every write is a primitive literal; a body's read in development only
+    ///   warns (`STRICT_READ_UNTRACKED`). `solid_equiv`'s `writes` runs it in both builds.
+    /// - `props.name`: a static member of the owner's props parameter ([`Scan::props`]). Solid
+    ///   2.0.4 hands the caller's props object to the component as is, in both builds (no
+    ///   proxy of its own); its getters are the caller's JSX expressions, or `merge`'s and
+    ///   `omit`'s over them, which read the caller's values: one that throws is the unseen
+    ///   caller's (the owner's premise). The module itself never writes the binding or a
+    ///   member of it.
+    fn vouched(&self, read: Read) -> bool {
+        match read {
+            Read::Call(symbol) => symbol == self.getter,
+            Read::Member(symbol) => Some(symbol) == self.props,
         }
     }
 
@@ -438,13 +810,21 @@ impl<'a> Scan<'_, '_, 'a> {
     }
 
     /// The owner's returned value: a native element or a fragment of them, whose template is
-    /// one nothing reaches into ([`Template`]), reached by the run: `executes` at its start, or
-    /// at the start of the timer statements right before it (each completes normally).
-    fn returned(&mut self, value: &Expression<'a>) {
+    /// one nothing reaches into ([`Template`]), reached by the run ([`Scan::reaches`]) at its
+    /// start, or at the start of the timer statements right before it (each completes
+    /// normally).
+    fn returned(
+        &mut self,
+        value: &Expression<'a>,
+        skip: &[Span],
+        decided: bool,
+        accessors: &Accessors<'_, 'a>,
+    ) {
         let writes = self.writes;
         let start = value.span().start;
         let mut template = Template {
             writes,
+            accessors,
             setter: self.setter,
             late: Vec::new(),
             calm: true,
@@ -476,7 +856,7 @@ impl<'a> Scan<'_, '_, 'a> {
         }
         self.late.extend(template.late.iter().copied());
         let from = self.timers.first().map_or(start, |&(_, timer)| timer);
-        if !(writes.executes)(Span::empty(from)) {
+        if !self.reaches(from, skip, decided) {
             self.timers.clear();
             return;
         }
@@ -533,7 +913,7 @@ impl<'a> Scan<'_, '_, 'a> {
             };
             if self
                 .writes
-                .fires(self.setter, function, self.owner_id, start)
+                .fires(self.setter, function, self.owner_id, start, self.skipped)
             {
                 return true;
             }
@@ -633,6 +1013,8 @@ fn renders(element: &JSXOpeningElement<'_>) -> bool {
 /// it runs code that could reach an element, dispatch an event or throw.
 struct Template<'t, 'w, 'a> {
     writes: &'t Writes<'w, 'a>,
+    /// The owner's derived accessors ([`Scan::accessors`]): a call of one evaluates its body.
+    accessors: &'t Accessors<'t, 'a>,
     setter: SymbolId,
     /// The listeners written in place in it.
     late: Vec<FnId>,
@@ -763,13 +1145,22 @@ impl<'a> Template<'_, '_, 'a> {
                 self.expression(&conditional.consequent);
                 self.expression(&conditional.alternate);
             }
-            Expression::CallExpression(call)
-                if !call.optional
-                    && call.arguments.is_empty()
-                    && self
-                        .writes
-                        .symbol(&call.callee)
-                        .is_some_and(|source| self.writes.calls.range(source).is_some()) => {}
+            Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
+                let symbol = self.writes.symbol(&call.callee);
+                if symbol.is_some_and(|source| self.writes.calls.range(source).is_some()) {
+                    return;
+                }
+                // A derived accessor's call: its body, evaluated there (a plain expression,
+                // calling no other accessor: `evaluation::derived_accessor`).
+                let accessors = self.accessors;
+                match accessors
+                    .iter()
+                    .find(|(accessor, _)| Some(*accessor) == symbol)
+                {
+                    Some((_, body)) => self.expression(body),
+                    None => self.calm = false,
+                }
+            }
             Expression::JSXElement(element) => self.element(element),
             Expression::JSXFragment(fragment) => self.children(&fragment.children),
             _ => self.calm = false,
@@ -786,7 +1177,7 @@ impl<'a> Visit<'a> for Scan<'_, '_, 'a> {
         if function.node_id() == self.owner
             && let Some(body) = &function.body
         {
-            self.owner(&body.statements, None);
+            self.owner(&function.params, &body.statements, None);
         }
         walk::walk_function(self, function, flags);
     }
@@ -797,7 +1188,11 @@ impl<'a> Visit<'a> for Scan<'_, '_, 'a> {
                 .body
                 .as_function_body()
                 .map(|body| &body.statements[..]);
-            self.owner(statements.unwrap_or_default(), arrow.get_expression());
+            self.owner(
+                &arrow.params,
+                statements.unwrap_or_default(),
+                arrow.get_expression(),
+            );
         }
         walk::walk_arrow_function_expression(self, arrow);
     }
@@ -906,6 +1301,27 @@ pub fn decides(test: &Expression<'_>, scoping: &Scoping) -> Option<SymbolId> {
     scoping
         .get_reference(getter.reference_id.get()?)
         .symbol_id()
+}
+
+/// The binding a test reads by a direct call with no argument, and whether through one `!`:
+/// `f()` or `!f()` (parentheses and TypeScript's wrappers aside), nothing else (`!!f()`, a
+/// comparison, `&&`, a member).
+fn read_of(test: &Expression<'_>, scoping: &Scoping) -> Option<(SymbolId, bool)> {
+    let mut read = test.get_inner_expression();
+    let mut negated = false;
+    if let Expression::UnaryExpression(unary) = read
+        && unary.operator == oxc_syntax::operator::UnaryOperator::LogicalNot
+    {
+        read = unary.argument.get_inner_expression();
+        negated = true;
+    }
+    let Expression::CallExpression(call) = read else {
+        return None;
+    };
+    if call.optional || !call.arguments.is_empty() {
+        return None;
+    }
+    Some((decides(read, scoping)?, negated))
 }
 
 /// Whether two branches' output, each parsed as the content of `context`, leaves different DOM
