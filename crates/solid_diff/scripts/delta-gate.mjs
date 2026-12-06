@@ -3,6 +3,7 @@
 //
 //   node delta-gate.mjs inputs <out> <sets> [--rule-tests <dir>]... [--fixes <dir>]...
 //   node delta-gate.mjs diff <base report> <head report> <out prefix> [--rule <id>]... [--sets <sets>]
+//       [--client-base <report> --client-head <report> [--client-sets <sets>]]
 //
 // `inputs` writes the inputs both sides are checked on, once, so the two read the same files:
 // `rule-tests/` (every string literal of the rules' tests that may be a module, from each
@@ -11,10 +12,15 @@
 // and `matrix/` (the composition matrix, below). `<sets>`: a comma list of `corpus`,
 // `fixtures`, `matrix`.
 //
-// `diff` reads two `SOLID_DIFF_CHECKS_REPORT` files (crates/solid_diff/tests/checks.rs) and
-// prints one row per change: lost report, gained report, changed message, changed span, lost
-// fix, gained fix, changed fix (a fix of the same message whose edits differ). It writes
-// `<out prefix>.md` (the table) and `<out prefix>.tsv` (the same rows, untruncated).
+// `diff` reads two `SOLID_DIFF_CHECKS_REPORT` files (crates/solid_diff/tests/checks.rs), and with
+// `--client-base`/`--client-head` two `SOLID_DIFF_CHECKS_CLIENT_REPORT` files (the client-host
+// pass, over `--client-sets`), and prints one row per change, labelled by its pass: lost report,
+// gained report, changed message, changed span, lost fix, gained fix, changed fix (a fix of the
+// same message whose edits differ). It writes `<out prefix>.md` (the table) and
+// `<out prefix>.tsv` (the same rows, untruncated), then the per-rule summary (one line per
+// rule, set and pass: both sides' totals of reports and fixes, and what was lost, gained or
+// changed) to `<out prefix>.summary.tsv`, `.summary.json` and `.summary.md` (for a PR body), and
+// prints it last.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -57,7 +63,10 @@ function flags(args) {
 }
 
 // The rules' test literals, as `solid_fuzz::fixes::rule_test_cases` reads them: a literal of at
-// least 8 characters that writes `<` or `props`, in three variants. Named by the first test file
+// least 8 characters that writes `<` or `props`, in three variants. A literal that is a
+// `format!` template over the file's own string constants (`format!("{STORE}…")`: the module a
+// test builds) is also expanded (`expandTemplate`), whatever it writes, so a rule whose tests
+// write their modules that way has inputs that import what it reads. Named by the first test file
 // (in the order the directories are given: the head's first) that holds it and its FNV-1a hash,
 // so the same literal in both revisions is one input.
 function ruleTests(dirs, out) {
@@ -67,8 +76,18 @@ function ruleTests(dirs, out) {
     for (const file of rustFiles(dir)) {
       const text = fs.readFileSync(file, "utf8");
       const stem = path.relative(dir, file).replace(/\.rs$/, "").replaceAll(path.sep, "-");
+      const constants = stringConstants(text);
+      const literals = [];
       for (const literal of stringLiterals(text)) {
-        if (literal.length < 8 || !(literal.includes("<") || literal.includes("props"))) continue;
+        literals.push({ literal, module: false });
+        // A `format!` template over the file's string constants (`{STORE}…{{ … }}`): also
+        // the module it formats, which is a module whatever it writes.
+        const expanded = expandTemplate(literal, constants);
+        if (expanded !== null) literals.push({ literal: expanded, module: true });
+      }
+      for (const { literal, module } of literals) {
+        if (literal.length < 8) continue;
+        if (!module && !(literal.includes("<") || literal.includes("props"))) continue;
         if (seen.has(literal)) continue;
         seen.add(literal);
         const name = `${stem}-${fnv(literal).toString(16).padStart(8, "0")}`;
@@ -79,6 +98,44 @@ function ruleTests(dirs, out) {
     }
   }
   return seen.size * 3;
+}
+
+// The string constants of Rust source `text` (`const NAME: &str = "…";`), by name.
+function stringConstants(text) {
+  const out = new Map();
+  for (const match of text.matchAll(/\bconst\s+([A-Za-z_]\w*)\s*:\s*&(?:'static\s+)?str\s*=\s*(?=r#*"|")/g)) {
+    const [value] = stringLiterals(text.slice(match.index + match[0].length, match.index + match[0].length + 65536));
+    if (value !== undefined) out.set(match[1], value);
+  }
+  return out;
+}
+
+// The text `format!` makes of `literal` where it is a template over `constants` alone: every
+// `{NAME}` a constant of the file (at least one), `{{` and `}}` the braces. `null` for anything
+// else (a literal with no placeholder, a positional or formatted argument, a lone brace): those
+// are kept as written only.
+export function expandTemplate(literal, constants) {
+  let out = "";
+  let substituted = 0;
+  for (let i = 0; i < literal.length; i++) {
+    const c = literal[i];
+    if (c === "{" && literal[i + 1] === "{") {
+      out += "{";
+      i++;
+    } else if (c === "}" && literal[i + 1] === "}") {
+      out += "}";
+      i++;
+    } else if (c === "{") {
+      const end = literal.indexOf("}", i);
+      const name = end < 0 ? "" : literal.slice(i + 1, end);
+      if (!constants.has(name)) return null;
+      out += constants.get(name);
+      substituted++;
+      i = end;
+    } else if (c === "}") return null;
+    else out += c;
+  }
+  return substituted > 0 ? out : null;
 }
 
 function rustFiles(dir) {
@@ -403,46 +460,51 @@ function setOf(file) {
   return "fixtures";
 }
 
-function diff(args) {
-  const [baseFile, headFile, outPrefix, ...rest] = args;
-  const options = flags(rest);
-  const rules = new Set(options.rule ?? []);
-  const sets = new Set((options.sets?.[0] ?? "corpus,fixtures,matrix").split(","));
-  const keep = entry => (rules.size === 0 || rules.has(entry.rule)) && sets.has(setOf(entry.file));
+// The passes, in their order: `compile` (the compile API's `check`, no project host) and
+// `client-host` (a client-build project host: checks.rs's `client_host_diagnostics`).
+const PASSES = ["compile", "client-host"];
+
+// The changes between two reports' entries (already filtered), as rows: `pass` labels them.
+// Entries are matched by file, position (the start's line and column) and rule; within one key,
+// identical entries cancel (as a multiset: a duplicate cancels one of its twins only), and what
+// is left is paired in order (a changed message, span or fix) before the rest is lost or gained.
+function changes(baseEntries, headEntries, pass) {
   const group = entries => {
     const out = new Map();
-    for (const entry of entries.filter(keep)) {
+    for (const entry of entries) {
       const key = `${entry.file}\0${entry.at}\0${entry.rule}`;
       if (!out.has(key)) out.set(key, []);
       out.get(key).push(entry);
     }
     return out;
   };
-  const base = group(parseReport(baseFile));
-  const head = group(parseReport(headFile));
+  const base = group(baseEntries);
+  const head = group(headEntries);
   const rows = [];
   const row = (entry, kind, before, after) =>
-    rows.push({ file: `${entry.file}:${entry.at}`, rule: entry.rule, base: before, head: after, kind });
+    rows.push({ file: `${entry.file}:${entry.at}`, set: setOf(entry.file), pass, rule: entry.rule, base: before, head: after, kind });
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  for (const key of new Set([...base.keys(), ...head.keys()])) {
-    const before = [...(base.get(key) ?? [])];
-    const after = [...(head.get(key) ?? [])];
-    // Identical reports cancel out.
-    for (let i = before.length - 1; i >= 0; i--) {
-      const at = after.findIndex(other => same(other, before[i]));
-      if (at >= 0) {
-        before.splice(i, 1);
-        after.splice(at, 1);
-      }
+  // `a` less one copy of each item of `b` it holds, and `b` less the same: the multiset difference.
+  const unmatched = (a, b) => {
+    const left = [...a];
+    const right = [];
+    for (const item of b) {
+      const at = left.findIndex(other => same(other, item));
+      if (at >= 0) left.splice(at, 1);
+      else right.push(item);
     }
+    return [left, right];
+  };
+  for (const key of new Set([...base.keys(), ...head.keys()])) {
+    // Identical reports cancel out.
+    const [before, after] = unmatched(base.get(key) ?? [], head.get(key) ?? []);
     // A report at the same place and of the same rule on both sides: what moved in it.
     while (before.length && after.length) {
       const a = before.shift();
       const b = after.shift();
       if (a.message !== b.message) row(a, "changed message", a.message, b.message);
       else if (a.span !== b.span) row(a, "changed span", a.span, b.span);
-      const lost = a.fixes.filter(fix => !b.fixes.some(other => same(other, fix)));
-      const gained = b.fixes.filter(fix => !a.fixes.some(other => same(other, fix)));
+      const [lost, gained] = unmatched(a.fixes, b.fixes);
       for (const fix of lost) {
         const changed = gained.findIndex(other => other.message === fix.message);
         if (changed >= 0) {
@@ -461,9 +523,139 @@ function diff(args) {
       for (const fix of b.fixes) row(b, "gained fix", "", fixText(fix));
     }
   }
-  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  rows.sort((a, b) => order(a.file, b.file) || order(a.rule, b.rule) || order(a.kind, b.kind));
-  const tsv = ["file\trule\tbase\thead\tkind", ...rows.map(r => [r.file, r.rule, r.base, r.head, r.kind].map(cell => cell.replaceAll("\t", " ")).join("\t"))];
+  return rows;
+}
+
+// The per-rule summary: one line per rule, set and pass that has a report on either side, with
+// both sides' totals of reports and fixes and the rows' counts. Every line holds
+// `head = base - lost + gained`, for reports and for fixes (a changed fix is neither).
+function summarize(sides, rows) {
+  const lines = new Map();
+  const line = (rule, set, pass) => {
+    const key = `${rule}\0${set}\0${pass}`;
+    if (!lines.has(key)) {
+      lines.set(key, {
+        rule, set, pass,
+        baseReports: 0, headReports: 0, lostReports: 0, gainedReports: 0,
+        baseFixes: 0, headFixes: 0, lostFixes: 0, gainedFixes: 0,
+        changed: 0
+      });
+    }
+    return lines.get(key);
+  };
+  for (const { pass, side, entries } of sides) {
+    for (const entry of entries) {
+      const l = line(entry.rule, setOf(entry.file), pass);
+      l[`${side}Reports`]++;
+      l[`${side}Fixes`] += entry.fixes.length;
+    }
+  }
+  const field = {
+    "lost report": "lostReports",
+    "gained report": "gainedReports",
+    "lost fix": "lostFixes",
+    "gained fix": "gainedFixes"
+  };
+  for (const r of rows) line(r.rule, r.set, r.pass)[field[r.kind] ?? "changed"]++;
+  const out = [...lines.values()].sort(
+    (a, b) =>
+      order(a.rule, b.rule) ||
+      SETS.indexOf(a.set) - SETS.indexOf(b.set) ||
+      PASSES.indexOf(a.pass) - PASSES.indexOf(b.pass)
+  );
+  for (const l of out) {
+    if (
+      l.headReports !== l.baseReports - l.lostReports + l.gainedReports ||
+      l.headFixes !== l.baseFixes - l.lostFixes + l.gainedFixes
+    ) {
+      throw new Error(`delta gate: the summary of ${l.rule} (${l.set}, ${l.pass}) does not add up: ${JSON.stringify(l)}`);
+    }
+  }
+  return out;
+}
+
+const SETS = ["corpus", "fixtures", "matrix"];
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const moved = l => l.lostReports + l.gainedReports + l.lostFixes + l.gainedFixes + l.changed > 0;
+
+const SUMMARY_COLUMNS = [
+  ["rule", l => l.rule],
+  ["set", l => l.set],
+  ["pass", l => l.pass],
+  ["reports base", l => l.baseReports],
+  ["reports head", l => l.headReports],
+  ["reports lost", l => l.lostReports],
+  ["reports gained", l => l.gainedReports],
+  ["fixes base", l => l.baseFixes],
+  ["fixes head", l => l.headFixes],
+  ["fixes lost", l => l.lostFixes],
+  ["fixes gained", l => l.gainedFixes],
+  ["changed", l => l.changed]
+];
+
+function summaryMarkdown(lines, title) {
+  const table = rows => [
+    `| ${SUMMARY_COLUMNS.map(([name]) => name).join(" | ")} |`,
+    `|---|---|---|${SUMMARY_COLUMNS.slice(3).map(() => "---:").join("|")}|`,
+    ...rows.map(l => {
+      const cells = SUMMARY_COLUMNS.map(([, get]) => String(get(l)));
+      // A count that moved, bold.
+      for (const at of [5, 6, 9, 10, 11]) if (cells[at] !== "0") cells[at] = `**${cells[at]}**`;
+      return `| ${cells.join(" | ")} |`;
+    })
+  ];
+  const changed = lines.filter(moved);
+  const md = [`#### ${title}`, ""];
+  if (changed.length) md.push(...table(changed));
+  else md.push("No rule's reports or fixes changed.");
+  md.push(
+    "",
+    `<details><summary>All ${lines.length} rule rows (rule × set × pass), the unchanged included</summary>`,
+    "",
+    ...table(lines),
+    "",
+    "</details>"
+  );
+  return md;
+}
+
+function summaryText(lines) {
+  const header = SUMMARY_COLUMNS.map(([name]) => name);
+  const body = lines.map(l => SUMMARY_COLUMNS.map(([, get]) => String(get(l))));
+  const widths = header.map((name, at) => Math.max(name.length, ...body.map(cells => cells[at].length)));
+  const format = cells =>
+    cells.map((cell, at) => (at < 3 ? cell.padEnd(widths[at]) : cell.padStart(widths[at]))).join("  ").trimEnd();
+  return [format(header), ...body.map((cells, at) => (moved(lines[at]) ? format(cells) + "  *" : format(cells)))];
+}
+
+function diff(args) {
+  const [baseFile, headFile, outPrefix, ...rest] = args;
+  const options = flags(rest);
+  const rules = new Set(options.rule ?? []);
+  const sets = new Set((options.sets?.[0] ?? "corpus,fixtures,matrix").split(","));
+  // The client-host pass's sets (default: every set of the run).
+  const clientSets = new Set((options["client-sets"]?.[0] ?? [...sets].join(",")).split(","));
+  const keep = (entry, within) => (rules.size === 0 || rules.has(entry.rule)) && within.has(setOf(entry.file));
+  const sides = [];
+  const reports = [["compile", baseFile, headFile, sets]];
+  if (options["client-base"] && options["client-head"]) {
+    reports.push(["client-host", options["client-base"][0], options["client-head"][0], clientSets]);
+  }
+  const rows = [];
+  for (const [pass, baseReport, headReport, within] of reports) {
+    const baseEntries = parseReport(baseReport).filter(entry => keep(entry, within));
+    const headEntries = parseReport(headReport).filter(entry => keep(entry, within));
+    sides.push({ pass, side: "base", entries: baseEntries }, { pass, side: "head", entries: headEntries });
+    rows.push(...changes(baseEntries, headEntries, pass));
+  }
+  rows.sort(
+    (a, b) =>
+      PASSES.indexOf(a.pass) - PASSES.indexOf(b.pass) || order(a.file, b.file) || order(a.rule, b.rule) || order(a.kind, b.kind)
+  );
+  const tsv = [
+    "file\trule\tbase\thead\tkind\tpass",
+    ...rows.map(r => [r.file, r.rule, r.base, r.head, r.kind, r.pass].map(cell => cell.replaceAll("\t", " ")).join("\t"))
+  ];
   fs.writeFileSync(`${outPrefix}.tsv`, tsv.join("\n") + "\n");
   const cell = text => {
     const short = text.length > 140 ? `${text.slice(0, 137)}…` : text;
@@ -471,24 +663,54 @@ function diff(args) {
   };
   const counts = new Map();
   for (const r of rows) {
-    const key = `${r.rule}\0${r.kind}`;
+    const key = `${r.rule}\0${r.kind}\0${r.pass}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
+  const passes = reports.map(([pass, , , within]) => `${pass} (${[...within].join(", ")})`).join("; ");
   const md = [
-    `${rows.length} changed row(s) over ${[...sets].join(", ")}${rules.size ? ` (rules: ${[...rules].join(", ")})` : ""}.`,
+    `${rows.length} changed row(s) over ${passes}${rules.size ? ` (rules: ${[...rules].join(", ")})` : ""}.`,
     ""
   ];
   if (rows.length) {
-    md.push("| rule | kind | rows |", "|---|---|---:|");
+    md.push("| rule | kind | pass | rows |", "|---|---|---|---:|");
     for (const [key, count] of [...counts].sort()) {
-      const [rule, kind] = key.split("\0");
-      md.push(`| ${rule} | ${kind} | ${count} |`);
+      const [rule, kind, pass] = key.split("\0");
+      md.push(`| ${rule} | ${kind} | ${pass} | ${count} |`);
     }
-    md.push("", "| file | rule | base | head | kind |", "|---|---|---|---|---|");
-    for (const r of rows) md.push(`| ${cell(r.file)} | ${r.rule} | ${cell(r.base)} | ${cell(r.head)} | ${r.kind} |`);
+    md.push("", "| file | rule | base | head | kind | pass |", "|---|---|---|---|---|---|");
+    for (const r of rows) md.push(`| ${cell(r.file)} | ${r.rule} | ${cell(r.base)} | ${cell(r.head)} | ${r.kind} | ${r.pass} |`);
   }
   fs.writeFileSync(`${outPrefix}.md`, md.join("\n") + "\n");
   process.stdout.write(md.join("\n") + "\n");
+
+  // The per-rule summary: `<out>.summary.tsv` and `.json` (machine-readable), `.summary.md` (for
+  // a PR body), and on stdout, last.
+  const lines = summarize(sides, rows);
+  const header = SUMMARY_COLUMNS.map(([name]) => name);
+  fs.writeFileSync(
+    `${outPrefix}.summary.tsv`,
+    [header.join("\t"), ...lines.map(l => SUMMARY_COLUMNS.map(([, get]) => get(l)).join("\t"))].join("\n") + "\n"
+  );
+  fs.writeFileSync(`${outPrefix}.summary.json`, JSON.stringify({ passes: reports.map(([pass, , , within]) => ({ pass, sets: [...within] })), rules: lines }, null, 2) + "\n");
+  const title = `Delta gate: reports and fixes per rule (${passes})`;
+  fs.writeFileSync(`${outPrefix}.summary.md`, summaryMarkdown(lines, title).join("\n") + "\n");
+  const totals = lines.reduce(
+    (sum, l) => ({
+      lostReports: sum.lostReports + l.lostReports,
+      gainedReports: sum.gainedReports + l.gainedReports,
+      lostFixes: sum.lostFixes + l.lostFixes,
+      gainedFixes: sum.gainedFixes + l.gainedFixes
+    }),
+    { lostReports: 0, gainedReports: 0, lostFixes: 0, gainedFixes: 0 }
+  );
+  process.stdout.write(
+    [
+      "",
+      `Per rule (${passes}): ${lines.filter(moved).length} of ${lines.length} rule row(s) changed; reports lost ${totals.lostReports}, gained ${totals.gainedReports}; fixes lost ${totals.lostFixes}, gained ${totals.gainedFixes} (* marks a changed row).`,
+      ...summaryText(lines),
+      ""
+    ].join("\n")
+  );
   return 0;
 }
 
