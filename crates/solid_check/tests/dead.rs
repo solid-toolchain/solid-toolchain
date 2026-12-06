@@ -1,4 +1,4 @@
-//! Dead code (research D0–D1, ruling M: `CheckCx::dead`): each shape the fact proves never runs,
+//! Dead code (research D0–D4, ruling M: `CheckCx::dead`): each shape the fact proves never runs,
 //! beside a twin one token apart that runs, and the shapes it must not claim. Each `"@key"` string
 //! literal is a marked node; the answer is asked in both builds (`D` dead, `-` not proven).
 //! `solid_equiv`'s `dead` runs the runtime side of the same shapes in every build.
@@ -78,6 +78,11 @@ fn helper(body: &str) -> String {
 /// `<App>` returning `jsx` (with `before` in its body).
 fn app(before: &str, jsx: &str) -> String {
     format!("export function App() {{ {before} return <div>{jsx}</div>; }}")
+}
+
+/// A local component `component` and an `<App>` returning `site` in a `<div>`.
+fn local(component: &str, site: &str) -> String {
+    format!("{component}\nexport function App() {{ return <div>{site}</div>; }}")
 }
 
 /// Each case: the body after [`IMPORTS`], and each marked key's `key client server`.
@@ -297,6 +302,80 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin module that loads", "export function App() { void \"@a\"; return <p />; }\nnull?.x;".to_owned(), vec!["a - -"]),
         ("twin export called before the throw", "export function App() { void \"@a\"; return <p />; }\nApp();\nnull.x;".to_owned(), vec!["a - -"]),
         ("twin export passed before the throw", "export function App() { void \"@a\"; return <p />; }\nsetTimeout(App);\nnull.x;".to_owned(), vec!["a - -"]),
+        // D3: a local component that never reads a prop: what the render site puts behind its
+        // getter never runs; what it passes as it is runs where the element is built.
+        ("wrapper drops children", local("const W = (props) => <div />;", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
+        ("twin wrapper reads children", local("const W = (props) => <div>{props.children}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("unread prop", local("const W = (props) => <div>{props.x}</div>;", "<W k={<i>{\"@a\"}</i>} x={1} />"), vec!["a D D"]),
+        ("twin read prop", local("const W = (props) => <div>{props.k}</div>;", "<W k={<i>{\"@a\"}</i>} x={1} />"), vec!["a - -"]),
+        ("unread prop read optionally elsewhere", local("const W = (props) => <div>{props?.x}</div>;", "<W k={<i>{\"@a\"}</i>} />"), vec!["a D D"]),
+        ("twin a static child, passed as it is", local("const W = (props) => <div />;", "<W>{\"@a\"}</W>"), vec!["a - -"]),
+        ("twin a static prop, passed as it is", local("const W = (props) => <div />;", "<W k={\"@a\"} />"), vec!["a - -"]),
+        ("twin an assignment child, passed as it is", local("let v;\nconst W = (props) => <div />;", "<W>{v = \"@a\"}</W>"), vec!["a - -"]),
+        ("two children, one static", local("const W = (props) => <div />;", "<W>{\"@a\"}<i /></W>"), vec!["a D D"]),
+        ("a function child passed as it is, never called", local("const W = (props) => <div />;", "<W>{() => \"@a\"}</W>"), vec!["a D D"]),
+        ("twin a function child called", local("const W = (props) => <div>{props.children()}</div>;", "<W>{() => \"@a\"}</W>"), vec!["a - -"]),
+        ("a dynamic child, a call", local("const g = (x) => x;\nconst W = (props) => <div />;", "<W>{g(\"@a\")}</W>"), vec!["a D D"]),
+        ("twin a dynamic child marked static", local("const g = (x) => x;\nconst W = (props) => <div />;", "<W>{/*@once*/ g(\"@a\")}</W>"), vec!["a - -"]),
+        ("a children attribute", local("const W = (props) => <div />;", "<W children={<i>{\"@a\"}</i>} />"), vec!["a D D"]),
+        ("no parameter", local("function W() { return <div />; }", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
+        ("twin no parameter, reading arguments", local("function W() { return <div>{arguments[0].children}</div>; }", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("an arrow with no parameter", local("const W = () => <div />;", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
+        ("a pattern", local("const W = ({ x }) => <div>{x}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
+        ("twin a pattern naming children", local("const W = ({ children }) => <div>{children}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a pattern with a rest", local("const W = ({ x, ...rest }) => <div>{rest.children}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a pattern with a computed key", local("const k = \"children\";\nconst W = ({ [k]: c }) => <div>{c}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("a read in an effect counts", local("const W = (props) => { solid.createEffect(() => props.children, () => {}); return <div />; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin children() helper", local("const W = (props) => { const c = solid.children(() => props.children); return <div>{c()}</div>; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin props spread", local("const W = (props) => <div {...props} />;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin props merged", local("const W = (props) => { const p = solid.merge({ x: 1 }, props); return <div>{p.x}</div>; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a method called on props", local("const W = (props) => <div>{props.render()}</div>;", "<W render={function () { return this.children; }}><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a computed key", local("const W = (props) => <div>{props[\"children\"]}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin destructured in the body", local("const W = (props) => { const { children } = props; return <div>{children}</div>; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin destructured in the body, another key", local("const W = (props) => { const { x } = props; return <div>{x}</div>; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a non-null assertion", local("const W = (props) => <div>{props!.children}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a member tag", local("const W = (props) => <props.children />;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin read in a nested function's default", local("const W = (props) => { const g = (c = props.children) => c; return <div>{g()}</div>; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a call through the method", local("const W = (props) => <div>{[].forEach.call([1], () => props.children)}</div>;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin an alias", local("const W = (props) => { const p = props; return <div>{p.children}</div>; };", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a spread at the site", local("const W = (props) => <div />;", "<W {...{ x: 1 }}><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a ref, applied where built", local("const W = (props) => <div />;", "<W ref={(el) => \"@a\"} />"), vec!["a - -"]),
+        ("rendered at two sites, none reads", local("const W = (props) => <div />;", "<W><i>{\"@a\"}</i></W><W><b>{\"@b\"}</b></W>"), vec!["a D D", "b D D"]),
+        ("twin rendered at two sites, it reads", local("const W = (props) => <div>{props.children}</div>;", "<W><i>{\"@a\"}</i></W><W><b>{\"@b\"}</b></W>"), vec!["a - -", "b - -"]),
+        ("escaping: each site has its own props", local("export const W = (props) => <div />;", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
+        // Rendered only through an alias, its parameter is not `Tracked::Props`: not read.
+        ("twin through an alias of the binding", local("const W = (props) => <div />;\nconst V = W;", "<V><i>{\"@a\"}</i></V>"), vec!["a - -"]),
+        ("an alias, the parameter rendered by its own tag too", local("const W = (props) => <div />;\nconst V = W;", "<W /><V><i>{\"@a\"}</i></V>"), vec!["a D D"]),
+        ("an alias, no parameter", local("const W = () => <div />;\nconst V = W;", "<V><i>{\"@a\"}</i></V>"), vec!["a D D"]),
+        ("twin a reassigned binding", local("let W = (props) => <div />;\nW = (props) => props.children;", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
+        ("twin a parameter's component", "export function App(props) { const W = props.as; return <div><W><i>{\"@a\"}</i></W></div>; }".to_owned(), vec!["a - -"]),
+        ("what only the dead getter runs", local("const g = () => { void \"@a\"; return 1; };\nconst W = (props) => <div />;", "<W><b>{g()}</b></W>"), vec!["a D D"]),
+        // D4: an empty array literal's method never calls its function argument.
+        ("[].forEach", helper("[].forEach(() => { void \"@a\"; });"), vec!["a D D"]),
+        ("[].map", helper("[].map(function () { void \"@a\"; });"), vec!["a D D"]),
+        ("[].filter", helper("[].filter((x) => \"@a\");"), vec!["a D D"]),
+        ("[].some", helper("[].some((x) => \"@a\");"), vec!["a D D"]),
+        ("[].every", helper("[].every((x) => \"@a\");"), vec!["a D D"]),
+        ("[].find", helper("[].find((x) => \"@a\");"), vec!["a D D"]),
+        ("[].findIndex", helper("[].findIndex((x) => \"@a\");"), vec!["a D D"]),
+        ("[].findLast", helper("[].findLast((x) => \"@a\");"), vec!["a D D"]),
+        ("[].findLastIndex", helper("[].findLastIndex((x) => \"@a\");"), vec!["a D D"]),
+        ("[].flatMap", helper("[].flatMap((x) => \"@a\");"), vec!["a D D"]),
+        ("[].sort", helper("[].sort((x, y) => \"@a\");"), vec!["a D D"]),
+        ("[].toSorted", helper("[].toSorted((x, y) => \"@a\");"), vec!["a D D"]),
+        ("[].reduce with an initial value", helper("[].reduce((x, y) => \"@a\", 0);"), vec!["a D D"]),
+        ("[].reduceRight with an initial value", helper("[].reduceRight((x, y) => \"@a\", 0);"), vec!["a D D"]),
+        ("twin [].reduce without one (it throws)", helper("[].reduce((x, y) => \"@a\");"), vec!["a - -"]),
+        ("twin a non-empty array", helper("[1].forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin a holey array", helper("[,].forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin another method", helper("[].push(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin a binding holding an empty array", helper("const xs = [];\nxs.forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin Array.prototype written", format!("Array.prototype.forEach = function (f) {{ f(); }};\n{}", helper("[].forEach(() => { void \"@a\"; });")), vec!["a - -"]),
+        ("the callback's argument runs, the callback not", helper("[].forEach(() => { void \"@a\"; }, \"@b\");"), vec!["a D D", "b - -"]),
+        ("a helper only the callback calls", "const g = () => { void \"@a\"; };\nfunction f() { [].forEach(() => g()); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("twin [].forEach.call on another array", helper("[].forEach.call([1], () => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin a computed method", helper("[][\"forEach\"](() => { void \"@a\"; });"), vec!["a - -"]),
+        ("([] as number[]).map", helper("([] as number[]).map((x) => \"@a\");"), vec!["a D D"]),
     ]
 }
 
@@ -320,6 +399,8 @@ fn reach_keeps_its_answers() {
         app("", "<Show when={false}><i>{\"@a\"}</i></Show>"),
         app("", "<For each={[]}>{(row) => <i>{\"@a\"}</i>}</For>"),
         "const never = () => { void \"@a\"; };\nexport function App() { return <p />; }".to_owned(),
+        local("const W = (props) => <div />;", "<W><i>{\"@a\"}</i></W>"),
+        helper("[].forEach(() => { void \"@a\"; });"),
     ] {
         assert_eq!(answers(&body), ["a D D"], "{body}");
     }
@@ -377,6 +458,54 @@ fn dead_is_linear() {
         });
     }
     assert_eq!(answers(&nested(256)), ["a - -"], "past the depth gate");
+}
+
+/// The cost of the slots a local component never reads (D3) and of an empty array's callbacks
+/// (D4): one walk recording the parameters, one pass per component over its parameter's uses,
+/// a lookup per attribute; F4 asked once.
+#[test]
+fn dead_slots_is_linear() {
+    use support::scaling::assert_linear;
+    // n components, none reading, each rendered once with a dynamic child.
+    let components = |n: usize| {
+        let components: String = (0..n)
+            .map(|k| format!("const W{k} = (props) => <i>{{props.x}}</i>;\n"))
+            .collect();
+        let sites: String = (0..n)
+            .map(|k| format!("<W{k}><b>{{\"@w{k}\"}}</b></W{k}>"))
+            .collect();
+        format!("{components}{}", app("", &sites))
+    };
+    // One component reading n keys, rendered at n sites, each with a read prop and an unread
+    // one: the keys are found once, not per site.
+    let wide = |n: usize| {
+        let reads: String = (0..n).map(|k| format!("{{props.r{k}}}")).collect();
+        let sites: String = (0..n)
+            .map(|k| format!("<W r{k}={{1}} u{k}={{<b>{{\"@u{k}\"}}</b>}} />"))
+            .collect();
+        format!("const W = (props) => <i>{reads}</i>;\n{}", app("", &sites))
+    };
+    // n empty arrays' callbacks in one function.
+    let arrays = |n: usize| {
+        let calls: String = (0..n)
+            .map(|k| format!("[].forEach(() => {{ void \"@f{k}\"; }});"))
+            .collect();
+        helper(&calls)
+    };
+    for (name, n, prepare) in [
+        (
+            "dead: n components that never read",
+            32,
+            &components as &dyn Fn(usize) -> String,
+        ),
+        ("dead: n sites of one component reading n keys", 32, &wide),
+        ("dead: n empty arrays' callbacks", 32, &arrays),
+    ] {
+        assert_linear(name, n, prepare, |source| {
+            let found = answers(source);
+            assert!(found.iter().all(|line| line.ends_with(" D D")), "{found:?}");
+        });
+    }
 }
 
 /// The cost of certain throws (D2): two walks and the call graph, linear whatever the number of

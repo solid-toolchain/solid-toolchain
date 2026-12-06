@@ -77,7 +77,7 @@ what guarantees a check is read-only.
   a project's exported constants (#115, #125) never reach the pass. Without module summaries, or
   where they prove no import of the module a constant (`Values::answered_outside`), it is this
   slot; debug builds assert the two equal there.
-- `CheckCx::dead(span, build)` (`src/cx/dead.rs`, research D0–D2, ruling M): `true` only where
+- `CheckCx::dead(span, build)` (`src/cx/dead.rs`, research D0–D4, ruling M): `true` only where
   a fact proves the node never runs in that build, development and production, hydratable or
   not; `false` is "not proven dead". The one place dead-code knowledge is gathered: the mode
   facts' `Never`; literal control flow (`Modes::find_with_control`: the children of a proven
@@ -94,8 +94,15 @@ what guarantees a check is read-only.
   whose own code never returns (one level), or a component tag naming one, and the later
   component elements of its JSX list; a top-level binding named like a component is not read,
   since solid-refresh may wrap it; a module whose body never completes makes the functions it
-  only exports never run, the converse of ruling L); and the call graph on those answers in
-  every module (`Called::find_every`: a function with no site needs no `Never` elsewhere).
+  only exports never run, the converse of ruling L); the props and children a local component
+  never reads (D3, `CheckCx::prop_unread` in `src/cx/unread.rs`: at a render site of a
+  component whose code names every key it may read, with no parameter, an object pattern of
+  static keys or C1's member-reads-only parameter, and no `arguments`; under the same getter
+  condition; each site's props object is its own, so an escaping component counts too); the
+  function literal given to an empty array literal's `map`, `forEach` and the other per-element
+  methods (`reduce` with an initial value), with `Array.prototype` intact (D4, F4); and the call
+  graph on those answers in every module (`Called::find_every`: a function with no site needs
+  no `Never` elsewhere).
   Apart from `CheckCx::reach`, whose answers stay; nothing until asked, then two more walks.
   `solid_equiv`'s `dead` holds each shape and a twin that runs to Solid 2.0.4 in every build.
   No rule reads it yet.
