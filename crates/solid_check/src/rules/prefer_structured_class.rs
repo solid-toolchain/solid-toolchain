@@ -19,6 +19,15 @@
 //!   compile's `effectWrapper`, a project's `render.effectWrapper`), and no static marker
 //!   precedes the value. Under `effectWrapper: false` the value is written once: silent. So is
 //!   a compile for the server (`generate: "ssr"`): nothing runs again there.
+//! - **The element is created** (research F1, #264): the rule declares
+//!   `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the
+//!   element's tag, so it is silent unless `CheckCx::executes` proves the client build creates
+//!   the element (the value sits in a native element's attribute, which the renderer applies in
+//!   an effect created with the element: `executes` proves nothing there itself). Code that
+//!   never runs (`if (false)`, after a `return`, a function never called, `<Show when={false}>`)
+//!   is silent; so is what it does not prove runs (a callback, a component's children, a
+//!   component whose tag passes a prop it does not prove completes, an element after a
+//!   sibling's dynamic attribute).
 //! - **It re-runs** (the evaluation fact, FACTS2 E: `CheckCx::reruns`): `Reruns::Yes`, a proven
 //!   accessor's, memo's or store's read that runs whenever the expression does, of a source
 //!   the module shows can change (a signal or store whose setter is used; a memo that reads
@@ -77,10 +86,10 @@ use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use solid_plan::effective::print::{class_array, class_item, html_space};
 use solid_plan::effective::{Mode, Sink, Sole, WritePath, WriteValue};
-use solid_semantic::host::OutputMode;
+use solid_semantic::host::{Build, OutputMode};
 use solid_semantic::values::{Admits, Const, Value};
 
-use crate::{Check, CheckCx, Visits};
+use crate::{Check, CheckCx, Needs, Visits};
 
 pub struct PreferStructuredClass;
 
@@ -102,6 +111,12 @@ impl Check for PreferStructuredClass {
 
     fn description(&self) -> &'static str {
         "A class list built as a string from parts that re-run: Solid 2's `class` takes arrays and objects"
+    }
+
+    fn needs(&self) -> Needs {
+        // Silent unless the element is proven to be created in the client build (research F1;
+        // `report_ran_at`).
+        Needs::JSX | Needs::executes(Build::Client)
     }
 
     fn visits(&self) -> Visits {
@@ -185,7 +200,12 @@ impl Check for PreferStructuredClass {
             WritePath::Dom { effect: true, .. } | WritePath::Unknown { effect: Some(true) }
         );
         if ours && effect && write.target == "class" {
-            cx.report(expression.span(), MESSAGE, Vec::new());
+            // The claim is about runtime: the value is computed when the element's effect is
+            // created, with the element, and again on every change. `executes` (research F1)
+            // never proves a node in a native element's attribute (the renderer defers it), so
+            // the filter asks about the element's tag: reported only where the client build is
+            // proven to create the element.
+            cx.report_ran_at(opening.name.span(), expression.span(), MESSAGE, Vec::new());
         }
     }
 }
