@@ -25,7 +25,15 @@
 //!   one). A read through `untrack`, closed data (`const o = { on: true } as const`,
 //!   `Object.freeze`, a stylesheet import under a host that attests its bundler), a parameter,
 //!   a prop, an unproven call, a memo over constants, a signal nothing writes: not `Yes`,
-//!   silent.
+//!   silent. A call of a derived accessor whose body makes such a read, whenever the call runs,
+//!   is one too (`Slots::derived`, fact C7: a `const` arrow with no parameter whose body is an
+//!   expression, used only by calls, called where it is initialized; #70 item 3), when the read
+//!   is a plain signal's the element's own listener provably changes after mount
+//!   (`rules::client_flip`: created in the same function with a literal, written only by
+//!   listeners, every write the same other literal, one in the element's static template
+//!   `() => set(other)`, on an element a pointer reaches, the template free of anything that may
+//!   stop the event). Its premise: a mounted element may receive user events (a parent that
+//!   unmounts it first, CSS, a listener outside the template are the caller's).
 //! - **The same parts, written as a class array, leave the same class tokens in the same
 //!   order** (the printed text, FACTS2 P). The value is split into pieces: a template's quasis
 //!   and parts; a `+` chain's operands from the first one known to be a string (the operands
@@ -77,9 +85,11 @@ use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use solid_plan::effective::print::{class_array, class_item, html_space};
 use solid_plan::effective::{Mode, Sink, Sole, WritePath, WriteValue};
+use solid_semantic::calls::Tracked;
 use solid_semantic::host::OutputMode;
 use solid_semantic::values::{Admits, Const, Value};
 
+use super::client_flip::flips_after_mount;
 use crate::{Check, CheckCx, Visits};
 
 pub struct PreferStructuredClass;
@@ -144,7 +154,7 @@ impl Check for PreferStructuredClass {
         let hydrates = config.hydratable.known() != Some(&false);
         if cx.depth().is_err()
             || !structured(cx, expression, hydrates)
-            || !cx.reruns(expression).is_yes()
+            || !reruns(cx, element, expression)
         {
             return;
         }
@@ -188,6 +198,27 @@ impl Check for PreferStructuredClass {
             cx.report(expression.span(), MESSAGE, Vec::new());
         }
     }
+}
+
+/// Whether `expression` (`element`'s class) re-runs on a change it reads (the evaluation
+/// fact): a certain read (`Reruns::Yes`, `Slots::certain`), or a derived accessor's call whose
+/// body makes one (`Slots::derived`, fact C7: `const on = () => open(); … on()`), held to more:
+/// the read is a plain signal's (a memo may re-run to the same value) that
+/// [`flips_after_mount`] proves changes once `element` is mounted (a listener in its static
+/// template writes another value, and nothing writes it before an event).
+fn reruns(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, expression: &Expression<'_>) -> bool {
+    let slots = cx.slots(expression);
+    slots.certain.is_some()
+        || slots.derived.is_some_and(|evidence| {
+            evidence.kind == Tracked::Accessor
+                && flips_after_mount(
+                    cx,
+                    evidence.symbol,
+                    cx.calls().enclosing(expression.span().start),
+                    false,
+                    &[vec![element]],
+                )
+        })
 }
 
 /// The plugin's trigger: a template or `+` holding a dynamic part, or a `.join(…)` call.

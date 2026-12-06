@@ -12,7 +12,10 @@
 //! source that changes (the evaluation fact's certain slot, `Slots::certain`: an accessor's call, a store's
 //! member, whose writer the module shows, a memo's whose value `Timing::changes` shows changes,
 //! not one that re-runs to the same value, #149; through a proven `untrack(fn)` too, read once
-//! there), or, under the props premise (Solid's contract: a parent may pass any prop as a
+//! there; through a call of a derived accessor the component declares, `const open = () =>
+//! s()`, whose body is a direct read of a plain signal or its `!` that provably flips after
+//! the first render: `Slots::derived`, fact C7, [`Evidence::flips`], the body read by
+//! [`settled_at`] too), or, under the props premise (Solid's contract: a parent may pass any prop as a
 //! getter), a member of the component's props at a key not constant at every render site
 //! (`CheckCx::props_member_constant`), a snapshot of such a read (a `const` holding it,
 //! `Captures::snapshot`, or a `const` the component initializes from such a condition read
@@ -29,9 +32,17 @@
 //! branch the constants never take; a return a finalizer that always completes abruptly
 //! overrides; a function only ever called directly with primitives, or (per-prop constancy,
 //! #159) used only as the rows of a `const` list of constants (`ROWS.map(Row)`, `<For
-//! each={ROWS}>{Row}</For>`: its parameter holds those items, no getters); and code after the first statement at the top of the body that
-//! always completes abruptly (a `return`, a `throw`, an `if`/`else` that always does: the
-//! final return when it is one).
+//! each={ROWS}>{Row}</For>`: its parameter holds those items, no getters); code after the first
+//! statement at the top of the body that always completes abruptly (a `return`, a `throw`, an
+//! `if`/`else` that always does: the final return when it is one), and a return the mode facts
+//! prove never runs in the client build (after another in its block, after an endless loop);
+//! and any return of a component whose body ends in a statement some way out of which is not a
+//! `return` (a `throw`: a run that throws renders nothing, and a test whose other way throws is
+//! never decided again to any effect), or that never runs in the client build.
+//!
+//! The premise of fact C7's evidence (`rules::client_flip`): a mounted component may receive
+//! user events. A parent that unmounts it before any, CSS that hides an element or stops the
+//! pointer, and a listener outside what it renders that stops the event are the caller's.
 //!
 //! A plain signal proven never to change (`Calls::held`) decides the branches it selects: when
 //! nothing else is found, a prop in the test's deciding position on a branch only it opens is
@@ -79,8 +90,11 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
+use solid_semantic::evaluation::derived_body;
+use solid_semantic::modes::Run;
 use solid_semantic::snapshots::Captures;
 
+use super::client_flip::flips_after_mount;
 use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
@@ -159,12 +173,30 @@ impl<'a> Scan<'_, '_, 'a> {
         // a return. What follows it never runs (function declarations hoist, and their returns
         // are their own).
         let at = statements.iter().position(always_abrupt);
+        let cx = self.cx;
+        // Where the body ends in that statement, a run renders only if it runs in the client
+        // build and every way out of it is a `return` (not a `throw`: a run that throws renders
+        // nothing, and a test whose other way throws is never decided again to any effect; not
+        // a block a `return` leaves first, after which nothing runs). Otherwise nothing is
+        // reported. (A body with no such statement falls off its end, or returns from a
+        // `switch` or a loop: each return is asked below.) Whether it runs (the mode facts) is
+        // asked only of a return about to be reported.
+        if let Some(at) = at
+            && !returns_only(&statements[at], SETTLED_DEPTH)
+        {
+            return;
+        }
+        let ends = OnceCell::new();
+        let renders = || {
+            *ends.get_or_init(|| {
+                at.is_none_or(|at| !never_runs(cx, statements, statements[at].span()))
+            })
+        };
         let last = at.and_then(|at| match &statements[at] {
             Statement::ReturnStatement(statement) => Some(&**statement),
             _ => None,
         });
         let live = at.map_or(statements, |at| &statements[..=at]);
-        let cx = self.cx;
         let evidence = Evidence::new(cx, component);
         let mut returns = Returns {
             found: Vec::new(),
@@ -180,8 +212,10 @@ impl<'a> Scan<'_, '_, 'a> {
             .filter(|(span, _)| last.is_none_or(|last| last.span != *span))
             .count();
         for (span, changes) in returns.found {
-            // Reported only where a condition deciding it is proven to change.
-            if !changes {
+            // Reported only where a condition deciding it is proven to change, in a run that
+            // renders, and not where it never runs in the client build (after another return in
+            // its block, after an endless loop): it decides nothing.
+            if !changes || !renders() || never_runs(cx, statements, span) {
                 continue;
             }
             if last.is_none_or(|last| last.span != span) {
@@ -230,7 +264,9 @@ impl<'a> Scan<'_, '_, 'a> {
             }
             _ => return,
         };
-        self.found.push((argument.span(), CONDITIONAL, suggestions));
+        if renders() {
+            self.found.push((argument.span(), CONDITIONAL, suggestions));
+        }
     }
 
     /// Reads the component's props objects into [`Scan::props`], once a fix is to be built:
@@ -541,6 +577,10 @@ struct Evidence<'s, 'c, 'a, 'f> {
     consts: OnceCell<Vec<(SymbolId, &'f Expression<'a>)>>,
     /// [`Evidence::truthiness`], on first use.
     truthiness: OnceCell<FxHashMap<SymbolId, bool>>,
+    /// [`Evidence::derived`], on first use.
+    derived: OnceCell<FxHashMap<SymbolId, &'f Expression<'a>>>,
+    /// [`Evidence::roots`], on first use.
+    roots: OnceCell<Option<Vec<Vec<&'f JSXElement<'a>>>>>,
 }
 
 impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
@@ -554,6 +594,8 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             aliases: OnceCell::new(),
             consts: OnceCell::new(),
             truthiness: OnceCell::new(),
+            derived: OnceCell::new(),
+            roots: OnceCell::new(),
         }
     }
 
@@ -583,7 +625,8 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// a memo's or a store's read that changes, `CheckCx::slots`); or, through the operators,
     /// members, calls and literals evaluated whenever the expression is (not a logical's right
     /// or a conditional's branch the constants do not select, nothing after a `?.`, nothing
-    /// inside a function), a member of one of the component's props objects not proven
+    /// inside a function), a call of one of the component's derived accessors whose body makes
+    /// such a read ([`Evidence::derived_read`], fact C7), a member of one of the component's props objects not proven
     /// constant at every render site (the props premise, `CheckCx::props_member_constant`), a
     /// snapshot (`Captures::snapshot`: a `const` holding such a read once; not one a type
     /// decides, of a computed source that does not change, or of props constant at every site,
@@ -700,6 +743,11 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                         }
                         _ => {}
                     }
+                }
+                // A derived accessor's call: its body's certain read, read whenever it runs
+                // (fact C7, `Slots::derived`).
+                Expression::CallExpression(call) if self.derived_read(node, call) => {
+                    return true;
                 }
                 Expression::CallExpression(call) => {
                     work.push(&call.callee);
@@ -947,6 +995,168 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         }
     }
 
+    /// Whether `call` (the part `node`) is a call of one of the component's derived accessors
+    /// whose value provably changes after the component read it: the evaluation fact's derived
+    /// slot (`Slots::derived`, fact C7: a `const` arrow with no parameter whose body is an
+    /// expression, used only by calls, called where it is initialized), narrowed to a body
+    /// that is a direct read of a plain signal or its `!` (`() => s()`, `() => !s()`: a
+    /// comparison may never flip, `s() === s()`; a memo may re-run to the same value), and a
+    /// signal [`flips_after_mount`] proves flips its truthiness once the component rendered
+    /// ([`Evidence::roots`]). Only an accessor the component's own run declares
+    /// ([`Evidence::derived`]): [`settled_at`] reads its body.
+    fn derived_read(&self, node: &Expression<'_>, call: &CallExpression<'_>) -> bool {
+        let cx = self.cx;
+        let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
+            return false;
+        };
+        let Some(body) = callee
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .and_then(|symbol| self.derived().get(&symbol))
+        else {
+            return false;
+        };
+        if cx.slots(node).derived.is_none() {
+            return false;
+        }
+        let mut read = super::unwrap_ts(body.without_parentheses());
+        if let Expression::UnaryExpression(unary) = read
+            && unary.operator == UnaryOperator::LogicalNot
+        {
+            read = super::unwrap_ts(unary.argument.without_parentheses());
+        }
+        let Expression::CallExpression(read) = read else {
+            return false;
+        };
+        let Expression::Identifier(getter) = super::unwrap_ts(&read.callee) else {
+            return false;
+        };
+        !read.optional
+            && read.arguments.is_empty()
+            && getter
+                .reference_id
+                .get()
+                .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                .is_some_and(|getter| self.flips(getter))
+    }
+
+    /// Whether the plain signal `getter` provably flips its truthiness after the component's
+    /// first render, in the client build, while it stays mounted and receives user events
+    /// ([`flips_after_mount`] over what every run renders, [`Evidence::roots`]): the question a
+    /// test reading it directly, or its `!`, needs before it is called stale.
+    fn flips(&self, getter: SymbolId) -> bool {
+        let cx = self.cx;
+        match (cx.calls().function(self.component.node_id()), self.roots()) {
+            (Some(owner), Some(roots)) => flips_after_mount(cx, getter, owner, true, roots),
+            _ => false,
+        }
+    }
+
+    /// What the component renders, as [`flips_after_mount`] takes it: for each value a
+    /// `return` of its own run that runs in the client build can give (each branch of a
+    /// conditional, through parentheses and TypeScript wrappers), a native or component element
+    /// (alone) or a fragment's elements (together). `None` when such a `return` gives anything
+    /// else (or nothing), one is in a loop, a `switch` or a `try`, or the run may render nothing:
+    /// the body does not end in a statement every way out of which is a `return`, run in the
+    /// client build ([`returns_only`]: not after an endless loop, not a `throw`). On first use.
+    fn roots(&self) -> Option<&[Vec<&'f JSXElement<'a>>]> {
+        self.roots
+            .get_or_init(|| {
+                fn rendered<'f, 'a>(
+                    value: &'f Expression<'a>,
+                    roots: &mut Vec<Vec<&'f JSXElement<'a>>>,
+                ) -> Option<()> {
+                    match super::unwrap_ts(value.without_parentheses()) {
+                        Expression::ConditionalExpression(conditional) => {
+                            rendered(&conditional.consequent, roots)?;
+                            rendered(&conditional.alternate, roots)
+                        }
+                        Expression::JSXElement(element) => {
+                            roots.push(vec![&**element]);
+                            Some(())
+                        }
+                        Expression::JSXFragment(fragment) => {
+                            let group: Vec<_> = fragment
+                                .children
+                                .iter()
+                                .filter_map(|child| match child {
+                                    JSXChild::Element(element) => Some(&**element),
+                                    _ => None,
+                                })
+                                .collect();
+                            (!group.is_empty()).then(|| roots.push(group))
+                        }
+                        _ => None,
+                    }
+                }
+                let cx = self.cx;
+                let component = self.component;
+                if !component.has_block() {
+                    let ComponentFn::Arrow(arrow) = component else {
+                        return None;
+                    };
+                    let mut roots = Vec::new();
+                    rendered(arrow.get_expression()?, &mut roots)?;
+                    return Some(roots);
+                }
+                let statements = component.statements();
+                let at = statements.iter().position(always_abrupt)?;
+                if !returns_only(&statements[at], SETTLED_DEPTH)
+                    || never_runs(cx, statements, statements[at].span())
+                {
+                    return None;
+                }
+                let mut roots = Vec::new();
+                let mut work: Vec<&'f Statement<'a>> = statements[..=at].iter().rev().collect();
+                while let Some(statement) = work.pop() {
+                    solid_kernel::work::tick();
+                    match statement {
+                        Statement::ReturnStatement(ret) => {
+                            if !never_runs(cx, statements, ret.span) {
+                                rendered(ret.argument.as_ref()?, &mut roots)?;
+                            }
+                        }
+                        Statement::BlockStatement(block) => work.extend(block.body.iter().rev()),
+                        Statement::IfStatement(branch) => {
+                            work.push(&branch.consequent);
+                            work.extend(&branch.alternate);
+                        }
+                        Statement::LabeledStatement(labeled) => work.push(&labeled.body),
+                        // A `return` anywhere else is not followed: no proof.
+                        Statement::ForStatement(_)
+                        | Statement::ForInStatement(_)
+                        | Statement::ForOfStatement(_)
+                        | Statement::WhileStatement(_)
+                        | Statement::DoWhileStatement(_)
+                        | Statement::SwitchStatement(_)
+                        | Statement::TryStatement(_)
+                        | Statement::WithStatement(_) => return None,
+                        _ => {}
+                    }
+                }
+                Some(roots)
+            })
+            .as_deref()
+    }
+
+    /// The bodies of the derived functions the component's own run declares
+    /// ([`Evidence::consts`] whose initializer is an arrow with no parameter, not `async`,
+    /// whose body is an expression: `solid_semantic::evaluation::derived_body`), by binding.
+    /// Each call evaluates its body again, so [`settled_at`] reads a call through it. On first
+    /// use.
+    fn derived(&self) -> &FxHashMap<SymbolId, &'f Expression<'a>> {
+        self.derived.get_or_init(|| {
+            self.consts()
+                .iter()
+                .filter_map(|&(symbol, init)| {
+                    solid_kernel::work::tick();
+                    Some((symbol, derived_body(super::unwrap_ts(init))?))
+                })
+                .collect()
+        })
+    }
+
     /// Whether `test`, an `if`'s test, never changes as a whole: every leaf it evaluates, on
     /// any branch, is invariant or a direct read of a plain signal proven never to change
     /// (`Slots::never`: [`solid_semantic::calls::Calls::never`], no use of its setter that can
@@ -1045,9 +1255,14 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         self.truthiness.get_or_init(|| {
             let mut settled = FxHashMap::default();
             for &(symbol, init) in self.consts() {
-                if let Some(truthy) =
-                    settled_at(self.cx, init, SETTLED_DEPTH, Some(&settled), false)
-                {
+                if let Some(truthy) = settled_at(
+                    self.cx,
+                    init,
+                    SETTLED_DEPTH,
+                    Some(&settled),
+                    Some(self.derived()),
+                    false,
+                ) {
                     settled.insert(symbol, truthy);
                 }
             }
@@ -1057,7 +1272,14 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
 
     /// [`settled_at`], through the component's `const`s ([`Evidence::truthiness`]).
     fn settled(&self, test: &Expression<'_>) -> Option<bool> {
-        settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()), false)
+        settled_at(
+            self.cx,
+            test,
+            SETTLED_DEPTH,
+            Some(self.truthiness()),
+            Some(self.derived()),
+            false,
+        )
     }
 
     /// Whether `test`'s truthiness is settled by what every value of the sources it reads
@@ -1067,7 +1289,15 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// change ([`Evidence::changes`]), never to choose which branch is walked or which read is
     /// evidence (a branch it opens may hold a read that is no evidence otherwise).
     fn flips_never(&self, test: &Expression<'_>) -> bool {
-        settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()), true).is_some()
+        settled_at(
+            self.cx,
+            test,
+            SETTLED_DEPTH,
+            Some(self.truthiness()),
+            Some(self.derived()),
+            true,
+        )
+        .is_some()
     }
 
     fn aliases(&self) -> &FxHashMap<SymbolId, bool> {
@@ -1324,6 +1554,39 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
     }
 }
 
+/// Whether the code at `span`, in the body whose statements are `statements`, never runs in the
+/// client build when the body does (`CheckCx::reach`): `Never` there while the body's first
+/// statement is not. The mode facts also answer `Never` for all of a function nothing calls (a
+/// declaration nothing references): that says nothing of the control flow inside it.
+fn never_runs(cx: &CheckCx<'_, '_>, statements: &[Statement<'_>], span: Span) -> bool {
+    cx.reach(span).client == Run::Never
+        && statements
+            .first()
+            .is_some_and(|first| cx.reach(first.span()).client != Run::Never)
+}
+
+/// Whether every way out of `statement`, which always completes abruptly ([`always_abrupt`]),
+/// is a `return`: a return, an `if`/`else` both of whose branches are such, a block whose first
+/// statement that always completes abruptly is. Not a `throw`, not a `try`. `depth` levels.
+fn returns_only(statement: &Statement<'_>, depth: usize) -> bool {
+    solid_kernel::work::tick();
+    let Some(depth) = depth.checked_sub(1) else {
+        return false;
+    };
+    match statement {
+        Statement::ReturnStatement(_) => true,
+        Statement::IfStatement(branch) => branch.alternate.as_ref().is_some_and(|alternate| {
+            returns_only(&branch.consequent, depth) && returns_only(alternate, depth)
+        }),
+        Statement::BlockStatement(block) => block
+            .body
+            .iter()
+            .find(|statement| always_abrupt(statement))
+            .is_some_and(|statement| returns_only(statement, depth)),
+        _ => false,
+    }
+}
+
 /// The deepest an expression is followed for [`settled_at`]: past it, not settled.
 const SETTLED_DEPTH: usize = 32;
 
@@ -1348,6 +1611,7 @@ fn settled_at(
     test: &Expression<'_>,
     depth: usize,
     bindings: Option<&FxHashMap<SymbolId, bool>>,
+    derived: Option<&FxHashMap<SymbolId, &Expression<'_>>>,
     ranges: bool,
 ) -> Option<bool> {
     solid_kernel::work::tick();
@@ -1371,8 +1635,21 @@ fn settled_at(
             .and_then(|symbol| bindings?.get(&symbol).copied());
     }
     let depth = depth.checked_sub(1)?;
-    let at = |node: &Expression<'_>| settled_at(cx, node, depth, bindings, ranges);
+    let at = |node: &Expression<'_>| settled_at(cx, node, depth, bindings, derived, ranges);
     match test {
+        // A derived function's call evaluates its body: as settled as the body is.
+        Expression::CallExpression(call)
+            if !call.optional
+                && call.arguments.is_empty()
+                && let Expression::Identifier(callee) = super::unwrap_ts(&call.callee)
+                && let Some(body) = callee
+                    .reference_id
+                    .get()
+                    .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                    .and_then(|symbol| derived?.get(&symbol)) =>
+        {
+            at(body)
+        }
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::LogicalNot => at(&unary.argument).map(|truthy| !truthy),
             UnaryOperator::Typeof => Some(true),
