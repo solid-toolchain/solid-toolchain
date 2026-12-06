@@ -197,10 +197,6 @@ pub const EXECUTES_OPT_OUTS: &[(&str, &str)] = &[
         "its claim is about the condition, not about the return running (an early return is conditional by definition): filtering would need a span of its own",
     ),
     (
-        "solid/no-store-mutation-outside-setter",
-        "it reports in timers and other callbacks, which executes does not accept as entries until F2's callbacks are",
-    ),
-    (
         "solid/no-browser-globals-in-server-function",
         "it reports in server functions, which executes does not accept as entries until server functions are",
     ),
@@ -358,6 +354,10 @@ pub struct CheckCx<'c, 'a> {
     /// The build the rule declared [`Needs::executes`] for: its reports at a node not proven
     /// to run there are dropped ([`CheckCx::push`]).
     filtered: Option<solid_semantic::host::Build>,
+    /// The invoked functions with the callbacks the rule vouches for
+    /// ([`CheckCx::vouch_invoked`]): what [`CheckCx::push`] asks instead of
+    /// [`CheckCx::executes`] once set.
+    vouched: Option<solid_semantic::executes::Executes>,
     out: &'c mut Checked,
 }
 
@@ -423,8 +423,22 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// one.
     fn runs(&self, span: Span) -> bool {
         self.filtered.is_none_or(|build| {
-            self.executes(span, build) == solid_semantic::executes::Exec::Proven
+            let exec = match &self.vouched {
+                Some(executes) => self.executes_by(executes, span, build),
+                None => self.executes(span, build),
+            };
+            exec == solid_semantic::executes::Exec::Proven
         })
+    }
+
+    /// For a rule that declares [`Needs::executes`]: its later reports count `callbacks` as
+    /// invoked once the site at each span is evaluated, when that site runs
+    /// (`solid_semantic::executes::Executes::find_vouched`). The claim is the rule's own:
+    /// it holds for this rule's reports alone. A rule that does not filter: nothing.
+    pub(crate) fn vouch_invoked(&mut self, callbacks: &[(solid_semantic::calls::FnId, Span)]) {
+        if let Some(build) = self.filtered {
+            self.vouched = self.executes_vouched(build, callbacks);
+        }
     }
 
     // no-invalid-server-capture: begin
@@ -982,6 +996,7 @@ fn context<'c, 'a>(
         } else {
             setting.check.needs().executes_build()
         },
+        vouched: None,
         out,
     }
 }
