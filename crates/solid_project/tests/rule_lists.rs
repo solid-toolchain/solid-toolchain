@@ -239,6 +239,42 @@ fn regions() -> Vec<Region> {
         "check-facts",
         with("check-readme-facts").join("\n"),
     );
+    let filtered = compiler.iter().filter_map(|id| {
+        let build = solid_check::registered(id)?
+            .check
+            .needs()
+            .executes_build()?;
+        let build = match build {
+            solid_semantic::host::Build::Client => "client",
+            solid_semantic::host::Build::Server => "server",
+        };
+        Some(format!(
+            "| `{id}` | silent unless proven to run in the {build} build |"
+        ))
+    });
+    let opt_outs = solid_check::EXECUTES_OPT_OUTS.iter().map(|(id, why)| {
+        assert!(
+            compiler.contains(id),
+            "EXECUTES_OPT_OUTS: `{id}` is not a compiler rule"
+        );
+        assert!(
+            solid_check::registered(id).is_some_and(|meta| meta
+                .check
+                .needs()
+                .executes_build()
+                .is_none()),
+            "EXECUTES_OPT_OUTS: `{id}` filters on executes"
+        );
+        format!("| `{id}` | opts out: {why} |")
+    });
+    region(
+        "crates/solid_check/README.md",
+        "check-executes",
+        lines(
+            &["| Rule | Executes |", "| --- | --- |"],
+            filtered.chain(opt_outs).collect(),
+        ),
+    );
     region(
         "packages/compiler/README.md",
         "compiler-rules",

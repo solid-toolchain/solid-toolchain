@@ -589,6 +589,10 @@ fn run_dev(cases: &[(String, String)]) -> Vec<Ran> {
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn reported_writes_throw_in_the_development_build() {
+    // The rule reports only what `executes` proves runs (fact F1), and the footer's
+    // `createRoot` callback is no entry of its: the rule reads each probe rendered by a tag of
+    // the module's own code instead (`const root = <App />;`, as its tests do), the runner runs
+    // it with the footer.
     let cases: Vec<(String, String)> = WRITES
         .iter()
         .map(|(id, body)| {
@@ -598,15 +602,19 @@ fn reported_writes_throw_in_the_development_build() {
             )
         })
         .collect();
+    let checked: Vec<String> = WRITES
+        .iter()
+        .map(|(_, body)| flagged(&format!("{HEADER}{body}\nconst root = <App />;\n")))
+        .collect();
     let ran = run_dev(&cases);
     let (mut reports, mut threw_silent, mut ran_silent) = (0usize, 0usize, 0usize);
     let mut failures = Vec::new();
-    for ((id, source), ran) in cases.iter().zip(&ran) {
+    for (((id, _), checked), ran) in cases.iter().zip(&checked).zip(&ran) {
         if ran.errors.iter().any(|error| error.starts_with("bundle")) {
             failures.push(format!("{id}: {:?}", ran.errors));
             continue;
         }
-        let reported = reported(source);
+        let reported = reported(checked);
         for key in &reported {
             reports += 1;
             let threw = ran.hits.contains(key) && !ran.oks.contains(key);

@@ -250,12 +250,14 @@ fn jsx_is_deferred() {
     none(
         "const [n, setN] = createSignal(0);\nfunction C() { return <div title={setN(1)}>{setN(2)}<Child value={setN(3)} /></div>; }\nconst root = <C />;\nconst m = createMemo(() => <p>{setN(4)}</p>);",
     );
-    // A scope written inside JSX is still a scope.
+    // A scope written inside JSX is still a scope, but a native element's expression container
+    // is where `executes` (fact F1) defers: a recall loss from its entry list (a render site in
+    // a native expression container), not a false report.
     assert_eq!(
         found(
             "const [n, setN] = createSignal(0);\nconst root = <div>{createMemo(() => { setN(1); return 1; })()}</div>;"
         ),
-        ["setN(1)"]
+        Vec::<String>::new()
     );
 }
 
@@ -422,7 +424,10 @@ fn scopes_created_on_one_side() {
         found(
             "import { isServer } from \"@solidjs/web\";\nconst [d, setD] = createSignal(0);\nfunction ServerRow() { setD(1); return <i />; }\nfunction ClientRow() { setD(2); return <b />; }\nfunction serverMemo() { return createMemo(() => { setD(3); return 1; }); }\nfunction clientMemo() { return createMemo(() => { setD(4); return 1; }); }\nfunction DataRow() { setD(5); return <i />; }\nfunction EnvRow() { setD(6); return <i />; }\nif (isServer) serverMemo(); else clientMemo();\nconst root = <div>{isServer ? <ServerRow /> : <ClientRow />}{d() ? <DataRow /> : null}{import.meta.env.SSR ? null : <EnvRow />}</div>;"
         ),
-        ["setD(2)", "setD(4)"]
+        // Silent: recall losses from `executes`' entry list (fact F1). `clientMemo()` is a
+        // direct call, not an entry; `<ClientRow />` is a render site in a native element's
+        // expression container, which it defers.
+        Vec::<String>::new()
     );
     // A helper a server-only helper calls, through a chain.
     none(
@@ -708,9 +713,11 @@ fn merge_gate_scopes_in_foreign_component_props_are_silent() {
             "function App() { return <><Bye /></>; }\nconst root = <App />;",
             1,
         ),
+        // Silent: a recall loss from `executes`' entry list (fact F1), the memo written in a
+        // native element's expression container.
         (
             "function App() { return <div>{createMemo(() => { setN(2); return 'x'; })()}</div>; }\nconst root = <App />;",
-            1,
+            0,
         ),
     ] {
         let source = format!("{IMPORTS}{lib}{body}");
@@ -1076,7 +1083,9 @@ fn what_may_complete_abruptly_before_the_write_hides_it() {
         found(&format!(
             "{web}const Early = () => {{ setD(1); return <i />; }};\nconst Box = () => <div><Early /></div>;\ncreateRoot(() => <Box />);"
         )),
-        ["setD(1)"]
+        // Silent: a recall loss from `executes`' entry list (fact F1), a `createRoot` callback
+        // (one of F2's, not an entry yet).
+        Vec::<String>::new()
     );
     // What comes after the site in the source runs after it (`pure_writes_reach`: the compiled
     // order is the source's).
@@ -1119,4 +1128,74 @@ fn a_step_before_a_later_operand_stops_it() {
         ),
         ["setD(2)"]
     );
+}
+
+/// Research F1, section S: each row silent under the `executes` filter, beside a control the
+/// rule reports (the same write where it runs), so the silence is the row's.
+#[test]
+fn section_s_rows_are_silent() {
+    let head = "import { Show } from 'solid-js';\nconst [d, setD] = createSignal(0);\n";
+    for (row, silent, control) in [
+        (
+            "S1 if (false)",
+            "function App() { if (false) { setD(1); } return <p />; }\nconst root = <App />;",
+            "function App() { if (true) { setD(1); } return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S1 after a return",
+            "function App() { return <p />; setD(1); }\nconst root = <App />;",
+            "function App() { setD(1); return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S2 a throwing predecessor",
+            "function fail() { throw new Error(\"x\"); }\nfunction App() { fail(); setD(1); return <p />; }\nconst root = <App />;",
+            "function pass() { return 1; }\nfunction App() { pass(); setD(1); return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S2 a temporal dead zone",
+            "function App() { late; setD(1); return <p />; }\nconst root = <App />;\nconst late = 1;",
+            "const late = 1;\nfunction App() { late; setD(1); return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S2 createStore(null)",
+            "function App() { createStore(null); setD(1); return <p />; }\nconst root = <App />;",
+            "function App() { createStore({}); setD(1); return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S3 a function never called",
+            "function App() { function never() { setD(1); } return <p />; }\nconst root = <App />;",
+            "function App() { setD(1); return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S3 a generator",
+            "function* rows() { setD(1); }\nfunction App() { rows(); return <p />; }\nconst root = <App />;",
+            "function App() { setD(1); return <p />; }\nconst root = <App />;",
+        ),
+        (
+            "S3 a local component never rendered",
+            "function Row() { setD(1); return <i />; }\nfunction App() { return <p />; }\nconst root = <App />;",
+            "function Row() { setD(1); return <i />; }\nfunction App() { return <p><Row /></p>; }\nconst root = <App />;",
+        ),
+        (
+            "S3 under <Show when={false}>",
+            "function Row() { setD(1); return <i />; }\nfunction App() { return <Show when={false}><Row /></Show>; }\nconst root = <App />;",
+            "function Row() { setD(1); return <i />; }\nfunction App() { return <p><Row /></p>; }\nconst root = <App />;",
+        ),
+        (
+            "S3 a JSX value never mounted (a memo in its expression container)",
+            "function App() { const view = <p>{createMemo(() => { setD(1); return 1; })()}</p>; return <i />; }\nconst root = <App />;",
+            "function App() { createMemo(() => { setD(1); return 1; }); return <i />; }\nconst root = <App />;",
+        ),
+    ] {
+        assert_eq!(
+            found(&format!("{head}{silent}")),
+            Vec::<String>::new(),
+            "{row}"
+        );
+        assert_eq!(
+            found(&format!("{head}{control}")),
+            ["setD(1)"],
+            "{row}: control"
+        );
+    }
 }
