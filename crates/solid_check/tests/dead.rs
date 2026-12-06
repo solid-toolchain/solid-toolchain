@@ -7,7 +7,7 @@ use oxc_allocator::Allocator;
 use solid_check::{Check, CheckCx, RuleSetting};
 use solid_kernel::{Severity, SourceType, Span};
 use solid_semantic::AnalysisOptions;
-use solid_semantic::host::Build;
+use solid_semantic::host::{Build, Host, Known, RenderConfig};
 use solid_semantic::modes::Run;
 
 const IMPORTS: &str = "import { createSignal, Show, For, Switch, Match } from 'solid-js';\nimport * as solid from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
@@ -53,10 +53,31 @@ impl Check for Probe {
 }
 
 fn answers(body: &str) -> Vec<String> {
+    answers_under(body, &RenderConfig::UNKNOWN)
+}
+
+/// [`answers`] under a host that attests the server-function pass's `"use server"`.
+fn answers_with_pass(body: &str) -> Vec<String> {
+    answers_under(
+        body,
+        &RenderConfig {
+            server_directive: Known::Known(Some("use server".to_owned())),
+            ..RenderConfig::UNKNOWN
+        },
+    )
+}
+
+fn answers_under(body: &str, render: &RenderConfig) -> Vec<String> {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
-    let options = AnalysisOptions::default();
+    let options = AnalysisOptions {
+        host: Host {
+            render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     solid_check::run(
         &module,
@@ -391,6 +412,78 @@ fn dead_answers() {
         if found != expected {
             failures.push(format!("{name}: found {found:?}, expected {expected:?}"));
         }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Under the host's pass (`Called::find_every`'s views of a module with server functions): the
+/// client never runs an extracted function's body (its reference fetches), nor what only that body
+/// calls; on the server an extracted function runs whenever a reference from either build is
+/// called, so nothing it calls is ruled out there, even where the mode facts rule out its
+/// creation in the server build. `CheckCx::reach` keeps its answers.
+#[test]
+fn dead_in_server_function_modules() {
+    let app = "export function App() { return <p />; }";
+    let cases: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "a server function in an uncalled arrow",
+            format!("const never = () => {{ function get() {{ \"use server\"; return 1; }} void \"@a\"; }};\n{app}"),
+            vec!["a D D"],
+        ),
+        (
+            "the body of a server function",
+            format!("export async function load() {{ \"use server\"; void \"@a\"; }}\n{app}"),
+            vec!["a D -"],
+        ),
+        (
+            "a helper only a server function calls",
+            format!("function helper() {{ void \"@a\"; }}\nexport async function load() {{ \"use server\"; helper(); }}\n{app}"),
+            vec!["a D -"],
+        ),
+        (
+            "twin a helper the component calls too",
+            "function helper() { void \"@a\"; }\nexport async function load() { \"use server\"; helper(); }\nexport function App() { helper(); return <p />; }".to_owned(),
+            vec!["a - -"],
+        ),
+        (
+            "a helper only a client-created server function calls",
+            "function helper() { void \"@a\"; }\nexport function App() { if (!isServer) { const f = async () => { \"use server\"; helper(); }; f(); } return <p />; }".to_owned(),
+            vec!["a D -"],
+        ),
+        (
+            "a server function in a helper only server code calls",
+            format!("function helper() {{ function inner() {{ \"use server\"; return 1; }} void \"@a\"; return inner(); }}\nexport async function load() {{ \"use server\"; return helper(); }}\n{app}"),
+            vec!["a D -"],
+        ),
+        (
+            "a server function never created, nothing it calls ruled out on the server",
+            format!("function helper() {{ void \"@a\"; }}\nconst never = () => {{ const f = async () => {{ \"use server\"; helper(); }}; }};\n{app}"),
+            vec!["a D -"],
+        ),
+        (
+            "twin a module-level directive (not read)",
+            "\"use server\";\nconst never = () => { void \"@a\"; };\nexport async function load() { return 1; }".to_owned(),
+            vec!["a - -"],
+        ),
+        (
+            "twin \"use client\" written (not read)",
+            format!("const never = () => {{ function get() {{ \"use server\"; return 1; }} void \"@a\"; }};\nconst c = \"use client\";\n{app}"),
+            vec!["a - -"],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, body, expected) in cases {
+        let found = answers_with_pass(&body);
+        if found != expected {
+            failures.push(format!("{name}: found {found:?}, expected {expected:?}"));
+        }
+    }
+    // Without the host's directive the module is not read.
+    let unknown = format!(
+        "const never = () => {{ function get() {{ \"use server\"; return 1; }} void \"@a\"; }};\n{app}"
+    );
+    if answers(&unknown) != ["a - -"] {
+        failures.push(format!("unknown directive: {:?}", answers(&unknown)));
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

@@ -38,6 +38,15 @@
 //! functions under any directive the project names), a module with any directive but
 //! `"use strict"`, on the program or on a function's body, is not read either.
 //!
+//! [`Called::find_every`] alone reads a module the host's known pass runs on, where it extracts
+//! functions written in the module's code (not a module-level directive; still nothing where
+//! `"use client"`, `callee` or a `"use server"` the pass does not read is written): the client
+//! build replaces each extracted function with a reference that fetches, so it never runs there,
+//! nor anything it holds; the server build registers it and runs it whenever a reference to it
+//! is called, from either build (registering runs nothing: ruling R), so there it claims
+//! nothing, neither through the function that creates it nor at its sites, and no site in its
+//! body is ruled out (the mode facts there carry where it is created, not where it runs).
+//!
 //! **The head of a function** (`async function name`, an arrow's own start) is created where
 //! it is written: an offset there takes the answer of the function holding it
 //! ([`Modes::in_body`]).
@@ -71,6 +80,10 @@ pub struct Called {
 const CROSSING: [&str; 3] = ["use server", "use client", "callee"];
 
 const BUILDS: [(u8, Mode); 2] = [(1, Mode::Client), (2, Mode::Server)];
+
+/// A function the host's server-function pass extracts, and one held in such a function.
+const EXTRACTED: u8 = 1;
+const INSIDE: u8 = 2;
 
 /// Whether `info`'s every way to run is one of its sites; with `unloaded`, an export is not one
 /// (nothing imports a module whose body never completes).
@@ -154,19 +167,59 @@ impl Called {
         load: bool,
     ) -> Option<Called> {
         let source = program.source_text;
-        if calls.opaque() || CROSSING.iter().any(|text| source.contains(text)) {
-            return None;
-        }
-        let crossing = match directive {
-            Known::Known(Some(directive)) => source.contains(directive),
-            Known::Known(None) => false,
-            Known::Unknown => foreign_directive(program),
+        // The host's pass on the module, read by [`Called::find_every`] alone (see "What crosses
+        // builds"): its directive's text is then no crossing of its own.
+        let pass = match directive {
+            Known::Known(Some(directive)) if load && source.contains(directive) => Some(directive),
+            _ => None,
         };
-        if crossing {
+        if calls.opaque()
+            || CROSSING
+                .iter()
+                .any(|&text| source.contains(text) && pass != Some(text))
+        {
             return None;
         }
+        let extracted = match pass {
+            // Nothing extracted: a module-level directive (its exports run across builds), or
+            // the text in a place the pass does not read: not read either.
+            Some(directive) => match crate::server::extracted_from(program, source, directive) {
+                sites if sites.is_empty() => return None,
+                sites => sites,
+            },
+            None => {
+                let crossing = match directive {
+                    Known::Known(Some(directive)) => source.contains(directive),
+                    Known::Known(None) => false,
+                    Known::Unknown => foreign_directive(program),
+                };
+                if crossing {
+                    return None;
+                }
+                Vec::new()
+            }
+        };
         let functions = calls.functions();
         let count = functions.len();
+        // Each function the pass extracts (`EXTRACTED`), and each one held in one (`INSIDE`), at
+        // any depth (a parent precedes the functions it holds).
+        let mut place = vec![0u8; count];
+        if !extracted.is_empty() {
+            for id in calls.ids() {
+                solid_kernel::work::tick();
+                let info = calls.get(id);
+                place[id.index()] = if info
+                    .node
+                    .is_some_and(|node| extracted.binary_search(&node).is_ok())
+                {
+                    EXTRACTED
+                } else if info.parent.is_some_and(|parent| place[parent.index()] != 0) {
+                    INSIDE
+                } else {
+                    0
+                };
+            }
+        }
         // The functions each one holds, by parent (offsets into `held`).
         let mut held_at = vec![0u32; count + 1];
         for info in functions {
@@ -188,13 +241,30 @@ impl Called {
         let mut never = vec![0u8; count];
         for (bit, mode) in BUILDS {
             let unloaded = load && modes.load().of(mode) == Run::Never;
-            let closed = |id: FnId| closed(calls.get(id), unloaded, calls.exported_only(id));
-            let open = |site: &crate::calls::Site| modes.of(site.span).of(mode) != Run::Never;
+            let server = mode == Mode::Server;
+            // An extracted function runs (on the server) whenever a reference to it is called,
+            // from either build, not at its sites: none is counted. The client never runs it
+            // (below); on the server it claims nothing, and since the mode facts in its body
+            // carry where it is created, no site in it is ruled out there.
+            let closed = |id: FnId| {
+                place[id.index()] != EXTRACTED
+                    && closed(calls.get(id), unloaded, calls.exported_only(id))
+            };
+            let open = |site: &crate::calls::Site| {
+                (server && place[site.from.index()] != 0)
+                    || modes.of(site.span).of(mode) != Run::Never
+            };
             // The sites not yet ruled out, for each function whose every way to run is one.
             let mut pending = vec![0u32; count];
             let mut work = Vec::new();
             for id in calls.ids() {
                 solid_kernel::work::tick();
+                // The client build replaces an extracted function with a reference that
+                // fetches: its body never runs there.
+                if !server && place[id.index()] == EXTRACTED {
+                    work.push(id);
+                    continue;
+                }
                 if !closed(id) {
                     continue;
                 }
@@ -226,7 +296,13 @@ impl Called {
                     }
                     let range =
                         held_at[function.index()] as usize..held_at[function.index() + 1] as usize;
-                    stack.extend_from_slice(&held[range]);
+                    // Not, on the server, an extracted function it creates: the client may
+                    // create its reference and call it.
+                    stack.extend(
+                        held[range]
+                            .iter()
+                            .filter(|held| !(server && place[held.index()] == EXTRACTED)),
+                    );
                 }
             }
         }
