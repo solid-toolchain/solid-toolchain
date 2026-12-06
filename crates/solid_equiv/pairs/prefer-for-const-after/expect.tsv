@@ -1,0 +1,7 @@
+# `<For>` adds its own component body (`order`) and its rows' hydration keys (`ssr-hydratable`
+# html), as every fix this rule offers does; the DOM, the console and the errors stay equal.
+client	order
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

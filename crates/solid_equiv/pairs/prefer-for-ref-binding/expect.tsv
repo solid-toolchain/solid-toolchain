@@ -1,0 +1,10 @@
+# `ref={last}`: `.map` assigns it for every row it makes again (the last row, `b`), `<For>` for
+# the new row only (`c`, `console`). Main offered this fix; the rule now withholds it.
+client	console
+client	order
+hydrate A→B vs A/A	console
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

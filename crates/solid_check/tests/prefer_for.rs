@@ -477,6 +477,31 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         // `this` in a `function`, a hole (FP-PF4).
         "export const a = <ul>{Array.from(rows()).map(function (x) { return <li>{String(this)}{x}</li>; })}</ul>;",
         "export const a = <ul>{[sel(), , sel()].map((x) => <li>{x}</li>)}</ul>;",
+        // Own code that runs user code (the effects oracle): a call, a write, a conversion.
+        // `untrack` reads the count anew on `.map`'s every run, once per row under `<For>`.
+        "import { untrack } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => { const v = untrack(sel); return <li>{v}{x}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { console.log(x); return <li>{x}</li>; })}</ul>;",
+        "const seen = [];\nexport const a = <ul>{Array.from(rows()).map((x) => { seen.push(x); return <li>{x}</li>; })}</ul>;",
+        "let count = 0;\nexport const a = <ul>{Array.from(rows()).map((x) => { count++; return <li>{x}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li title={'#' + x}>{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { const t = `#${x}`; return <li title={t}>{x}</li>; })}</ul>;",
+        // A binding read there that may hold another value on the next run: a `let` a handler
+        // writes, a binding a `ref` assigns, an import (its module may write it).
+        "let label = 'x';\nexport const set = () => { label = 'y'; };\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={label}>{x}</li>)}</ul>;",
+        "let last;\nexport const a = <ul>{Array.from(rows()).map((x) => <li ref={last}>{x}</li>)}</ul>;",
+        "import { LABEL } from './labels';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={LABEL}>{x}</li>)}</ul>;",
+        "export function A(props) { const set = () => { props = {}; }; return <ul onClick={set}>{Array.from(rows()).map((x) => <li title={props}>{x}</li>)}</ul>; }",
+        // A `var` (or a parameter) declared outside the callback: it reads `undefined` until its
+        // initializer runs, with no write reference; a row made before keeps it under `<For>`.
+        "const view = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;\nvar tag = 'set';\nexport const a = view;",
+        "var tag = 'set';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;",
+        "var tag;\nfunction tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;",
+        "export const a = (props) => <ul>{Array.from(rows()).map((x) => <li title={props}>{x}</li>)}</ul>;",
+        "export function A() { try { return null; } catch (e) { const view = <ul>{Array.from(rows()).map((x) => <li title={e}>{x}</li>)}</ul>; var e = 'set'; return view; } }",
+        "export function A(list) { const out = []; for (var k in list) out.push(<ul>{Array.from(rows()).map((x) => <li title={k}>{x}</li>)}</ul>); return out; }",
+        // A function made there (called later with what it captured), a branch it returns from.
+        "export const a = <ul>{Array.from(rows()).map((x) => { const f = () => x; return <li title={f}>{x}</li>; })}</ul>;",
+        "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => { if (on) return <b>{x}</b>; return <i>{x}</i>; })}</ul>;",
     ] {
         let source = format!("{header}{body}");
         let diagnostics = check(RULE, &source);
@@ -537,6 +562,42 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         (
             "function Row(props) { return <li>{props.x}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <Row x={x} on={sel() === x} />)}</ul>;",
             "<Row x={x} on={sel() === x} />",
+        ),
+        // Bindings that hold one value: a `const`, a `let` nothing writes, a Solid import, a
+        // parameter around the child, a `var` of the callback's own (the oracle's statements).
+        (
+            "const LABEL = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={LABEL}>{x}</li>)}</ul>;",
+            "<li title={LABEL}>{x}</li>",
+        ),
+        (
+            "let label = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={label}>{x}</li>)}</ul>;",
+            "<li title={label}>{x}</li>",
+        ),
+        (
+            "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={Show}>{x}</li>)}</ul>;",
+            "<li title={Show}>{x}</li>",
+        ),
+        // A function, a class and a catch parameter nothing writes: initialized before any
+        // row runs (a class's uninitialized span throws alike under both forms).
+        (
+            "function tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;",
+            "<li title={tag}>{x}</li>",
+        ),
+        (
+            "class Tag {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={Tag}>{x}</li>)}</ul>;",
+            "<li title={Tag}>{x}</li>",
+        ),
+        (
+            "export function A() { try { return null; } catch (e) { return <ul>{Array.from(rows()).map((x) => <li title={e}>{x}</li>)}</ul>; } }",
+            "<li title={e}>{x}</li>",
+        ),
+        (
+            "export const a = <ul>{Array.from(rows()).map((x) => { var y = x; return <li title={y}>{x}</li>; })}</ul>;",
+            "var y = x;",
+        ),
+        (
+            "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => (on ? <b>{x}</b> : <i>{x}</i>))}</ul>;",
+            "(on ? <b>{x}</b> : <i>{x}</i>)",
         ),
     ] {
         let source = format!("{header}{body}");
@@ -741,5 +802,31 @@ fn declared_is_asked_at_every_name_the_receiver_is_read_through() {
             }
         });
         assert!(diagnostics.is_empty(), "{no:?}");
+    }
+}
+
+/// The fix stays off for receivers and callbacks whose rows `<For>` would not keep alike: a
+/// getter, a collection with its own `map`, an `Array` subclass, a callback by name, the third
+/// argument, the index read beside a call where the callback runs, a write the callback makes.
+#[test]
+fn receivers_and_callbacks_the_rows_differ_for_keep_the_fix_off() {
+    let header = "import { createSignal } from 'solid-js';\nconst [rows] = createSignal(['a', 'b']);\nconst log = (v) => v;\n";
+    for body in [
+        "const o = { get list() { return [...rows()]; } };\nexport const a = <ul>{o.list.map((x) => <li>{x}</li>)}</ul>;",
+        "const list = { map: (f) => [f(rows()[0])] };\nexport const a = <ul>{list.map((x) => <li>{x}</li>)}</ul>;",
+        "class Rows extends Array {}\nexport const a = <ul>{Rows.from(rows()).map((x) => <li>{x}</li>)}</ul>;",
+        "const row = (x) => <li>{x}</li>;\nexport const a = <ul>{Array.from(rows()).map(row)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i, all) => <li>{all.length}{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => { log(i); return <li>{i}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => { const n = i; return <li>{n}{x}</li>; })}</ul>;",
+        "let picked = '';\nexport const a = <ul>{Array.from(rows()).map((x) => { picked = x; return <li>{x}</li>; })}</ul>;",
+    ] {
+        let source = format!("{header}{body}");
+        assert!(
+            check(RULE, &source)
+                .iter()
+                .all(|diagnostic| diagnostic.suggestions.is_empty()),
+            "{source}"
+        );
     }
 }
