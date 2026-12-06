@@ -25,6 +25,12 @@ struct Setup {
     programs: TypeScope,
     generate: Option<OutputMode>,
     accepted: Option<Answer>,
+    /// Where TypeScript's one error starts (the first occurrence of this text), with a type
+    /// layer: every question whose span holds it answers yes, every other no.
+    error_at: Option<&'static str>,
+    /// That error's code: a question for other codes (`Ask::Rejected`) answers no (`None`: any
+    /// question).
+    error_code: Option<u32>,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM, no type layer.
@@ -33,6 +39,8 @@ const JSX: Setup = Setup {
     programs: TypeScope::Unchecked,
     generate: Some(OutputMode::Dom),
     accepted: None,
+    error_at: None,
+    error_code: None,
 };
 
 /// A `.tsx` file, compiled for the DOM, with no type layer.
@@ -41,6 +49,8 @@ const TSX: Setup = Setup {
     programs: TypeScope::Unknown,
     generate: Some(OutputMode::Dom),
     accepted: None,
+    error_at: None,
+    error_code: None,
 };
 
 /// A `.tsx` file, the type layer saying TypeScript accepts the attribute.
@@ -90,8 +100,22 @@ fn run_under(setup: &Setup, render: Option<&RenderConfig>, source: &str) -> Vec<
     let mut diagnostics = checked.diagnostics;
     for case in &checked.pending {
         let resolved = case.resolve(|question| {
-            // TypeScript's codes over the whole attribute: the only question the rule asks.
+            // TypeScript's codes over the whole attribute (`Ask::Rejected`); any code over a
+            // forwarded site's whole element, or from a native attribute through the
+            // declarations its value was read from (`Ask::Reported`, #244).
             let text = &source[question.span.start as usize..question.span.end as usize];
+            if let Some(at) = setup.error_at {
+                let at = source.find(at).expect("the error's place") as u32;
+                let asked = match (&question.ask, setup.error_code) {
+                    (Ask::Rejected(codes), Some(code)) => codes.contains(code),
+                    _ => true,
+                };
+                return if asked && question.span.start <= at && at < question.span.end {
+                    Answer::Yes
+                } else {
+                    Answer::No
+                };
+            }
             match question.ask {
                 Ask::Rejected(codes) => {
                     assert_eq!(codes.as_slice(), [2322]);
@@ -101,11 +125,16 @@ fn run_under(setup: &Setup, render: Option<&RenderConfig>, source: &str) -> Vec<
                         _ => Answer::Unknown,
                     }
                 }
-                // The gate form, a forwarded site's: does TypeScript report anything starting
-                // in the attribute (any code)? It does where it rejects the attribute.
+                // The gate form: does TypeScript report anything in the span (any code)? It
+                // does where it rejects the attribute.
                 Ask::Reported => match setup.accepted {
-                    // Asked over the site's whole element: its tag, attributes and children.
-                    _ if !(text.starts_with('<') && text.ends_with('>')) => {
+                    // A forwarded site's: asked over its whole element (its tag, attributes and
+                    // children). A native sink's (#244): from its `href` through the `const`s
+                    // read, never starting at an element.
+                    _ if text.starts_with('<') && !text.ends_with('>') => {
+                        panic!("asked over {text:?}")
+                    }
+                    _ if !text.starts_with('<') && !text.contains("href") => {
                         panic!("asked over {text:?}")
                     }
                     Some(Answer::Yes) => Answer::No,
@@ -209,10 +238,6 @@ fn computed_values() {
     // In place (TypeScript types it `string`): reported with no type layer too.
     for (source, span) in [
         (
-            r#"const S = "java"; export const A = () => <a href={`${S}script:x`}>x</a>;"#,
-            "href={`${S}script:x`}",
-        ),
-        (
             r#"declare const code: string; export const A = () => <a href={`javascript:${code}`}>x</a>;"#,
             "href={`javascript:${code}`}",
         ),
@@ -232,7 +257,8 @@ fn computed_values() {
         assert_reports(&TSX, source, &[span]);
         assert_reports(&TYPED, source, &[span]);
     }
-    // Through a name or a type assertion: only where TypeScript is known to accept it.
+    // Through a name or a type assertion: only where TypeScript is known to report nothing
+    // from the attribute through the `const`s read (#244).
     for (source, span) in [
         (
             r#"declare const code: string; const U = `javascript:${code}`; export const A = () => <a href={U}>x</a>;"#,
@@ -245,11 +271,6 @@ fn computed_values() {
         (
             r#"const U = "javascript:x"; export const A = () => <a href={U}>x</a>;"#,
             "href={U}",
-        ),
-        // A `let` nothing writes: the compiler folds it into the template.
-        (
-            r#"let s = "javascript:x"; export const A = () => <a href={s}>x</a>;"#,
-            "href={s}",
         ),
         // A result leaf that is one (`c` true).
         (
@@ -304,6 +325,25 @@ fn computed_values() {
             &[],
         );
     }
+    // A `let` nothing writes: the compiler folds it into the template. Where TypeScript does
+    // not check the file only (#244): a `let` is no declaration the value is written in.
+    // So is a `const` read inside a template: only a name that is a whole result leaf is
+    // followed.
+    for (source, span) in [
+        (
+            r#"let s = "javascript:x"; export const A = () => <a href={s}>x</a>;"#,
+            "href={s}",
+        ),
+        (
+            r#"const S = "java"; export const A = () => <a href={`${S}script:x`}>x</a>;"#,
+            "href={`${S}script:x`}",
+        ),
+    ] {
+        assert_reports(&JSX, source, &[span]);
+        for setup in [&TSX, &TYPED] {
+            assert_reports(setup, source, &[]);
+        }
+    }
     // Values the constants do not know, or whose known part decides nothing.
     for source in [
         r#"declare const code: string; export const A = () => <a href={code}>x</a>;"#,
@@ -315,6 +355,178 @@ fn computed_values() {
         for setup in [&TSX, &TYPED] {
             assert_reports(setup, source, &[]);
         }
+    }
+}
+
+/// #244: TypeScript may reject a value where it is declared, outside the element (TS2322 at
+/// `const U: SafeUrl`, TS1360 at its `satisfies` type, TS2352 at an `as`): a report at the
+/// attribute would repeat its error. Where TypeScript may check the file, a value read from a
+/// local `const` is reported only where the type layer answers that nothing is reported from the
+/// attribute through the declarator; a value read through any other declaration is not judged.
+#[test]
+fn typescript_at_the_declaration() {
+    const SAFE: &str = "type SafeUrl = `https://${string}`; ";
+    let erring = |at: &'static str| Setup {
+        error_at: Some(at),
+        error_code: None,
+        ..TSX
+    };
+    let declared = [
+        (r#"const U: SafeUrl = "javascript:x";"#, "U: SafeUrl"),
+        (r#"const U = "javascript:x" satisfies SafeUrl;"#, "SafeUrl;"),
+        (
+            r#"const U = "javascript:x" as SafeUrl;"#,
+            "\"javascript:x\" as",
+        ),
+        (r#"const U: SafeUrl = `javascript:${"x"}`;"#, "U: SafeUrl"),
+    ];
+    for (declaration, at) in declared {
+        // Before the element and after it (a component runs once the module is loaded).
+        for source in [
+            format!("{SAFE}{declaration} export const A = () => <a href={{U}}>x</a>;"),
+            format!("{SAFE}export const A = () => <a href={{U}}>x</a>; {declaration}"),
+        ] {
+            assert_reports(&erring(at), &source, &[]);
+            // TypeScript's error elsewhere (before the declarator): reported.
+            assert_reports(&erring("type SafeUrl"), &source, &["href={U}"]);
+            // No type layer: nothing in a checked file.
+            assert_reports(&TSX, &source, &[]);
+            // Unchecked: as before.
+            assert_reports(&TSX, &format!("// @ts-nocheck\n{source}"), &["href={U}"]);
+        }
+    }
+    // In the element: a `satisfies` TypeScript rejects is TS1360, not TS2322.
+    let source = format!(
+        "{SAFE}export const A = () => <a href={{\"javascript:x\" satisfies SafeUrl}}>x</a>;"
+    );
+    assert_reports(&erring("SafeUrl}"), &source, &[]);
+    assert_reports(
+        &erring("type SafeUrl"),
+        &source,
+        &[r#"href={"javascript:x" satisfies SafeUrl}"#],
+    );
+    // Through a conditional, one branch read from the `const`.
+    let source = format!(
+        "{SAFE}declare const c: boolean; const U: SafeUrl = \"javascript:x\"; export const A = () => <a href={{c ? U : \"/\"}}>x</a>;"
+    );
+    assert_reports(&erring("U: SafeUrl"), &source, &[]);
+    assert_reports(&erring("declare"), &source, &[r#"href={c ? U : "/"}"#]);
+    // Accepted declarations: no annotation, `string`, a type that accepts the value.
+    for source in [
+        r#"const U = "javascript:x"; export const A = () => <a href={U}>x</a>;"#,
+        r#"const U: string = "javascript:x"; export const A = () => <a href={U}>x</a>;"#,
+        r#"const U: `javascript:${string}` = "javascript:x"; export const A = () => <a href={U}>x</a>;"#,
+        r#"const U = "javascript:x" as const; export const A = () => <a href={U}>x</a>;"#,
+        r#"export const U = "javascript:x"; export const A = () => <a href={U}>x</a>;"#,
+        r#"export function A() { const U = "javascript:x"; return <a href={U}>x</a>; }"#,
+    ] {
+        assert_reports(&TYPED, source, &["href={U}"]);
+        assert_reports(&TSX, source, &[]);
+    }
+    // An unrelated error between the declarator and the attribute hides the report (one span:
+    // silence tier).
+    assert_reports(
+        &erring("n: number"),
+        r#"const U = "javascript:x"; const n: number = 1; export const A = () => <a href={U}>x</a>;"#,
+        &[],
+    );
+    // Declarations the rule does not follow where TypeScript may check the file: silent even
+    // where the type layer reports nothing.
+    for source in [
+        r#"let U = "javascript:x"; export const A = () => <a href={U}>x</a>;"#,
+        r#"const V = "javascript:x"; const U = V; export const A = () => <a href={U}>x</a>;"#,
+        r#"const V = "java"; const U = V + "script:x"; export const A = () => <a href={U}>x</a>;"#,
+        r#"const { U } = { U: "javascript:x" }; export const A = () => <a href={U}>x</a>;"#,
+        r#"const [U] = ["javascript:x"]; export const A = () => <a href={U}>x</a>;"#,
+        r#"enum E { U = "javascript:x" } export const A = () => <a href={E.U}>x</a>;"#,
+        r#"namespace N { export const U = "javascript:x"; } export const A = () => <a href={N.U}>x</a>;"#,
+        r#"namespace N { const U = "javascript:x"; export const A = () => <a href={U}>x</a>; }"#,
+        r#"const o = { u: "javascript:x" } as const; export const A = () => <a href={o.u}>x</a>;"#,
+        r#"declare const c: boolean; let V = "/"; export const A = () => <a href={c ? "javascript:x" : V}>x</a>;"#,
+    ] {
+        assert_reports(&TYPED, source, &[]);
+    }
+    // Where TypeScript does not check the file, a `const` read through another is folded as
+    // before.
+    assert_reports(
+        &JSX,
+        r#"const V = "javascript:x"; const U = V; export const A = () => <a href={U}>x</a>;"#,
+        &["href={U}"],
+    );
+}
+
+/// #244: a type written in a comment, or nested anywhere in the element's value. TypeScript's
+/// error starts outside the declarator (a JSDoc `@satisfies` before the `const`, TS1360 at its
+/// tag), or inside the attribute under a code the in-place gate does not ask about (TS1360 for
+/// a `satisfies` in a template): a `const` with any comment before or inside its declaration is
+/// not followed, and a value with a wrapper or a comment anywhere in the attribute takes the
+/// gate form over it.
+#[test]
+fn typescript_in_a_comment_or_nested() {
+    const SAFE: &str = "type SafeUrl = `https://${string}`; declare const c: boolean;";
+    let ts1360 = |at: &'static str| Setup {
+        error_at: Some(at),
+        error_code: Some(1360),
+        ..TSX
+    };
+    for (attribute, at) in [
+        (
+            r#"href={`${"javascript:x" satisfies SafeUrl}`}"#,
+            "SafeUrl}`",
+        ),
+        (
+            r#"href={"" + ("javascript:x" satisfies SafeUrl)}"#,
+            "SafeUrl)",
+        ),
+        (
+            r#"href={/** @satisfies {SafeUrl} */ ("javascript:x")}"#,
+            "@satisfies",
+        ),
+        (
+            r#"href={`${/** @satisfies {SafeUrl} */ ("javascript:x")}`}"#,
+            "@satisfies",
+        ),
+        (
+            r#"href={c ? `${"javascript:x" as SafeUrl}` : "/"}"#,
+            "SafeUrl}`",
+        ),
+        (r#"href={/* the link */ "javascript:x"}"#, "the link"),
+    ] {
+        let source = format!("{SAFE}\nexport const A = () => <a {attribute}>x</a>;");
+        assert_reports(&ts1360(at), &source, &[]);
+        // TypeScript reports nothing in the attribute: the rule's.
+        assert_reports(&ts1360("type SafeUrl"), &source, &[attribute]);
+        // No type layer: nothing.
+        assert_reports(&TSX, &source, &[]);
+    }
+    // Written in place with no wrapper or comment: TypeScript types it `string`, reported with
+    // no type layer too.
+    let attribute = r#"href={`${"javascript:"}x`}"#;
+    let source = format!("{SAFE}\nexport const A = () => <a {attribute}>x</a>;");
+    assert_reports(&TSX, &source, &[attribute]);
+    // A comment before or inside the declaration: not followed, whatever the type layer says.
+    for declaration in [
+        "/** @satisfies {SafeUrl} */\nconst U = \"javascript:x\";",
+        "/** @satisfies {SafeUrl} */\n\nexport const U = \"javascript:x\";",
+        "export /** @satisfies {SafeUrl} */ const U = \"javascript:x\";",
+        "// the link\nconst U = \"javascript:x\";",
+        "// @ts-expect-error\nconst U = \"javascript:x\";",
+        "const U = /** @type {SafeUrl} */ (\"javascript:x\");",
+        "const U = \"javascript:x\" /* the link */;",
+        "const A0 = 1, /** @type {SafeUrl} */ U = \"javascript:x\";",
+    ] {
+        let source = format!("{SAFE}\n{declaration}\nexport const A = () => <a href={{U}}>x</a>;");
+        assert_reports(&ts1360("type SafeUrl"), &source, &[]);
+        // Unchecked: folded as before.
+        assert_reports(&TSX, &format!("// @ts-nocheck\n{source}"), &["href={U}"]);
+    }
+    // A comment after the statement, or before another: followed.
+    for declaration in [
+        "const U = \"javascript:x\"; // the link",
+        "// the module\nconst w = 1;\nconst U = \"javascript:x\";",
+    ] {
+        let source = format!("{SAFE}\n{declaration}\nexport const A = () => <a href={{U}}>x</a>;");
+        assert_reports(&ts1360("type SafeUrl"), &source, &["href={U}"]);
     }
 }
 
@@ -1346,9 +1558,17 @@ export function V() { if (isServer) return <b />; return isServer ? <a href="jav
             1
         );
     }
+    // A comment in the attribute, a marker too, takes the gate form (#244): reported where the
+    // type layer says TypeScript reports nothing there, nothing with no type layer.
+    let marked = "declare const code: string;\nexport const A = () => <a href={/*@static*/ `javascript:${code}`}>x</a>;";
+    assert_reports(&TYPED, marked, &["href={/*@static*/ `javascript:${code}`}"]);
+    assert_reports(&TSX, marked, &[]);
     assert_reports(
-        &TSX,
-        "declare const code: string;\nexport const A = () => <a href={/*@static*/ `javascript:${code}`}>x</a>;",
+        &JSX,
+        marked
+            .replace(": string", "")
+            .replace("declare const code", "let code")
+            .as_str(),
         &["href={/*@static*/ `javascript:${code}`}"],
     );
     // E: a JavaScript file under `// @ts-check`, or whose coverage the host does not know: a

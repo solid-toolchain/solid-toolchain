@@ -12,13 +12,14 @@ TypeScript's verdict on the attribute (`Ask::Rejected`). It reads no syntax a fa
 <a href="javascript:void(0)">                     // reported
 <a href="jav&#x09;ascript:go()">                  // reported: the compiler decodes the tab
 <a href={" \u0001\tjava\tscr\nipt:go()"}>         // reported: the URL parser strips and removes them
-const S = "java"; <a href={`${S}script:x`}>       // reported: the constants fold it
+const U = "javascript:x"; <a href={U}>            // reported where the type layer says TypeScript reports nothing from `U` to the attribute (#244)
+const S = "java"; <a href={`${S}script:x`}>       // reported where TypeScript does not check the file: the constants fold it
 <a href={`javascript:${code}`}>                   // reported: its known start decides the scheme
 <a href={"javascript:" + code}>                   // reported
 <a href={c ? "javascript:a()" : "/"}>             // reported: a result leaf is one
 <a prop:href={"\0javascript:x"}>                  // reported: a property keeps U+0000, the URL parser strips it
 <form action=…> <button formaction=…> <iframe src=…> <q cite=…> <svg><use href=…/></svg>
-let s = "javascript:x"; <a href={s}>              // reported: the compiler folds a `let` nothing writes
+let s = "javascript:x"; <a href={s}>              // reported where TypeScript does not check the file: the compiler folds a `let` nothing writes
 <a href={`javascript:${code}` || "/"}>            // reported: a known start is truthy, `||` keeps it
 <div><a href="javascript:x" prop:href="/"></div>  // reported where the host says a server renders: its markup omits `prop:` and keeps `href`
 <svg><a xlink:href="javascript:x"/></svg>         // reported where TypeScript does not check the file (TS2322 otherwise)
@@ -41,7 +42,9 @@ if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>
 export function Link(props) { … }; <Link to="javascript:x" />  // other modules may render it
 <a href={props.to + ""} />, <a href={sanitize(props.to)} />     // the value is not forwarded unchanged
 if (/^javascript:/i.test(props.to)) return null; return <a href={props.to} />  // the component checks the prop first
-import { U } from "./urls"; <a href={U} />        // an import, unless a project host's summaries prove it (below)
+import { U } from "./urls"; <a href={U} />        // an import, unless a project host's summaries prove it in a file TypeScript does not check (below)
+const U: SafeUrl = "javascript:x"; <a href={U}>   // TypeScript's TS2322 at `U` (#244)
+const U = "javascript:x" satisfies SafeUrl;       // TypeScript's TS1360 at the type, and the same at `<a href={U}>`
 ```
 
 ## What is reported, fact by fact
@@ -121,6 +124,30 @@ Reported only where TypeScript accepts the attribute, or does not check the file
   unless TypeScript is known to reject it; any other value (a name, an assertion) only where it
   is known to accept it, so with no type layer nothing there (`"javascript:x" as unknown as
   number` is TypeScript's error, not the rule's).
+- In a file TypeScript may check, the value is judged only as far as its own text says (#244):
+  TypeScript may reject a value where it is declared, outside the element (`const U: SafeUrl =
+  "javascript:x"`, TS2322 at `U`; `const U = "javascript:x" satisfies SafeUrl`, TS1360 at the
+  type), and a report at the attribute would repeat its error. Every result leaf must be
+  written in the element (a string, a template, a `+` from a string, as far as its literal
+  text goes) or be a name read from a `const` of the module whose value is written in its
+  declaration (`CheckCx::literal_const`: one name, an initializer, never written, not
+  `declare`, not in a namespace, no comment of any kind before its statement or its `export`
+  or inside it; its own leaves likewise, no name followed further), and its text must decide
+  the scheme (`` `javascript:${code}` `` does; `"java" + rest` does not). A comment may type
+  the value where TypeScript reports outside the declarator (`/** @satisfies {SafeUrl} */`
+  before the `const` in checked JavaScript, TS1360 at the tag) or turn its error into another
+  (`// @ts-expect-error` above it). A value read from such a `const`, or with a TypeScript
+  wrapper (`as`, `satisfies`, `!`, `<T>`) or a comment anywhere in the attribute
+  (`` `${"javascript:x" satisfies SafeUrl}` ``, `"" + (u as T)`, a JSDoc
+  `/** @satisfies {SafeUrl} */ ("javascript:x")`: their errors are TS1360 or TS2352, never the
+  TS2322 the in-place gate asks about), is reported only where the type layer answers that
+  TypeScript reports nothing, whatever the code, in one span from the attribute through every
+  declarator read (`report_where_unreported`: with no type layer nothing; an unrelated error
+  between them hides the report). An import, an enum member, a destructured or namespaced
+  `const`, a `const` read through another, a `let`: not judged there.
+- An error TypeScript reports at another use of the same `const` (`safe(U)` against a
+  parameter typed `SafeUrl`, TS2345 at the argument) is a different diagnostic about a
+  different use: it does not hold the report at the attribute back.
 - In a file TypeScript does not check (`// @ts-nocheck`, JavaScript the coverage fact says no
   program checks), every spelling that lands in the sink (a case variant on an HTML element,
   `xlink:href` on an SVG element: the parser's foreign attribute and the runtime's
@@ -145,7 +172,9 @@ never more.
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 165 probes with this compiler and
+`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 184 probes (18 as a file TypeScript
+checks, with a type layer that reports nothing: the local `const`s, the dead paths, the misses
+of #244) with this compiler and
 renders them with Solid 2.0.4 in jsdom: the fresh DOM, the server's markup as the parser builds
 it (the hydrating client's container before hydration) and the hydrated DOM. Every attribute is
 read with its element's `namespaceURI` (an `xlink:href` with its own: the XLink attribute, or
@@ -172,7 +201,15 @@ checklist's probes are among them.
   collision, and any import outside a project host (a compile has no summaries). A project
   host (the CLI, the language server) reads an exported `const` folded to a string from the
   declaring module's summary (D8's `const` lines, `values::Outside`) and reports
-  `import { U } from "./urls"; <a href={U} />` where `U` is `"javascript:…"`.
+  `import { U } from "./urls"; <a href={U} />` where `U` is `"javascript:…"`, in a file
+  TypeScript does not check: where it may, the declaration in the other module may hold its
+  error (#244).
+- In a file TypeScript may check (#244): a value read through a declaration other than a local
+  `const` whose value is written in it (see TypeScript above), a `const` with any comment
+  before or inside its declaration (`// the link` too), a leaf whose text leaves the scheme
+  open, and a value read from a `const`, or with a wrapper or a comment in the attribute, with
+  no type layer or where TypeScript reports anything between the attribute and the
+  declaration.
 - A spread on the element; two writers of the sink in a mode that keeps both or the other
   (`href` beside `prop:href` in the DOM: the property wins; the server's markup omits it and
   keeps `href`, which is reported where the markup's namespace is known and the host says a

@@ -117,6 +117,24 @@
 //! (`// @ts-nocheck`, JavaScript without `checkJs`) is reported whatever the spelling, where
 //! the spelling lands in the sink.
 //!
+//! In a file TypeScript may check, a value is judged only as far as its own text says (#244):
+//! TypeScript may reject a value where it is declared, outside the element (`const U: SafeUrl =
+//! "javascript:x"`, TS2322 at `U`; `"javascript:x" satisfies SafeUrl`, TS1360 at the type), and a
+//! report at the attribute would repeat that error. Each result leaf must be written in the
+//! element (a string, a template, a `+` from a string: as far as its literal text goes) or read
+//! from a `const` of the module whose value is written in its declaration
+//! ([`CheckCx::literal_const`], one name deep, no comment before or inside the declaration: a
+//! JSDoc `@satisfies` there is TS1360 at its tag, outside the declarator), and its text must
+//! decide the scheme in the mode (a whole string, or a start that is past it:
+//! `` `javascript:${code}` ``). A value read from such a `const`, or with a TypeScript wrapper
+//! (`as`, `satisfies`, `!`, `<T>`) or a comment anywhere in the attribute ([`typed_in_place`]:
+//! `` `${"javascript:x" satisfies SafeUrl}` ``, a JSDoc `@satisfies` on a parenthesised string),
+//! is reported only where the type layer answers that TypeScript reports nothing, whatever the
+//! code, in one span from the attribute through every declarator read
+//! ([`CheckCx::report_where_unreported`]): with no type layer, or an unknown answer, nothing.
+//! An error at another use of the `const` (`safe(U)`, TS2345 at the argument) is another
+//! diagnostic about another use, and does not hold the report back.
+//!
 //! # Not reported (false negatives)
 //!
 //! - A component's prop where any part above is not proven (a component another module may
@@ -124,7 +142,15 @@
 //!   changed on the way, a second level of forwarding, `children`, a direct call).
 //! - An imported value the module summaries do not prove constant (`values::Outside`, D8's
 //!   `const` lines: a project host proves an exported `const` folded to a string, which is
-//!   reported as a local one is), and any import outside a project host.
+//!   reported as a local one is, in a file TypeScript does not check), and any import outside a
+//!   project host.
+//! - In a file TypeScript may check (#244): a leaf neither written in the element nor read from
+//!   a local `const` whose value is written in its declaration (an import, an enum member, a
+//!   destructured or namespaced `const`, a `const` read through another, a `let`, a `const`
+//!   with any comment before or inside its declaration); a leaf whose text leaves the scheme
+//!   open (`"java" + rest`); a value read from a `const`, or with a wrapper or a comment in the
+//!   attribute, with no type layer, or where TypeScript reports anything between the attribute
+//!   and the `const`.
 //! - A spread on the element, two writers of the sink in a mode that keeps both or the other
 //!   (`href` beside `prop:href`: the DOM keeps the property; the server's markup omits it and
 //!   keeps `href`, reported where the markup's namespace is known and the host says a server
@@ -162,6 +188,9 @@ use solid_semantic::Needs;
 use solid_semantic::modes;
 use solid_semantic::values::Values;
 
+use solid_kernel::Span;
+
+use crate::cx::{Leaf, Literal, literal_leaves};
 use crate::types::TypeScope;
 use crate::{Check, CheckCx, Render, Visits};
 
@@ -360,6 +389,18 @@ fn check(
     let Some(render) = cx.render() else {
         return;
     };
+    // Where TypeScript may check the file, the value as its own text says, through the `const`s
+    // it is read from (#244): a value folded through a declaration TypeScript may reject there
+    // (`const U: SafeUrl = "javascript:x"`, TS2322 at `U`) is judged only with that declaration
+    // asked about too.
+    let written = if unchecked {
+        None
+    } else {
+        match Written::of(cx, attribute) {
+            Some(written) => Some(written),
+            None => return,
+        }
+    };
     let reach = cx.reach(element.span);
     let sink = Sinked {
         node: element.node_id(),
@@ -374,6 +415,8 @@ fn check(
         |build| reach.of(build).may_run(),
         unchecked,
         &|sink, mode| dynamic_script_url(cx, attribute, sink, mode),
+        // A value whose own text leaves the scheme open in a mode is not judged there (#244).
+        &|mode| written.as_ref().is_none_or(|written| written.decides(mode)),
     ) else {
         return;
     };
@@ -386,18 +429,82 @@ fn check(
         found.sink,
         found.runs.says()
     );
-    report(cx, attribute, message);
+    report(cx, attribute, message, written);
 }
 
-/// Reports `message` at `attribute` through the type gate: a value written in place unless
+/// Reports a native sink's `message` at `attribute` through the type gate: in a file TypeScript
+/// may check (`written`, #244), a value read from a `const`, or with a TypeScript wrapper or a
+/// comment anywhere in the attribute ([`typed_in_place`]), only where TypeScript reports nothing
+/// from the attribute through every declarator read; otherwise a value written in place unless
 /// TypeScript is known to reject the attribute, any other only where it is known to accept it.
-fn report(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>, message: String) {
+fn report(
+    cx: &mut CheckCx<'_, '_>,
+    attribute: &JSXAttribute<'_>,
+    message: String,
+    written: Option<Written>,
+) {
     let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
-    if in_place(attribute) {
-        cx.report_unless_rejected(&REJECTED, attribute.span, diagnostic);
-    } else {
-        cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+    let in_place = in_place(attribute);
+    match written {
+        // A value read from a `const`, or typed in the element (`as`, `satisfies`, a JSDoc
+        // `@type` or `@satisfies`, nested anywhere: their own errors are not TS2322): only
+        // where TypeScript reports nothing from the attribute through every declaration read,
+        // one span from the first to the last (an unrelated error between them hides the report:
+        // silence tier).
+        Some(written)
+            if !written.declarators.is_empty() || !in_place || typed_in_place(cx, attribute) =>
+        {
+            let span = written
+                .declarators
+                .iter()
+                .fold(attribute.span, |hull, declarator| {
+                    Span::new(
+                        hull.start.min(declarator.start),
+                        hull.end.max(declarator.end),
+                    )
+                });
+            cx.report_where_unreported(span, diagnostic);
+        }
+        _ if in_place => cx.report_unless_rejected(&REJECTED, attribute.span, diagnostic),
+        _ => cx.report_where_accepted(&REJECTED, attribute.span, diagnostic),
     }
+}
+
+/// Whether the attribute's value carries a type of its own anywhere inside it: a TypeScript
+/// wrapper (`as`, `satisfies`, `!`, `<T>`) at any depth (`` `${"javascript:x" satisfies T}` ``,
+/// `"" + (u as T)`), or any comment in the attribute (a JSDoc `@type` or `@satisfies` on a
+/// parenthesised value in checked JavaScript): TypeScript reports its errors under their own
+/// codes (TS1360, TS2352), never the TS2322 [`CheckCx::report_unless_rejected`] asks about.
+fn typed_in_place(cx: &CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) -> bool {
+    use oxc_ast::ast::{
+        TSAsExpression, TSNonNullExpression, TSSatisfiesExpression, TSTypeAssertion,
+    };
+    use oxc_ast_visit::Visit;
+
+    struct Wrapped(bool);
+    impl<'a> Visit<'a> for Wrapped {
+        fn visit_ts_as_expression(&mut self, _: &TSAsExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_ts_satisfies_expression(&mut self, _: &TSSatisfiesExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_ts_non_null_expression(&mut self, _: &TSNonNullExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_ts_type_assertion(&mut self, _: &TSTypeAssertion<'a>) {
+            self.0 = true;
+        }
+    }
+
+    if !cx.comments().in_span(attribute.span).is_empty() {
+        return true;
+    }
+    let mut wrapped = Wrapped(false);
+    if let Some(value) = &attribute.value {
+        wrapped.visit_jsx_attribute_value(value);
+    }
+    wrapped.0
 }
 
 impl Runs {
@@ -424,7 +531,7 @@ struct Sinked<'s> {
 /// writes a `javascript:` URL there (see the module documentation), with the sink and the
 /// element's namespace in that build: a build `may_run` allows, whose output emits the
 /// element, where the parser makes it in a namespace with that sink. `dynamic` judges a value
-/// written at run time in a mode.
+/// written at run time in a mode; `decides` says whether a mode may judge the value at all.
 fn live_sink(
     cx: &CheckCx<'_, '_>,
     render: Render<'_>,
@@ -432,6 +539,7 @@ fn live_sink(
     may_run: impl Fn(modes::Mode) -> bool,
     unchecked: bool,
     dynamic: &dyn Fn(&Sink, Mode) -> bool,
+    decides: &dyn Fn(Mode) -> bool,
 ) -> Option<(String, Namespace)> {
     // Whether a client build renders the element (with another writer winning there).
     let mut client_renders = false;
@@ -459,7 +567,7 @@ fn live_sink(
         let Some(sink) = url_sink(namespace, sinked.tag, sinked.name) else {
             continue;
         };
-        if writes_script_url(render, sinked, namespace, mode, unchecked, dynamic) {
+        if writes_script_url(render, sinked, namespace, mode, unchecked, dynamic) && decides(mode) {
             return Some((sink, namespace));
         }
     }
@@ -601,6 +709,8 @@ fn forwarded_attribute(
             |build| site.of(build) == modes::Run::Runs && reach.of(build) == modes::Run::Runs,
             unchecked,
             &|sink, mode| forwarded_script_url(cx, attribute, sink, mode),
+            // Only a value written in the element is judged ([`forwarded_script_url`]).
+            &|_| true,
         ) {
             found = Some((
                 tag.to_owned(),
@@ -684,6 +794,81 @@ fn written_in_place(expression: &Expression<'_>) -> bool {
         }
     }
     true
+}
+
+/// The attribute's value as its own text says, in a file TypeScript may check (#244): each
+/// result leaf ([`literal_leaves`]) written in the element, or read from a `const` of the module
+/// whose value is written in its declaration ([`CheckCx::literal_const`], one name deep), with
+/// those declarators. `None` (nothing judged) for any other leaf: an import, an enum member, a
+/// destructured or namespaced `const`, a `let`, a parameter, a member, a call. TypeScript may
+/// reject a value where it is declared, outside the element (TS2322 at `const U: SafeUrl`,
+/// TS1360 at its `satisfies`), and in another module no question can be asked.
+struct Written {
+    /// Whether a leaf's text is only its start and leaves the scheme open ([`scheme_prefix`]):
+    /// as written (what the client sets), and as markup parses it.
+    open: bool,
+    open_in_markup: bool,
+    declarators: Vec<Span>,
+}
+
+impl Written {
+    fn of(cx: &CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) -> Option<Written> {
+        let mut written = Written {
+            open: false,
+            open_in_markup: false,
+            declarators: Vec::new(),
+        };
+        // A string: its whole value.
+        if literal_text(attribute).is_some() {
+            return Some(written);
+        }
+        let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
+            return None;
+        };
+        let expression = container.expression.as_expression()?;
+        let mut known = true;
+        let scoping = &cx.facts.scoping;
+        literal_leaves(expression, &mut |leaf| match leaf {
+            Leaf::Literal(literal) => written.leaf(&literal),
+            Leaf::Name(identifier) => {
+                let declared = identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                    .and_then(|symbol| cx.literal_const(symbol));
+                match declared {
+                    Some(declared) => {
+                        written.declarators.push(declared.declarator);
+                        for literal in &declared.leaves {
+                            written.leaf(literal);
+                        }
+                    }
+                    None => known = false,
+                }
+            }
+        });
+        known.then_some(written)
+    }
+
+    fn leaf(&mut self, literal: &Literal) {
+        if literal.whole {
+            return;
+        }
+        self.open |= scheme_prefix(&literal.text) == Prefix::Open;
+        self.open_in_markup |= scheme_prefix(&markup_value(&literal.text)) == Prefix::Open;
+    }
+
+    /// Whether every leaf's own text decides its scheme in `mode` (a whole string, or a start
+    /// [`scheme_prefix`] does not leave open in the text the mode reads): what is left of a
+    /// leaf may be folded from anywhere, so a leaf that leaves it open is not judged.
+    fn decides(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::Dom => !self.open,
+            Mode::Ssr | Mode::SsrHydratable => !self.open_in_markup,
+            Mode::DomHydratable => !self.open && !self.open_in_markup,
+            Mode::Universal => false,
+        }
+    }
 }
 
 /// [`runs`] for a sink whose element's other attributes are not read here (a forwarded
