@@ -55,10 +55,19 @@ what the facts prove, and is silent elsewhere:
   value throws), and functions written in place are not followed.
 - **Written**: its setter's only use is a call by name, with one argument that is a parameter
   or a member read (props), in the body of a component this module renders by a tag (and
-  nothing else runs), at a point M proves the server build runs; one of those tags M proves
+  nothing else runs), at a point M proves the server build runs, with everything the body
+  evaluates before it proven to complete normally (research F1's shared list: a throwing IIFE
+  or helper, `null.x`, a read in its temporal dead zone, a loop, or a call, member read or
+  operator the list does not prove before the write: silent, #267); one of those tags M proves
   runs in the server build, directly in an export. Premise (an SSR compile, which has no
   graph): the export is rendered by the server for each request; and props can differ
   between renders.
+- **Not judged** (#276): that the export's own code runs to the tag (a component tag or a
+  throwing call, prop or spread before it in the export, which the module shows, is not
+  judged; F1's `executes` judges both, and so proves no write of this shape: every one reads a
+  prop, which it judges too). The module's own code must be proven to complete normally, after
+  the signal too (an importer renders the export only then): a top-level step the list does
+  not prove (`createContext(…)`, an imported call, a member read) is silent.
 - **Host**: the Vite plugin forwards another plugin's `resolveId` hook as an opaque alias (it
   may redirect `solid-js`), and a compile of a test runner's file (by its path) knows no
   server render: silent in both.
@@ -69,9 +78,13 @@ No fix: moving state into a component or a context provider is a design change.
 
 - `crates/solid_check/tests/no_module_scope_reactive_primitive.rs`: every condition above, both
   ways, and two linear-work tests (n signals and writers; n writes and n tags of one component).
-- `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`: 24 probes compiled in SSR
+- `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`: 57 probes compiled in SSR
   mode and run as two requests on one module evaluation (production and development): every
-  report leaks; guarded writes do not; the listed misses leak and are silent.
+  report leaks; guarded writes do not; the listed misses leak and are silent; checklist
+  section S's dead forms (`if (false)`, after a `return`, a dead `else if`, a throwing helper
+  or IIFE, `null.x`, a temporal dead zone, a function never called, a generator, `forEach` on
+  `[]`, `<Show when={false}>`, a wrapper that drops its children) never write and are silent,
+  each live twin leaks and is reported.
 - `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`'s
   `a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile`: the same probes as the module a
   Vite SSR app's server entry renders (`build.ssr`, `renderToString` from `@solidjs/web`),
@@ -92,5 +105,7 @@ An updater (`set(c => c + 1)`), a constant value, any value but a parameter or a
 (a call, an object), a setter written more than once or exported, a writer two tags below the
 export (sol-pr11: the component between is not proven to run), a store, a write in a nested function, an
 effect or a flow's children, a writer exported or rendered from another module, state created
-through a helper or an IIFE, code after a `switch` on data (M), and every project-host module
+through a helper or an IIFE, code after a `switch` on data (M), a write after a step the
+completion list does not prove completes (a call such as `merge(…)`, a member read or write,
+an operator, a loop, a destructured parameter: research F1, #267), and every project-host module
 whose holder the build fact does not prove a server build renders per request (above).
