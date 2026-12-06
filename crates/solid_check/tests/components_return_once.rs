@@ -2201,3 +2201,47 @@ fn a_derived_accessor_silent_where_f2_declines() {
         assert_none(RULE, &source);
     }
 }
+
+/// Fact F2's question visits the module: asked once per signal and component (memoized), at most
+/// twice per component, and only in a module of at most 16 primitive calls
+/// (`rules::flips_affordable`). n exported components each with a derived guard: reported
+/// below the bound, never asked past it; one component with n guards on one signal: asked once.
+#[test]
+fn derived_guards_cost_linear_time() {
+    let components = |n: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..n {
+            source.push_str(&format!(
+                "export function A{index}() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <i>yes</i>;\nreturn <b onClick={{() => setB(true)}}>no</b>;\n}}\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(check(RULE, &components(16)).len(), 16);
+    assert_eq!(check(RULE, &components(17)).len(), 0);
+    support::scaling::assert_linear(
+        "components-return-once: derived guards, one per component",
+        32,
+        components,
+        |source| check(RULE, source).len(),
+    );
+    let guards = |n: usize| {
+        let mut source = String::from(
+            "import { createSignal } from 'solid-js';\nexport function App(props) {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n",
+        );
+        for index in 0..n {
+            source.push_str(&format!("if (props.x{index}) {{ const y = 1; }}\n"));
+        }
+        source.push_str(
+            "if (open()) return <i>yes</i>;\nreturn <b onClick={() => setB(true)}>no</b>;\n}\n",
+        );
+        source
+    };
+    assert_eq!(check(RULE, &guards(2)).len(), 1);
+    support::scaling::assert_linear(
+        "components-return-once: one derived guard, n statements before it",
+        32,
+        guards,
+        |source| check(RULE, source).len(),
+    );
+}

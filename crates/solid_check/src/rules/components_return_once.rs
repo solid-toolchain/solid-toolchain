@@ -264,7 +264,8 @@ impl<'a> Scan<'_, '_, 'a> {
     /// write committed, a write F2 proves runs after the run read it (a pointer listener of the
     /// returned template, a timer). Only where both `return`s render different output
     /// ([`outputs_differ`]): the stale branch shows. One F2 question per signal, at most
-    /// [`ASKED`] per component, asked only when there is a candidate.
+    /// [`ASKED`] per component, asked only when there is a candidate, in a module F2 is
+    /// affordable in (`rules::flips_affordable`: a bounded number of questions).
     fn flipped(
         &self,
         component: ComponentFn<'_, 'a>,
@@ -273,7 +274,7 @@ impl<'a> Scan<'_, '_, 'a> {
         getters: &[SymbolId],
     ) -> Vec<Span> {
         let mut flipped = Vec::new();
-        if candidates.is_empty() {
+        if candidates.is_empty() || !super::flips_affordable(self.cx) {
             return flipped;
         }
         let cx = self.cx;
@@ -1482,7 +1483,9 @@ fn inert_root(root: &JSXElement<'_>) -> bool {
                 return false;
             };
             let name = name.name.as_str();
-            let listener = name.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on"));
+            let listener = name
+                .get(..2)
+                .is_some_and(|on| on.eq_ignore_ascii_case("on"));
             let inert = match &attribute.value {
                 None | Some(JSXAttributeValue::StringLiteral(_)) => name != "ref",
                 Some(JSXAttributeValue::ExpressionContainer(container)) => {
@@ -1524,7 +1527,8 @@ impl<'b, 'a> ReturnAt<'b, 'a> {
         let mut work = vec![statement];
         while let Some(statement) = work.pop() {
             solid_kernel::work::tick();
-            if !(statement.span().start <= self.span.start && self.span.end <= statement.span().end) {
+            if !(statement.span().start <= self.span.start && self.span.end <= statement.span().end)
+            {
                 continue;
             }
             match statement {

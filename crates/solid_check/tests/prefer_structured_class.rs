@@ -1149,3 +1149,44 @@ fn a_derived_accessors_call_re_runs_the_class() {
         assert_eq!(reports(&source), 0, "{source}");
     }
 }
+
+/// Fact F2's question visits the module: asked once per signal and component (memoized), and
+/// only in a module of at most 16 primitive calls (`rules::flips_affordable`). n exported
+/// components each with such a class: never asked past the bound; one component with n classes
+/// reading one signal: asked once.
+#[test]
+fn derived_classes_cost_linear_time() {
+    let components = |n: usize| {
+        let mut source = String::from("import { createSignal } from 'solid-js';\n");
+        for index in 0..n {
+            source.push_str(&format!(
+                "export function A{index}() {{\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={{`btn ${{on() ? 'active' : ''}}`}}><button onClick={{() => setO(true)}}>x</button>{{on() ? 'y' : 'n'}}</div>;\n}}\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(reports(&components(16)), 16);
+    assert_eq!(reports(&components(17)), 0);
+    support::scaling::assert_linear(
+        "prefer-structured-class: derived classes, one per component",
+        32,
+        components,
+        |source| reports(source),
+    );
+    let classes = |n: usize| {
+        let items: String = (0..n)
+            .map(|_| "<p class={`btn ${on() ? 'active' : ''}`}>x</p>")
+            .collect();
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div>{items}<button onClick={{() => setO(true)}}>x</button>{{on() ? 'y' : 'n'}}</div>;\n}}\n"
+        )
+    };
+    // The first class: F1 proves no element after a sibling's dynamic attribute created.
+    assert_eq!(reports(&classes(3)), 1);
+    support::scaling::assert_linear(
+        "prefer-structured-class: n classes reading one signal",
+        32,
+        classes,
+        |source| reports(source),
+    );
+}

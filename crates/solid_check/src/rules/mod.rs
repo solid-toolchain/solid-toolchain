@@ -46,6 +46,23 @@ pub(crate) fn snapshot_name(name: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_uppercase()))
 }
 
+/// The most Solid primitive calls (`createSignal`, `createMemo`...) a module may hold for a rule
+/// to ask fact F2 (`CheckCx::flips`, `CheckCx::flips_choice`) at all ([`flips_affordable`]).
+pub(crate) const FLIP_PRIMITIVES: usize = 16;
+
+/// Whether a rule may ask fact F2 of this module. Each question visits the module (answered
+/// once per signal and owner, `CheckCx`'s memo), and each needs a signal the owner creates:
+/// with at most [`FLIP_PRIMITIVES`] primitive calls, at most that many questions visit it, so
+/// the cost stays linear (a module of n exported components each asking would be quadratic).
+/// Constant time, and the same answer for every question of the module.
+pub(crate) fn flips_affordable(cx: &crate::CheckCx<'_, '_>) -> bool {
+    cx.calls()
+        .primitive_calls()
+        .size_hint()
+        .1
+        .is_some_and(|count| count <= FLIP_PRIMITIVES)
+}
+
 /// `expression` without the TypeScript wrappers that do not change its value (`x as T`,
 /// `x satisfies T`, `x!`, `<T>x`).
 pub(crate) fn unwrap_ts<'b, 'a>(
