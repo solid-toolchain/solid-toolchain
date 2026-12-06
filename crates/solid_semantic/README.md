@@ -149,7 +149,12 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   trusted `Switch`'s children (not inside `{…}`) (the prop table `SolidComponent::reads`, `ReadIn::{Setup, OwnMemo, Eager, Lazy, PassedOn}` per component and prop, each cell held to Solid 2.0.4's development build by the phase of the read and whether a computation observes it; proven imports; `For` reads its props lazily but `keyed`, `Show` reads `keyed` once in its setup), and those only where a native element holds them
   (directly among its JSX children: the flow is a memo whose accessor could otherwise reach a
   foreign cleanup); a fragment's `{…}` outside a native element counts as such a site too: a getter the component reads where it likes, so never `No` through it. `Calls::uses`
-  classifies every value use (a member chain once, by where its value ends). `Calls::data`
+  classifies every value use (a member chain once, by where its value ends). `Calls::sole_use`
+  (F3; no rule reads it yet): the one reference that reads a plain `const` arrow or function
+  expression, or a function declaration, counted from the scoping against `Calls::uses`, when
+  it is a callee (not `new`), an argument, a JSX attribute or tag, or `typeof`; `None` on any
+  second reference (a named expression's inner name included), in an opaque module or one that
+  reads `arguments`, for a `let`, `var` or `using`, and for an alias, an export, a stored value or a member of it. `Calls::data`
   (FACTS2 D: `Data::{Closed, Open, Unknown(Undecided)}`): `Closed` for a `const` of plain data
   written in place (through `as`, `as const`, `satisfies`, `<T>`, `!` and `Object.freeze`;
   static keys, functions and methods allowed; never a store or anything else a Solid
