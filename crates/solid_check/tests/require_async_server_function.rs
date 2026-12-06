@@ -201,7 +201,7 @@ fn parameters_the_module_cannot_change() {
     ] {
         assert_none(RULE, source);
     }
-    // A direct `eval` may name it.
+    // A direct `eval` may name it (the pass also refuses a module that refers to `eval`).
     assert_none(
         RULE,
         "export function f(x: any) { \"use server\"; eval(\"x.m = () => 1\"); return [x]; }",

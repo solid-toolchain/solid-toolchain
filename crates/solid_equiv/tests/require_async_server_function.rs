@@ -184,11 +184,8 @@ fn probes() -> Vec<Probe> {
             "export function f(x: any) { \"use server\"; arguments[0].m = () => 1; return [x]; }",
             Some("[{}]"),
         ),
-        rejects(
-            "a parameter changed by a direct eval",
-            "export function f(x: any) { \"use server\"; eval(\"x.m = () => 1\"); return [x]; }",
-            Some("[{}]"),
-        ),
+        // A direct `eval` naming a parameter: the pass refuses any module that refers to `eval`
+        // (the rule is silent there too).
         rejects(
             "a parameter's default",
             "export function f(n: number, x = () => n) { \"use server\"; return [x]; }",
