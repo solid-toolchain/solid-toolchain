@@ -444,6 +444,11 @@ pub struct Oracle<'s> {
     /// The bindings the caller proves initialized wherever the range runs (an import of a
     /// module that cannot be in a cycle with this one).
     pub ready: &'s dyn Fn(SymbolId) -> bool,
+    /// The imports the caller proves come from another module than Solid's own (ruling L):
+    /// unseen code, which behaves normally. Asked only by
+    /// [`Oracle::first_abrupt_loaded`](crate::effects::Oracle::first_abrupt_loaded), of the
+    /// import at the root of a module-level step; `&|_| false` claims nothing.
+    pub foreign: &'s dyn Fn(SymbolId) -> bool,
     /// Whether an `await` of a primitive literal counts ([`Kind::Suspends`]): it completes
     /// and runs no code of its own, but other jobs run while it waits. Off for a question
     /// about this evaluation alone (does the body reach this read?), on for one about what can

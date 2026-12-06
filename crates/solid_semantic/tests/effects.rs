@@ -70,6 +70,7 @@ fn first_in(
         context: &Context::of(&module.program, &scoping),
         reach: &reach,
         ready: &ready,
+        foreign: &|_| false,
         suspends: asked.suspends,
         allow,
     };
