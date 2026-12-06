@@ -653,7 +653,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   while the DOM keeps it (the writers' `kept` content writers per mode; not where both print
   the same, `print::children_markup`), a constant with no markup (`print::markup_text`; fixed
   to `textContent` where the DOM write is final and nothing in the module can run with the
-  element first), React's `dangerouslySetInnerHTML` (no fix). Every report gated on TypeScript
+  element first), React's `dangerouslySetInnerHTML` (no fix). Reported unless the dead-code
+  fact proves the element is never built (both builds; the client's for the conflict and `prop:innerHTML`). Every
+  report gated on TypeScript
   reporting no TS2322 in the attribute (`Ask::Rejected`) where it may check the file.
 - `solid/no-invalid-server-capture`: the server-function pass's capture check exposed
   (`solid_semantic::server::invalid_captures`, the pass's validator going on past its first

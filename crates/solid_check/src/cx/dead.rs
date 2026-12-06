@@ -17,9 +17,9 @@
 //!   transform puts behind a getter is dead (the compiler's own dynamic test, the module's JSX
 //!   facts): a value it passes as it is (a literal, an identifier, an assignment, `new`) runs
 //!   where the element is created, and a function literal so passed is created, only its
-//!   parameters and body dead. A value a comment reading `@…` precedes (anywhere in the run of
-//!   comments before it, trimmed) is taken as passed as it is, whichever static marker the
-//!   compiler was given.
+//!   parameters and body dead. A value any comment precedes is taken as passed as it is: the
+//!   compiler reads the first comment of the run as its static marker, a free string
+//!   (`staticMarker`) no host attests (the Vite reading refuses a config naming it).
 //! - **Certain throws** (D2, `Modes::find_dead`): what follows, straight-line in its own
 //!   function, a member read of the literal `null` or `undefined` (not a TDZ read: Vite's
 //!   default build deletes one), a call of a

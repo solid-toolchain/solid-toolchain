@@ -246,7 +246,11 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin marked child, spaced", app("const g = (x) => x;", "<Show when={false}>{/* @once */ g(\"@a\")}</Show>"), vec!["a - -"]),
         ("twin marked child, then a note", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ /* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
         ("twin marked child, after a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ /*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
-        ("unmarked child, a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ g(\"@a\")}</Show>"), vec!["a D D"]),
+        // Any comment: the compiler's marker is a free string no host attests (`static`, `note`).
+        ("twin a note, which may be the compiler's marker", app("const g = (x) => x;", "<Show when={false}>{/* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin a line comment", app("const g = (x) => x;", "<Show when={false}>{// static\n g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("a comment inside the call", app("const g = (x) => x;", "<Show when={false}>{g(/* note */ \"@a\")}</Show>"), vec!["a D D"]),
+        ("a comment before the braces", app("const g = (x) => x;", "<Show when={false}>{/* note */}{g(\"@a\")}</Show>"), vec!["a D D"]),
         ("twin marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>"), vec!["a - -"]),
         // D2: a certain throw ends the path.
         ("null.x", helper("null.x; void \"@a\";"), vec!["a D D"]),

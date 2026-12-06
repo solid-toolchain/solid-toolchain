@@ -38,7 +38,34 @@ const H = "<b>x</b>"; <div innerHTML={H} />       // a constant
 <div children={null} innerHTML="<b>kept</b>" />   // no conflict: both modes keep innerHTML
 <div innerHTML={html} />  // html: () => string   // TypeScript's TS2322
 <Box innerHTML={props.html} />                    // a component's prop
+if (false) v = <div innerHTML={props.html} />;    // never built (#263): every kind
+<Show when={false}><p innerHTML="Hi" /></Show>    // never built: Solid's literal control flow
+if (isServer) v = <div innerHTML="<b>x</b>"><i>k</i></div>;  // no conflict: no client builds it
 ```
+
+## Code that never runs (ruling M, #263)
+
+Reported unless the facts prove the element is never built (`CheckCx::dead`, research D0–D4):
+a path the build folds away (`if (false)`, `isServer`), code after `return`, `break` or a
+certain throw (`null.x`, a call of a function that always throws), a function never called,
+the parts of `<Show>`, `<Match>` and `<For>` with a literal condition that are never read, a
+slot a local component never reads, an empty array's callback. Not "proven to run": an
+`innerHTML` in a component that may be rendered is the sink, whoever renders it. The conflict
+and `prop:innerHTML` (a client property) are what the browser writes, so they are silent where
+the client build never builds the element; `innerHTML`'s dangerous value, text written as HTML
+and React's form reach the server's markup too, so they are silent only where neither build
+builds it. Each dead form beside its twin a token
+apart, run under Solid 2.0.4 (`dead_forms_never_build_the_sink`): the dead one's element is in
+no run of the dead build, the twin's in every run, reported.
+
+A module whose body never completes (a certain throw at module scope) counts as never loaded,
+so its exports are never called: the premise is that no other module calls an export while this
+one is still loading, as an import cycle could (ruling L, `modes.rs`).
+
+Still reported though it never runs, where no fact proves it (the bank audit's rows): an empty
+array's callback holding an `innerHTML` attribute (F4 does not take `Array.prototype` as intact
+in a module that writes markup, which may run code), a function replaced before its call (S8),
+a built-in the module replaces (S9).
 
 ## The premise of "dangerous"
 
@@ -197,7 +224,10 @@ or respelled markup, `{H}`, a component), and the silent shapes that differ are 
 misses (a dynamic value or child, `{undefined}`, a choice with one agreeing outcome); each `textContent` fix runs as a pair with no difference, and each
 refused one, applied by hand, differs (`&amp;`, `""`, `0`, `\r\n`, `<table>`, another content
 writer, and the five `ref` and spread observers); React's form is the `[object Object]`
-attribute in every run.
+attribute in every run. `dead_forms_never_build_the_sink`: 60 probes, six dead forms (`if
+(false)`, `<Show when={false}>`, after `null.x`, a function never called, a slot never read,
+`isServer`) and their twins, each with the five sinks (`prop:innerHTML` too): the rule's verdict, and whether the
+element is in the fresh DOM and the server's markup (plain and hydratable), all held.
 
 ## Results
 
@@ -261,7 +291,9 @@ leaves, kept by node; a member chain walked once; each operand of an unfolded `+
 once). The render facts are asked only for a `textContent` fix candidate (O(1) per attribute)
 and, once per element, a conflict candidate (JSX children or a `children` attribute beside
 `innerHTML`): a hash lookup per mode and one pass over the content writers; what the children
-print is built with the writers, two levels of an element with a content property. The rule's
+print is built with the writers, two levels of an element with a content property. For an
+element with one of the three, the dead-code fact (built once per module on the first ask,
+then binary searches). The rule's
 tests count the work at n, 2n and 4n for 22 shapes (repeated attributes of each kind with and
 without a child, nested conflicts, unfolded chains): each exactly 2.00.
 

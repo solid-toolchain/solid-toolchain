@@ -2066,8 +2066,8 @@ impl Walk<'_> {
     /// (`solid_plan::component`). A value that is not dynamic (a literal, an identifier, an
     /// assignment, `new`, a function literal) is evaluated where the props object is built,
     /// whatever the component does with it.
-    /// An expression a comment reading `@…` precedes is taken as passed as it is, whatever
-    /// marker the facts were given: the compiler's may differ from the check's ([`Walk::marked`]).
+    /// An expression any comment precedes is taken as passed as it is, whatever marker the
+    /// facts were given: the compiler's may differ from the check's ([`Walk::marked`]).
     fn deferred(&self, expression: &Expression<'_>, spread: bool) -> bool {
         !self.marked(expression.span().start)
             && self
@@ -2076,37 +2076,19 @@ impl Walk<'_> {
                 .is_some_and(|dynamic| dynamic.is_dynamic(!spread, !spread))
     }
 
-    /// Whether a comment whose trimmed text starts with `@` is among the run of comments right
-    /// before `position` (only whitespace, `(` or a spread's `...` between): the compiler reads
-    /// the first of the run, trimmed, as the static marker (`Module::is_marked`), whichever
-    /// marker it was given.
+    /// Whether a run of comments is right before `position` (only whitespace, `(` or a spread's
+    /// `...` between): the compiler reads the first of the run, trimmed, as the static marker
+    /// (`Module::is_marked`). Its marker is a free string (`staticMarker`) that no host
+    /// attests (the Vite reading refuses a config naming it), so any comment may be it.
     fn marked(&self, position: u32) -> bool {
         let trivia = |c: char| c.is_whitespace() || matches!(c, '(' | '.' | '\u{feff}');
-        let mut index = self
+        let index = self
             .comments
             .partition_point(|comment| comment.span.end <= position);
-        let mut boundary = position;
-        while index > 0 {
-            let span = self.comments[index - 1].span;
-            if !self.source[span.end as usize..boundary as usize]
+        index > 0
+            && self.source[self.comments[index - 1].span.end as usize..position as usize]
                 .chars()
                 .all(trivia)
-            {
-                return false;
-            }
-            let raw = &self.source[span.start as usize..span.end as usize];
-            let body = raw
-                .strip_prefix("/*")
-                .and_then(|rest| rest.strip_suffix("*/"))
-                .or_else(|| raw.strip_prefix("//"))
-                .unwrap_or(raw);
-            if body.trim_matches(trivia).starts_with('@') {
-                return true;
-            }
-            boundary = span.start;
-            index -= 1;
-        }
-        false
     }
 
     /// Whether the transform puts a component's JSX children behind its `children` getter (DOM

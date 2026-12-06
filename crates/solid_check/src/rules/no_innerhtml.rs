@@ -109,17 +109,30 @@
 //! puts it before the table, a void element's is dropped: sol-pr20-r2 2); the migration is
 //! the author's.
 //!
+//! # Code that never runs (ruling M, #263)
+//!
+//! Reported unless the facts prove the element is never built ([`CheckCx::dead`]: a path the
+//! build folds away, Solid's control flow with a literal condition, code after a certain
+//! throw, a function never called, a slot a local component never reads, an empty array's
+//! callback). Not "proven to run": an `innerHTML` in a component that may be rendered is the
+//! sink. The conflict and `prop:innerHTML` (a client property) are what the browser writes, so
+//! they are silent where the client build never builds the element; `innerHTML`'s dangerous
+//! value, text written as HTML and React's form reach the server's markup too, so they are
+//! silent only where neither build builds it.
+//!
 //! Only native elements a web renderer lays out: not a component's prop, not where the host or
 //! the analysis says a universal renderer does (`RenderConfig::dom_tag`, `universal_tag`; an
 //! unknown output mode is the compiler's default, the DOM's and the server's).
 //!
 //! # Cost
 //!
-//! One pass over the element's attributes. Each `innerHTML` value's text fact (the constants'
-//! leaves, kept by node; a member chain walked once). The render facts are asked only for a
-//! "not HTML" fix candidate (O(1) per attribute) and, once per element, a children conflict
-//! candidate (JSX children or a `children` attribute beside `innerHTML`): a hash lookup per
-//! mode for the content sink, one pass over its writers. Linear in the element.
+//! One pass over the element's attributes; for an element that writes one of the three, the
+//! dead-code fact (computed once per module on the first ask, then binary searches). Each
+//! `innerHTML` value's text fact (the constants' leaves, kept by node; a member chain walked
+//! once). The render facts are asked only for a "not HTML" fix candidate (O(1) per attribute)
+//! and, once per element, a children conflict candidate (JSX children or a `children`
+//! attribute beside `innerHTML`): a hash lookup per mode for the content sink, one pass over
+//! its writers. Linear in the element.
 
 use oxc_ast::ast::{
     Expression, JSXAttribute, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXElement,
@@ -131,6 +144,7 @@ use solid_kernel::{Diagnostic, Edit, Suggestion};
 use solid_plan::effective::print::{ChildrenMarkup, MarkupText, content_differs, markup_text};
 use solid_plan::effective::{ContentKey, ContentWriter, Mode, Reasons, Sink, WritePath};
 use solid_semantic::Needs;
+use solid_semantic::host::Build;
 use solid_semantic::values::{Const, Value};
 use solid_semantic::written::Written;
 
@@ -228,14 +242,29 @@ impl Check for NoInnerhtml {
         if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
             return;
         }
-        for attribute in found.inner_html.iter().chain(&found.prop_inner_html) {
+        // Ruling M (the module documentation, "Code that never runs"): the conflict and
+        // `prop:innerHTML` are the browser's writes, silent where the client build never builds
+        // the element; the others are printed by the server too, silent only where neither
+        // build builds it.
+        let client_dead = cx.dead(element.span, Build::Client);
+        if client_dead && cx.dead(element.span, Build::Server) {
+            return;
+        }
+        for attribute in &found.inner_html {
             dangerous(cx, attribute);
+        }
+        // `prop:innerHTML` is the client's alone: the server never writes it.
+        if !client_dead {
+            for attribute in &found.prop_inner_html {
+                dangerous(cx, attribute);
+            }
         }
         for attribute in &found.inner_html {
             not_html(cx, element, tag, attribute);
         }
         // Once per element: at most one `innerHTML` is the conflicting writer.
-        if !found.inner_html.is_empty()
+        if !client_dead
+            && !found.inner_html.is_empty()
             && (!element.children.is_empty() || found.children_attribute)
         {
             conflict(cx, element, tag, &found);

@@ -1184,3 +1184,167 @@ fn the_rule_agrees_with_the_runtime() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// #263, ruling M: each dead form of the rule's checklist (`CheckCx::dead`) holding each of the
+/// sinks, beside a twin a token apart. The sink is `id="sink"`; for each probe, the kinds the
+/// rule reports (`[dangerous, prop: dangerous, conflict, not-html, react]`) and whether the
+/// sink is built in the fresh DOM and in the server's markup (plain and hydratable): never
+/// where the facts say that build never builds it, always where its twin runs.
+const DEAD_SINKS: [(&str, &str); 5] = [
+    ("dangerous", "<div id=\"sink\" innerHTML={props.html} />"),
+    (
+        "dangerous",
+        "<div id=\"sink\" prop:innerHTML={props.html} />",
+    ),
+    (
+        "conflict",
+        "<div id=\"sink\" innerHTML=\"<b>x</b>\"><i>kid</i></div>",
+    ),
+    ("not-html", "<div id=\"sink\" innerHTML=\"plain\" />"),
+    (
+        "react",
+        "<div id=\"sink\" dangerouslySetInnerHTML={{ __html: H }} />",
+    ),
+];
+
+/// (`Inner`'s body with `SINK`, the kinds reported, built in the DOM, built on the server).
+const DEAD_FORMS: &[(&str, [bool; 5], bool, bool)] = &[
+    // S1, a dead path.
+    (
+        "{ let v = \"none\"; if (false) v = SINK; return <main>{v}</main>; }",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "{ let v = \"none\"; if (true) v = SINK; return <main>{v}</main>; }",
+        [true; 5],
+        true,
+        true,
+    ),
+    // D1, Solid's control flow with a literal condition.
+    (
+        "<main><Show when={false}>SINK</Show></main>",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "<main><Show when={true}>SINK</Show></main>",
+        [true; 5],
+        true,
+        true,
+    ),
+    // D2, after a certain throw.
+    (
+        "{ let v = \"none\"; const f = () => { null.x; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; }",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "{ let v = \"none\"; const f = () => { void null; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; }",
+        [true; 5],
+        true,
+        true,
+    ),
+    // S3 and D0, a function never called.
+    (
+        "{ function unused() { return SINK; } return <main />; }",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "{ function used() { return SINK; } return <main>{used()}</main>; }",
+        [true; 5],
+        true,
+        true,
+    ),
+    // D3, a slot a local component never reads.
+    (
+        "{ const W = (p) => <p />; return <main><W>SINK</W></main>; }",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "{ const W = (p) => <p>{p.children}</p>; return <main><W>SINK</W></main>; }",
+        [true; 5],
+        true,
+        true,
+    ),
+    // Never built by the client: only the conflict and `prop:innerHTML` (the browser's
+    // writes) are silent.
+    (
+        "{ let v = \"none\"; if (isServer) v = SINK; return <main>{v}</main>; }",
+        [true, false, false, true, true],
+        false,
+        true,
+    ),
+    (
+        "{ let v = \"none\"; if (!isServer) v = SINK; return <main>{v}</main>; }",
+        [true; 5],
+        true,
+        false,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn dead_forms_never_build_the_sink() {
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 8,
+        save_a: None,
+        normalize_keys: false,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let mut failures = Vec::new();
+    let mut probes = Vec::new();
+    for (form, kinds, dom, server) in DEAD_FORMS {
+        for ((kind_name, sink), reported) in DEAD_SINKS.iter().zip(kinds) {
+            let body = form.replace("SINK", sink);
+            let source = format!(
+                "import {{ Show }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst PWN = '<img id=\"pwn\">';\nconst H = \"<b>x</b>\";\nconst Inner = (props) => {body};\nexport const App = () => <Inner html={{PWN}} />;\n"
+            );
+            let found: Vec<&str> = rule(&source, false)
+                .iter()
+                .map(|diagnostic| kind(&diagnostic.message))
+                .collect();
+            let expected: &[&str] = if *reported { &[*kind_name] } else { &[] };
+            if found != expected {
+                failures.push(format!(
+                    "{body}: the rule reports {found:?}, the probe says {expected:?}"
+                ));
+            }
+            probes.push((body, source, *dom, *server));
+        }
+    }
+    let cases: Vec<CaseInput> = probes
+        .iter()
+        .enumerate()
+        .map(|(at, (_, source, ..))| CaseInput::single(input(&format!("dead-{at}"), source, false)))
+        .collect();
+    for ((body, _, dom, server), result) in probes.iter().zip(run(&cases, &config)) {
+        let seen = seen(&result);
+        let built = |run: &str| run.contains("id=\"sink\"");
+        let runs = [
+            built(&seen.dom),
+            built(&seen.ssr),
+            built(&seen.ssr_hydratable),
+        ];
+        if runs != [*dom, *server, *server] {
+            failures.push(format!(
+                "{body}: the sink is built in the DOM, SSR, hydratable SSR: {runs:?}, the probe says {:?}: {seen:?}",
+                [*dom, *server, *server]
+            ));
+        }
+    }
+    eprintln!("no-innerhtml dead forms: {} probes", probes.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

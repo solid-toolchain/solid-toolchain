@@ -24,6 +24,8 @@
 //! build deletes; a site's spread, which may hold any key; a hole, `reduce` with no initial
 //! value; a slot read under a condition): only the fact's answer is checked.
 //!
+//! A probe named `static:` is compiled with `staticMarker: "static"`.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -267,6 +269,23 @@ const PROBES: &[Probe] = &[
         "twin show false, a static marker then a note",
         "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ /* note */ f(S(a))}</Show></div>; }",
         &["a - -"],
+    ),
+    // Any comment may be the compiler's marker, a free string no host attests: a compiler on
+    // `staticMarker: "static"` passes the call as it is, which then runs.
+    (
+        "static: twin show false, a comment the compiler reads as its marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* static */ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "unclaimed: show false, a note under the default marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* note */ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "show false, a comment inside the call",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{f(/* static */ S(a))}</Show></div>; }",
+        &["a D D"],
     ),
     // `<Match>` written directly among a `<Switch>`'s children.
     (
@@ -912,7 +931,13 @@ fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
         );
         let server = SERVER_FOOTER.replace("@MARKS@", &marks);
         for (env, side) in ENVIRONMENTS {
-            let backend = Backend::parse(side).unwrap();
+            // A probe named `static:` is compiled with `staticMarker: "static"`.
+            let side = if name.starts_with("static:") {
+                format!("{side}+staticMarker=static")
+            } else {
+                side.to_owned()
+            };
+            let backend = Backend::parse(&side).unwrap();
             let compile =
                 |mode: Mode, footer: &str| match backend.compile(name, "probe.tsx", source, mode) {
                     Ok(code) => format!("{code}{footer}"),
