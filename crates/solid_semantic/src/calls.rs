@@ -1621,6 +1621,8 @@ pub enum Undecided {
 #[derive(Debug, Default)]
 pub struct Calls {
     functions: Vec<FnInfo>,
+    /// By function: it escapes only by an export ([`Calls::exported_only`]).
+    exported_only: Vec<bool>,
     by_node: FxHashMap<NodeId, FnId>,
     /// Sites by target, and the offsets of each target's.
     sites: Vec<Site>,
@@ -1877,6 +1879,12 @@ impl Calls {
         self.out[start..end]
             .iter()
             .map(|&site| &self.sites[site as usize])
+    }
+
+    /// Whether function `id` escapes only by an export: every way it runs is one of its sites,
+    /// or a module importing this one.
+    pub fn exported_only(&self, id: FnId) -> bool {
+        self.exported_only.get(id.index()).copied().unwrap_or(false)
     }
 
     /// The function `symbol` holds (a declaration's, or a plain binding's initializer, through
@@ -5771,7 +5779,10 @@ impl Walk<'_> {
         let mut callbacks: Vec<(FnId, Role, NodeId, usize)> = Vec::new();
         let mut literals: Vec<(FnId, NodeId, usize)> = Vec::new();
         let mut later: Vec<Option<Scheduled>> = vec![None; functions.len()];
-        let escape = |functions: &mut Vec<FnInfo>, id: FnId, why: Escape| {
+        // Whether a function escapes other than by an export ([`Calls::exported_only`]).
+        let mut beyond = vec![false; functions.len()];
+        let mut escape = |functions: &mut Vec<FnInfo>, id: FnId, why: Escape| {
+            beyond[id.index()] |= why != Escape::Exported;
             let function = &mut functions[id.index()];
             if function.escape.is_none() {
                 function.escape = Some(why);
@@ -6001,6 +6012,16 @@ impl Walk<'_> {
             }
         }
 
+        let exported_only: Vec<bool> = functions
+            .iter()
+            .zip(&beyond)
+            .map(|(function, beyond)| {
+                function.escape == Some(Escape::Exported)
+                    && !beyond
+                    && !function.deferred
+                    && !opaque
+            })
+            .collect();
         // Rendered: unknown in an opaque module; a render site; else escaping; else called; else
         // unused.
         let mut called = vec![false; functions.len()];
@@ -6537,6 +6558,7 @@ impl Walk<'_> {
 
         Calls {
             functions,
+            exported_only,
             by_node: self.by_node,
             sites,
             sites_at,

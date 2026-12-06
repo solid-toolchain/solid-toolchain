@@ -1,4 +1,4 @@
-//! Dead code (research D0–D4, ruling M): [`CheckCx::dead`].
+//! Dead code (research D0–D2, ruling M): [`CheckCx::dead`].
 //!
 //! Question: is the node at a span proven never to run in a build? Answer: `true` only where a
 //! fact proves it, in every build of that kind (development and production, hydratable or
@@ -17,39 +17,39 @@
 //!   transform puts behind a getter is dead (the compiler's own dynamic test, the module's JSX
 //!   facts): a value it passes as it is (a literal, an identifier, an assignment, `new`) runs
 //!   where the element is created, and a function literal so passed is created, only its
-//!   parameters and body dead.
+//!   parameters and body dead. A value a `/*@…*/` comment precedes is taken as passed as it is,
+//!   whichever static marker the compiler was given.
+//! - **Certain throws** (D2, `Modes::find_dead`): what follows, straight-line in its own
+//!   function, a member read of the literal `null` or `undefined`, a TDZ read, a call of a
+//!   function the binding always holds (or an IIFE) whose own code never completes normally,
+//!   or a component tag naming one (and the later component elements of its JSX list), unless a
+//!   `catch` that completes stands between. A binding named like a component at the module's
+//!   top level is not read (solid-refresh may register it: its proxy runs a rendered component
+//!   in a memo, which catches). A module whose body never completes in a build makes the
+//!   functions it only exports never run there (`Modes::load`, the converse of ruling L).
 //! - **The call graph** (D0, `solid_semantic::called`): a function whose every way to run is a
 //!   site of the module that never runs, read on these answers, and in every module
 //!   (`Called::find_every`: a function with no site needs no `Never` elsewhere), where
 //!   [`CheckCx::reach`] reads it only in a module with a `Never`.
 //!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
-//! by the rules that adopt ruling M. The parts still to come (D2 certain throws, D3 a slot a
-//! local component never reads, D4 an empty array's callback) join here. D3 rests on the same
-//! condition as D1: a prop or child a component never reads is dead only where the transform
-//! puts it behind a getter; one passed as it is runs whether it is read or not.
+//! by the rules that adopt ruling M. The parts still to come (D3 a slot a local component
+//! never reads, D4 an empty array's callback) join here. D3 rests on the same condition as D1:
+//! a prop or child a component never reads is dead only where the transform puts it behind a
+//! getter; one passed as it is runs whether it is read or not.
 //!
-//! Cost: nothing until asked. On the first ask, one walk of the module with literal control
-//! flow read, only where a proven `Show`, `Switch` or `For` is rendered (else the mode facts'
-//! own answers are reused), and one pass of the call graph (reused from [`CheckCx::called`]
-//! where it already read the same answers). A query is two binary searches.
+//! Cost: nothing until asked. On the first ask, two walks of the module (the first records
+//! which functions never return, the second reads literal control flow and every certain
+//! throw), and one pass of the call graph. A query is two binary searches.
 
 use std::cell::OnceCell;
 
 use solid_kernel::Span;
 use solid_semantic::called::Called;
-use solid_semantic::calls::SolidComponent;
 use solid_semantic::host::Build;
-use solid_semantic::modes::{LiteralControl, Mode, Modes, Reach, Run};
+use solid_semantic::modes::{Dead, LiteralControl, Mode, Modes, Reach, Run};
 
 use crate::CheckCx;
-
-/// The components whose literal control flow the mode facts read (`Match` only under `Switch`).
-const CONTROL: [SolidComponent; 3] = [
-    SolidComponent::Show,
-    SolidComponent::Switch,
-    SolidComponent::For,
-];
 
 #[derive(Default)]
 pub(crate) struct Cells {
@@ -71,7 +71,8 @@ impl CheckCx<'_, '_> {
         self.dead_reach(span).of(mode) == Run::Never
     }
 
-    /// The reach [`CheckCx::dead`] reads: the mode facts with literal control flow, and
+    /// The reach [`CheckCx::dead`] reads: the mode facts with literal control flow and certain
+    /// throws, and
     /// `Never` in a build where the function holding `span` is proven never run there. Only
     /// its `Never` answers are this fact's; read nothing else from it.
     fn dead_reach(&self, span: Span) -> Reach {
@@ -83,20 +84,36 @@ impl CheckCx<'_, '_> {
         }
     }
 
-    /// The mode facts with literal control flow read (`Modes::find_with_control`), computed on
-    /// first use; [`CheckCx::modes`] where the module renders none of Solid's control flow, or
-    /// is not compiled by Solid's transform.
+    /// The mode facts with literal control flow and certain throws read (`Modes::find_dead`),
+    /// computed on first use; [`CheckCx::modes`] past the depth gate.
     fn dead_modes(&self) -> &Modes {
         self.shared
             .dead
             .modes
             .get_or_init(|| {
                 let calls = self.calls();
-                if self.depth().is_err() || !calls.solid_jsx() || !calls.renders_any(&CONTROL) {
+                if self.depth().is_err() {
                     return None;
                 }
                 let outside = self.outside();
-                Some(Modes::find_with_control(
+                let component = |node| calls.component(node);
+                let opaque = calls.opaque();
+                let scoping = &self.facts.scoping;
+                // Not a top-level binding named like a component: solid-refresh may register
+                // it in a development build, and its proxy runs a component already rendered
+                // in a memo, which catches what the component throws.
+                let registered = |symbol| {
+                    scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
+                        && scoping
+                            .symbol_name(symbol)
+                            .starts_with(|c: char| c.is_ascii_uppercase())
+                };
+                let bound = |symbol| {
+                    let id = calls.bound(symbol).filter(|_| !opaque)?;
+                    let registered = registered(symbol) || registered(calls.canonical(symbol));
+                    (!registered).then(|| calls.get(id).span.start)
+                };
+                Some(Modes::find_dead(
                     &self.module.program,
                     &self.facts.scoping,
                     self.imports(),
@@ -105,9 +122,12 @@ impl CheckCx<'_, '_> {
                         .as_ref()
                         .map(|outside| outside as &dyn solid_semantic::values::Outside),
                     self.meta_env(),
-                    LiteralControl {
-                        component: &|node| calls.component(node),
-                        jsx: self.facts.jsx(),
+                    Dead {
+                        control: calls.solid_jsx().then_some(LiteralControl {
+                            component: &component,
+                            jsx: self.facts.jsx(),
+                        }),
+                        bound: &bound,
                     },
                 ))
             })
