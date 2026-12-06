@@ -211,6 +211,16 @@ const PROBES: &[Probe] = &[
         &["a D D"],
     ),
     (
+        "for empty unkeyed",
+        "export function App() { return <ul><For each={[]} keyed={false}>{(row, i) => <li>{S(a)}</li>}</For></ul>; }",
+        &["a D D"],
+    ),
+    (
+        "twin for one item unkeyed",
+        "export function App() { return <ul><For each={[1]} keyed={false}>{(row, i) => <li>{S(a)}</li>}</For></ul>; }",
+        &["a - -"],
+    ),
+    (
         "for empty function expression",
         "export function App() { return <ul><For each={[]}>{function (row) { return <li>{S(a)}</li>; }}</For></ul>; }",
         &["a D D"],

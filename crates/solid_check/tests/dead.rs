@@ -176,6 +176,7 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         // `<For each={[]}>`: a function literal child is never called; it is created.
         ("for empty", app("", "<For each={[]}>{(row) => <i>{\"@a\"}</i>}</For>"), vec!["a D D"]),
         ("for empty parameter default", app("", "<For each={[]}>{(row = \"@p\") => <i />}</For>"), vec!["p D D"]),
+        ("for empty unkeyed", app("", "<For each={[]} keyed={false}>{(row, i) => <i>{\"@a\"}</i>}</For>"), vec!["a D D"]),
         ("for empty function expression", app("", "<For each={[]}>{function (row) { return <i>{\"@a\"}</i>; }}</For>"), vec!["a D D"]),
         ("for empty children attribute", app("", "<For each={[]} children={(row) => <i>{\"@a\"}</i>} />"), vec!["a D D"]),
         ("for empty whitespace around", app("", "<For each={[]}> {(row) => <i>{\"@a\"}</i>} </For>"), vec!["a D D"]),
@@ -237,4 +238,58 @@ fn reach_keeps_its_answers() {
     ] {
         assert_eq!(answers(&body), ["a D D"], "{body}");
     }
+}
+
+mod support;
+
+/// The cost (checklist F): the walk with literal control flow and the call graph on it are linear
+/// in the module, whatever its nesting or chains, with one answer asked per marker.
+#[test]
+fn dead_is_linear() {
+    use support::scaling::assert_linear;
+    let siblings = |n: usize| {
+        let elements: String = (0..n)
+            .map(|k| format!("<Show when={{false}}><i>{{\"@s{k}\"}}</i></Show><For each={{[]}}>{{(row) => <b>{{help{k}()}}</b>}}</For><Switch><Match when={{0}}><u>{{\"@m{k}\"}}</u></Match></Switch>"))
+            .collect();
+        let helpers: String = (0..n)
+            .map(|k| format!("const help{k} = () => {{ void \"@h{k}\"; return {k}; }};\n"))
+            .collect();
+        format!("{helpers}{}", app("", &elements))
+    };
+    let nested = |n: usize| {
+        let open = "<Show when={false}><Show when={true} fallback={<b />}>".repeat(n);
+        let close = "</Show></Show>".repeat(n);
+        app("", &format!("{open}{{\"@a\"}}{close}"))
+    };
+    // A chain of helpers, each called only by the one before, the first only by a dead callback.
+    let chain = |n: usize| {
+        let helpers: String = (0..n)
+            .map(|k| {
+                format!(
+                    "const help{k} = () => {{ void \"@h{k}\"; return help{}(); }};\n",
+                    k + 1
+                )
+            })
+            .collect();
+        format!(
+            "const help{n} = () => 0;\n{helpers}{}",
+            app("", "<For each={[]}>{(row) => <b>{help0()}</b>}</For>")
+        )
+    };
+    for (name, n, prepare) in [
+        (
+            "dead: n siblings",
+            32,
+            &siblings as &dyn Fn(usize) -> String,
+        ),
+        // Under the depth gate (`MAX_PLANNED_DEPTH`) at 4n; past it, nothing is proven.
+        ("dead: n nested", 16, &nested),
+        ("dead: a chain of n helpers", 32, &chain),
+    ] {
+        assert_linear(name, n, prepare, |source| {
+            let found = answers(source);
+            assert!(found.iter().all(|line| line.ends_with(" D D")), "{found:?}");
+        });
+    }
+    assert_eq!(answers(&nested(256)), ["a - -"], "past the depth gate");
 }
