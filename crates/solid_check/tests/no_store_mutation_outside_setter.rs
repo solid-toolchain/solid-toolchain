@@ -879,6 +879,17 @@ fn registrations_executes_proves() {
         )),
         ["state.count"]
     );
+    // Given children: the closing tag is part of the element, so the component is an entry
+    // (research F1) where its tag runs; never where nothing renders it.
+    assert_eq!(
+        reported(&format!(
+            "{STORE}const Child = (props) => {{ const tick = () => {{ state.count = 1; }}; setTimeout(tick); return <p>{{props.children}}</p>; }};\nexport const App = () => <div><Child>x</Child></div>;\n"
+        )),
+        ["state.count"]
+    );
+    silent(&format!(
+        "{STORE}const Child = (props) => {{ const tick = () => {{ state.count = 1; }}; setTimeout(tick); return <p>{{props.children}}</p>; }};\nexport const App = () => <div>{{[].map(() => <Child>x</Child>)}}</div>;\n"
+    ));
     // A local component nothing renders; an exported one in a module that may throw first.
     silent(&format!(
         "{STORE}const Never = () => {{ setTimeout(() => {{ state.count = 1; }}); return <p />; }};\n"

@@ -4525,7 +4525,13 @@ fn uses_named(f: &Facts, name: &str) -> Vec<Vec<UseKind>> {
     f.scoping
         .symbol_ids()
         .filter(|&symbol| f.scoping.symbol_name(symbol) == name)
-        .map(|symbol| f.calls.uses(symbol).iter().map(|(_, used)| used.kind).collect())
+        .map(|symbol| {
+            f.calls
+                .uses(symbol)
+                .iter()
+                .map(|(_, used)| used.kind)
+                .collect()
+        })
         .collect()
 }
 
