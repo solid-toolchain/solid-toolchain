@@ -1,0 +1,882 @@
+//! Executes and its completion half (research F1) against Solid 2.0.4.
+//!
+//! - **`completes`** (`solid_semantic::effects::Oracle::completes`): each construct its list
+//!   accepts, placed in the module's own code before a marker, in the form that throws when its
+//!   failure mode applies (a temporal dead zone, a getter, a throwing compute function, a
+//!   recursive helper, `createStore(null)`, a server effect...), and in a form that completes.
+//!   Wherever the fact says `Completes` in a build, the marker must run in that build's every
+//!   run; an `Abrupt` answer is never wrong (a missed answer at most).
+//! - **`executes`** (`CheckCx::executes`): the checklist's section S rows S1 (dead paths), S2 (an
+//!   abrupt predecessor) and S3 (a function never invoked), and controls that hold. Wherever the
+//!   fact says `Proven` in a build, the marker must run there.
+//!
+//! A marker `S(key)` is `(__s_<key> = 1)`, an assignment to a `let` the module declares first
+//! (the list proves it completes). The probe is compiled by this compiler; after it, outside the
+//! source the facts read, the harness renders an `App` the probe defines (an exported component
+//! is rendered by an importer, after the module ran: the lifetime premise), flushes, and logs
+//! each marker that ran once one more task has run. `runner/modes.cjs` runs it compiled for the
+//! DOM (`client`), DOM hydratable (`hydrate`) and SSR (`server`, Node), under the `production`
+//! and the `development` condition. The facts judge the client build by the first two, the
+//! server build by the third.
+//!
+//! Needs Node and `pnpm install`, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use oxc_allocator::Allocator;
+use solid_check::{Check, CheckCx, RuleSetting};
+use solid_equiv::{Backend, Mode, runner_dir};
+use solid_kernel::{Document, Severity, Span};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::calls::FnId;
+use solid_semantic::effects::{Completes, Upto};
+use solid_semantic::executes::Exec;
+use solid_semantic::host::{Build, Host, Known, OutputMode, RenderConfig};
+
+const HEADER: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, Show, For } from \"solid-js\";\nimport * as solid from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\n";
+
+/// After the compiled probe: render `App` when the probe defines one, flush, log the markers
+/// (`@MARKS@`) once one more task has run.
+const FOOTER: &str = "\nimport { createComponent as __cc, createRoot as __cr, flush as __fl } from \"solid-js\";\ntry { if (typeof App === \"function\") { __cr(() => __cc(App, {})); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// The question a probe asks at its markers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fact {
+    /// `completes` over the module's own code up to the marker.
+    Completes,
+    /// `executes` at the marker.
+    Executes,
+}
+
+/// (name, body after [`HEADER`] with `S(key)` markers, the answers each key must have:
+/// `key client server`, `P` for `Completes`/`Proven`, `U` otherwise).
+type Probe = (&'static str, &'static str, &'static [&'static str]);
+
+/// `completes`: each accepted construct, in its failure mode where it has one.
+const COMPLETES: &[Probe] = &[
+    ("literals", "1; \"x\"; `t`; null; /r/; S(a);", &["a P P"]),
+    (
+        "a function literal that throws, created",
+        "(() => { throw 0; }); (function () { throw 0; }); S(a);",
+        &["a P P"],
+    ),
+    (
+        "operators that run no code",
+        "!0; typeof undeclaredName; void 0; 1 === 2; 1 !== 2; 0 && 1; 0 || 1; null ?? 1; 0 ? 1 : 2; (1, 2); S(a);",
+        &["a P P"],
+    ),
+    (
+        "typeof of a binding in its temporal dead zone throws",
+        "typeof late; S(a);\nlet late = 1;",
+        &["a U U"],
+    ),
+    (
+        "array and object literals: a getter is only defined",
+        "[1, 2]; ({ a: 1, get b() { throw 0; }, c() { throw 0; } }); S(a);",
+        &["a P P"],
+    ),
+    (
+        "an object literal's computed key converts",
+        "const key = { toString() { throw 0; } };\n({ [key]: 1 }); S(a);",
+        &["a U U"],
+    ),
+    ("a spread iterates", "[...null]; S(a);", &["a U U"]),
+    (
+        "var, function and catch bindings",
+        "var v; v; f; function f() {} try {} catch (e) { e; } S(a);",
+        &["a P P"],
+    ),
+    (
+        "an import of Solid's, and a member of its namespace",
+        "createSignal; solid.createMemo; S(a);",
+        &["a P P"],
+    ),
+    (
+        "undefined, NaN, Infinity, globalThis",
+        "undefined; NaN; Infinity; globalThis; S(a);",
+        &["a P P"],
+    ),
+    (
+        "window, which the server lacks",
+        "window; S(a);",
+        &["a U U"],
+    ),
+    (
+        "a let read after its declaration, assigned",
+        "let x = 1; x; x = 2; x ||= 3; S(a);",
+        &["a P P"],
+    ),
+    (
+        "a let read before its declaration",
+        "y; S(a);\nlet y = 1;",
+        &["a U U"],
+    ),
+    (
+        "a let assigned before its declaration",
+        "z = 1; S(a);\nlet z;",
+        &["a U U"],
+    ),
+    // (A `const` assigned is `Abrupt` too; esbuild rejects the probe before it runs.)
+    (
+        "a lexical binding of another switch case",
+        "switch (1) { case 0: let j = 1; case 1: j; }\nS(a);",
+        &["a U U"],
+    ),
+    (
+        "a native element with literal attributes and a handler that throws",
+        "const el = <div class=\"a\" onClick={() => { throw 0; }}>text<span /></div>; S(a);",
+        &["a P P"],
+    ),
+    (
+        "a native element's ref that throws",
+        "const boom = () => { throw 0; };\nconst el = <div ref={boom} />; S(a);",
+        &["a U U"],
+    ),
+    (
+        "a native element's dynamic child that throws",
+        "const boom = () => { throw 0; };\nconst el = <div>{boom()}</div>; S(a);",
+        &["a U U"],
+    ),
+    (
+        "a component element",
+        "function Boom() { throw 0; }\nconst el = <Boom />; S(a);",
+        &["a U U"],
+    ),
+    (
+        "a signal's tuple",
+        "const [read, write] = createSignal(0); S(a);",
+        &["a P P"],
+    ),
+    (
+        "a tuple of anything else iterates",
+        "const [x] = (() => null)(); S(a);",
+        &["a U U"],
+    ),
+    (
+        "createSignal with an options argument",
+        "const [s] = createSignal(0, { get equals() { throw 0; } }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "createStore over literals",
+        "const [s1, set1] = createStore([1]); const [s2, set2] = createStore({ a: 1 }); S(a);",
+        &["a P P"],
+    ),
+    (
+        "createStore(null)",
+        "const [s] = createStore(null); S(a);",
+        &["a U U"],
+    ),
+    (
+        "createStore over a seed with a __proto__",
+        "const [s] = createStore({ __proto__: null }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "createMemo whose compute throws: caught at creation, in both builds",
+        "createMemo(() => { throw new Error(\"memo\"); }); S(a);",
+        &["a P P"],
+    ),
+    (
+        "createMemo with options",
+        "createMemo(() => 1, { get lazy() { throw 0; } }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "createEffect whose compute throws: caught by the client, rethrown by the server",
+        "createEffect(() => { throw new Error(\"effect\"); }, () => {}); S(a);",
+        &["a P U"],
+    ),
+    (
+        "createEffect whose effect half throws: later in the client, at once on the server",
+        "createEffect(() => 1, () => { throw new Error(\"effect half\"); }); S(a);",
+        &["a P U"],
+    ),
+    (
+        "createEffect whose halves return",
+        "createEffect(() => 1, () => {}); S(a);",
+        &["a P P"],
+    ),
+    (
+        "createRenderEffect whose halves return",
+        "createRenderEffect(() => 1, () => {}); S(a);",
+        &["a P P"],
+    ),
+    (
+        "createRenderEffect whose compute throws",
+        "createRenderEffect(() => { throw new Error(\"render effect\"); }, () => {}); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a module function that returns, and an IIFE",
+        "function ok() { return 1; }\nok(); (() => 2)(); S(a);",
+        &["a P P"],
+    ),
+    (
+        "a module function that throws",
+        "function bad() { throw new Error(\"bad\"); }\nbad(); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a module function that throws through another",
+        "function inner() { throw new Error(\"inner\"); }\nfunction outer() { inner(); }\nouter(); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a recursive module function (it returns: a missed answer)",
+        "function count(n) { return n ? count(n - 1) : 0; }\ncount(3); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a module function reading a binding of the module declared after its call",
+        "function read() { return later; }\nread(); S(a);\nconst later = 1;",
+        &["a U U"],
+    ),
+    (
+        "a chain of sixteen calls returns, seventeen is not proven",
+        "function f16() { return 1; }\nfunction f15() { return f16(); }\nfunction f14() { return f15(); }\nfunction f13() { return f14(); }\nfunction f12() { return f13(); }\nfunction f11() { return f12(); }\nfunction f10() { return f11(); }\nfunction f9() { return f10(); }\nfunction f8() { return f9(); }\nfunction f7() { return f8(); }\nfunction f6() { return f7(); }\nfunction f5() { return f6(); }\nfunction f4() { return f5(); }\nfunction f3() { return f4(); }\nfunction f2() { return f3(); }\nfunction f1() { return f2(); }\nfunction f0() { return f1(); }\nfunction g() { return f0(); }\nf0(); S(a); g(); S(b);",
+        &["a P P", "b U U"],
+    ),
+    (
+        "an async function and a generator, called",
+        "async function load() { await 0; }\nfunction* rows() { throw 0; }\nload(); S(a); rows(); S(b);",
+        &["a U U", "b U U"],
+    ),
+    (
+        "a call the build never runs",
+        "function bad() { throw new Error(\"bad\"); }\nif (false) bad(); S(a);",
+        &["a P P"],
+    ),
+    (
+        "a throw under isServer",
+        "if (isServer) { throw new Error(\"server\"); } S(a);",
+        &["a P U"],
+    ),
+    // Review of #F1: a `var` holds its function only once its declarator ran; a handler value
+    // the runtime rejects.
+    (
+        "a var function called before its assignment",
+        "const r = f(); S(a);\nvar f = function () { return 1; };",
+        &["a U U"],
+    ),
+    (
+        "a var component rendered before its assignment",
+        "const el = <Row />; S(a);\nvar Row = () => null;",
+        &["a U U"],
+    ),
+    (
+        "a var function called after its assignment",
+        "var f = () => 1;\nf(); S(a);",
+        &["a P P"],
+    ),
+    (
+        "a function declaration called before it is written",
+        "const r = g(); S(a);\nfunction g() { return 1; }",
+        &["a P P"],
+    ),
+    (
+        "a non-delegated handler that is a number",
+        "const el = <div onScroll={1} />; S(a);",
+        &["a P P"],
+    ),
+    (
+        "a non-delegated handler that is a string",
+        "const el = <div onScroll={\"x\"} />; S(a);",
+        &["a P P"],
+    ),
+    (
+        "a non-delegated handler bound to a number",
+        "const h = 1;\nconst el = <div onScroll={h} />; S(a);",
+        &["a U U"],
+    ),
+    (
+        "a delegated handler that is a number",
+        "const el = <div onClick={1} />; S(a);",
+        &["a P P"],
+    ),
+    (
+        "an attribute named on-something",
+        "const el = <div onion={1} />; S(a);",
+        &["a P P"],
+    ),
+    (
+        "a non-delegated handler that is true",
+        "const el = <div onScroll={true} />; S(a);",
+        &["a U U"],
+    ),
+    (
+        "handlers that are other primitives (not a function, an object, null, undefined or a literal the compilers inline)",
+        "const el = <div onScroll={\"x\" + \"\"} />; S(a); const e2 = <div onScroll={0 || 1} />; S(b); const e3 = <div onScroll={(1, 2)} />; S(c); const e4 = <div onScroll={`x`} />; S(d);",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a handler a function's parameter holds",
+        "function make(n) { return <div onScroll={n} />; }\nmake(1); S(a);",
+        &["a U U"],
+    ),
+    (
+        "handlers that are functions, null or undefined",
+        "function onScroll() {}\nconst h = () => {};\nconst el = <div onScroll={() => {}} onWheel={function () {}} onBlur={h} onFocus={onScroll} onPaste={null} onCopy={undefined} />; S(a);",
+        &["a P P"],
+    ),
+];
+
+/// `executes`: section S rows S1–S3, and controls.
+const EXECUTES: &[Probe] = &[
+    ("the module body", "S(a);", &["a P P"]),
+    (
+        "an exported component",
+        "export function App() { S(a); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a local component the exported one renders",
+        "function Row() { S(a); return <i />; }\nexport function App() { return <div><Row /></div>; }",
+        &["a P P"],
+    ),
+    (
+        "a local component rendered from the module's own code",
+        "function Row() { S(a); return <i />; }\nconst view = <Row />;",
+        &["a P P"],
+    ),
+    (
+        "a memo's and an effect's compute functions (the server proves the effect before `c` only where both halves return: its marker writes the module's binding, which a called function's proof does not vouch for)",
+        "export function App() { createMemo(() => { S(a); return 1; }); createEffect(() => { S(b); }, () => {}); createRenderEffect(() => { S(c); }, () => {}); return <p />; }",
+        &["a P P", "b P P", "c P U"],
+    ),
+    (
+        "isServer decides",
+        "export function App() { if (isServer) { S(s); } if (!isServer) { S(c); } return <p />; }",
+        &["s U P", "c P U"],
+    ),
+    (
+        "an exported component reads a module binding declared after it",
+        "export function App() { late; S(a); return <p />; }\nconst late = 1;",
+        &["a P P"],
+    ),
+    (
+        "S1 if (false)",
+        "export function App() { if (false) { S(a); } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 after an unconditional return",
+        "export function App() { return <p />; S(a); }",
+        &["a U U"],
+    ),
+    (
+        "S1 a dead else if",
+        "export function App(props) { if (true) {} else if (props.x) { S(a); } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 after a return under a data condition",
+        "export function App(props) { if (props.x === undefined) return <p />; S(a); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 a hoisted function after a return, never called",
+        "export function App() { return <p />; function Helper() { S(a); } }",
+        &["a U U"],
+    ),
+    (
+        "S1 a hoisted component after a return, rendered by it",
+        "export function App() { return <div><Helper /></div>; function Helper() { S(a); return null; } }",
+        &["a P P"],
+    ),
+    (
+        "S2 a module helper that throws",
+        "function assertServer() { throw new Error(\"server only\"); }\nexport function App() { assertServer(); S(a); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 a temporal dead zone read on a module-level render",
+        "function Row() { late; S(a); return null; }\nconst view = <Row />;\nconst late = 1;",
+        &["a U U"],
+    ),
+    (
+        "S2 createStore(null)",
+        "export function App() { const [s] = createStore(null); S(a); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 a lazy memo",
+        "export function App() { createMemo(() => { S(a); return 1; }, { lazy: true }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 a throwing effect compute before it",
+        "export function App() { createEffect(() => { throw new Error(\"effect\"); }, () => {}); S(a); return <p />; }",
+        &["a P U"],
+    ),
+    (
+        "S2 an await that never settles",
+        "export async function App() { await new Promise(() => {}); S(a); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a function never called",
+        "function f() { S(a); }",
+        &["a U U"],
+    ),
+    (
+        "S3 a generator, called",
+        "function* rows() { S(a); }\nexport function App() { rows(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a local component never rendered",
+        "function Row() { S(a); return <i />; }\nexport function App() { return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a local component under <Show when={false}>",
+        "function Row() { S(a); return <i />; }\nexport function App() { return <Show when={false}><Row /></Show>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 <For each={[]}>",
+        "function Row() { S(a); return <i />; }\nexport function App() { return <For each={[]}>{() => <Row />}</For>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a handler in a JSX value never mounted",
+        "export function App() { const view = <button onClick={() => { S(a); }} />; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a component in a JSX value never mounted (createComponent runs it)",
+        "function Row() { S(a); return <i />; }\nexport function App() { const view = <Row />; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "S3 a component inside <template>",
+        "function Row() { S(a); return <i />; }\nexport function App() { return <template><Row /></template>; }",
+        &["a P P"],
+    ),
+    (
+        "a component reassigned before render",
+        "let Row = () => { S(a); return null; };\nRow = () => null;\nexport function App() { return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "a switch that falls through",
+        "export function App() { switch (0) { case 0: case 1: S(a); } return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "try { site } catch {}",
+        "export function App() { try { S(a); } catch {} return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "try { throw } finally { site }",
+        "export function App() { try { throw 0; } finally { S(a); } }",
+        &["a U U"],
+    ),
+    (
+        "a component cycle an entry reaches",
+        "let depth = 0;\nfunction A() { S(a); return depth++ ? null : <B />; }\nfunction B() { S(b); return <A />; }\nexport function App() { return <div><A /></div>; }",
+        &["a P P", "b U U"],
+    ),
+    (
+        "S3 a render site in a .map over []",
+        "function Row() { S(a); return <i />; }\nexport function App() { return <div>{[].map(() => <Row />)}</div>; }",
+        &["a U U"],
+    ),
+    (
+        "queueMicrotask's callback",
+        "export function App() { queueMicrotask(() => { S(a); }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "createRoot with an immediately disposed root",
+        "export function App() { createRoot((dispose) => { dispose(); S(a); }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a switch case never taken",
+        "export function App() { switch (2) { case 0: S(a); } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a labelled break before it",
+        "export function App(props) { out: { break out; S(a); } inner: { if (props.x === undefined) break inner; S(b); } return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "an exported component reassigned (importers render the new value)",
+        "export let App = () => { S(a); return <p />; };\nApp = () => null;",
+        &["a U U"],
+    ),
+    // Re-review of #F1 (B1): a step that runs before a later operand.
+    (
+        "q1 a template substitution converted before the next one",
+        "export function App() { `${{ toString() { throw 0; } }}${S(a)}`; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "primitive literal substitutions convert without running anything",
+        "export function App() { `${1}${null}${\"x\"}${S(a)}`; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "q2 a computed key converted before the value",
+        "export function App() { ({ [{ toString() { throw 0; } }]: S(a) }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "q5 a template substitution, a module binding converted before the next one",
+        "const o = { toString() { throw 0; } };\nexport function App() { `${o}${S(a)}`; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "q6 a member assignment's key converted after the right-hand side",
+        "const o = { toString() { throw 0; } };\nexport function App() { const b = {}; b[o] = S(a); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "r1 a compound assignment reads a getter first",
+        "const o = { get b() { throw 0; } };\nexport function App() { o.b += S(a); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "r2 a compound assignment reads a binding in its temporal dead zone first",
+        "export function App() { x += S(a); let x = 1; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a plain assignment writes after the right-hand side",
+        "export function App() { try { y = S(a); } catch {} let y = 1; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a destructuring pattern runs after the value written after it",
+        "const t = () => { throw 0; };\nlet x;\nexport function App() { try { const { [S(a)]: y } = t(); } catch {} try { ({ [S(b)]: x } = t()); } catch {} return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "a tagged template calls its tag after the substitutions",
+        "const tag = () => { throw 0; };\nexport function App() { try { tag`${S(a)}`; } catch {} return <p />; }",
+        &["a P P"],
+    ),
+    // Review of #F1: the marker `(__s_key = 1)` starts at a parenthesis no node holds; a
+    // short-circuited operand is asked over its own span.
+    (
+        "parenthesized short-circuited operands",
+        "export function App(props) { props ?? S(a); !props && S(c); props ? 0 : S(d); undefined?.(S(e)); props || (S(f)); return <p />; }",
+        &["a U U", "c U U", "d U U", "e U U", "f U U"],
+    ),
+    (
+        "a var function called before its assignment, module body",
+        "f(); S(a);\nvar f = function () { return 1; };",
+        &["a U U"],
+    ),
+    (
+        "a var function called before its assignment, then a memo compute",
+        "f(); createMemo(() => { S(a); return 1; });\nvar f = () => 1;",
+        &["a U U"],
+    ),
+    (
+        "a var function called before its assignment, then a local render",
+        "function Row() { S(a); return null; }\nf(); const view = <Row />;\nvar f = () => 1;",
+        &["a U U"],
+    ),
+    (
+        "a var function called before its assignment, in a component",
+        "export function App() { f(); S(a); var f = () => 1; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a var function called after its assignment, in a component",
+        "export function App() { var f = () => 1; f(); S(a); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a var component rendered before its assignment",
+        "const view = <Row />;\nvar Row = () => { S(a); return null; };",
+        &["a U U"],
+    ),
+    (
+        "a default parameter that throws",
+        "function Row(props, x = props.missing.deep) { S(a); return null; }\nexport function App() { return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "a switch on data",
+        "export function App(props) { switch (props.k) { case 1: S(a); break; default: S(b); } S(c); return <p />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "a generator component",
+        "function* Row() { S(a); }\nexport function App() { return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "a sibling that throws after <Row />",
+        "function Row() { S(a); return null; }\nfunction Bad() { throw new Error(\"x\"); }\nexport function App() { return <div><Row /><Bad /></div>; }",
+        &["a P P"],
+    ),
+];
+
+/// The probe's source the facts read: [`HEADER`], the markers' flags, the body.
+fn source(body: &str) -> (String, Vec<String>) {
+    let mut body = body.to_owned();
+    let mut keys: Vec<String> = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = body[at..].find("S(") {
+        let start = at + offset;
+        let end = body[start..].find(')').unwrap() + start;
+        let key = body[start + 2..end].to_owned();
+        let marker = format!("(__s_{key} = 1)");
+        body.replace_range(start..=end, &marker);
+        at = start + marker.len();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let flags: String = keys
+        .iter()
+        .map(|key| format!("let __s_{key} = 0;\n"))
+        .collect();
+    (format!("{HEADER}{flags}{body}"), keys)
+}
+
+/// The facts' answers at each marker of `source`, `key client server`.
+fn answers(source: &str, fact: Fact) -> Vec<String> {
+    struct Ask(Fact);
+    impl Check for Ask {
+        fn rule(&self) -> &'static str {
+            "test/executes-runtime"
+        }
+        fn description(&self) -> &'static str {
+            "the fact at each marker"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let source = cx.source();
+            let mut found = Vec::new();
+            let mut at = 0;
+            while let Some(offset) = source[at..].find("(__s_") {
+                let start = at + offset;
+                let end = source[start..].find(')').unwrap() + start + 1;
+                let key = &source[start + 5..source[start..].find(' ').unwrap() + start];
+                let span = Span::new(start as u32, end as u32);
+                let answer = |build: Build| -> &'static str {
+                    let proven = match self.0 {
+                        Fact::Executes => cx.executes(span, build) == Exec::Proven,
+                        Fact::Completes => cx.completion().is_some_and(|completion| {
+                            cx.completes_oracle(build, |oracle, ask| {
+                                oracle.completes(
+                                    completion,
+                                    Upto {
+                                        function: FnId::MODULE,
+                                        start: span.start,
+                                        end: span.end,
+                                    },
+                                    &|_| None,
+                                    ask,
+                                ) == Completes::Completes
+                            })
+                        }),
+                    };
+                    if proven { "P" } else { "U" }
+                };
+                found.push(format!(
+                    "{key} {} {}",
+                    answer(Build::Client),
+                    answer(Build::Server)
+                ));
+                at = end;
+            }
+            for message in found {
+                cx.report(Span::new(0, 0), message, Vec::new());
+            }
+        }
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    static COMPLETES: Ask = Ask(Fact::Completes);
+    static EXECUTES: Ask = Ask(Fact::Executes);
+    let probe: &'static Ask = match fact {
+        Fact::Completes => &COMPLETES,
+        Fact::Executes => &EXECUTES,
+    };
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(probe, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect()
+}
+
+const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development", "ours+dev=true")];
+
+/// Each build's markers that ran, per environment.
+#[derive(Debug, Default)]
+struct Ran {
+    client: Vec<String>,
+    hydrate: Vec<String>,
+    server: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
+    let mut input: Vec<serde_json::Value> = Vec::new();
+    for (name, source, keys) in probes {
+        let marks: String = keys
+            .iter()
+            .map(|key| format!("if (__s_{key}) m(\"s:{key}\"); "))
+            .collect();
+        let footer = FOOTER.replace("@MARKS@", &marks);
+        for (env, side) in ENVIRONMENTS {
+            let backend = Backend::parse(side).unwrap();
+            let compile = |mode: Mode| match backend.compile(name, "probe.tsx", source, mode) {
+                Ok(code) => format!("{code}{footer}"),
+                Err(error) => panic!("{name}: compile: {error}"),
+            };
+            input.push(serde_json::json!({
+                "key": name,
+                "env": env,
+                "client": compile(Mode::Dom),
+                "hydrate": compile(Mode::DomHydratable),
+                "server": compile(Mode::Ssr),
+            }));
+        }
+    }
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("modes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
+        value[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_owned())
+            .collect()
+    };
+    results
+        .iter()
+        .map(|result| Ran {
+            client: strings(result, "client"),
+            hydrate: strings(result, "hydrate"),
+            server: strings(result, "server"),
+            errors: strings(result, "errors"),
+        })
+        .collect()
+}
+
+/// Runs `probes` under `fact`: every declared answer holds, and every `P` ran in its build.
+fn check(probes: &[Probe], fact: Fact) {
+    let prepared: Vec<(String, String, Vec<String>)> = probes
+        .iter()
+        .map(|(name, body, _)| {
+            let (source, keys) = source(body);
+            ((*name).to_owned(), source, keys)
+        })
+        .collect();
+    let ran = run(&prepared);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut proven = 0;
+    for (index, ((name, _, declared), (_, source, keys))) in
+        probes.iter().zip(&prepared).enumerate()
+    {
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        for run in runs {
+            if run
+                .errors
+                .iter()
+                .any(|error| error.starts_with("bundle") || error.contains("compile:"))
+            {
+                failures.push(format!("{name}: {:?}", run.errors));
+            }
+        }
+        let found = answers(source, fact);
+        if found != *declared {
+            failures.push(format!(
+                "{name}: the fact says {found:?}, declared {declared:?}"
+            ));
+        }
+        for (key, answer) in keys.iter().zip(&found) {
+            let mark = format!("s:{key}");
+            let hit = |marks: &[String]| marks.contains(&mark);
+            let client = runs.iter().all(|run| hit(&run.client) && hit(&run.hydrate));
+            let server = runs.iter().all(|run| hit(&run.server));
+            let fields: Vec<&str> = answer.split(' ').collect();
+            let (client_fact, server_fact) = (fields[1] == "P", fields[2] == "P");
+            proven += usize::from(client_fact) + usize::from(server_fact);
+            if client_fact && !client {
+                failures.push(format!(
+                    "{name} `{key}`: proven in the client build, which did not run it: {:?}",
+                    runs.iter()
+                        .map(|run| (&run.client, &run.hydrate, &run.errors))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            if server_fact && !server {
+                failures.push(format!(
+                    "{name} `{key}`: proven in the server build, which did not run it: {:?}",
+                    runs.iter()
+                        .map(|run| (&run.server, &run.errors))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            table.push(format!(
+                "{name} `{key}` | client {} server {} | runtime client {} server {}",
+                fields[1],
+                fields[2],
+                if client { "ran" } else { "-" },
+                if server { "ran" } else { "-" },
+            ));
+        }
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(proven >= 10, "{proven} proven answers");
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn completes_holds_at_runtime() {
+    check(COMPLETES, Fact::Completes);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn executes_holds_at_runtime() {
+    check(EXECUTES, Fact::Executes);
+}

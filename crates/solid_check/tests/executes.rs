@@ -1,0 +1,636 @@
+//! Executes (research F1, `CheckCx::executes`): the checklist's section S rows S1–S3 against the
+//! fact itself, and the shapes a reviewer would try to make it say `Proven` for code that never
+//! runs. Each `"@key"` string literal is a marked node; the answer is asked in both builds.
+//! `solid_equiv`'s `executes` runs the runtime side of the same shapes.
+
+use oxc_allocator::Allocator;
+use solid_check::{Check, CheckCx, RuleSetting};
+use solid_kernel::{Severity, SourceType, Span};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::executes::Exec;
+use solid_semantic::host::Build;
+
+const IMPORTS: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, Show, For } from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
+
+/// Reports each marked node's answers, `key client server` (`P` proven, `U` unknown): each
+/// `"@key"` string literal, then each range `/*<key*/ … /*>*/` (a whole expression).
+struct Probe;
+
+impl Check for Probe {
+    fn rule(&self) -> &'static str {
+        "test/executes"
+    }
+    fn description(&self) -> &'static str {
+        "the executes answer at each marked node"
+    }
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let source = cx.source();
+        let mut found = Vec::new();
+        let mut at = 0;
+        while let Some(offset) = source[at..].find("\"@") {
+            let start = at + offset;
+            let end = source[start + 1..].find('"').unwrap() + start + 2;
+            let key = &source[start + 2..end - 1];
+            let bare = Span::new(start as u32, end as u32);
+            // Asked also over the parentheses around it, if any (the parser keeps none: the
+            // answer must be the operand's, review of #F1).
+            let (mut open, mut close) = (start, end);
+            let bytes = source.as_bytes();
+            while open > 0 && bytes[open - 1] == b'(' && bytes.get(close) == Some(&b')') {
+                open -= 1;
+                close += 1;
+            }
+            let wrapped = Span::new(open as u32, close as u32);
+            let answer = |span, build| match cx.executes(span, build) {
+                Exec::Proven => "P",
+                Exec::Unknown(_) => "U",
+            };
+            let answers = |span| {
+                format!(
+                    "{} {}",
+                    answer(span, Build::Client),
+                    answer(span, Build::Server)
+                )
+            };
+            found.push(format!("{key} {}", answers(bare)));
+            if wrapped != bare && answers(wrapped) != answers(bare) {
+                found.push(format!("{key} wrapped {}", answers(wrapped)));
+            }
+            at = end;
+        }
+        let mut at = 0;
+        while let Some(offset) = source[at..].find("/*<") {
+            let open = at + offset;
+            let close = source[open..].find("*/").unwrap() + open;
+            let key = &source[open + 3..close];
+            let start = close + 2;
+            let end = source[start..].find("/*>*/").unwrap() + start;
+            let span = Span::new(start as u32, end as u32);
+            let answer = |build| match cx.executes(span, build) {
+                Exec::Proven => "P",
+                Exec::Unknown(_) => "U",
+            };
+            found.push(format!(
+                "{key} {} {}",
+                answer(Build::Client),
+                answer(Build::Server)
+            ));
+            at = end;
+        }
+        for message in found {
+            cx.report(Span::new(0, 0), message, Vec::new());
+        }
+    }
+}
+
+fn answers(body: &str) -> Vec<String> {
+    let source = format!("{IMPORTS}{body}");
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let options = AnalysisOptions::default();
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(&Probe, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect()
+}
+
+/// Each case: the body after [`IMPORTS`], and each marked key's `key client server`.
+const CASES: &[(&str, &str, &[&str])] = &[
+    // Entries and invocation that hold.
+    ("the module body", "void \"@a\";", &["a P P"]),
+    (
+        "an exported component",
+        "export function App() { void \"@a\"; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "an exported arrow component",
+        "export const App = () => { void \"@a\"; return <p />; };",
+        &["a P P"],
+    ),
+    (
+        "a local component an exported one renders",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { return <div><Row /></div>; }",
+        &["a P P"],
+    ),
+    (
+        "a local component rendered from the module's own code",
+        "function Row() { void \"@a\"; return <i />; }\nconst view = <Row />;",
+        &["a P P"],
+    ),
+    (
+        "a memo's compute function in an exported component",
+        "export function App() { createMemo(() => { void \"@a\"; return 1; }); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "an effect's compute half (its effect half is not an entry)",
+        "export function App() { createEffect(() => { void \"@a\"; }, () => { void \"@b\"; }); return <p />; }",
+        &["a P P", "b U U"],
+    ),
+    (
+        "a render effect's compute half",
+        "export function App() { createRenderEffect(() => { void \"@a\"; }, () => {}); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a call of a module function that returns, before it",
+        "function ok() { return 1; }\nexport function App() { ok(); void \"@a\"; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "isServer decides the build",
+        "export function App() { if (isServer) { void \"@s\"; } if (!isServer) { void \"@c\"; } return <p />; }",
+        &["s U P", "c P U"],
+    ),
+    (
+        "an exported component reads a module binding declared after it",
+        "export function App() { late; void \"@a\"; return <p />; }\nconst late = 1;",
+        &["a P P"],
+    ),
+    // S1: dead paths.
+    (
+        "S1 if (false)",
+        "export function App() { if (false) { void \"@a\"; } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 after an unconditional return",
+        "export function App() { return <p />; void \"@a\"; }",
+        &["a U U"],
+    ),
+    (
+        "S1 after a throw",
+        "export function App() { throw new Error(); void \"@a\"; }",
+        &["a U U"],
+    ),
+    (
+        "S1 a dead else if",
+        "export function App(props) { if (true) {} else if (props.x) { void \"@a\"; } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 a dead enclosing if",
+        "export function App() { if (false) { if (true) { void \"@a\"; } } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 after a return under a data condition",
+        "export function App(props) { if (props.x) return <p />; void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S1 after while (true)",
+        "export function App() { while (true) {} void \"@a\"; }",
+        &["a U U"],
+    ),
+    (
+        "S1 a hoisted function after a return, never called",
+        "export function App() { return <p />; function Helper() { void \"@a\"; } }",
+        &["a U U"],
+    ),
+    (
+        "S1 a hoisted component after a return, rendered by it (it runs)",
+        "export function App() { return <div><Helper /></div>; function Helper() { void \"@a\"; return null; } }",
+        &["a P P"],
+    ),
+    // S2: an abrupt predecessor.
+    (
+        "S2 a module helper that throws",
+        "function assertServer() { throw new Error(\"server only\"); }\nexport function App() { assertServer(); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 invariant(isServer)",
+        "function invariant(ok) { if (!ok) throw new Error(); }\nexport function App() { invariant(isServer); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 null.x",
+        "export function App() { const n = null; n.x; void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 a temporal dead zone read on a module-level render",
+        "function Row() { late; void \"@a\"; return null; }\nconst view = <Row />;\nconst late = 1;",
+        &["a U U"],
+    ),
+    (
+        "S2 a component read in its temporal dead zone",
+        "const view = <Row />;\nconst Row = () => { void \"@a\"; return null; };",
+        &["a U U"],
+    ),
+    (
+        "S2 createStore(null)",
+        "export function App() { const [s] = createStore(null); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 createStore over a plain object completes",
+        "export function App() { const [s, set] = createStore({ a: 1 }); void \"@a\"; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "S2 an options object with a __proto__ getter",
+        "export function App() { const [s] = createSignal(0, { __proto__: { get equals() { throw 0; } } }); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 a lazy memo",
+        "export function App() { createMemo(() => { void \"@a\"; return 1; }, { lazy: true }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 an await that never settles",
+        "export async function App() { await new Promise(() => {}); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S2 a throwing effect compute before it: the server build rethrows",
+        "export function App() { createEffect(() => { throw new Error(); }, () => {}); void \"@a\"; return <p />; }",
+        &["a P U"],
+    ),
+    (
+        "S2 a module that may throw at load exports nothing anyone renders",
+        "export function App() { void \"@a\"; return <p />; }\nboom();",
+        &["a U U"],
+    ),
+    // S3: the function is never invoked.
+    (
+        "S3 a function never called",
+        "function f() { void \"@a\"; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a function called directly (not an entry)",
+        "function f() { void \"@a\"; }\nf();",
+        &["a U U"],
+    ),
+    (
+        "S3 a generator, called",
+        "function* rows() { void \"@a\"; }\nexport function App() { rows(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a local component never rendered",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a local component under <Show when={false}>",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { return <Show when={false}><Row /></Show>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a wrapper that drops its children",
+        "function Row() { void \"@a\"; return <i />; }\nfunction Drop(props) { return null; }\nexport function App() { return <Drop><Row /></Drop>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a render site in a .map over []",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { return <div>{[].map(() => <Row />)}</div>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 <For each={[]}>",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { return <For each={[]}>{() => <Row />}</For>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a native element's handler in a JSX value never mounted",
+        "export function App() { const view = <button onClick={() => { void \"@a\"; }} />; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a component in a JSX value never mounted (createComponent runs it)",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { const view = <Row />; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "S3 forEach over []",
+        "export function App() { [].forEach(() => { void \"@a\"; }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a native element's expression child",
+        "export function App() { return <p>{\"@a\"}</p>; }",
+        &["a U U"],
+    ),
+    // Self-review: shapes that must not be proven.
+    (
+        "a component reassigned before render",
+        "let Row = () => { void \"@a\"; return null; };\nRow = () => null;\nexport function App() { return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "queueMicrotask's callback",
+        "export function App() { queueMicrotask(() => { void \"@a\"; }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "createRoot with an immediately disposed root",
+        "export function App() { createRoot((dispose) => { dispose(); void \"@a\"; }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a switch that falls through to it",
+        "export function App() { switch (0) { case 0: case 1: void \"@a\"; } return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a switch case never taken",
+        "export function App() { switch (2) { case 0: void \"@a\"; } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a labelled break before it",
+        "export function App(props) { out: { break out; void \"@a\"; } inner: { if (props.x) break inner; void \"@b\"; } return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "try { throw } finally { site } (it runs: a missed answer)",
+        "export function App() { try { throw 0; } finally { void \"@a\"; } }",
+        &["a U U"],
+    ),
+    (
+        "try { site } catch {}",
+        "export function App() { try { void \"@a\"; } catch {} return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a site in a loop body",
+        "export function App() { for (const x of [1]) { void \"@a\"; } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a recursive call before it",
+        "function loop() { loop(); }\nexport function App() { loop(); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a component cycle no entry reaches",
+        "function A() { void \"@a\"; return <B />; }\nfunction B() { void \"@b\"; return <A />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "a component cycle an entry reaches",
+        "function A() { void \"@a\"; return <B />; }\nfunction B() { void \"@b\"; return <A />; }\nexport function App() { return <div><A /></div>; }",
+        &["a P P", "b P P"],
+    ),
+    (
+        "an exported let component reassigned (importers see the new value)",
+        "export let App = () => { void \"@a\"; return <p />; };\nApp = () => null;",
+        &["a U U"],
+    ),
+    (
+        "an exported function declaration reassigned",
+        "export function App() { void \"@a\"; return <p />; }\nApp = () => null;",
+        &["a U U"],
+    ),
+    (
+        "an exported component reassigned through a later export",
+        "let App = () => { void \"@a\"; return <p />; };\nexport { App };\nfunction swap() { App = () => null; }",
+        &["a U U"],
+    ),
+    (
+        "an anonymous default export (no plain binding: not an entry, recall only)",
+        "export default function () { void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a named default export of a component",
+        "export default function App() { void \"@a\"; return <p />; }",
+        &["a P P"],
+    ),
+    // Review of #F1: a short-circuited operand, parenthesized (the span then starts at a `(`
+    // no node holds).
+    (
+        "parenthesized short-circuited operands",
+        "export function App(props) { props ?? (\"@a\"); !props && (\"@c\"); props ? 0 : (\"@d\"); undefined?.((\"@e\")); props || ((\"@f\")); return <p />; }",
+        &["a U U", "c U U", "d U U", "e U U", "f U U"],
+    ),
+    (
+        "a parenthesized operand that runs",
+        "export function App(props) { (\"@a\"); props ?? 0; ((\"@b\")); return <p />; }",
+        &["a P P", "b P P"],
+    ),
+    (
+        "a parenthesized assignment in a short-circuit",
+        "let x = 0;\nexport function App(props) { props ?? (x = \"@a\"); !props && (x = \"@c\"); return <p />; }",
+        &["a U U", "c U U"],
+    ),
+    (
+        "TypeScript wrappers around a short-circuited operand",
+        "export function App(props) { props ?? (\"@a\" as string); props ?? (\"@c\" satisfies string); props ?? (\"@d\")!; return <p />; }",
+        &["a U U", "c U U", "d U U"],
+    ),
+    (
+        "under a data condition",
+        "export function App(props) { if (!props) { (\"@a\"); } props && (\"@b\"); return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    // Review of #F1: a `var` holds its function only once its declarator ran.
+    (
+        "a var function called before its assignment",
+        "const r = f(); void \"@a\";\nvar f = function () { return 1; };",
+        &["a U U"],
+    ),
+    (
+        "a var function called before its assignment, then an entry",
+        "function Row() { void \"@b\"; return null; }\nf(); createMemo(() => { void \"@a\"; return 1; }); const view = <Row />;\nvar f = () => 1;",
+        &["b U U", "a U U"],
+    ),
+    (
+        "a var function called before its assignment, in a component",
+        "export function App() { f(); void \"@a\"; var f = () => 1; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a var function called after its assignment",
+        "var f = () => 1;\nf(); void \"@a\";\nexport function App() { var g = () => 1; g(); void \"@b\"; return <p />; }",
+        &["a P P", "b P P"],
+    ),
+    (
+        "a var function assigned in a block, called after it",
+        "if (Math.random()) { var f = () => 1; }\nf(); void \"@a\";",
+        &["a U U"],
+    ),
+    (
+        "a var function assigned in a switch case another case calls",
+        "export function App(props) { switch (props.k) { case 0: var f = () => 1; case 1: f(); void \"@a\"; } return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a function declaration called before it is written",
+        "const r = g(); void \"@a\";\nfunction g() { return 1; }",
+        &["a P P"],
+    ),
+    (
+        "a var component rendered before its assignment",
+        "const el = <Row />; void \"@a\";\nvar Row = () => { void \"@b\"; return null; };",
+        &["a U U", "b U U"],
+    ),
+    (
+        "a helper calling a module var function (no chain: not proven)",
+        "var f = () => 1;\nfunction g() { f(); return 1; }\ng(); void \"@a\";",
+        &["a U U"],
+    ),
+    // Re-review of #F1 (B1): a step that runs before a later operand is judged where it
+    // runs, not at the end of the expression holding it.
+    (
+        "a template substitution converted before the next one",
+        "const o = { toString() { throw 0; } };\nexport function App() { `${{ toString() { throw 0; } }}${\"@a\"}`; `${o}${\"@b\"}`; return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "a template substitution converted after it",
+        "export function App() { `${\"@a\"}${{ toString() { throw 0; } }}`; return <p />; }\nexport function B() { `${1}${null}${\"x\"}${\"@b\"}`; return <p />; }",
+        &["a P P", "b P P"],
+    ),
+    (
+        "a computed key converted before the value",
+        "export function App() { ({ [{ toString() { throw 0; } }]: \"@a\" }); return <p />; }\nexport function B() { ({ [\"@b\"]: 1 }); return <p />; }",
+        &["a U U", "b P P"],
+    ),
+    (
+        "a member assignment's key converted after the right-hand side (V8, the specification)",
+        "const o = { toString() { throw 0; } };\nexport function App() { const b = {}; b[o] = \"@a\"; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "a compound assignment reads its target first",
+        "const o = { get b() { throw 0; } };\nconst k = \"b\";\nexport function App() { o.b += \"@a\"; x += \"@b\"; let x = 1; o[k] += \"@c\"; return <p />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "a logical assignment reads its target first",
+        "const o = { get b() { throw 0; } };\nexport function App() { o.b ||= \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "a plain assignment writes after the right-hand side",
+        "const c = 1;\nlet a;\nexport function App() { c += \"@a\"; return <p />; }\nexport function B() { y = \"@b\"; let y = 1; return <p />; }\nexport function C() { [a] = [\"@c\"]; return <p />; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    (
+        "a destructuring pattern runs after the value written after it",
+        "const t = () => { throw 0; };\nconst o = {};\nlet x;\nexport function App() { const { [\"@a\"]: y } = t(); ({ [\"@b\"]: x } = t()); [o[\"@c\"]] = t(); const { [\"@d\"]: z } = { d: 1 }; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a tagged template calls its tag after the substitutions",
+        "const tag = () => { throw 0; };\nconst o = { get t() { throw 0; } };\nexport function App() { tag`${\"@a\"}`; o.t`${\"@b\"}`; return <p />; }",
+        &["a P P", "b U U"],
+    ),
+    // Re-review of #F1 (B2): an operand ending where the node ends is judged.
+    (
+        "an operand that ends with the node",
+        "const t = () => { throw 0; };\nconst g = () => 1;\nexport function App() { let x, y; /*<a*/x = t()/*>*/; /*<b*/void t()/*>*/; /*<c*/x = y = t()/*>*/; /*<d*/1 + t()/*>*/; /*<e*/g(t())/*>*/; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U"],
+    ),
+    (
+        "the node's own step is not judged",
+        "const t = () => { throw 0; };\nconst g = () => 1;\nexport function App() { let x; /*<a*/t()/*>*/; return <p />; }\nexport function B() { let x; /*<b*/x = g()/*>*/; /*<c*/void g()/*>*/; return <p />; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    // Review of #F1, clean rows kept: default parameters, a switch on data, a generator
+    // component, a `try`/`finally` throw, `<template>`, a sibling that throws after `<Row/>`.
+    (
+        "a default parameter that throws",
+        "function Row(props, x = props.missing.deep) { void \"@a\"; return null; }\nexport function App() { return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "a switch on data",
+        "export function App(props) { switch (props.k) { case 1: void \"@a\"; break; default: void \"@b\"; } void \"@c\"; return <p />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "a generator component",
+        "function* Row() { void \"@a\"; }\nexport function App() { return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "a sibling that throws after <Row />",
+        "function Row() { void \"@a\"; return null; }\nfunction Bad() { throw new Error(\"x\"); }\nexport function App() { return <div><Row /><Bad /></div>; }",
+        &["a P P"],
+    ),
+    (
+        "an exported function that is not component-shaped",
+        "export function helper() { void \"@a\"; return 1; }",
+        &["a U U"],
+    ),
+    (
+        "a component given away (it escapes)",
+        "function Row() { void \"@a\"; return <i />; }\nexport function App() { register(Row); return <div><Row /></div>; }",
+        &["a U U"],
+    ),
+];
+
+#[test]
+fn section_s_rows_against_executes() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in CASES {
+        let found = answers(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The answers never depend on the order they are asked in: the same span asked server first,
+/// then client, then again.
+#[test]
+fn answers_do_not_depend_on_order() {
+    struct Reversed;
+    impl Check for Reversed {
+        fn rule(&self) -> &'static str {
+            "test/executes-reversed"
+        }
+        fn description(&self) -> &'static str {
+            "server first"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let source = cx.source();
+            let start = source.find("\"@a\"").unwrap() as u32;
+            let span = Span::new(start, start + 4);
+            let server = cx.executes(span, Build::Server) == Exec::Proven;
+            let client = cx.executes(span, Build::Client) == Exec::Proven;
+            let again = cx.executes(span, Build::Server) == Exec::Proven;
+            cx.report(span, format!("{client} {server} {again}"), Vec::new());
+        }
+    }
+    let source = format!(
+        "{IMPORTS}function ok() {{ return two(); }}\nfunction two() {{ return 2; }}\nexport function App() {{ ok(); void \"@a\"; return <p />; }}"
+    );
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let options = AnalysisOptions::default();
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let messages: Vec<String> = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[
+            RuleSetting::new(&Reversed, Severity::Warning),
+            RuleSetting::new(&Probe, Severity::Warning),
+        ],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect();
+    assert!(
+        messages.contains(&"true true true".to_owned()),
+        "{messages:?}"
+    );
+    assert!(messages.contains(&"a P P".to_owned()), "{messages:?}");
+}
