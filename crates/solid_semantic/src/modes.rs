@@ -144,7 +144,9 @@
 //! - a read of a `let`, `const` or class binding written before its declaration, in the scope
 //!   declaring it (not a function it holds, which may run later), below the module's scope (a
 //!   bundler may make a top-level one a `var`): a TDZ error; not a TypeScript namespace's (it
-//!   becomes a property), an enum, an ambient or a `catch` binding;
+//!   becomes a property), an enum, an ambient or a `catch` binding. A premise: the build keeps
+//!   lexical bindings (an ES2015 target or later; a transpile to `var`, such as a legacy
+//!   bundle's, reads `undefined` instead);
 //! - a call, not optional, of a function literal (an IIFE) or of a binding the caller proves
 //!   always holds one function ([`Dead::bound`]), neither `async` nor a generator nor holding a
 //!   directive but `"use strict"` (a pass may leave a stub in its place), whose own
