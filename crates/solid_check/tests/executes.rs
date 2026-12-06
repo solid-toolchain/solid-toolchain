@@ -680,6 +680,12 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; function Inner() { return <Row label={id(() => { const own = 1; return own; })} />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; function Inner() { return <Row2 label={id(() => late)} />; } return <div>{v}</div>; }\nlet late = 1;\nfunction Row3(props) { void \"@c\"; return null; }\nexport function C() { let late = 1; const v = <Inner />; function Inner() { return <Row3 label={id(() => late)} />; } return <div>{v}</div>; }\nfunction Row4(props) { void \"@d\"; return null; }\nexport function D() { const v = <Inner />; let late = 1; function Inner() { return <Row4 label={id(() => { var late; return late; })} />; } return <div>{v}</div>; }",
         &["a P P", "b P P", "c P P", "d P P"],
     ),
+    // Re-review of F1 G (B3): a prop whose value is an element or a fragment is a getter too.
+    (
+        "a capture read in a function nested in an element or fragment prop: read at the tag on the server",
+        "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function A() { const v = <Inner />; const late = 1; function Inner() { return <Row label=<>{id(() => late)}</> />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; let late = 1; function Inner() { return <Row2 label=<b onClick={() => late} /> />; } return <div>{v}</div>; }\nfunction Row3(props) { void \"@c\"; return null; }\nexport function C() { const late = 1; const v = <Inner />; function Inner() { return <Row3 label=<>{id(() => late)}</> />; } return <div>{v}</div>; }\nfunction Row4(props) { void \"@d\"; return null; }\nexport function D() { let late = 1; const v = <Inner />; function Inner() { return <Row4 label=<b onClick={() => late} /> />; } return <div>{v}</div>; }",
+        &["a P U", "b P U", "c P P", "d P P"],
+    ),
     (
         "a capture read in a function nested in a `ref`: read at the tag on the server",
         "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row ref={(el) => late} label={id(1)} />; } return <div>{v}</div>; }",

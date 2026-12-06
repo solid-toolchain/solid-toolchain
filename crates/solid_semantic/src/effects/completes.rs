@@ -1304,10 +1304,18 @@ impl Items<'_> {
     /// Records the getters the compiler wraps the props and children of a local component's
     /// `element` in ([`Completion::getter`]).
     /// `local`: the tag reads a binding holding a function of the module. Every component tag's
-    /// props and children that may be getters, whatever a comment before them says, are
-    /// [`Items::hoists`].
+    /// props and children that may be getters (an element or fragment value too), whatever a
+    /// comment before them says, are [`Items::hoists`].
     fn getters(&mut self, element: &JSXElement<'_>, local: bool) {
         for attribute in &element.opening_element.attributes {
+            // An element or fragment value is a getter too (`label=<b />`).
+            if let JSXAttributeItem::Attribute(attribute) = attribute
+                && let Some(
+                    value @ (JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)),
+                ) = &attribute.value
+            {
+                self.hoists.insert(value.span().start);
+            }
             if let JSXAttributeItem::Attribute(attribute) = attribute
                 && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
             {
@@ -1639,6 +1647,13 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
         let span = child.span();
         self.hoisting(span.start, span, |walk| walk::walk_jsx_child(walk, child));
+    }
+
+    fn visit_jsx_attribute_value(&mut self, value: &JSXAttributeValue<'a>) {
+        let span = value.span();
+        self.hoisting(span.start, span, |walk| {
+            walk::walk_jsx_attribute_value(walk, value);
+        });
     }
 
     fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {

@@ -734,6 +734,33 @@ const ANCHORS: &[Anchored] = &[
         "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row ref={(el) => late} label={id(1)} />; } return <div>{v}</div>; }",
         &[("a P U", "R R")],
     ),
+    // Re-review of F1 G (B3): an element or fragment prop value is a getter too. The element
+    // value's client U is the native element's own step (a dynamic child), not the capture's.
+    (
+        "G hoisted props: a capture of a function nested in a fragment prop, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; const late = 1; function Inner() { return <Row label=<>{id(() => late)}</> />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props: a capture of a function nested in an element prop, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row label=<b>{id(() => late)}</b> />; } return <div>{v}</div>; }",
+        &[("a U U", "R -")],
+    ),
+    (
+        "G hoisted props control: a fragment prop's nested capture initialized before the tag",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const late = 1; const v = <Inner />; function Inner() { return <Row label=<>{id(() => late)}</> />; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G hoisted props control: an element prop's nested capture initialized before the tag",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { let late = 1; const v = <Inner />; function Inner() { return <Row label=<b>{id(() => late)}</b> />; } return <div>{v}</div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "G hoisted props: a capture of a handler in an element prop (dropped on the server)",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row label=<b onClick={() => late} /> />; } return <div>{v}</div>; }",
+        &[("a P U", "R R")],
+    ),
     (
         "G hoisted props control: a nested function's capture initialized before the tag",
         "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { let late = 1; const v = <Inner />; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }",
