@@ -1871,3 +1871,218 @@ fn n_strings_naming_dom_globals_are_linear() {
         |source: &String| find(source).dom_global_intact("document"),
     );
 }
+
+/// #290: a prototype reached by reflection. A string the module spells naming a prototype's
+/// key or the statics (`prototype`, `__proto__`, `Object`, `Reflect`: a literal, a template, a
+/// `const`, a concatenation the module folds, spread or not), a `prototype` the module does not
+/// follow to a global or its own class, a destructuring key reaching one, a reader held, or a
+/// prototype's own method called on it: every group is not intact, a read alone too (the walk
+/// does not follow what the reflective call hands out: a prototype, a descriptor, an accessor).
+#[test]
+fn a_prototype_reached_by_reflection() {
+    check(
+        &[
+            // The issue's two shapes, and Object.prototype given an enumerable member.
+            ("Reflect.get(Array, \"prototype\").toString = f;", Every),
+            (
+                "({}).__lookupGetter__(\"__proto__\").call({}).valueOf = f;",
+                Every,
+            ),
+            ("Reflect.get(Object, \"prototype\").extra = 1;", Every),
+            // Descriptors, accessors, definers.
+            (
+                "Object.getOwnPropertyDescriptor(Array, \"prototype\").value.extra = 1;",
+                Every,
+            ),
+            (
+                "const d = Object.getOwnPropertyDescriptor(Object, \"prototype\"); d.value.extra = 1;",
+                Every,
+            ),
+            (
+                "Object.getOwnPropertyDescriptors(Array).prototype.value.extra = 1;",
+                Every,
+            ),
+            (
+                "const d = Object.getOwnPropertyDescriptors(Array); d.prototype.value.extra = 1;",
+                Every,
+            ),
+            (
+                "Reflect.getOwnPropertyDescriptor(Array, 'prototype').get;",
+                Every,
+            ),
+            ("({}).__lookupSetter__(\"__proto__\");", Every),
+            ("({}).__defineGetter__(\"__proto__\", f);", Every),
+            // Every spelling of the key.
+            ("Reflect.get(Array, 'prototype').extra = 1;", Every),
+            ("Reflect.get(Array, `prototype`).extra = 1;", Every),
+            (
+                "Reflect.get(Array, \"prototype\" as const).extra = 1;",
+                Every,
+            ),
+            (
+                "Reflect.get(Array, String.raw`prototype`).extra = 1;",
+                Every,
+            ),
+            ("Array[`prototype`].extra = 1;", Every),
+            ("const k = \"prototype\"; Array[k].extra = 1;", Every),
+            ("const k = `__proto__`; [][k].extra = 1;", Every),
+            ("Array[\"proto\" + \"type\"].extra = 1;", Every),
+            ("Array[`proto${\"type\"}`].extra = 1;", Every),
+            (
+                "Array[(\"pro\" + \"to\") + (`ty` + \"pe\")].extra = 1;",
+                Every,
+            ),
+            // A part of a longer string, or of one the module cannot fold, is spelled too.
+            (
+                "export const f = (x) => Reflect.get(x, x + (\"proto\" + \"type\"));",
+                Every,
+            ),
+            ("const s = (\"proto\" + \"type\") + \"s\";", Every),
+            (
+                "const s = `${(\"__pro\" + \"to__\") as string}${g()}`;",
+                Every,
+            ),
+            (
+                "const k = \"proto\"; Reflect.get(Array, k + \"type\").extra = 1;",
+                Every,
+            ),
+            (
+                "const k = \"__pro\" + \"to__\"; Reflect.get([], k).extra = 1;",
+                Every,
+            ),
+            // Spread, an argument list, a key in any position.
+            ("Reflect.get(Array, ...[\"prototype\"]).extra = 1;", Every),
+            (
+                "Reflect.apply(Reflect.get, null, [Array, \"prototype\"]).extra = 1;",
+                Every,
+            ),
+            ("const keys = { ...[\"prototype\"] };", Every),
+            ("const keys = [\"__proto__\"];", Every),
+            ("const o = { \"prototype\": 1 };", Every),
+            // A prototype not followed to a global or the module's own class.
+            ("const A = Array; A.prototype.extra = 1;", Every),
+            (
+                "import { Base } from \"./base\"; Base.prototype.extra = 1;",
+                Every,
+            ),
+            ("class A {} A = B; A.prototype.extra = 1;", Every),
+            ("export const f = (C) => { C.prototype.extra = 1; };", Every),
+            ("const { prototype: p } = Array; p.extra = 1;", Every),
+            ("const { __proto__: p } = []; p.extra = 1;", Every),
+            ("let p; ({ prototype: p } = Array); p.extra = 1;", Every),
+            // A reader of a prototype held.
+            ("const gp = Object.getPrototypeOf; gp([]).extra = 1;", Every),
+            ("Object.getPrototypeOf.call(null, []).extra = 1;", Every),
+            ("const { getPrototypeOf: gp } = o; gp([]).extra = 1;", Every),
+            (
+                "const look = ({}).__lookupGetter__; look.call({}, k);",
+                Every,
+            ),
+            // A prototype's own method called on it.
+            ("Array.prototype.push(f);", Every),
+            ("[].__proto__.valueOf().extra = 1;", Every),
+            ("Object.getPrototypeOf([]).valueOf().extra = 1;", Every),
+            // A read alone: the reflective call's result is not followed.
+            ("Reflect.get(Array, \"prototype\");", Every),
+            ("Reflect.get(Array, \"prototype\").map.call(xs, f);", Every),
+            // Review B1: a prototype reached through an optional chain.
+            ("const p = []?.__proto__; p.extra = 1;", Every),
+            ("const p = x?.__proto__; p.extra = 1;", Every),
+            ("const p = Array?.prototype; p.extra = 1;", Every),
+            ("(Array?.prototype).extra = 1;", Every),
+            ("(Object?.prototype).polluted = 1;", Every),
+            ("([]?.__proto__).extra = 1;", Every),
+            ("(Object?.getPrototypeOf([])).extra = 1;", Every),
+            ("(Object.getPrototypeOf?.({})).polluted = 1;", Every),
+            ("const p = Object?.getPrototypeOf([]); p.extra = 1;", Every),
+            ("export const f = (y) => (y?.__proto__).x = 1;", Every),
+            ("const p = Array?.[\"prototype\"]; p.extra = 1;", Every),
+            ("const p = []?.[\"__proto__\"]; p.extra = 1;", Every),
+            ("(Array?.prototype!).extra = 1;", Every),
+            ("(Object?.getPrototypeOf)([]).extra = 1;", Every),
+            ("(Array?.prototype).push(f);", Every),
+            // Review B2: the key spelled as an identifier: a key, a method's, a class member's
+            // or a binding's name, an export's, an enum member's, a component's prop.
+            (
+                "for (const k in { prototype: 0 }) Reflect.get(Array, k).extra = 1;",
+                Every,
+            ),
+            (
+                "Reflect.get(Array, Object.keys({ prototype: 0 })[0]).extra = 1;",
+                Every,
+            ),
+            (
+                "function prototype() {} Reflect.get(Array, prototype.name).extra = 1;",
+                Every,
+            ),
+            ("const o = { prototype() {} };", Every),
+            ("const o = { get __proto__() { return 1; } };", Every),
+            ("class A { prototype() {} }", Every),
+            ("class A { static Reflect = 1; }", Every),
+            ("const prototype = () => {};", Every),
+            ("export const f = (prototype) => prototype;", Every),
+            ("const Reflect = {};", Every),
+            ("const f = () => {}; export { f as prototype };", Every),
+            ("enum E { prototype }", Every),
+            ("export const A = (p) => <B prototype={p.x} />;", Every),
+            ("prototype = function () {};", Every),
+            ("const o = { Object: 1 };", Every),
+            // The statics by reflection, spread or held in a `const` (round 3's note 1).
+            ("Reflect.get(g, ...['Reflect']).set(g, 'x', 1);", Every),
+            (
+                "const k = 'Reflect'; Reflect.get(g, k).set(g, 'x', 1);",
+                Every,
+            ),
+            ("const o = { ...['Object'] };", Every),
+        ],
+        find,
+    );
+    // The DOM globals: the statics reached through a spread key.
+    for source in [
+        "import g from './g'; Reflect.get(g, ...['Reflect']).set(g, 'document', 1);",
+        "import g from './g'; const k = `Obj${'ect'}`; g[k].assign(g, p);",
+    ] {
+        assert!(
+            !find(source).dom_global_intact("document"),
+            "document not intact expected:\n{source}"
+        );
+    }
+    // Correctly intact: a twin a letter short, a comparison, a key test, the module's own
+    // classes and functions, the followed spellings read through a name.
+    for source in [
+        "Reflect.get(Array, \"prototyp\").extra = 1;",
+        "Reflect.get([], \"__proto\").extra = 1;",
+        "Array[\"proto\" + \"typ\"].extra = 1;",
+        "const s = \"proto\" + \"types\"; const t = `proto${\"type\"}s`;",
+        "const k = \"prototyp\"; Array[k].extra = 1;",
+        "Reflect.get(g, 'Reflec');",
+        "export const safe = (key) => key === \"__proto__\" || key !== \"prototype\" || key == 'Object';",
+        "export function merge(key) { switch (key) { case \"__proto__\": case `prototype`: return; } }",
+        "export const has = (o) => \"prototype\" in o;",
+        "class A {} A.prototype.extra = 1; function F() {} F.prototype.m = function () {};",
+        "Array[\"prototype\"].map.call(xs, f); x[\"__proto__\"].hasOwnProperty.call(o, k);",
+        "const slice = Array.prototype.slice.call(list, 1); Object.getPrototypeOf(x).map;",
+        "const description = \"A prototype of the Object page\";",
+        "x.__lookupGetter__(\"value\"); const { proto } = o; const prototypes = 1;",
+        // Review B1's twins: a chained prototype read through a name.
+        "const n = Array?.prototype.slice.call(xs, 1); x?.__proto__?.hasOwnProperty; Object.getPrototypeOf?.(x)?.map;",
+        "const p = Array?.prototyp; p.extra = 1; const q = x?.[\"__proto\"]; q.extra = 1;",
+        // Review B2's twins: `__proto__` setting a literal's prototype names no key; a letter
+        // short.
+        "const dict = { __proto__: null, a: 1 }; const o = { \"__proto__\": base };",
+        "const o = { prototyp: 0, protos() {} }; function prototyp() {} class Objects {}",
+        "export const A = (p) => <B proto={p.x} objects={1} />;",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+}
+
+#[test]
+fn a_concatenation_of_n_strings_is_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, one concatenation of n strings",
+        100,
+        |n| format!("f(\"a\"{});\n", " + \"bcd\"".repeat(n)),
+        |source: &String| measure(source),
+    );
+}

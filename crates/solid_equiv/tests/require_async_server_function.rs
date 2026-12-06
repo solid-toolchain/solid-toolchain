@@ -486,6 +486,22 @@ fn probes() -> Vec<Probe> {
             client_config: Some("{ responseHandler: { intercept: () => 7 } }"),
             ..probe("a client intercept", SYNC, true)
         },
+        // A prototype reached by reflection, written under a name that is no conversion
+        // (#290): `then` alone touches only the timers, which the rule does not ask. The
+        // server's reference then gives a Promise (its runtime takes the number for a
+        // thenable): a report would be false. Each replaces `Number.prototype.then` (writable,
+        // configurable) for the rest of the realm, so they come just before the last, which
+        // redefines it.
+        probe(
+            "Number.prototype.then replaced through Reflect.get",
+            "Reflect.get(Number, \"prototype\").then = function (resolve?: (n: number) => unknown) { return Promise.resolve(typeof resolve === \"function\" ? resolve(43) : 43); };\nexport function f(n: number) { \"use server\"; return n + 1; }",
+            false,
+        ),
+        probe(
+            "Number.prototype.then replaced through __lookupGetter__",
+            "({} as any).__lookupGetter__(\"__proto__\").call(0).then = function (resolve?: (n: number) => unknown) { return Promise.resolve(typeof resolve === \"function\" ? resolve(44) : 44); };\nexport function f(n: number) { \"use server\"; return n + 1; }",
+            false,
+        ),
         // Last: it replaces `Number.prototype.then` for the rest of the realm.
         probe(
             "Number.prototype.then replaced (sol-pr15 P1)",

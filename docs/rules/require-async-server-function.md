@@ -107,9 +107,9 @@ configured, as the table shows, so the message makes no claim about the server's
   So nothing is reported where the module writes through a built-in prototype, writes a
   `join`, or writes a member named `toString`, `valueOf` or `toJSON` on any receiver or a key
   it does not spell (`CheckCx::intrinsics`, F4: `ObjectStatics` and `ArrayProto` intact,
-  `conversions_written` false). The last covers a prototype reached through reflection
-  (`Reflect.get(Array, "prototype")`, `__lookupGetter__("__proto__")`), which touches no F4
-  group (#290). F4 also leaves nothing intact in an opaque module, such as one holding a
+  `conversions_written` false). A prototype reached through reflection
+  (`Reflect.get(Array, "prototype")`, `__lookupGetter__("__proto__")`) touches every F4
+  group (#290), so a write through it of any name is seen. F4 also leaves nothing intact in an opaque module, such as one holding a
   string with a lone surrogate. A replacement in another module is the unseen caller's
   premise.
 

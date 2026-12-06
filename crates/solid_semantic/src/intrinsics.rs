@@ -32,8 +32,31 @@
 //!    `x.__defineGetter__` held, a destructuring key `{ __defineGetter__ }`); `Object` or
 //!    `Reflect` read other than as `Object.name` (an alias, `const { assign } = Object`, may do
 //!    any of those); a built-in prototype held as a value (`Array.prototype`, `x.__proto__`,
-//!    `Object.getPrototypeOf(x)` other than read through `.name`), or written through
-//!    (`Object.prototype.then = …`); a `__proto__` written.
+//!    `Object.getPrototypeOf(x)` other than read through `.name`), written through
+//!    (`Object.prototype.then = …`), or given its own method's call (`Array.prototype.push(f)`,
+//!    `x.__proto__.valueOf()`: it may write the prototype or return it); a `__proto__` written.
+//!    **A prototype reached by reflection** (#290), whatever is done with it, a read alone
+//!    too (the walk does not follow what a reflective call hands out: a prototype, a
+//!    descriptor, an accessor): a string the module spells, anywhere, that is `prototype`,
+//!    `__proto__`, `Object` or `Reflect` (a literal, a template with no substitution, a `const`
+//!    initialized with one, a concatenation or a template the module folds to one, spread or
+//!    in an argument list: `Reflect.get(Array, "prototype")`, `x.__lookupGetter__("__proto__")`,
+//!    `Object.getOwnPropertyDescriptor(A, "prototype")`, `Reflect.get(g, ...["Reflect"])`),
+//!    or spelled as an identifier the program turns into that string: an object's or a class
+//!    member's key (`for (k in { prototype: 0 })`), a method's, a binding's, an export's or an
+//!    enum member's name (`function prototype() {}`'s `name`), a component's prop (`<B
+//!    prototype={…} />`); other than an operand of `===`, `!==`, `==`, `!=` or `in`, a `case`'s
+//!    test (a comparison narrows nothing the premise does not already leave to the caller), an
+//!    object literal's `__proto__:` (it sets the literal's prototype: no key) or the key of a
+//!    followed prototype (`Array["prototype"]`); a member `prototype` of anything but a global
+//!    or a class or function the module declares, never written nor redeclared (`const A =
+//!    Array; A.prototype`, an import's, `Object.getOwnPropertyDescriptors(Array).prototype`); a
+//!    destructuring key `prototype` or `__proto__`; `getPrototypeOf`, `__lookupGetter__` or
+//!    `__lookupSetter__` held other than as a direct callee (`Object.getPrototypeOf.call(…)`,
+//!    an alias, a destructuring key). A prototype is followed through an optional chain too
+//!    (`Array?.prototype`, `Object.getPrototypeOf?.(x)`). Left to the premise, as a computed read
+//!    is: a key built at runtime from no string the module spells (`["proto", "type"].join("")`,
+//!    `/prototype/.source`, `Object.values(Object.getOwnPropertyDescriptors(Array))`).
 //! 6. **Timers only**: a canceller named anywhere (`clearTimeout`, as a global, a member, a key
 //!    or in a string): its handle is guessable (`for (let i = 0; i < 99; i++) clearTimeout(i)`);
 //!    a timer's name in a string; `Promise` written or shadowed, a member of it written
@@ -123,10 +146,10 @@
 //!
 //! and every name is not intact on route 5 (`Object.assign(globalThis, …)`,
 //! `Object.defineProperty(globalThis, …)`, `g[k] = …`, a prototype written: the global object
-//! inherits `Object.prototype`), on a member or destructuring key named `Object` or `Reflect`,
-//! or a call's string argument spelling one (`globalThis.Reflect.set(…)`, `const { Object: O } =
-//! globalThis`, `Reflect.get(globalThis, "Reflect")`: the statics reached where route 5 cannot
-//! follow them; for the groups too), on an object's or class field's computed key
+//! inherits `Object.prototype`; a string spelling `Object` or `Reflect` among them), on a member
+//! or destructuring key named `Object` or `Reflect` (`globalThis.Reflect.set(…)`, `const {
+//! Object: O } = globalThis`, `Reflect.get(globalThis, "Reflect")`: the statics reached where
+//! route 5 cannot follow them; for the groups too), on an object's or class field's computed key
 //! the module does not spell, and wherever the module runs code from a string (the second
 //! list of [`Intrinsics::opaque`], and `eval`, `Function`, a member `eval`, `Function`,
 //! `constructor` or `getFunction`, a `with` statement).
@@ -288,6 +311,11 @@ const KEY_WRITERS: &str =
     "assign defineProperties defineProperty deleteProperty set setPrototypeOf";
 /// The key writers every object inherits: their receiver is written.
 const DEFINERS: &str = "__defineGetter__ __defineSetter__";
+/// The readers that hand out a prototype, or the accessor that does (`__proto__`'s getter).
+const PROTO_READERS: &str = "__lookupGetter__ __lookupSetter__ getPrototypeOf";
+/// The keys a string spells to reach a prototype or the statics by reflection
+/// (`Reflect.get(Array, "prototype")`, `Reflect.get(g, "Reflect")`, #290).
+const REFLECTED: &str = "Object Reflect __proto__ prototype";
 /// The timers that run a string as code.
 const EVALUATORS: &str = "setInterval setTimeout";
 /// The calls whose spelled arguments say whether they make code: called only directly.
@@ -491,6 +519,8 @@ impl Intrinsics {
             folds: RefCell::default(),
             spelled_targets: FxHashSet::default(),
             specifier: None,
+            inert: FxHashSet::default(),
+            texts: FxHashMap::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -572,9 +602,9 @@ impl Intrinsics {
     }
 
     /// Whether the module may replace a conversion method: it writes a member named
-    /// `toString`, `valueOf` or `toJSON` on any receiver (a prototype reached through reflection
-    /// too, which no group sees: #290), or a key it does not spell (`Symbol.toPrimitive`), or is
-    /// opaque.
+    /// `toString`, `valueOf` or `toJSON` on any receiver (a prototype route 5 does not see: an
+    /// unseen value's, `imported.toString = …`), or a key it does not spell
+    /// (`Symbol.toPrimitive`), or is opaque.
     pub fn conversions_written(&self) -> bool {
         self.opaque || self.stringifier
     }
@@ -705,6 +735,22 @@ struct Scan<'s, 'a> {
     spelled_targets: FxHashSet<Span>,
     /// The module specifier being visited (an import's or export's source): a path, not code.
     specifier: Option<Span>,
+    /// The expressions whose string cannot become a key: an operand of `===`, `!==`, `==`, `!=`
+    /// or `in`, a `case`'s test, and the key of a member [`Scan::prototype_member`] already
+    /// recognizes (`Array["prototype"]`).
+    inert: FxHashSet<Span>,
+    /// Each concatenation's or template's text, composed after its parts, kept until its own
+    /// concatenation takes it ([`Scan::concatenated`]).
+    texts: FxHashMap<Span, Text>,
+}
+
+/// The member `expression` is, through parentheses, TypeScript's wrappers and an optional chain
+/// (`(Object?.getPrototypeOf)`).
+fn unchained_member<'t, 'a>(expression: &'t Expression<'a>) -> Option<&'t MemberExpression<'a>> {
+    match expression.get_inner_expression() {
+        Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+        expression => expression.as_member_expression(),
+    }
 }
 
 /// The member a simple assignment target writes, through TypeScript's wrappers.
@@ -961,23 +1007,115 @@ impl<'a> Scan<'_, 'a> {
 
     /// A built-in prototype as a value: `G.prototype` (`G` a global), `x.__proto__`,
     /// `Object.getPrototypeOf(x)`, `Reflect.getPrototypeOf(x)`.
+    /// An optional chain's too (`Array?.prototype`, `Object.getPrototypeOf?.(x)`, review of
+    /// #290, B1).
     fn is_prototype(&self, expression: &Expression<'a>) -> bool {
-        match expression.get_inner_expression() {
-            Expression::CallExpression(call) => call
-                .callee
-                .get_inner_expression()
-                .as_member_expression()
+        let prototype_call = |call: &CallExpression<'a>| {
+            unchained_member(&call.callee)
                 .and_then(|member| self.member_name(member))
-                .is_some_and(|name| name == "getPrototypeOf"),
-            expression => expression.as_member_expression().is_some_and(|member| {
-                self.member_name(member).is_some_and(|name| {
-                    name == "__proto__"
-                        || (name == "prototype"
-                            && matches!(member.object().get_inner_expression(),
-                                    Expression::Identifier(identifier)
-                                        if self.symbol(identifier).is_none()))
-                })
-            }),
+                .is_some_and(|name| name == "getPrototypeOf")
+        };
+        let prototype_member = |member: &MemberExpression<'a>| {
+            self.member_name(member)
+                .is_some_and(|name| self.prototype_member(member.object(), name.as_str()))
+        };
+        match expression.get_inner_expression() {
+            Expression::CallExpression(call) => prototype_call(call),
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => prototype_call(call),
+                ChainElement::TSNonNullExpression(non_null) => {
+                    self.is_prototype(&non_null.expression)
+                }
+                element => element.as_member_expression().is_some_and(prototype_member),
+            },
+            expression => expression
+                .as_member_expression()
+                .is_some_and(prototype_member),
+        }
+    }
+
+    /// A member `name` of `object` that is a built-in prototype: `__proto__` on any receiver,
+    /// `prototype` on a global.
+    fn prototype_member(&self, object: &Expression<'a>, name: Option<&str>) -> bool {
+        name == Some("__proto__")
+            || (name == Some("prototype")
+                && matches!(object.get_inner_expression(),
+                        Expression::Identifier(identifier) if self.symbol(identifier).is_none()))
+    }
+
+    /// `object.prototype` is the module's own: `object` is a class or a function the module
+    /// declares, never written nor redeclared (`class A {}`, `function F() {}`), or a global
+    /// ([`Scan::prototype_member`]: a built-in's, followed).
+    fn own_prototype(&self, object: &Expression<'a>) -> bool {
+        let Expression::Identifier(identifier) = object.get_inner_expression() else {
+            return false;
+        };
+        let Some(symbol) = self.symbol(identifier) else {
+            return true;
+        };
+        let flags = self.scoping.symbol_flags(symbol);
+        (flags.is_class() || flags.is_function())
+            && self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+    }
+
+    /// The text of a concatenation (`+`) or a template with substitutions, from its parts'
+    /// (visited before it): a string, a number, a template with none, a binding's fold, or a
+    /// concatenation's own text taken from [`Scan::texts`]. `None` for anything else, or for
+    /// anything but a concatenation.
+    fn concatenated(&mut self, expression: &Expression<'a>) -> Option<Text> {
+        let mut part = |part: &Expression<'a>| -> Option<Text> {
+            let part = part.get_inner_expression();
+            if let Some(text) = self.texts.remove(&part.span()) {
+                return Some(text);
+            }
+            let folded = match part {
+                Expression::StringLiteral(_)
+                | Expression::NumericLiteral(_)
+                | Expression::TemplateLiteral(_)
+                | Expression::Identifier(_) => {
+                    let mut budget = FOLD_BUDGET;
+                    self.fold(part, &mut budget)?
+                }
+                _ => return None,
+            };
+            match folded.text()? {
+                Folded::Text(text) => Some(text),
+                _ => None,
+            }
+        };
+        match expression {
+            Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+                let (left, right) = (part(&binary.left), part(&binary.right));
+                Some(left?.join(&right?))
+            }
+            Expression::TemplateLiteral(template) if !template.expressions.is_empty() => {
+                let parts: Vec<Option<Text>> = template.expressions.iter().map(&mut part).collect();
+                let mut parts = parts.into_iter();
+                let mut text = Text::of("");
+                for (index, quasi) in template.quasis.iter().enumerate() {
+                    text = text.join(&Text::of(match quasi.value.cooked {
+                        Some(cooked) => cooked.as_str()?,
+                        None => quasi.value.raw.as_str(),
+                    }));
+                    if index + 1 < template.quasis.len() {
+                        text = text.join(&parts.next()??);
+                    }
+                }
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
+    /// A string the module spells (`span` its expression's): naming a prototype's key or the
+    /// statics ([`REFLECTED`]), it may reach one by reflection (`Reflect.get(Array,
+    /// "prototype")`, `x.__lookupGetter__("__proto__")`, `Object.getOwnPropertyDescriptor(A,
+    /// "prototype").value`, `Reflect.get(g, ...["Reflect"])`), whose use the walk does not
+    /// follow: every group (#290). Not where it cannot become a key ([`Scan::inert`]).
+    fn reflected(&mut self, span: Span, text: &str) {
+        if listed(REFLECTED, text) && !self.inert.contains(&span) {
+            self.all();
         }
     }
 
@@ -1187,7 +1325,16 @@ impl<'a> Scan<'_, 'a> {
         self.statics_reached(name);
         let called = self.callees.contains(&span);
         let statics = self.is_global(object, "Object") || self.is_global(object, "Reflect");
-        if !called && ((statics && listed(KEY_WRITERS, name)) || listed(DEFINERS, name)) {
+        if !called
+            && ((statics && listed(KEY_WRITERS, name))
+                || listed(DEFINERS, name)
+                || listed(PROTO_READERS, name))
+        {
+            self.all();
+        }
+        // A prototype not followed: a binding's (`const A = Array`, an import), a call's
+        // (`Object.getOwnPropertyDescriptors(Array).prototype.value`), a member's (#290).
+        if name == "prototype" && !self.own_prototype(object) {
             self.all();
         }
         if !called
@@ -1232,7 +1379,13 @@ impl<'a> Scan<'_, 'a> {
     /// A key of a destructuring pattern: a member read by name, from an unseen value.
     fn pattern(&mut self, name: &str) {
         self.statics_reached(name);
-        if listed(DEFINERS, name) {
+        // A prototype held (`const { prototype: p } = Array`, `const { __proto__: p } = x`), or
+        // a reader of one (#290).
+        if listed(DEFINERS, name)
+            || listed(PROTO_READERS, name)
+            || name == "prototype"
+            || name == "__proto__"
+        {
             self.all();
         }
         if listed(EVALUATORS, name) || listed(SPELLED_CALLS, name) {
@@ -1267,6 +1420,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.opaque();
         }
         walk::walk_expression(self, expression);
+        // A key built of strings the module spells (`"proto" + "type"`, `` `proto${"type"}` ``),
+        // after its parts: each part's text is composed once ([`Scan::concatenated`]).
+        // (Its own node, not a wrapper's: `("a" + "b")` is composed once.)
+        if let Some(text) = self.concatenated(expression) {
+            if text.raw.whole {
+                self.reflected(span, &text.raw.head);
+            }
+            self.texts.insert(span, text);
+        }
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
@@ -1278,6 +1440,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             return;
         }
         let name = identifier.name.as_str();
+        // `prototype = function () {}`: the function's `name` (review of #290, B2).
+        if reference.is_write() {
+            self.reflected(identifier.span, name);
+        }
         if listed(CODE_ROUTES, name)
             || (listed(EVALUATORS, name) && !self.callees.contains(&identifier.span))
         {
@@ -1318,6 +1484,14 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let object = member.object.get_inner_expression();
         if self.is_prototype(object) {
             self.consumed.insert(object.span());
+        }
+        // `Array["prototype"]`, `x["__proto__"]`: followed as `Array.prototype` is.
+        if self.prototype_member(
+            object,
+            member.static_property_name().and_then(|name| name.as_str()),
+        ) {
+            self.inert
+                .insert(member.expression.get_inner_expression().span());
         }
         self.places.insert(object.span());
         if let Some(name) = member
@@ -1405,13 +1579,6 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
-        // `Reflect.get(globalThis, "Reflect")`, `Object.getOwnPropertyDescriptor(g, "Object")`:
-        // the statics reached by reflection with a spelled key.
-        for index in 0..call.arguments.len() {
-            if let Some(name) = Self::spelled(call, index) {
-                self.statics_reached(name);
-            }
-        }
         let name = match callee {
             Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
                 Some(identifier.name.as_str())
@@ -1422,6 +1589,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .and_then(JSStr::as_str),
         };
         let receiver = callee.as_member_expression().map(MemberExpression::object);
+        // A prototype's own method called on it (`Array.prototype.push(f)`,
+        // `x.__proto__.valueOf()`): it may write the prototype, or return it (#290).
+        if receiver.is_some_and(|receiver| self.is_prototype(receiver)) {
+            self.all();
+        }
         let statics = receiver.is_some_and(|receiver| {
             self.is_global(receiver, "Object") || self.is_global(receiver, "Reflect")
         });
@@ -1503,6 +1675,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        // A comparison's or a key test's operand is no key (`k === "__proto__"`).
+        if binary.operator.is_equality() || binary.operator == BinaryOperator::In {
+            self.inert.extend([
+                binary.left.get_inner_expression().span(),
+                binary.right.get_inner_expression().span(),
+            ]);
+        }
         // `x instanceof Promise` reads `Promise[Symbol.hasInstance]` and `Promise.prototype`:
         // `Promise` is not held.
         if binary.operator == BinaryOperator::Instanceof && self.is_global(&binary.right, "Promise")
@@ -1636,12 +1815,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         // A string with a lone surrogate is taken for one that names everything.
         match literal.value.as_str() {
             Some(text) if self.specifier == Some(literal.span) => self.summary(&Text::of(text)),
-            Some(text) => self.text(text),
+            Some(text) => {
+                self.reflected(literal.span, text);
+                self.text(text);
+            }
             None => {
                 self.text("setTimeout addEventListener Observer");
                 self.opaque();
             }
         }
+    }
+
+    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        if let Some(text) = template.single_quasi().and_then(|quasi| quasi.as_str()) {
+            self.reflected(template.span, text);
+        }
+        walk::walk_template_literal(self, template);
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        if let Some(test) = &case.test {
+            self.inert.insert(test.get_inner_expression().span());
+        }
+        walk::walk_switch_case(self, case);
     }
 
     fn visit_template_element(&mut self, element: &TemplateElement<'a>) {
@@ -1653,7 +1849,35 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         self.text(cooked.unwrap_or(element.value.raw.as_str()));
     }
 
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        // A binding's name is a function's or a class's `name` (`function prototype() {}`,
+        // `const prototype = () => {}`), or a namespace's key (review of #290, B2).
+        self.reflected(identifier.span, identifier.name.as_str());
+        walk::walk_binding_identifier(self, identifier);
+    }
+
+    fn visit_module_export_name(&mut self, name: &ModuleExportName<'a>) {
+        if let ModuleExportName::IdentifierName(identifier) = name {
+            self.reflected(identifier.span, identifier.name.as_str());
+        }
+        walk::walk_module_export_name(self, name);
+    }
+
+    fn visit_ts_enum_member_name(&mut self, name: &TSEnumMemberName<'a>) {
+        // `enum E { prototype }`: `E[0]` is the string.
+        if let TSEnumMemberName::Identifier(identifier) = name {
+            self.reflected(identifier.span, identifier.name.as_str());
+        }
+        walk::walk_ts_enum_member_name(self, name);
+    }
+
     fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        // A key spelled as an identifier is the same string (`{ prototype: 0 }`, a method's or a
+        // shorthand's name, a class member's): enumerated or a function's `name` (review of
+        // #290, B2).
+        if let PropertyKey::StaticIdentifier(identifier) = key {
+            self.reflected(identifier.span, identifier.name.as_str());
+        }
         if let Some(name) = self.key_name(key)
             && let Some(name) = name.as_str()
         {
@@ -1667,6 +1891,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        // `{ __proto__: v }` sets the literal's prototype: no key, no name.
+        let proto = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => identifier.name == "__proto__",
+            PropertyKey::StaticStringLiteral(literal) => literal.value == "__proto__",
+            _ => false,
+        };
+        if proto && !property.shorthand {
+            self.inert.insert(property.key.span());
+        }
         self.key(&property.key);
         walk::walk_object_property(self, property);
     }
@@ -1755,6 +1988,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 (Some(name.namespace.name.as_str()), name.name.name.as_str())
             }
         };
+        // A component's prop is a key of its props object (`<A prototype={…} />`).
+        if namespace.is_none() {
+            self.reflected(attribute.span, name);
+        }
         let string = matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_)));
         if listed(CODE_MEMBERS, name)
             || listed(CODE_WRITES, name)
