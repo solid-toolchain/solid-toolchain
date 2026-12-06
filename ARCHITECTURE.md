@@ -825,7 +825,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   source's read (`Inline::Exact`; a computed value is reported and never inlined), every name
   it reads is the same binding at the use, and the use is in no function that may run where a
   read is not a plain read (`Timing::strict`: an effect's callback, a helper the setup or an
-  effect also calls). Not reported: `initial*`/`default*`/`static[A-Z]*` names,
+  effect also calls), and the update the fix makes live changes only the text of a native
+  element (`CheckCx::update_reach`, #241, a whitelist: the use is the whole expression of an
+  allowed attribute or text child of an allowed native element in the JSX the component
+  returns, its element and template calm, in a closed module, of a calm source; never in a
+  handler, a timer, a cleanup or a computation; module documentation of `cx/update_reach.rs`). Not
+  reported: `initial*`/`default*`/`static[A-Z]*` names,
   `props.children`, a `let` written anywhere (a JSX `ref={x}` the compiler assigns included), a `var`, a computation with a call, an object or a function, a member of a
   value (`props.user.name`, `user().name`, `const { name } = user()`: the object may stay the
   same while the source is replaced, `Unproven::Field`), an array pattern, a store path nothing

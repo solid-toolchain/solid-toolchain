@@ -548,7 +548,7 @@ fn incremental_changes_count_utf16() {
 
 /// A `.tsrx` document is a file of the store like any other (D11): the D6 rules and the
 /// cross-module rule on its authored code only (the `@switch` discriminant's copies reported
-/// once), their fixes as code actions, hovers and inlay hints from its analysis (none on the
+/// once, with no fix: #241), their reports cleared by an edit, hovers and inlay hints from its analysis (none on the
 /// code the front end generated), its imports loaded, and its compile errors.
 #[cfg(feature = "tsrx")]
 #[test]
@@ -560,12 +560,16 @@ fn tsrx_documents_are_checked_like_any_file() {
         &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
     );
     let view = project.path("src/View.tsrx");
-    let text = "import { count } from \"./state\";\n\nexport function View(props) @{\n  const kind = props.kind;\n  <section data-class={count}>\n    @switch (kind) {\n      @case 1: {\n        <b title={props.title}>one</b>\n      }\n      @case 2: {\n        <i>two</i>\n      }\n    }\n  </section>\n}\n";
+    let text = "import { count } from \"./state\";\n\nexport function View(props) @{\n  const kind = props.kind; const label = props.label;\n  <section data-class={count} title={label}>\n    @switch (kind) {\n      @case 1: {\n        <b title={props.title}>one</b>\n      }\n      @case 2: {\n        <i>two</i>\n      }\n    }\n  </section>\n}\n";
     client.open(&view, text);
     let diagnostics = client.wait_diagnostics(&uri(&view));
     assert_eq!(
         codes(&diagnostics),
-        ["solid/no-accessor-as-prop", "solid/reactivity"],
+        [
+            "solid/no-accessor-as-prop",
+            "solid/reactivity",
+            "solid/reactivity"
+        ],
         "{diagnostics:?}"
     );
     // The imported signal, with the declaration it read (the import was loaded first).
@@ -579,31 +583,42 @@ fn tsrx_documents_are_checked_like_any_file() {
     );
     // `kind` in the discriminant, once (the lowering reads it in each case's `===`).
     assert_eq!(
-        diagnostics[1]["range"],
+        diagnostics[2]["range"],
         json!({ "start": { "line": 5, "character": 13 }, "end": { "line": 5, "character": 17 } })
     );
+    // No fix there: each case's test is a prop of a generated `<Match>`, a component (#241).
+    let action = |client: &mut Client, diagnostic: &Value| {
+        client.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri(&view) },
+                "range": diagnostic["range"],
+                "context": { "diagnostics": [diagnostic] },
+            }),
+        )
+    };
+    let actions = action(&mut client, &diagnostics[2]);
+    assert!(
+        actions.as_array().is_none_or(|actions| actions.is_empty()),
+        "{actions}"
+    );
 
-    // Its fix, as a code action, reloads as TSRX and clears it.
-    let actions = client.request(
-        "textDocument/codeAction",
-        json!({
-            "textDocument": { "uri": uri(&view) },
-            "range": diagnostics[1]["range"],
-            "context": { "diagnostics": [diagnostics[1]] },
-        }),
+    // `label` on the `<section>`: no fix either, the module is not closed (the generated
+    // `<Switch>` and `<Match>` are names it does not bind, #241). Read where it is used by
+    // hand, it clears.
+    let actions = action(&mut client, &diagnostics[1]);
+    assert!(
+        actions.as_array().is_none_or(|actions| actions.is_empty()),
+        "{actions}"
     );
-    assert_eq!(actions.as_array().unwrap().len(), 1, "{actions}");
-    let fixed = apply_edits(
-        text,
-        actions[0]["edit"]["documentChanges"][0]["edits"]
-            .as_array()
-            .unwrap(),
-    );
-    assert!(fixed.contains("@switch (props.kind) {"), "{fixed}");
+    let fixed = text.replace("title={label}>", "title={props.label}>");
     client.change(&view, None, &fixed);
     let published = client.take_published();
     assert_eq!(published.len(), 1, "{published:?}");
-    assert_eq!(codes(&published[0].1), ["solid/no-accessor-as-prop"]);
+    assert_eq!(
+        codes(&published[0].1),
+        ["solid/no-accessor-as-prop", "solid/reactivity"]
+    );
 
     // Hover: an authored attribute's facts, and the imported binding's kind.
     let found = hover(&mut client, &view, 7, 20);
@@ -671,7 +686,7 @@ fn tsrx_documents_are_checked_like_any_file() {
     client.change(&view, None, &fixed);
     assert_eq!(
         codes(&client.take_published()[0].1),
-        ["solid/no-accessor-as-prop"]
+        ["solid/no-accessor-as-prop", "solid/reactivity"]
     );
     client.shutdown();
 }
