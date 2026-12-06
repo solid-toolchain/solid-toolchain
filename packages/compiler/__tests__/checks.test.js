@@ -217,11 +217,13 @@ const app = <Counter />;
       filename: "counter.tsx",
       rules: { "solid/no-write-in-pure-computation": "error" }
     });
+    // In the client development build (the only one that throws), `setCount(1)`
+    // throws REACTIVE_WRITE_IN_OWNED_SCOPE, so the memo is never created and its
+    // write never runs: only the first write is reported.
     expect(diagnostics.map((d) => [d.code, d.severity, source.slice(d.start, d.end)])).toEqual([
-      ["solid/no-write-in-pure-computation", "error", "setCount(1)"],
-      ["solid/no-write-in-pure-computation", "error", "setCount(2)"]
+      ["solid/no-write-in-pure-computation", "error", "setCount(1)"]
     ]);
-    expect(diagnostics.map((d) => d.suggestions)).toEqual([[], []]);
+    expect(diagnostics.map((d) => d.suggestions)).toEqual([[]]);
   });
 
   test("rules select and set the level", () => {
