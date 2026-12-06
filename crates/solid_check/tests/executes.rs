@@ -286,6 +286,89 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "export function App() { void \"@a\"; return <p />; }\nboom();",
         &["a U U"],
     ),
+    // Ruling L: an importer rendering an export implies the module loaded; what only another
+    // module's code does at the top level (reading, calling, constructing an import's value)
+    // does not stop the export. What the module itself evaluates still does.
+    (
+        "L a call of an import's call, given a component",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nexport const R = createX('/r')({ component: C, loader: async () => { throw 0; } });",
+        &["a P P"],
+    ),
+    (
+        "L reads, members, conversions, tags, new and patterns of imports' values",
+        "import { f, ns as other } from 'lib';\nimport * as theme from './theme';\nconst a = f; const b = theme.colors.gray[600]; const c = `${theme.rgb(theme.hex(theme.colors.gray[400]))}`;\nconst d = other.css`x ${1}`; const e = new other.Thing({ k: [1] }); const { g, h } = f(); const [i] = other.pair();\nconst j = f().handler(() => 1)?.next?.(\"s\");\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a P P"],
+    ),
+    (
+        "L a member call of a module const holding an import's value",
+        "import preview from './preview';\nconst meta = preview.meta({ title: 'x' });\nexport default meta;\nexport const Basic = meta.story({ render: () => <p /> });\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a P P"],
+    ),
+    (
+        "L twin: a module let holding an import's value is not followed",
+        "import preview from './preview';\nlet meta = preview.meta({ title: 'x' });\nexport const Basic = meta.story({});\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a U U"],
+    ),
+    (
+        "L twin: a module const holding an import's value, read before its declaration",
+        "import preview from './preview';\nexport const Basic = meta.story({});\nconst meta = preview.meta({ title: 'x' });\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a U U"],
+    ),
+    (
+        "L twin: a visible throw at the top level",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nexport const R = createX('/r')({ component: C });\nnull.x;",
+        &["a U U"],
+    ),
+    (
+        "L twin: a throw statement at the top level",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nconst R = createX();\nthrow new Error();",
+        &["a U U"],
+    ),
+    (
+        "L twin: an argument calling a local helper that throws",
+        "import { createX } from './x';\nconst t = () => { throw 0; };\nexport function C() { void \"@a\"; return <p />; }\nexport const R = createX({ component: C, value: t() });",
+        &["a U U"],
+    ),
+    (
+        "L twin: an argument read in its temporal dead zone",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nexport const R = createX({ component: C, value: late });\nconst late = 1;",
+        &["a U U"],
+    ),
+    (
+        "L twin: a global the server lacks, passed",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nexport const R = createX(document.title);",
+        &["a U U"],
+    ),
+    (
+        "L a call of a module const holding an import's result",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nconst made = createX();\nmade();",
+        &["a P P"],
+    ),
+    (
+        "L twin: a call of a module let holding an import's result",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nlet made = createX();\nmade();",
+        &["a U U"],
+    ),
+    (
+        "L twin: a computed member under a key the module converts",
+        "import { theme } from './theme';\nconst key = { toString() { throw 0; } };\nexport function C() { void \"@a\"; return <p />; }\nconst v = theme[key];",
+        &["a U U"],
+    ),
+    (
+        "L twin: a conversion of a local value",
+        "import { theme } from './theme';\nconst o = { toString() { throw 0; } };\nexport function C() { void \"@a\"; return <p />; }\nconst v = `${o}`;",
+        &["a U U"],
+    ),
+    (
+        "L twin: Solid's own call at the top level is not foreign (useContext throws there in dev)",
+        "import { useContext, createContext } from 'solid-js';\nconst Ctx = createContext();\nexport function C() { void \"@a\"; return <p />; }\nuseContext(Ctx);",
+        &["a U U"],
+    ),
+    (
+        "L: the module body's own sites after a foreign call still wait for it",
+        "import { createX } from './x';\nfunction Row() { void \"@a\"; return null; }\ncreateX();\nconst view = <Row />;",
+        &["a U U"],
+    ),
     // S3: the function is never invoked.
     (
         "S3 a function never called",
@@ -733,6 +816,77 @@ fn section_s_rows_against_executes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Ruling L never contradicts the dead-code fact (D2, `Modes::load`): where the module's top
+/// level certainly throws at load (a member of a literal `null`, a `throw`, a call of a local
+/// function that never completes), after a foreign call or not, the dead-code fact says its
+/// exports never run, and `executes` does not prove them; without the throw, neither claims.
+#[test]
+fn ruling_l_agrees_with_dead_code() {
+    struct Agree;
+    impl Check for Agree {
+        fn rule(&self) -> &'static str {
+            "test/executes-dead"
+        }
+        fn description(&self) -> &'static str {
+            "dead and executes at the marker"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let start = cx.source().find("\"@a\"").unwrap() as u32;
+            let span = Span::new(start, start + 4);
+            let mut found = Vec::new();
+            for build in [Build::Client, Build::Server] {
+                let dead = if cx.dead(span, build) { "dead" } else { "-" };
+                let proven = if cx.executes(span, build) == Exec::Proven {
+                    "P"
+                } else {
+                    "U"
+                };
+                found.push(format!("{dead} {proven}"));
+            }
+            cx.report(span, found.join(" | "), Vec::new());
+        }
+    }
+    let head = "import { createX } from './x';\nexport function App() { void \"@a\"; return <p />; }\nexport const R = createX('/r')({ path: 1 });\n";
+    let cases = [
+        ("null.x", "null.x;", "dead U | dead U"),
+        ("throw", "throw new Error('load');", "dead U | dead U"),
+        (
+            "a local function that never completes",
+            "function boom() { throw new Error('load'); }\nboom();",
+            "dead U | dead U",
+        ),
+        ("control: nothing throws", "", "- P | - P"),
+    ];
+    let mut failures = Vec::new();
+    for (name, tail, expected) in cases {
+        for source in [
+            format!("{IMPORTS}{head}{tail}"),
+            // The throw before the foreign call too.
+            format!("{IMPORTS}{tail}\n{head}"),
+        ] {
+            let allocator = Allocator::default();
+            let module =
+                solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+            let options = AnalysisOptions::default();
+            let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+            let found: Vec<String> = solid_check::run(
+                &module,
+                &facts,
+                None,
+                &options,
+                &[RuleSetting::new(&Agree, Severity::Warning)],
+            )
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+            if found != [expected] {
+                failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The answers never depend on the order they are asked in: the same span asked server first,
 /// then client, then again.
 #[test]
@@ -780,6 +934,39 @@ fn answers_do_not_depend_on_order() {
         "{messages:?}"
     );
     assert!(messages.contains(&"a P P".to_owned()), "{messages:?}");
+}
+
+/// Ruling L costs a step per module-level node and one memoized walk per chain: linear in the
+/// number of foreign top-level calls, members and chains, and in a chain's length
+/// (`Items::root`).
+#[test]
+fn foreign_top_level_calls_are_linear() {
+    assert_linear(
+        "foreign top-level calls, members and chains",
+        128,
+        |n| {
+            let mut source = String::from(
+                "import { createX } from './x';\nimport * as theme from './theme';\nexport function App() { void \"@a\"; return <p />; }\n",
+            );
+            for index in 0..n {
+                source.push_str(&format!(
+                    "export const R{index} = createX('/r{index}')({{ component: App, color: `${{theme.rgb(theme.colors.gray[{index}])}}` }}).a.b.c(() => {index});\n"
+                ));
+            }
+            // One chain as long as a quarter of n (the depth gate bounds a chain: past it the
+            // module is opaque): each member asks for its object's root, memoized.
+            source.push_str("export const chain = createX()");
+            for index in 0..n / 4 {
+                source.push_str(&format!(".m{index}"));
+            }
+            source.push_str(";\n");
+            source
+        },
+        |source| {
+            let found = answers(source);
+            assert_eq!(found, ["a P P"]);
+        },
+    );
 }
 
 /// The anchors and the getters cost a step per pattern, prop and child, and a binary search per

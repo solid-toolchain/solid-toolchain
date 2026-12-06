@@ -17,7 +17,25 @@
 //!      an importer renders it, after the module's own code completed, which is required
 //!      (a module that may throw at load exports nothing anyone calls); its reads of the
 //!      module's bindings are then initialized. An import cycle that calls it during the
-//!      module's evaluation is the unseen caller's;
+//!      module's evaluation is the unseen caller's. Ruling L: an importer rendering it implies
+//!      the module loaded, so the module's own steps that run only another module's code
+//!      (reading an import, a member of its value, calling, constructing or tagging with it,
+//!      calling what such a call returns, converting or destructuring such a value, directly or
+//!      through a module `const` holding it:
+//!      `Oracle::first_abrupt_loaded`, with `Oracle::foreign` naming the imports that are not
+//!      Solid's) do not stop it. What the module evaluates itself, in its own order, is judged
+//!      as ever: an argument's own steps (an object literal, a function literal created, a
+//!      literal, a local read or call), and a visible local hazard in that order (`null.x`, a
+//!      `throw` statement, a local helper that throws, a temporal dead zone, a global the build
+//!      lacks) still stops it. Whatever another module does with what this module hands it is
+//!      ruling L's too, not judged: a function literal it calls (`foreign(() => { throw … })`,
+//!      or the result of a foreign call calling it), an object literal's getter, `toString` or
+//!      `valueOf` it runs, a tagged template's substitution its tag converts, a missing export
+//!      it calls. Where that throws, the module never loads and nothing renders the export: the
+//!      `Proven` is vacuous, never observed false, like an export no importer imports. A module
+//!      importing Solid through a barrel of its own is foreign the same way (the exemption of
+//!      Solid's own packages is caution, not this premise's boundary). Premise gap: an import
+//!      cycle reaching an import before its module initialized it;
 //!    - a local component (a function a tag of this module renders, `Role::Render`, that does
 //!      not escape, neither `async` nor a generator nor in a derived class's constructor) from
 //!      a render site that runs: Solid 2.0.4's `createComponent` calls it at once, in both
@@ -387,8 +405,13 @@ impl Executes {
     ) -> Self {
         let mut chains = Chains::new(calls);
         chains.enter(FnId::MODULE, None, completion, oracle, ask);
-        // The exported components, once the module's own code completes.
-        if chains.first(FnId::MODULE).is_none() {
+        // The exported components, once the module's own code completes: as far as this module
+        // shows, what other modules' code does at its top level aside (ruling L).
+        let loaded = chains.first(FnId::MODULE).is_none()
+            || oracle
+                .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
+                .is_none();
+        if loaded {
             for id in calls.ids() {
                 solid_kernel::work::tick();
                 let info = calls.get(id);
