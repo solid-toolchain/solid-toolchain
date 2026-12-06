@@ -168,6 +168,17 @@ fn component_setup() {
         ),
         ["setS('a', 2)"]
     );
+    // Given children: the closing tag is part of the element, no use that hands `C` on; an
+    // export does (another module may render it from a cleanup: silent).
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nfunction C(props) { setN(1); return <p>{props.children}</p>; }\nconst root = <div><C>x</C></div>;"
+        ),
+        ["setN(1)"]
+    );
+    none(
+        "const [n, setN] = createSignal(0);\nfunction C(props) { setN(1); return <p>{props.children}</p>; }\nconst root = <div><C>x</C></div>;\nexport { C };",
+    );
     let source = format!(
         "{IMPORTS}function C() {{ const [s, setS] = createStore({{ a: 1 }}); setS('a', 2); return <p />; }}\nconst root = <C />;"
     );

@@ -343,6 +343,30 @@ const PROBES: &[(&str, &str)] = &[
         "SR setInterval control",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetInterval(() => { state.count = 1; }, 10);\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // A local component given children (`<Child>x</Child>`): its closing tag is part of its
+    // element, so the component is an entry of executes (research F1) and its timer's
+    // registration runs. Twins a token apart: self-closing (reported), never rendered and under
+    // `<Show when={false}>` (silent: the write never runs).
+    (
+        "CT local component given children, by name",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst Child = (props) => { const tick = () => { state.count = 1; }; setTimeout(tick); return <p>{props.children}</p>; };\nexport const App = () => <div><Child>x</Child></div>;\nexport const result = () => state.count;",
+    ),
+    (
+        "CT local component given children, literal",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst Child = (props) => { setTimeout(() => { state.count = 1; }); return <p>{props.children}</p>; };\nexport const App = () => <div><Child>x</Child></div>;\nexport const result = () => state.count;",
+    ),
+    (
+        "CT self-closing twin",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst Child = (props) => { const tick = () => { state.count = 1; }; setTimeout(tick); return <p>{props.children}</p>; };\nexport const App = () => <div><Child /></div>;\nexport const result = () => state.count;",
+    ),
+    (
+        "CT given children, never rendered",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst Child = (props) => { const tick = () => { state.count = 1; }; setTimeout(tick); return <p>{props.children}</p>; };\nexport const App = () => <div>{[].map(() => <Child>x</Child>)}</div>;\nexport const result = () => state.count;",
+    ),
+    (
+        "CT given children, under Show when false",
+        "import { createStore, Show } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst Child = (props) => { const tick = () => { state.count = 1; }; setTimeout(tick); return <p>{props.children}</p>; };\nexport const App = () => <Show when={false}><Child>x</Child></Show>;\nexport const result = () => state.count;",
+    ),
     (
         "SR requestAnimationFrame",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nrequestAnimationFrame(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
@@ -361,6 +385,9 @@ const REPORTED: &[&str] = &[
     "SR write, then flush",
     "SR same value control",
     "SR setInterval control",
+    "CT local component given children, by name",
+    "CT local component given children, literal",
+    "CT self-closing twin",
 ];
 
 /// The rule's report texts on `source`, as unchecked JavaScript in the client build.
