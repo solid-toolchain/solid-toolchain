@@ -63,7 +63,9 @@
 //! - `window` and `document`, read where no binding declares them: objects in the client
 //!   build, which renders into a browser document. Not folded in the server build: the
 //!   runtime may define them (a DOM shim, Deno 1's `window`), and the compile, whose
-//!   server-function check reads these answers, does not know the runtime.
+//!   server-function check reads these answers, does not know the runtime. Except `document`
+//!   under [`ServerDom::Absent`] (ruling U, a premise the caller takes): absent in the server
+//!   build, so `typeof document` is `"undefined"` there.
 //! - `import.meta.env.SSR` (`true` in the server build, `false` in the client build) only
 //!   where the host attests Vite replaces it so ([`MetaEnv`]: `RenderConfig::vite_env`), and
 //!   `import.meta.env.DEV`/`PROD` only where it also knows `dev`; written as a static member
@@ -429,6 +431,21 @@ pub struct MetaEnv {
     pub dev: Option<bool>,
 }
 
+/// What the server build's global object holds of a DOM, under a premise the caller takes
+/// (research gaps-server-rules D, ruling U).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServerDom {
+    /// Not known: a shim, an import or the deployment may define `document` (no fold).
+    #[default]
+    Unknown,
+    /// No `document`: the host attests that the server installs no DOM shim, unseen code
+    /// installs none (ruling U), and the module itself visibly installs none
+    /// ([`crate::intrinsics::Intrinsics::dom_global_intact`]). No server runtime Solid 2.0.4
+    /// publishes a condition for defines it (Node, Bun, Deno, workerd). `window` and the others
+    /// are not covered: Deno 1 defines `window`, and other runtimes the rest (#88).
+    Absent,
+}
+
 impl MetaEnv {
     /// Whether the host attests any flag.
     fn any(self) -> bool {
@@ -459,14 +476,22 @@ impl Modes {
         imports: &Imports,
         values: Option<&Values>,
     ) -> Modes {
-        Modes::find_with(program, scoping, imports, values, None, MetaEnv::default())
+        Modes::find_with(
+            program,
+            scoping,
+            imports,
+            values,
+            None,
+            MetaEnv::default(),
+            ServerDom::Unknown,
+        )
     }
 
     /// [`Modes::find`], with `outside` answering for the module's other imports (a project
     /// host's exported constants, [`crate::values::Exported`], and a re-exported `isServer`,
-    /// [`Outside::reexports_is_server`]) in both builds, and `env` the flags of
-    /// `import.meta.env` the host attests: `values`, when given, must have been found with the
-    /// same `outside`.
+    /// [`Outside::reexports_is_server`]) in both builds, `env` the flags of `import.meta.env` the
+    /// host attests, and `dom` the premise on the server's `document` ([`ServerDom`]): `values`,
+    /// when given, must have been found with the same `outside`.
     pub fn find_with(
         program: &Program<'_>,
         scoping: &Scoping,
@@ -474,6 +499,7 @@ impl Modes {
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
         env: MetaEnv,
+        dom: ServerDom,
     ) -> Modes {
         Modes::find_inner(
             program,
@@ -579,11 +605,13 @@ impl Modes {
                 server: false,
                 outside,
                 env,
+                dom,
             };
             let server = Bound {
                 server: true,
                 outside,
                 env,
+                dom,
             };
             per_build = [
                 Values::find(program, scoping, imports, Some(&client), false),
@@ -797,11 +825,13 @@ fn is_server_namespace(import: &Import) -> bool {
 
 /// What one build binds ([`Outside`]), with the host's answers for the other imports (an
 /// exported constant is the same in every build: its exporting module folded it with no
-/// build bound) and the flags of `import.meta.env` it attests.
+/// build bound), the flags of `import.meta.env` it attests and the premise on the server's
+/// `document`.
 struct Bound<'o> {
     server: bool,
     outside: Option<&'o dyn Outside>,
     env: MetaEnv,
+    dom: ServerDom,
 }
 
 impl Outside for Bound<'_> {
@@ -818,6 +848,7 @@ impl Outside for Bound<'_> {
     fn global(&self, name: &str) -> Option<Global> {
         match name {
             "window" | "document" if !self.server => Some(Global::Object),
+            "document" if self.dom == ServerDom::Absent => Some(Global::Absent),
             _ => None,
         }
     }

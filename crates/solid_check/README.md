@@ -137,7 +137,26 @@ what guarantees a check is read-only.
   `Object.prototype` defines nothing a fact calls absent. `CheckCx::intrinsics()`
   (`cx/intrinsics.rs`, a cell; no rule reads it yet): F4, `solid_semantic::intrinsics`, which
   built-in groups the module may replace or observe and whether it is opaque; a module too
-  deep to walk is `Intrinsics::unknown()` (nothing intact).
+  deep to walk is `Intrinsics::unknown()` (nothing intact). `Intrinsics::dom_global_intact(name)`
+  (gaps-server-rules E): whether the module visibly installs or replaces `document`, `window`
+  or another DOM global (a write of the global or of a member named so on any receiver, an
+  object key, a string naming it, `Object.assign`/`defineProperty` on anything not fresh, code
+  from a string); reaching the global object alone does not count.
+- `CheckCx::server_dom()`, `CheckCx::modes_without_document()` and
+  `CheckCx::reach_without_document(span)` (`cx/server_dom.rs`, gaps-server-rules D, ruling U):
+  `ServerDom::Absent` only where the host attests no DOM on the server
+  (`RenderConfig::server_installs_dom` known `false`), the module is not a test runner's, and
+  `dom_global_intact("document")`; the mode facts under it fold `typeof document` to
+  `"undefined"` in the server build (`Modes::find_with`'s `ServerDom`), with the call graph on
+  those answers. Elsewhere, or in a module that reads no global `document`, they are
+  `CheckCx::modes`' slot and `CheckCx::reach`. A second walk only where the premise holds and
+  something asks; `CheckCx::modes` and `CheckCx::reach` never take the premise.
+  `solid_equiv`'s `server_dom` runs each shape and its twin on Node. No rule reads it yet.
+- `CheckCx::caught(span)` (`cx/caught.rs`, gaps-server-rules F, ruling T): whether a throw at
+  the node is handled by a `try` of its own function (a `catch` that may complete without
+  throwing, or a `finally` that may jump), with no function boundary between (a function's
+  body and parameters, a class's instance fields); `None` above the depth gate. One walk on
+  first use, ranges, binary search (`solid_semantic::caught`). No rule reads it yet.
 - `fix::remove_property(module, properties, index, plain)`: an object literal's property with
   the comma that separates it (its own comma when it has one, else the one before it unless a
   comment stands between, which then stays as a trailing comma), under the same comment

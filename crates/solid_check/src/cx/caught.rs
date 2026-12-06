@@ -1,0 +1,29 @@
+//! Caught locally (`solid_semantic::caught`, research gaps-server-rules F, ruling T):
+//! [`CheckCx::caught`].
+
+use std::cell::OnceCell;
+
+use solid_kernel::Span;
+use solid_semantic::caught::Caught;
+
+use crate::CheckCx;
+
+pub(crate) type Cells = OnceCell<Option<Caught>>;
+
+impl CheckCx<'_, '_> {
+    /// Whether a throw at `span` is handled by a `try` of its own function, with no function
+    /// boundary between (`solid_semantic::caught::Caught`): `Some(true)` caught, `Some(false)`
+    /// not caught there, `None` above the depth gate ([`CheckCx::depth`]). One walk of the
+    /// module, on first use.
+    pub fn caught(&self, span: Span) -> Option<bool> {
+        self.shared
+            .caught
+            .get_or_init(|| {
+                self.depth()
+                    .is_ok()
+                    .then(|| Caught::find(&self.module.program))
+            })
+            .as_ref()
+            .map(|caught| caught.at(span.start))
+    }
+}

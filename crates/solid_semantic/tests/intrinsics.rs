@@ -1666,3 +1666,113 @@ fn a_function_given_to_n_timers_is_linear() {
         |source: &String| measure(source),
     );
 }
+
+/// The DOM globals (`Intrinsics::dom_global_intact`, gaps-server-rules E): each route that may
+/// install `document` on the global object, its one-token twin that does not, and the routes
+/// that only reach the global object (intact). `solid_equiv`'s `server_dom` runs the same
+/// shapes on Node.
+#[test]
+fn dom_globals_installed() {
+    let rows: &[(&str, bool)] = &[
+        // Reaching the global object installs nothing.
+        ("document.title;", true),
+        ("const g = globalThis; g.foo = 1;", true),
+        ("globalThis.foo = 1;", true),
+        ("globalThis.documen = {};", true),
+        ("window.addEventListener('x', () => {});", true),
+        ("export const f = () => typeof document;", true),
+        ("import g from './g'; g.documen = {};", true),
+        ("import g from './g'; f(g);", true),
+        ("const doc = document; doc.title = 'x';", true),
+        ("const { document: d } = globalThis; d.title;", true),
+        ("import x from './document-title'; x();", true),
+        ("export * from './document';", true),
+        ("const m = import('./document');", true),
+        ("throw new Error('documentation');", true),
+        ("const s = 'documents';", true),
+        ("const o = { documen: 1 };", true),
+        // A write of the global, or of a member named so on any receiver.
+        ("document = {};", false),
+        ("delete globalThis.document;", false),
+        ("globalThis.document = {};", false),
+        ("window.document = {};", false),
+        ("global.document ??= {};", false),
+        ("import g from './g'; g.document = {};", false),
+        ("(globalThis as any).document = {};", false),
+        ("globalThis['document'] = {};", false),
+        ("const k = 'document'; globalThis[k] = {};", false),
+        ("export function f(k) { globalThis[k] = {}; }", false),
+        ("({ a: globalThis.document } = { a: {} });", false),
+        ("for (globalThis.document of [{}]);", false),
+        ("globalThis.document++;", false),
+        (
+            "export const A = (p) => <div prop:document={p.x} />;",
+            false,
+        ),
+        // Route 5: every name.
+        ("Object.assign(globalThis, { a: {} });", false),
+        (
+            "Object.defineProperty(globalThis, 'document', { value: {} });",
+            false,
+        ),
+        ("Reflect.set(globalThis, 'document', {});", false),
+        ("Object.prototype.document = {};", false),
+        ("Object.setPrototypeOf(globalThis, {});", false),
+        // An object literal's key: a patch an unseen `assign` may copy.
+        (
+            "import { assign } from 'lodash'; assign(globalThis, { document: {} });",
+            false,
+        ),
+        // Code from a string.
+        ("eval('1');", false),
+        ("new Function('return 1')();", false),
+        ("export const f = (c) => setTimeout(c);", false),
+        ("const F = (() => {}).constructor;", false),
+        (
+            "import vm from 'node:vm'; vm.runInThisContext('globalThis.document = {}');",
+            false,
+        ),
+        (
+            "import vm from 'node:vm'; vm.runInThisContext(`document = {}`);",
+            false,
+        ),
+        ("export const m = (s) => import(s);", false),
+    ];
+    let failures: Vec<String> = rows
+        .iter()
+        .filter(|(source, intact)| find(source).dom_global_intact("document") != *intact)
+        .map(|(source, intact)| format!("intact={intact} expected: {source}"))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Reaching the global object still makes the module opaque for the groups.
+    let reached = find("const g = globalThis;");
+    assert!(reached.opaque() && reached.dom_global_intact("document"));
+    // `with` (a classic script's): every name.
+    assert!(!find_in("probe.js", "with ({}) {}").dom_global_intact("document"));
+    // A classic script's top-level `var` or function is the global object's.
+    assert!(!find_in("probe.js", "var document = {};").dom_global_intact("document"));
+    assert!(!find_in("probe.js", "function window() {}").dom_global_intact("window"));
+    assert!(find_in("probe.js", "var documen = {};").dom_global_intact("document"));
+    // Each name apart: a write of `window` leaves `document` intact.
+    let window = find("globalThis.window = {};");
+    assert!(!window.dom_global_intact("window") && window.dom_global_intact("document"));
+    // A name outside the list is never intact; nothing is in an unknown module.
+    assert!(!find("").dom_global_intact("Element"));
+    assert!(!Intrinsics::unknown().dom_global_intact("document"));
+}
+
+#[test]
+fn n_strings_naming_dom_globals_are_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, n strings of 20 words",
+        500,
+        |n| {
+            let mut source = String::new();
+            for _ in 0..n {
+                source.push_str("f('documents windows selfish alerts navigators caches');\n");
+            }
+            source
+        },
+        |source: &String| find(source).dom_global_intact("document"),
+    );
+}

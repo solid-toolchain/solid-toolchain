@@ -102,6 +102,27 @@
 //!   string holding `script:` (a `javascript:` URL), `<script`, or the tag name `script`
 //!   (case, white space and control characters ignored).
 //!
+//! **The DOM globals** ([`Intrinsics::dom_global_intact`], gaps-server-rules E): whether the
+//! module may install or replace one of [`INSTALLABLE`] (`document`, `window`, ...) on the global
+//! object, for a rule that claims a read of one throws where no DOM is installed. Unlike the
+//! groups, reaching the global object does not count: holding `globalThis`, `window` or an
+//! imported global object, passing it on, or reading its members installs nothing (an unseen
+//! callee that writes it is the premise's, ruling U). A name is not intact when:
+//!
+//! - it is written or deleted as a global (`document = …`), or declared in a possible classic
+//!   script (whose top-level `var` and function are the global object's);
+//! - a member named so is written on any receiver, in any write position, or by `prop:` on an
+//!   element (`globalThis.document = …`, `g.document ??= …` on an imported `g`), or it is an
+//!   object literal's key (a patch an unseen `assign` may copy);
+//! - a string the module spells names it as a word (code a module may evaluate: `vm`'s
+//!   `runInThisContext("document = …")`);
+//!
+//! and every name is not intact on route 5 (`Object.assign(globalThis, …)`,
+//! `Object.defineProperty(globalThis, …)`, `g[k] = …`, a prototype written: the global object
+//! inherits `Object.prototype`) and wherever the module runs code from a string (the second
+//! list of [`Intrinsics::opaque`], and `eval`, `Function`, a member `eval`, `Function`,
+//! `constructor` or `getFunction`, a `with` statement).
+//!
 //! **Not a replacement**: calling or reading a built-in (`setTimeout(fn)`, `[1, 2].map(f)`,
 //! `el.addEventListener("click", f)`, `document.body`); an object's own method of an unrelated
 //! name; a computed member read (`w[k]`, or a computed destructuring key `const { [k]: v } = w`:
@@ -226,6 +247,22 @@ const GLOBAL_ROUTES: &str =
 /// Members that are, or hand out, a window or `Function`.
 const MEMBER_ROUTES: &str = "Function composedPath constructor contentWindow defaultView eval \
     getFunction getThis opener prepareStackTrace view";
+/// The routes of [`GLOBAL_ROUTES`] and [`MEMBER_ROUTES`] that run code from a string (the others
+/// only reach the global object).
+const CODE_ROUTES: &str = "Function constructor eval getFunction";
+/// The globals [`Intrinsics::dom_global_intact`] answers for: a DOM's, absent from a server
+/// runtime with no DOM installed (some runtime defines all but `document`: #88).
+pub const INSTALLABLE: [&str; 9] = [
+    "alert",
+    "caches",
+    "document",
+    "localStorage",
+    "location",
+    "navigator",
+    "self",
+    "sessionStorage",
+    "window",
+];
 /// Members that parse markup or run code from a string, however they are used.
 const CODE_MEMBERS: &str = "createContextualFragment execCommand innerHTML insertAdjacentHTML \
     outerHTML parseFromString parseHTMLUnsafe setHTMLUnsafe srcdoc write writeln";
@@ -257,6 +294,21 @@ fn handler(name: &str) -> bool {
 fn starts_on(name: &str) -> bool {
     name.get(..2)
         .is_some_and(|on| on.eq_ignore_ascii_case("on"))
+}
+
+/// The bit of [`INSTALLABLE`]' `name` in [`Intrinsics::installed`].
+fn dom_bit(name: &str) -> Option<u16> {
+    let index = INSTALLABLE.iter().position(|global| *global == name)?;
+    Some(1 << index)
+}
+
+/// Whether `text` holds `name` as a word (no identifier character on either side).
+fn names_word(text: &str, name: &str) -> bool {
+    solid_kernel::work::add(text.len());
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+    text.match_indices(name).any(|(at, _)| {
+        !word(text[..at].chars().next_back()) && !word(text[at + name.len()..].chars().next())
+    })
 }
 
 /// What [`Scan::text`] looks for in a string, as bits of [`Text::found`].
@@ -395,6 +447,8 @@ pub struct Intrinsics {
     /// A member named `toString`, `valueOf` or `toJSON` written on any receiver, or a key the
     /// module does not spell (the scan's `stringifier_written` and `json_written`).
     stringifier: bool,
+    /// The [`INSTALLABLE`] the module may install or replace, by [`dom_bit`].
+    installed: u16,
 }
 
 impl Intrinsics {
@@ -423,6 +477,7 @@ impl Intrinsics {
             written: FxHashSet::default(),
             folds: RefCell::default(),
             spelled_targets: FxHashSet::default(),
+            specifier: None,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -434,6 +489,10 @@ impl Intrinsics {
             }
             if shadows(scoping, symbol) {
                 let name = scoping.symbol_name(symbol);
+                // A classic script's top-level `var` or function is the global object's.
+                if scan.script {
+                    scan.install(name);
+                }
                 for group in Builtin::ALL {
                     if group.global(name) {
                         scan.touch(group);
@@ -463,7 +522,7 @@ impl Intrinsics {
             || (!scan.stringified.is_empty()
                 && (scan.stringifier_written || !scan.stringified.iter().all(function)))
         {
-            scan.found.opaque = true;
+            scan.opaque();
         }
         scan.found.stringifier = scan.stringifier_written || scan.json_written;
         scan.found
@@ -476,7 +535,16 @@ impl Intrinsics {
             touched: ALL,
             opaque: true,
             stringifier: true,
+            installed: u16::MAX,
         }
+    }
+
+    /// Whether the module visibly installs or replaces the global `name` ([module
+    /// documentation](self), "The DOM globals"): `false` when it may, and for a name not in
+    /// [`INSTALLABLE`]. Reaching the global object alone ([`Intrinsics::opaque`]'s first list)
+    /// leaves it intact.
+    pub fn dom_global_intact(&self, name: &str) -> bool {
+        dom_bit(name).is_some_and(|bit| self.installed & bit == 0)
     }
 
     /// Whether the module may replace or observe `group`'s built-ins: `false` when it is
@@ -622,6 +690,8 @@ struct Scan<'s, 'a> {
     /// The targets (a member's span, or a global's) a direct `=`, `||=`, `&&=` or `??=` gives a
     /// string the module spells: any other write of a navigating name may be a URL.
     spelled_targets: FxHashSet<Span>,
+    /// The module specifier being visited (an import's or export's source): a path, not code.
+    specifier: Option<Span>,
 }
 
 /// The member a simple assignment target writes, through TypeScript's wrappers.
@@ -840,10 +910,26 @@ impl<'a> Scan<'_, 'a> {
         // or a function's `toString`.
         self.promise_written = true;
         self.stringifier_written = true;
+        // A key the module does not spell may be `document`, on the global object.
+        self.found.installed = u16::MAX;
     }
 
+    /// Code from a string: nothing is intact, the DOM globals included.
     fn opaque(&mut self) {
         self.found.opaque = true;
+        self.found.installed = u16::MAX;
+    }
+
+    /// The global object reached: no group is intact, but no DOM global is installed by it.
+    fn reach(&mut self) {
+        self.found.opaque = true;
+    }
+
+    /// `name` installed or replaced, if one of [`INSTALLABLE`].
+    fn install(&mut self, name: &str) {
+        if let Some(bit) = dom_bit(name) {
+            self.found.installed |= bit;
+        }
     }
 
     /// The binding `identifier` resolves to; `None` for a global.
@@ -924,6 +1010,7 @@ impl<'a> Scan<'_, 'a> {
                         self.touch(group);
                     }
                 }
+                self.install(name);
                 // On any receiver: an alias of the global object (`import g from "global"`).
                 self.promise_written |= name == "Promise";
                 self.stringifier_written |= name == "toString" || name == "valueOf";
@@ -949,8 +1036,10 @@ impl<'a> Scan<'_, 'a> {
 
     /// A member mentioned, read or written (routes 6, 7 and the opaque members).
     fn mention(&mut self, name: &str) {
-        if listed(MEMBER_ROUTES, name) || listed(CODE_MEMBERS, name) {
+        if listed(CODE_ROUTES, name) || listed(CODE_MEMBERS, name) {
             self.opaque();
+        } else if listed(MEMBER_ROUTES, name) {
+            self.reach();
         }
         if listed(CANCELLERS, name) {
             self.touch(Builtin::Timer);
@@ -963,6 +1052,11 @@ impl<'a> Scan<'_, 'a> {
     /// A string anywhere: code, or a timer's, listener's or observer's name.
     fn text(&mut self, text: &str) {
         self.summary(&Text::of(text));
+        for name in INSTALLABLE {
+            if names_word(text, name) {
+                self.install(name);
+            }
+        }
     }
 
     /// What a string [summarized](Text) is: code, or a timer's, listener's or observer's name.
@@ -1144,17 +1238,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             return;
         }
         let name = identifier.name.as_str();
-        if listed(GLOBAL_ROUTES, name)
-            || listed(LISTENERS, name)
+        if listed(CODE_ROUTES, name)
             || (listed(EVALUATORS, name) && !self.callees.contains(&identifier.span))
         {
             self.opaque();
+        } else if listed(GLOBAL_ROUTES, name) || listed(LISTENERS, name) {
+            self.reach();
         }
         self.mention(name);
         if reference.is_write() {
             if handler(name) {
-                self.opaque();
+                self.reach();
             }
+            self.install(name);
             self.promise_written |= name == "Promise";
             for group in Builtin::ALL {
                 if group.global(name) || (group == Builtin::Listener && handler(name)) {
@@ -1249,6 +1345,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if unary.operator == UnaryOperator::Delete {
             match unary.argument.get_inner_expression() {
                 Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
+                    self.install(identifier.name.as_str());
                     for group in Builtin::ALL {
                         if group.global(identifier.name.as_str()) {
                             self.touch(group);
@@ -1439,7 +1536,25 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         walk::walk_variable_declaration(self, declaration);
     }
 
+    fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {
+        self.specifier = Some(declaration.source.span);
+        walk::walk_import_declaration(self, declaration);
+    }
+
+    fn visit_export_from_declaration(&mut self, declaration: &ExportFromDeclaration<'a>) {
+        self.specifier = Some(declaration.source.span);
+        walk::walk_export_from_declaration(self, declaration);
+    }
+
+    fn visit_export_all_declaration(&mut self, declaration: &ExportAllDeclaration<'a>) {
+        self.specifier = Some(declaration.source.span);
+        walk::walk_export_all_declaration(self, declaration);
+    }
+
     fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
+        if let Expression::StringLiteral(literal) = expression.source.get_inner_expression() {
+            self.specifier = Some(literal.span);
+        }
         let specifier = match expression.source.get_inner_expression() {
             Expression::StringLiteral(literal) => literal.value.as_str(),
             Expression::TemplateLiteral(template) => {
@@ -1466,13 +1581,14 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_this_expression(&mut self, _: &ThisExpression) {
         if self.script {
-            self.opaque();
+            self.reach();
         }
     }
 
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
         // A string with a lone surrogate is taken for one that names everything.
         match literal.value.as_str() {
+            Some(text) if self.specifier == Some(literal.span) => self.summary(&Text::of(text)),
             Some(text) => self.text(text),
             None => {
                 self.text("setTimeout addEventListener Observer");
@@ -1501,6 +1617,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
         }
         walk::walk_property_key(self, key);
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        // A patch an unseen `assign` may copy onto the global object.
+        if let Some(name) = self.key_name(&property.key)
+            && let Some(name) = name.as_str()
+        {
+            self.install(name);
+        }
+        walk::walk_object_property(self, property);
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
@@ -1593,6 +1719,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                     self.touch(group);
                 }
             }
+            self.install(name);
             self.promise_written |= name == "Promise";
             self.stringifier_written |= name == "toString" || name == "valueOf";
             self.json_written |= name == "toJSON";
