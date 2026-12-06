@@ -311,7 +311,23 @@ fn a_prop_every_site_passes_as_one_constant() {
         ("setA(props.v);", "<Child v=\"seen\" {...props} />"),
         // An absent key `Object.prototype` holds: the prototype's.
         ("setA(props.toString);", "<Child />"),
-        // The props object written, aliased, merged or destructured first.
+        // The props object aliased first.
+        ("const p = props; setA(p.v);", "<Child v=\"seen\" />"),
+        // The value read is not `props.v` itself.
+        (
+            "setA(props.v + props.x);",
+            "<Child v=\"seen\" x={props.v} />",
+        ),
+    ] {
+        let source = module(child, app);
+        assert_eq!(reported(&source), ["createSignal(\"none\")"], "{source}");
+    }
+    // The props object written, merged or reassigned before the write, or read through a
+    // parameter's pattern: C1 does not follow them, but silent now (research F1, #267): a step
+    // before the write that the shared completion list does not prove completes (a call, a
+    // member write or read, `+`, a destructuring pattern), so the write is not proven to run.
+    // Recall losses: each write runs.
+    for (child, app) in [
         (
             "props.v = String(Math.random()); setA(props.v);",
             "<Child v=\"seen\" />",
@@ -320,7 +336,6 @@ fn a_prop_every_site_passes_as_one_constant() {
             "Object.assign(props, { v: props.x }); setA(props.v);",
             "<Child v=\"seen\" x={props.v} />",
         ),
-        ("const p = props; setA(p.v);", "<Child v=\"seen\" />"),
         (
             "Object.defineProperty(props, \"v\", { value: props.x }); setA(props.v);",
             "<Child v=\"seen\" x={props.v} />",
@@ -329,7 +344,6 @@ fn a_prop_every_site_passes_as_one_constant() {
             "const q = arguments[0]; q.v = q.x; setA(props.v);",
             "<Child v=\"seen\" x={props.v} />",
         ),
-        // The parameter itself reassigned, or shadowed by a `var` in a nested function.
         (
             "props = { v: String(Math.random()) }; setA(props.v);",
             "<Child v=\"seen\" />",
@@ -342,20 +356,12 @@ fn a_prop_every_site_passes_as_one_constant() {
             "arguments[0] = { v: props.x }; setA(props.v);",
             "<Child v=\"seen\" x={props.v} />",
         ),
-        // The value read is not `props.v` itself.
-        (
-            "setA(props.v + props.x);",
-            "<Child v=\"seen\" x={props.v} />",
-        ),
     ] {
-        let source = module(child, app);
-        assert_eq!(reported(&source), ["createSignal(\"none\")"], "{source}");
+        silent(&module(child, app));
     }
-    // A read through a parameter's pattern is the parameter's: not followed, reported as before.
-    let source = format!(
+    silent(&format!(
         "{SIGNAL}const [a, setA] = createSignal(\"none\");\nfunction Child({{ v }}) {{ setA(v); return <p />; }}\nexport function App(props) {{ return <div><Child v=\"seen\" /></div>; }}\n"
-    );
-    assert_eq!(reported(&source), ["createSignal(\"none\")"]);
+    ));
     // Also rendered by a row callback: each row its own value.
     let source = format!(
         "{SIGNAL}const [a, setA] = createSignal(\"none\");\nconst ROWS = [{{ v: \"seen\" }}, {{ v: \"seen\" }}];\nfunction Child(props) {{ setA(props.v); return <p />; }}\nexport function App(props) {{ return <div><Child v=\"seen\" />{{ROWS.map(Child)}}</div>; }}\n"
@@ -619,4 +625,173 @@ fn gated_on_the_project_s_graph() {
         asked(&ssr(), false, &source),
         (vec!["createSignal(null)".to_owned()], vec![])
     );
+}
+
+/// Issue #267 (the bank audit, S2): the docs' example with a throwing IIFE before the only
+/// write. M proves the write runs whenever the body does; `executes` (research F1) does not
+/// prove the body runs to it, so silent. Its calibration twin, the IIFE returning, still reports.
+#[test]
+fn a_write_after_a_throwing_iife_is_silent() {
+    let module = |iife: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ createSignal }} from \"solid-js\";\nconst [user, setUser] = createSignal(\"none\");\nfunction Profile(props) {{\n  try {{ {iife}; setUser(props.user); }} catch {{}}\n  return <p>{{props.user}}</p>;\n}}\nexport const App = (props) => <main><Profile user={{props.user}} /><b>{{user()}}</b></main>;\n"
+        )
+    };
+    silent(&module("(() => { throw 0; })()"));
+    assert_eq!(
+        reported(&module("(() => {})()")),
+        ["createSignal(\"none\")"]
+    );
+    // The client build: the rule's gate, whichever.
+    let client = RenderConfig {
+        build: Ok(Build::Client),
+        ..RenderConfig::UNKNOWN
+    };
+    for iife in ["(() => { throw 0; })()", "(() => {})()"] {
+        assert_eq!(
+            check(&module(iife), &client, Redirected::NONE),
+            Vec::<String>::new()
+        );
+    }
+}
+
+/// Research F1, section S: each row silent, beside a control the rule reports (the same write
+/// where it runs), so the silence is the row's. The rows M already decided stay silent; the
+/// abrupt predecessors (S2) are `executes`' (`a_write_after_a_throwing_iife_is_silent`).
+/// The runtime's verdicts: `solid_equiv`'s `tests/no_module_scope_reactive_primitive.rs`.
+#[test]
+fn section_s_rows_are_silent() {
+    let head = format!(
+        "{SIGNAL}import {{ Show }} from \"solid-js\";\nconst [a, setA] = createSignal(\"none\");\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction pass() {{ return 1; }}\n"
+    );
+    let app = "export function App(props) { return <div><Child v={props.v} /></div>; }";
+    let control = format!("function Child(props) {{ setA(props.v); return <p />; }}\n{app}");
+    for (row, silent_body, live_body) in [
+        (
+            "S1 if (false)",
+            "if (false) setA(props.v);",
+            "if (true) setA(props.v);",
+        ),
+        (
+            "S1 after a return",
+            "return <p />; setA(props.v);",
+            "setA(props.v); return <p />;",
+        ),
+        (
+            "S1 a dead else if",
+            "if (true) {} else if (props.v) setA(props.v);",
+            "if (false) {} else setA(props.v);",
+        ),
+        // The control without the loop: a loop before the write is not proven to end, even
+        // `while (false) {}` (a recall loss).
+        (
+            "S1 after while (true) {}",
+            "while (true) {} setA(props.v);",
+            "setA(props.v);",
+        ),
+        (
+            "S2 a throwing helper",
+            "try { fail(); setA(props.v); } catch {}",
+            "try { pass(); setA(props.v); } catch {}",
+        ),
+        (
+            "S2 a throwing IIFE",
+            "try { (() => { throw 0; })(); setA(props.v); } catch {}",
+            "try { (() => 0)(); setA(props.v); } catch {}",
+        ),
+        (
+            "S2 null.x",
+            "try { null.x; setA(props.v); } catch {}",
+            // `({}).x` is a member read, which may run a getter: not proven either.
+            "try { null; setA(props.v); } catch {}",
+        ),
+        (
+            "S2 a temporal dead zone",
+            "try { late; setA(props.v); } catch {} const late = 1;",
+            "const late = 1; try { late; setA(props.v); } catch {}",
+        ),
+        (
+            "S3 a function never called",
+            "function never() { setA(props.v); }",
+            "setA(props.v);",
+        ),
+        (
+            "S3 forEach on []",
+            "[].forEach(() => setA(props.v));",
+            "setA(props.v);",
+        ),
+    ] {
+        let child =
+            |body: &str| format!("{head}function Child(props) {{ {body} return <p />; }}\n{app}\n");
+        assert_eq!(reported(&child(silent_body)), Vec::<String>::new(), "{row}");
+        assert_eq!(
+            reported(&child(live_body)),
+            ["createSignal(\"none\")"],
+            "{row}: control"
+        );
+    }
+    // S8, an exported writer the module's export renders: live (the render runs it, whoever
+    // else may), reported.
+    assert_eq!(
+        reported(&format!(
+            "{head}export function Child(props) {{ setA(props.v); return <p />; }}\n{app}\n"
+        )),
+        ["createSignal(\"none\")"]
+    );
+    // The module throws at load after the signal: the server renders nothing of it.
+    for tail in ["(() => { throw 0; })();", "null.x;"] {
+        assert_eq!(
+            reported(&format!("{head}{control}\n{tail}\n")),
+            Vec::<String>::new(),
+            "S2 at the top level: {tail}"
+        );
+    }
+    // The component itself never invoked: each beside the control above.
+    assert_eq!(
+        reported(&format!("{head}{control}\n")),
+        ["createSignal(\"none\")"]
+    );
+    let child = "function Child(props) { setA(props.v); return <p />; }";
+    for (row, rest) in [
+        (
+            "S2 an await that never settles",
+            "async function Child(props) { await new Promise(() => {}); setA(props.v); return <p />; }\nexport function App(props) { return <div><Child v={props.v} /></div>; }",
+        ),
+        (
+            "S3 a generator",
+            "function* Child(props) { setA(props.v); }\nexport function App(props) { return <div><Child v={props.v} /></div>; }",
+        ),
+        (
+            "S3 under <Show when={false}>",
+            &format!(
+                "{child}\nexport function App(props) {{ return <div><Show when={{false}}><Child v={{props.v}} /></Show></div>; }}"
+            ),
+        ),
+        (
+            "S3 a wrapper that drops its children",
+            &format!(
+                "{child}\nfunction Wrap() {{ return <i />; }}\nexport function App(props) {{ return <div><Wrap><Child v={{props.v}} /></Wrap></div>; }}"
+            ),
+        ),
+        (
+            "S3 a local component never rendered",
+            &format!("{child}\nexport function App(props) {{ return <div />; }}"),
+        ),
+        (
+            "S8 a let callback",
+            &format!("let Child = (props) => {{ setA(props.v); return <p />; }};\n{app}"),
+        ),
+        (
+            "S8 an alias",
+            &format!(
+                "{child}\nconst Alias = Child;\nexport function App(props) {{ return <div><Alias v={{props.v}} /></div>; }}"
+            ),
+        ),
+    ] {
+        assert_eq!(
+            reported(&format!("{head}{rest}\n")),
+            Vec::<String>::new(),
+            "{row}"
+        );
+    }
 }
