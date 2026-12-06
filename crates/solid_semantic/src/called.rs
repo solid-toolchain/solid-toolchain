@@ -185,7 +185,7 @@ impl Called {
             // the text in a place the pass does not read: not read either.
             Some(directive) => match crate::server::extracted_from(program, source, directive) {
                 sites if sites.is_empty() => return None,
-                sites => sites,
+                sites => sites.into_iter().collect(),
             },
             None => {
                 let crossing = match directive {
@@ -196,7 +196,7 @@ impl Called {
                 if crossing {
                     return None;
                 }
-                Vec::new()
+                rustc_hash::FxHashSet::default()
             }
         };
         let functions = calls.functions();
@@ -208,10 +208,7 @@ impl Called {
             for id in calls.ids() {
                 solid_kernel::work::tick();
                 let info = calls.get(id);
-                place[id.index()] = if info
-                    .node
-                    .is_some_and(|node| extracted.binary_search(&node).is_ok())
-                {
+                place[id.index()] = if info.node.is_some_and(|node| extracted.contains(&node)) {
                     EXTRACTED
                 } else if info.parent.is_some_and(|parent| place[parent.index()] != 0) {
                     INSIDE
