@@ -4,12 +4,20 @@
 //!
 //! **The answer.** [`Caught::at`] holds for a node in the block of a `try` that handles what it
 //! throws, with no function boundary between the node and that `try`. A `try` handles a throw
-//! when its `catch` clause may complete without throwing, or its `finally` clause may complete
-//! abruptly other than by a throw (a `return`, `break` or `continue` there discards the throw).
-//! Taken wide, for a consumer's silence: a `catch` rethrows only where its statement list
-//! reaches a `throw` through expression statements and declarations alone (`catch (e) {
-//! log(e); throw e }`), and a `finally` keeps the throw only where it holds nothing but those
-//! and `throw`s.
+//! from its block when its `catch` clause may complete without throwing, or its `finally` clause
+//! may complete abruptly other than by a throw (a `return`, `break` or `continue` there
+//! discards the throw); such a `finally` also discards a throw from the `catch` clause, which
+//! is then caught too.
+//!
+//! **Wide, for a consumer's silence**: `true` does not prove the throw is discarded. A `catch`
+//! rethrows only where its statement list reaches a `throw` through expression statements and
+//! declarations alone (`catch (e) { log(e); throw e }`); a `finally` keeps the throw only where
+//! it holds nothing but those and `throw`s (a labelled block it breaks out of itself counts as
+//! a jump); a `catch` parameter's destructuring may throw.
+//!
+//! **`false` is "not caught by its own function"**, not "the throw escapes": a node in a
+//! function created inside a handling `try` (an IIFE, an awaited async arrow, a `[1].map`
+//! callback) answers `false`, though its caller's `try` catches what it throws.
 //!
 //! **Function boundaries**: a function's or arrow's body and parameters (they run when it is
 //! called, wherever that is), and a class's instance fields (they run at each `new`). A class's
@@ -100,7 +108,8 @@ fn plain(statement: &Statement<'_>) -> bool {
     )
 }
 
-/// Whether a `try` handles a throw from its block ([module documentation](self)).
+/// Whether a `try`'s `catch` clause handles a throw from its block ([module
+/// documentation](self)).
 fn handles(statement: &TryStatement<'_>) -> bool {
     let rethrows = |list: &[Statement<'_>]| {
         list.iter()
@@ -111,11 +120,17 @@ fn handles(statement: &TryStatement<'_>) -> bool {
         .handler
         .as_ref()
         .is_some_and(|handler| !rethrows(&handler.body.body))
-        || statement.finalizer.as_ref().is_some_and(|finalizer| {
-            !finalizer.body.iter().all(|statement| {
-                plain(statement) || matches!(statement, Statement::ThrowStatement(_))
-            })
-        })
+}
+
+/// Whether a `try`'s `finally` clause may jump, discarding a throw from its block or its
+/// `catch` clause.
+fn jumps(statement: &TryStatement<'_>) -> bool {
+    statement.finalizer.as_ref().is_some_and(|finalizer| {
+        !finalizer
+            .body
+            .iter()
+            .all(|statement| plain(statement) || matches!(statement, Statement::ThrowStatement(_)))
+    })
 }
 
 impl<'a> Visit<'a> for Walk {
@@ -156,9 +171,15 @@ impl<'a> Visit<'a> for Walk {
     }
 
     fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
-        if handles(statement) {
+        let jumps = jumps(statement);
+        if jumps || handles(statement) {
             let block = statement.block.span;
             self.intervals.push((block.start, block.end, true));
+        }
+        if jumps && let Some(handler) = &statement.handler {
+            // The parameter's pattern too.
+            self.intervals
+                .push((handler.span.start, handler.span.end, true));
         }
         walk::walk_try_statement(self, statement);
     }

@@ -140,8 +140,9 @@ what guarantees a check is read-only.
   deep to walk is `Intrinsics::unknown()` (nothing intact). `Intrinsics::dom_global_intact(name)`
   (gaps-server-rules E): whether the module visibly installs or replaces `document`, `window`
   or another DOM global (a write of the global or of a member named so on any receiver, an
-  object key, a string naming it, `Object.assign`/`defineProperty` on anything not fresh, code
-  from a string); reaching the global object alone does not count.
+  object's or class field's key, a computed one the module does not spell, a string naming it,
+  `Object.assign`/`defineProperty` on anything not fresh, `Object`/`Reflect` reached as a member
+  or a destructuring key, code from a string); reaching the global object alone does not count.
 - `CheckCx::server_dom()`, `CheckCx::modes_without_document()` and
   `CheckCx::reach_without_document(span)` (`cx/server_dom.rs`, gaps-server-rules D, ruling U):
   `ServerDom::Absent` only where the host attests no DOM on the server
@@ -155,7 +156,9 @@ what guarantees a check is read-only.
 - `CheckCx::caught(span)` (`cx/caught.rs`, gaps-server-rules F, ruling T): whether a throw at
   the node is handled by a `try` of its own function (a `catch` that may complete without
   throwing, or a `finally` that may jump), with no function boundary between (a function's
-  body and parameters, a class's instance fields); `None` above the depth gate. One walk on
+  body and parameters, a class's instance fields); taken wide, and `Some(false)` is "not caught
+  by its own function", not "escapes" (a nested function's caller may catch it); `None` above
+  the depth gate. One walk on
   first use, ranges, binary search (`solid_semantic::caught`). No rule reads it yet.
 - `fix::remove_property(module, properties, index, plain)`: an object literal's property with
   the comma that separates it (its own comma when it has one, else the one before it unless a

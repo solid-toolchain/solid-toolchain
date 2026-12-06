@@ -1737,6 +1737,53 @@ fn dom_globals_installed() {
             false,
         ),
         ("export const m = (s) => import(s);", false),
+        // Review of #266's facts, B1: `Object` and `Reflect` reached through the global object.
+        (
+            "globalThis.Reflect.set(globalThis, ['docu', 'ment'].join(''), {});",
+            false,
+        ),
+        (
+            "globalThis.Object.defineProperty(globalThis, 'docu' + 'ment', { value: {} });",
+            false,
+        ),
+        (
+            "const { Object: O } = globalThis; O.assign(globalThis, { ['docu' + 'ment']: {} });",
+            false,
+        ),
+        (
+            "export const f = (p) => window.Object.assign(window, p);",
+            false,
+        ),
+        (
+            "import g from './g'; export const f = (k, v) => g.Reflect.set(g, k, v);",
+            false,
+        ),
+        (
+            "const R = globalThis['Reflect']; R.set(globalThis, 'x', 1);",
+            false,
+        ),
+        (
+            "const R = globalThis.Reflec; R.set(globalThis, 'x', 1);",
+            true,
+        ),
+        // B2: class fields' keys, static or not, and computed keys the module does not spell.
+        (
+            "import util from 'node:util'; util._extend(globalThis, new (class { document = {}; })());",
+            false,
+        ),
+        ("export class X { static document = {}; }", false),
+        ("export class X { accessor document = {}; }", false),
+        ("export class X { documen = {}; static window2 = 1; }", true),
+        ("export const f = (k) => ({ [k]: {} });", false),
+        (
+            "export const f = (k) => new (class { [k] = {}; })();",
+            false,
+        ),
+        (
+            "export const f = (k) => ({ ['documen']: {}, [1]: 2 });",
+            true,
+        ),
+        ("export class X { #document = {}; }", true),
     ];
     let failures: Vec<String> = rows
         .iter()
@@ -1759,6 +1806,16 @@ fn dom_globals_installed() {
     // A name outside the list is never intact; nothing is in an unknown module.
     assert!(!find("").dom_global_intact("Element"));
     assert!(!Intrinsics::unknown().dom_global_intact("document"));
+}
+
+#[test]
+fn one_string_of_n_words_is_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, one string of n words naming DOM globals",
+        1_000,
+        |n| format!("f('{}');\n", "documents window self ".repeat(n)),
+        |source: &String| find(source).dom_global_intact("document"),
+    );
 }
 
 #[test]

@@ -113,15 +113,25 @@
 //!   script (whose top-level `var` and function are the global object's);
 //! - a member named so is written on any receiver, in any write position, or by `prop:` on an
 //!   element (`globalThis.document = …`, `g.document ??= …` on an imported `g`), or it is an
-//!   object literal's key (a patch an unseen `assign` may copy);
+//!   object literal's or a class field's key, static or not (a patch an unseen copier may put
+//!   on the global object: `assign(globalThis, { document })`, `util._extend(globalThis, new
+//!   (class { document = … })())`);
 //! - a string the module spells names it as a word (code a module may evaluate: `vm`'s
 //!   `runInThisContext("document = …")`);
 //!
 //! and every name is not intact on route 5 (`Object.assign(globalThis, …)`,
 //! `Object.defineProperty(globalThis, …)`, `g[k] = …`, a prototype written: the global object
-//! inherits `Object.prototype`) and wherever the module runs code from a string (the second
+//! inherits `Object.prototype`), on a member or destructuring key named `Object` or `Reflect`
+//! (`globalThis.Reflect.set(…)`, `const { Object: O } = globalThis`: the statics reached where
+//! route 5 cannot follow them; for the groups too), on an object's or class field's computed key
+//! the module does not spell, and wherever the module runs code from a string (the second
 //! list of [`Intrinsics::opaque`], and `eval`, `Function`, a member `eval`, `Function`,
 //! `constructor` or `getFunction`, a `with` statement).
+//!
+//! Left to ruling U (unseen code installs nothing): a key built at runtime with no key the
+//! module spells (`Object.fromEntries`, `JSON.parse`, a fresh object written as `o[k] = …`)
+//! handed to an unseen copier, and a value read through a computed key the module does not
+//! spell (`globalThis[k]`, as unseen as an import's value).
 //!
 //! **Not a replacement**: calling or reading a built-in (`setTimeout(fn)`, `[1, 2].map(f)`,
 //! `el.addEventListener("click", f)`, `document.body`); an object's own method of an unrelated
@@ -1171,6 +1181,7 @@ impl<'a> Scan<'_, 'a> {
     /// evaluating timer, a call whose arguments are checked ([`SPELLED_CALLS`]) or a navigation
     /// held as a value instead of called.
     fn named(&mut self, span: Span, object: &Expression<'a>, name: &str) {
+        self.statics_reached(name);
         let called = self.callees.contains(&span);
         let statics = self.is_global(object, "Object") || self.is_global(object, "Reflect");
         if !called && ((statics && listed(KEY_WRITERS, name)) || listed(DEFINERS, name)) {
@@ -1190,8 +1201,34 @@ impl<'a> Scan<'_, 'a> {
         self.mention(name);
     }
 
+    /// A member or a destructuring key named `Object` or `Reflect` (`globalThis.Object`,
+    /// `const { Reflect: R } = window`, `g.Object` on an imported global object): the global
+    /// object's own statics, held where route 5 cannot follow their calls (review of #266's
+    /// facts, B1).
+    fn statics_reached(&mut self, name: &str) {
+        if name == "Object" || name == "Reflect" {
+            self.all();
+        }
+    }
+
+    /// An object's or a class field's key (`{ document: … }`, `class { static window = … }`):
+    /// a patch an unseen copier (`assign(globalThis, …)`) may put on the global object. A
+    /// computed key the module does not spell may name any of them.
+    fn key(&mut self, key: &PropertyKey<'a>) {
+        match self.key_name(key) {
+            Some(name) => {
+                if let Some(name) = name.as_str() {
+                    self.install(name);
+                }
+            }
+            None if key.as_expression().is_some() => self.found.installed = u16::MAX,
+            None => {}
+        }
+    }
+
     /// A key of a destructuring pattern: a member read by name, from an unseen value.
     fn pattern(&mut self, name: &str) {
+        self.statics_reached(name);
         if listed(DEFINERS, name) {
             self.all();
         }
@@ -1620,13 +1657,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        // A patch an unseen `assign` may copy onto the global object.
-        if let Some(name) = self.key_name(&property.key)
-            && let Some(name) = name.as_str()
-        {
-            self.install(name);
-        }
+        self.key(&property.key);
         walk::walk_object_property(self, property);
+    }
+
+    fn visit_property_definition(&mut self, definition: &PropertyDefinition<'a>) {
+        // An own enumerable property of the instance (or, static, of the class).
+        self.key(&definition.key);
+        walk::walk_property_definition(self, definition);
+    }
+
+    fn visit_accessor_property(&mut self, property: &AccessorProperty<'a>) {
+        self.key(&property.key);
+        walk::walk_accessor_property(self, property);
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {

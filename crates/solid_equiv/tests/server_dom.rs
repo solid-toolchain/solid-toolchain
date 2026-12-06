@@ -121,6 +121,50 @@ const INSTALLS: &[(&str, bool, bool)] = &[
         false,
         true,
     ),
+    // Review of #266's facts, B1: `Object` and `Reflect` reached through the global object,
+    // with a key the module does not spell (the twins install nothing).
+    (
+        "globalThis.Reflect.set(globalThis, [\"docu\", \"ment\"].join(\"\"), { title: \"t\" });",
+        false,
+        true,
+    ),
+    (
+        "globalThis.Reflect.set(globalThis, [\"docu\", \"men\"].join(\"\"), { title: \"t\" });",
+        false,
+        false,
+    ),
+    (
+        "globalThis.Object.defineProperty(globalThis, \"docu\" + \"ment\", { value: { title: \"t\" }, configurable: true, writable: true });",
+        false,
+        true,
+    ),
+    (
+        "const { Object: O } = globalThis; O.assign(globalThis, { [\"docu\" + \"ment\"]: { title: \"t\" } });",
+        false,
+        true,
+    ),
+    (
+        "const { Object: O } = globalThis; O.assign(globalThis, { [\"docu\" + \"men\"]: { title: \"t\" } });",
+        false,
+        false,
+    ),
+    // B2: a class field's key, and a computed key the module does not spell, copied by an
+    // unseen copier.
+    (
+        "import util from \"node:util\"; util._extend(globalThis, new (class { document = { title: \"t\" }; })());",
+        false,
+        true,
+    ),
+    (
+        "import util from \"node:util\"; util._extend(globalThis, new (class { documen = { title: \"t\" }; })());",
+        true,
+        false,
+    ),
+    (
+        "import util from \"node:util\"; util._extend(globalThis, { [\"docu\" + \"ment\"]: { title: \"t\" } });",
+        false,
+        true,
+    ),
     // Reaching the global object installs nothing.
     ("const g = globalThis; g.x = 1;", true, false),
     ("const { document: d } = globalThis; void d;", true, false),
@@ -214,6 +258,17 @@ const CAUGHT: &[(&str, bool, bool)] = &[
         false,
         true,
     ),
+    // C1: a `finally` that jumps discards the handler's throw too; its twin does not jump.
+    (
+        "try { throw 0; } catch { return document.title; } finally { return 1; }",
+        true,
+        true,
+    ),
+    (
+        "try { throw 0; } catch { return document.title; } finally { void 1; }",
+        false,
+        true,
+    ),
     // A function boundary: the throw is the callee's (here its caller catches it).
     (
         "try { return (() => document.title)(); } catch { return 1; }",
@@ -254,6 +309,11 @@ export {};
 /// client builds.
 const GUARD_SETUPS: &[(&str, bool)] = &[
     ("", true),
+    // Review of #266's facts, B1.
+    (
+        "try { globalThis.Reflect.set(globalThis, [\"docu\", \"ment\"].join(\"\"), { title: \"t\" }); } catch {}",
+        false,
+    ),
     (
         "try { globalThis.document = { title: \"t\" }; } catch {}",
         false,

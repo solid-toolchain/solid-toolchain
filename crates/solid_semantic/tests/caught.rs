@@ -67,6 +67,20 @@ const CASES: &[(&str, &[&str])] = &[
         "try {} catch { \"@a\"; } finally { \"@b\"; }",
         &["a .", "b ."],
     ),
+    // A `finally` that jumps also discards a throw from the handler (review of #266's facts,
+    // C1), its parameter's pattern included; one that does not, never.
+    (
+        "function f() { try { throw 0; } catch ({ a = \"@a\" }) { \"@b\"; } finally { return 1; } }",
+        &["a C", "b C"],
+    ),
+    (
+        "function f() { try {} catch { \"@a\"; } finally { void 0; } }",
+        &["a ."],
+    ),
+    (
+        "function f() { try {} catch { \"@a\"; } finally { \"@b\"; return 1; } }",
+        &["a C", "b ."],
+    ),
     // Nested: the outer `try` of the same function.
     (
         "try { try { \"@a\"; } catch (e) { throw e; } } catch {}",

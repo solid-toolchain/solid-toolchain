@@ -507,7 +507,7 @@ impl Modes {
             imports,
             values,
             outside,
-            env,
+            (env, dom),
             (None, None),
         )
     }
@@ -531,7 +531,7 @@ impl Modes {
             imports,
             values,
             outside,
-            env,
+            (env, ServerDom::Unknown),
             (Some(control), None),
         )
     }
@@ -556,20 +556,23 @@ impl Modes {
             imports,
             values,
             outside,
-            env,
+            (env, ServerDom::Unknown),
             (dead.control, bound),
         )
     }
 
+    /// `attested`: what the host attests of `import.meta.env`, and the premise on the server's
+    /// `document`.
     fn find_inner(
         program: &Program<'_>,
         scoping: &Scoping,
         imports: &Imports,
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
-        env: MetaEnv,
+        attested: (MetaEnv, ServerDom),
         (control, binding): (Option<LiteralControl<'_>>, Option<Holds<'_>>),
     ) -> Modes {
+        let (env, dom) = attested;
         // The imports another module's `isServer` is re-exported to, asked once.
         let reexported: FxHashSet<SymbolId> = match outside {
             Some(outside) => imports
