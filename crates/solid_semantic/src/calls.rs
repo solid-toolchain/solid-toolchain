@@ -284,6 +284,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::{ImportKind, Imports};
 
+mod callbacks;
 mod function_use;
 mod kinds;
 
@@ -1706,6 +1707,12 @@ pub struct Calls {
     /// How each function is used ([`Calls::function_use`]), by `FnId`; empty when nothing is
     /// decided (an opaque module).
     function_uses: Vec<FunctionUse>,
+    /// The callbacks [`Calls::when`] may decide (fact C4), and its answers, decided on its
+    /// first question.
+    candidates: callbacks::Candidates,
+    refined: std::sync::OnceLock<FxHashMap<FnId, When>>,
+    /// The functions that may reach themselves ([`Calls::reaches_itself`]).
+    reaching: FxHashSet<FnId>,
 }
 
 impl Calls {
@@ -1780,6 +1787,7 @@ impl Calls {
             members: Vec::new(),
             classes: Vec::new(),
             declaring: VariableDeclarationKind::Var,
+            c4: callbacks::Recorded::default(),
         };
         walk.visit_program(program);
         walk.finish()
@@ -2970,6 +2978,8 @@ struct Walk<'s> {
     classes: Vec<(FnId, SymbolId)>,
     /// The kind of the variable declaration whose declarators the walk is in.
     declaring: VariableDeclarationKind,
+    /// What [`Calls::when`] and [`Calls::reaches_itself`] decide (fact C4, `callbacks`).
+    c4: callbacks::Recorded,
 }
 
 /// What the walk found that may hold a function nothing runs ([`Calls::dormant`]).
@@ -4428,6 +4438,10 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        // Fact C4: a function expression may reach itself through `arguments.callee`.
+        if identifier.name == "arguments" {
+            self.c4.arguments = true;
+        }
         let Some(reference) = identifier.reference_id.get() else {
             return;
         };
@@ -5187,6 +5201,13 @@ impl<'a> Visit<'a> for Walk<'_> {
         if function.body.is_none() {
             self.bodiless.insert(self.from());
             self.bodiless_nodes.insert(function.node_id());
+        } else if !function.is_declaration() {
+            // Fact C4: an expression's own name holds it inside ([`Calls::reaches_itself`]).
+            if function.id.is_some() {
+                self.c4.named.push(function.node_id());
+            } else {
+                self.c4.plain.push(function.node_id());
+            }
         }
         walk::walk_function(self, function, flags);
         self.leave_frame();
@@ -5862,6 +5883,7 @@ impl Walk<'_> {
             solid_jsx: host.solid_jsx,
         };
         let mut derive = function_use::Derive::new(&self.recorder, functions.len());
+        let mut by_name: Vec<(FnId, SymbolId, Scheduled, FnId)> = Vec::new();
         for (index, raw) in self.uses.iter().enumerate() {
             solid_kernel::work::tick();
             let call = raw.link.map(|link| &self.calls[link as usize]);
@@ -5922,7 +5944,25 @@ impl Walk<'_> {
                 UseKind::Tag { .. } | UseKind::JsxAttribute => {
                     escape(&mut functions, id, Escape::Jsx);
                 }
-                // Passed to a function by name: only a literal written in place has a role.
+                // Passed to a function by name: only a literal written in place has a role
+                // (fact C4 decides a `const` used only so: [`Calls::when`]).
+                UseKind::Argument { index: 0, .. } => {
+                    escape(&mut functions, id, Escape::Passed);
+                    let record = &self.calls[raw.link.expect("recorded") as usize];
+                    let cleanup = primitives.get(&record.node).is_some_and(|call| {
+                        call.proven && call.primitive == SolidPrimitive::OnCleanup
+                    });
+                    let role = if cleanup {
+                        Some(Scheduled::Cleanup)
+                    } else {
+                        record.host
+                    };
+                    if let Some(role) = role
+                        && scoping.symbol_flags(raw.symbol).is_const_variable()
+                    {
+                        by_name.push((id, raw.symbol, role, used.from));
+                    }
+                }
                 UseKind::Argument { .. } => escape(&mut functions, id, Escape::Passed),
                 UseKind::Typeof => {}
                 UseKind::Write => escape(&mut functions, id, Escape::Reassigned),
@@ -5998,6 +6038,21 @@ impl Walk<'_> {
             primitive.callbacks.sort_unstable();
             primitive.literals.sort_unstable();
         }
+
+        // Fact C4: the functions that may reach themselves, and the candidates
+        // ([`Calls::when`]): none in an opaque module.
+        let recorded = std::mem::take(&mut self.c4);
+        let reaching: FxHashSet<FnId> = recorded
+            .named
+            .iter()
+            .chain(recorded.plain.iter().filter(|_| recorded.arguments))
+            .filter_map(|node| self.by_node.get(node).copied())
+            .collect();
+        let c4 = if opaque {
+            callbacks::Candidates::default()
+        } else {
+            callbacks::Candidates { by_name }
+        };
 
         // Sites by target and by source: counting sorts, linear.
         let count = functions.len();
@@ -6541,6 +6596,9 @@ impl Walk<'_> {
             bundled: host.bundled,
             solid_jsx: host.solid_jsx,
             function_uses,
+            candidates: c4,
+            refined: std::sync::OnceLock::new(),
+            reaching,
         }
     }
 }

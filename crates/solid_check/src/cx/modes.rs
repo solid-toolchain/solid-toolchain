@@ -199,16 +199,7 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                // The component shapes, only where an exported function may be one.
-                let shapes = std::cell::OnceCell::new();
-                let component = |node| {
-                    shapes
-                        .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
-                        .contains(node)
-                };
-                Executes::find(calls, completion, oracle, ask, &component)
-            });
+            let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
             executes.of(calls, completion, oracle, span)
         })
     }
@@ -236,5 +227,49 @@ impl CheckCx<'_, '_> {
             }
             .flips(getter, owner)
         })
+    }
+
+    /// [`CheckCx::executes`] for this rule's reports, with the callbacks it vouches are invoked
+    /// once their sites are evaluated (`Executes::find_vouched`): the store rule's global
+    /// timers, under its premise that they are native. Its own, not shared with other rules;
+    /// `None` where the module's call graph is opaque.
+    pub(crate) fn executes_vouched(
+        &self,
+        build: Build,
+        vouched: &[(solid_semantic::calls::FnId, Span)],
+    ) -> Option<Executes> {
+        let completion = self.completion()?;
+        Some(self.completes_oracle(build, |oracle, ask| {
+            self.find_executes(completion, oracle, ask, vouched)
+        }))
+    }
+
+    /// Whether the node at `span` runs in `build`, by `executes` (from
+    /// [`CheckCx::executes_vouched`]).
+    pub(crate) fn executes_by(&self, executes: &Executes, span: Span, build: Build) -> Exec {
+        let Some(completion) = self.completion() else {
+            return Exec::Unknown(Why::Opaque);
+        };
+        self.completes_oracle(build, |oracle, _| {
+            executes.of(self.calls(), completion, oracle, span)
+        })
+    }
+
+    fn find_executes(
+        &self,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        vouched: &[(solid_semantic::calls::FnId, Span)],
+    ) -> Executes {
+        let calls = self.calls();
+        // The component shapes, only where an exported function may be one.
+        let shapes = std::cell::OnceCell::new();
+        let component = |node| {
+            shapes
+                .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
+                .contains(node)
+        };
+        Executes::find_vouched(calls, completion, oracle, ask, &component, vouched)
     }
 }
