@@ -363,18 +363,18 @@ const EXECUTES: &[Probe] = &[
         "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row>x</Row></div>; }",
         &["a P P"],
     ),
-    // Not proven, the same answers as the self-closing forms (`<Row children={<Row />} />`,
-    // `<Row children={((Row) => <Row />)(Other)} />`): a recall limit of F1 (a render site in
-    // the props of a component other than Solid's own) that closing tags do not change.
+    // The outer `Row` runs before its children (a getter, F1 G): `a` proven by the outer
+    // tag. A render site in the props of a component other than Solid's own is still a recall
+    // limit of F1 (`b`: `Other` is rendered only inside the getter).
     (
         "a local component given children, nested in itself",
         "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row><Row>x</Row></Row></div>; }",
-        &["a U U"],
+        &["a P P"],
     ),
     (
         "a local component given children under a shadowing parameter",
         "function Row(props) { S(a); return <i>{props.children}</i>; }\nfunction Other(props) { S(b); return <b>{props.children}</b>; }\nexport function App() { return <div><Row>{((Row) => <Row>x</Row>)(Other)}</Row></div>; }",
-        &["a U U", "b U U"],
+        &["a P P", "b U U"],
     ),
     (
         "a local component given children that call a function",
@@ -747,7 +747,7 @@ const ANCHORS: &[Anchored] = &[
     (
         "G hoisted props: a getter child's capture in its temporal dead zone",
         "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row>{late()}</Row>; } return <div>{v}</div>; }",
-        &[("a U U", "R -")],
+        &[("a P U", "R -")],
     ),
     // Re-review of F1 G (B2): `hoistProps` collects the captures of the functions nested in a
     // getter too.
@@ -804,6 +804,14 @@ const ANCHORS: &[Anchored] = &[
     (
         "G hoisted props control: a nested function's module-level capture is not hoisted",
         "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }\nlet late = 1;",
+        &[("a P P", "R R")],
+    ),
+    // Since #296 (a closing tag is part of its element) a local component given children is
+    // reached: a module-level capture of its child, initialized before the component renders,
+    // is read in no build before it runs.
+    (
+        "G a local component given a child reading a module binding declared after it",
+        "function E(props) { S(a); return null; }\nexport function App() { return <div><E>{late}</E></div>; }\nlet late = 1;",
         &[("a P P", "R R")],
     ),
     (
