@@ -870,8 +870,8 @@ const ANCHORS: &[Anchored] = &[
         &[("a P P", "R R")],
     ),
     (
-        "L a chain of calls, a method of the result, new and patterns",
-        "import { createX, Thing, pair } from \"@TESTS@/foreign-stub.ts\";\nconst next = createX(\"/r\")({ k: [1] }).next(() => 1);\nconst thing = new Thing({ k: 1 });\nconst [first] = pair();\nconst { path, options } = createX()({});\nexport function App() { S(a); return <p />; }",
+        "L a chain of calls, a method of the result, new, patterns, a const holding a call's result",
+        "import { createX, Thing, pair } from \"@TESTS@/foreign-stub.ts\";\nconst next = createX(\"/r\")({ k: [1] }).next(() => 1);\nconst thing = new Thing({ k: 1 });\nconst [first] = pair();\nconst { path, options } = createX()({});\nconst meta = createX(\"/m\");\nconst story = meta({ render: () => 1 }).next();\nexport function App() { S(a); return <p />; }",
         &[("a P P", "R R")],
     ),
     (

@@ -73,6 +73,14 @@
 //! containers) is [`Completion::deferred`]; whether it sits in a destructuring pattern (it runs
 //! after the value, written after it) is [`Completion::reordered`].
 //!
+//! **Foreign steps** (ruling L, [`Oracle::first_abrupt_loaded`]): a step of the module's own
+//! code whose value comes from an import ([`Items::root`]: reading it, a member of its value
+//! under a static or literal key, a call, `new` or tagged template of one, a conversion of one
+//! in a template, a pattern destructuring one, through a module `const` holding one too) keeps
+//! that import. Only an importer's question, once the module loaded, leaves out those whose
+//! import the oracle calls foreign ([`Oracle::foreign`]); every other question judges them as
+//! the list does.
+//!
 //! A destructuring pattern's own step (the properties it reads, the iterator it takes) ends
 //! with the declarator or parameter binding it ([`Completion::anchor`]): after its initializer
 //! or default, written after it. A nested pattern's step, a default's and a computed key's
@@ -356,11 +364,13 @@ impl Completion {
             depths: vec![0],
             tuple: None,
             lexical: false,
+            constant: false,
             direct: FxHashSet::default(),
             in_direct: false,
             scopes: vec![None],
             parameters: None,
             roots: FxHashMap::default(),
+            holders: FxHashMap::default(),
             destructures: None,
         };
         items.record.walked[FnId::MODULE.index()] = true;
@@ -935,6 +945,8 @@ struct Items<'w> {
     tuple: Option<(NodeId, NodeId)>,
     /// The walk is in a `let`, `const` or `using` declaration.
     lexical: bool,
+    /// The walk is in a `const` declaration.
+    constant: bool,
     /// The starts of the `var` declarations written directly in a function's body or the
     /// module's (an `export` aside): the only ones whose declarators run whenever the code
     /// before them completes.
@@ -948,6 +960,10 @@ struct Items<'w> {
     parameters: Option<ScopeId>,
     /// [`Items::root`]'s answers, by node: a chain is followed once.
     roots: FxHashMap<NodeId, Option<SymbolId>>,
+    /// The module's `const` bindings whose initializer's value is an import's
+    /// ([`Items::root`]), with that import: a `const` is never written, so it holds that value
+    /// once initialized (its read is a step of its own, judged as ever).
+    holders: FxHashMap<SymbolId, SymbolId>,
     /// The pattern about to be walked that a module-level declarator binds whose initializer's
     /// value is an import's ([`Items::root`]), and that import.
     destructures: Option<(NodeId, SymbolId)>,
@@ -1047,7 +1063,8 @@ impl Items<'_> {
     }
 
     /// The import whose value `expression` is (ruling L): an import read (a value import, not
-    /// ambient), a static member or a member under a string or number literal of such a value
+    /// ambient) or a read of a module `const` initialized with such a value
+    /// ([`Items::holders`]), a static member or a member under a string or number literal of such a value
     /// (the getter it may run is that module's, and a literal key converts nothing), and a call,
     /// `new` or tagged template whose callee or tag is one (a call of Solid's primitives aside:
     /// the list has its own entries for them). Asked in the module's own code only, where
@@ -1073,9 +1090,14 @@ impl Items<'_> {
             chain.push(current.node_id());
             let next = match current {
                 Expression::Identifier(identifier) => {
-                    break self.symbol(identifier).filter(|&symbol| {
-                        self.imports.get(symbol).is_some()
+                    break self.symbol(identifier).and_then(|symbol| {
+                        if self.imports.get(symbol).is_some()
                             && !self.scoping.symbol_flags(symbol).is_ambient()
+                        {
+                            Some(symbol)
+                        } else {
+                            self.holders.get(&symbol).copied()
+                        }
                     });
                 }
                 Expression::StaticMemberExpression(member) => &member.object,
@@ -1902,6 +1924,10 @@ impl<'a> Visit<'a> for Items<'_> {
             self.always(declaration.span, Kind::Unlisted);
         }
         let outer = std::mem::replace(&mut self.lexical, declaration.kind.is_lexical());
+        let constant = std::mem::replace(
+            &mut self.constant,
+            declaration.kind == VariableDeclarationKind::Const,
+        );
         let direct = std::mem::replace(
             &mut self.in_direct,
             declaration.kind == VariableDeclarationKind::Var
@@ -1909,6 +1935,7 @@ impl<'a> Visit<'a> for Items<'_> {
         );
         walk::walk_variable_declaration(self, declaration);
         self.lexical = outer;
+        self.constant = constant;
         self.in_direct = direct;
     }
 
@@ -1933,11 +1960,20 @@ impl<'a> Visit<'a> for Items<'_> {
         if declarator.init.is_some() {
             self.anchor = anchored(&declarator.id, declarator.span.end);
         }
-        // A module-level pattern destructuring an import's value (ruling L).
+        // A module-level pattern destructuring an import's value, or a module `const` holding
+        // one (ruling L).
         self.destructures = match (self.anchor, &declarator.init) {
             (Some((pattern, _)), Some(init)) => self.root(init).map(|root| (pattern, root)),
             _ => None,
         };
+        if self.constant
+            && let (BindingPattern::BindingIdentifier(identifier), Some(init)) =
+                (&declarator.id, &declarator.init)
+            && let Some(symbol) = identifier.symbol_id.get()
+            && let Some(root) = self.root(init)
+        {
+            self.holders.insert(symbol, root);
+        }
         walk::walk_variable_declarator(self, declarator);
         self.anchor = outer;
         self.tuple = None;

@@ -300,6 +300,21 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a P P"],
     ),
     (
+        "L a member call of a module const holding an import's value",
+        "import preview from './preview';\nconst meta = preview.meta({ title: 'x' });\nexport default meta;\nexport const Basic = meta.story({ render: () => <p /> });\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a P P"],
+    ),
+    (
+        "L twin: a module let holding an import's value is not followed",
+        "import preview from './preview';\nlet meta = preview.meta({ title: 'x' });\nexport const Basic = meta.story({});\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a U U"],
+    ),
+    (
+        "L twin: a module const holding an import's value, read before its declaration",
+        "import preview from './preview';\nexport const Basic = meta.story({});\nconst meta = preview.meta({ title: 'x' });\nexport const App = () => { void \"@a\"; return <p />; };",
+        &["a U U"],
+    ),
+    (
         "L twin: a visible throw at the top level",
         "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nexport const R = createX('/r')({ component: C });\nnull.x;",
         &["a U U"],
@@ -325,8 +340,13 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
-        "L twin: a call of a local binding holding an import's result",
+        "L a call of a module const holding an import's result",
         "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nconst made = createX();\nmade();",
+        &["a P P"],
+    ),
+    (
+        "L twin: a call of a module let holding an import's result",
+        "import { createX } from './x';\nexport function C() { void \"@a\"; return <p />; }\nlet made = createX();\nmade();",
         &["a U U"],
     ),
     (

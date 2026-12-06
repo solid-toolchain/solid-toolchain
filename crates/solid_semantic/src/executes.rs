@@ -20,7 +20,8 @@
 //!      module's evaluation is the unseen caller's. Ruling L: an importer rendering it implies
 //!      the module loaded, so the module's own steps that run only another module's code
 //!      (reading an import, a member of its value, calling, constructing or tagging with it,
-//!      calling what such a call returns, converting or destructuring such a value:
+//!      calling what such a call returns, converting or destructuring such a value, directly or
+//!      through a module `const` holding it:
 //!      `Oracle::first_abrupt_loaded`, with `Oracle::foreign` naming the imports that are not
 //!      Solid's) do not stop it; what the module evaluates itself for them (arguments: object
 //!      literals, function literals, which are created and not called, literals, local reads
