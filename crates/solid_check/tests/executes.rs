@@ -1,7 +1,11 @@
 //! Executes (research F1, `CheckCx::executes`): the checklist's section S rows S1–S3 against the
 //! fact itself, and the shapes a reviewer would try to make it say `Proven` for code that never
-//! runs. Each `"@key"` string literal is a marked node; the answer is asked in both builds.
-//! `solid_equiv`'s `executes` runs the runtime side of the same shapes.
+//! runs. Each `"@key"` string literal is a marked node, as each range `/*<key*/ … /*>*/`; the
+//! answer is asked in both builds. Each range `/*{key*/ … /*}*/` is a function whose creation
+//! is asked (`CheckCx::created`). `solid_equiv`'s `executes` runs the runtime side of the same
+//! shapes.
+
+mod support;
 
 use oxc_allocator::Allocator;
 use solid_check::{Check, CheckCx, RuleSetting};
@@ -9,6 +13,7 @@ use solid_kernel::{Severity, SourceType, Span};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::executes::Exec;
 use solid_semantic::host::Build;
+use support::scaling::assert_linear;
 
 const IMPORTS: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, Show, For } from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
 
@@ -72,6 +77,25 @@ impl Check for Probe {
             };
             found.push(format!(
                 "{key} {} {}",
+                answer(Build::Client),
+                answer(Build::Server)
+            ));
+            at = end;
+        }
+        let mut at = 0;
+        while let Some(offset) = source[at..].find("/*{") {
+            let open = at + offset;
+            let close = source[open..].find("*/").unwrap() + open;
+            let key = &source[open + 3..close];
+            let start = close + 2;
+            let end = source[start..].find("/*}*/").unwrap() + start;
+            let span = Span::new(start as u32, end as u32);
+            let answer = |build| match cx.created(span, build) {
+                Exec::Proven => "P",
+                Exec::Unknown(_) => "U",
+            };
+            found.push(format!(
+                "{key} created {} {}",
                 answer(Build::Client),
                 answer(Build::Server)
             ));
@@ -572,6 +596,129 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function Row() { void \"@a\"; return <i />; }\nexport function App() { register(Row); return <div><Row /></div>; }",
         &["a U U"],
     ),
+    // O1: a declarator's pattern runs after its initializer, which is written after it.
+    (
+        "a declarator's pattern does not run before its own initializer",
+        "export function App(props) { const { label } = /*<a*/props/*>*/; return <p />; }\nexport function B(props) { const [first] = /*<b*/props.list/*>*/; return <p />; }\nexport function C() { const { c } = /*<c*/{ c: 1 }/*>*/; return <p />; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    (
+        "a declarator's pattern runs after its initializer: what follows it waits for it",
+        "export function App(props) { const { label } = props; void \"@a\"; return <p />; }\nexport function B(props) { const label = props; void \"@b\"; return <p />; }",
+        &["a U U", "b P P"],
+    ),
+    (
+        "a declarator's pattern, asked at the pattern: once its initializer completes",
+        "const t = () => { throw 0; };\nexport function App(props) { const /*<a*/{ label }/*>*/ = props; const /*<b*/{ x }/*>*/ = t(); return <p />; }",
+        &["a P P", "b U U"],
+    ),
+    (
+        "a nested pattern and a default still run before the rest, as written",
+        "const t = () => { throw 0; };\nexport function App(props) { const { a: { b } } = /*<a*/props/*>*/; const { c = t() } = /*<b*/props/*>*/; return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "inside a pattern, still reordered",
+        "export function App(props) { const { [\"@a\"]: x } = props; return <p />; }",
+        &["a U U"],
+    ),
+    // O2: a parameter's pattern runs when the function is invoked, after the parameters
+    // before it, and after its own default.
+    (
+        "a parameter's pattern, invoked",
+        "function Row(/*<a*/{ label }/*>*/) { void \"@b\"; return null; }\nexport function App() { return <div><Row /></div>; }\nexport function B(/*<c*/{ label }/*>*/, /*<d*/[first]/*>*/) { return <p />; }",
+        &["b U U", "a P P", "c P P", "d U U"],
+    ),
+    (
+        "a parameter's pattern, never invoked",
+        "function Row(/*<a*/{ label }/*>*/) { return null; }",
+        &["a U U"],
+    ),
+    (
+        "a parameter's pattern after a default that throws, or with one",
+        "const t = () => { throw 0; };\nexport function App(x = t(), /*<a*/{ label }/*>*/) { return <p />; }\nexport function B(/*<b*/{ label }/*>*/ = t()) { return <p />; }\nexport function C(/*<c*/{ label }/*>*/ = {}) { return <p />; }",
+        &["a U U", "b U U", "c P P"],
+    ),
+    // G: a local component's dynamic props and children are getters it reads, if ever,
+    // once its body runs.
+    (
+        "a local component's getter props",
+        "const t = () => { throw 0; };\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { return <div><Row label={t()} item={t().x} cond={t() ? 1 : 2} inline={(() => t())()} /></div>; }",
+        &["a P P"],
+    ),
+    // A local component written with children escapes through its closing tag (`Calls`), so
+    // it is never entered: its tag is asked instead.
+    (
+        "a local component's tag runs before its getter children",
+        "const t = () => { throw 0; };\nfunction Kid(props) { return null; }\nfunction Bad() { throw 0; }\nexport function A() { const a = /*<a*/<Kid>{t()}</Kid>/*>*/; return a; }\nexport function B() { const b = /*<b*/<Kid><Bad /></Kid>/*>*/; return b; }\nexport function C() { const c = /*<c*/<Kid>text{undeclared}</Kid>/*>*/; return c; }\nexport function D() { const d = /*<d*/<Kid><p class={t()} /></Kid>/*>*/; return d; }\nexport function E() { const e = /*<e*/<Kid label={t()} />/*>*/; return e; }",
+        &["a P P", "b P P", "c P P", "d P P", "e P P"],
+    ),
+    (
+        "a tag whose children or props are evaluated with it",
+        "const t = () => { throw 0; };\nconst o = { valueOf() { throw 0; } };\nfunction Kid(props) { return null; }\nexport function A() { const a = /*<a*/<Kid>{late}</Kid>/*>*/; let late = 1; return a; }\nexport function B() { const b = /*<b*/<Kid>{/*@static*/ t()}</Kid>/*>*/; return b; }\nexport function C() { const c = /*<c*/<Show when={true}>{t()}</Show>/*>*/; return c; }\nexport function D() { const d = /*<d*/<Kid label={1 + o} />/*>*/; return d; }\nexport function E() { const e = /*<e*/<Kid ref={t()} />/*>*/; return e; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U"],
+    ),
+    (
+        "a local component's props evaluated at the tag",
+        "const t = () => { throw 0; };\nconst o = { valueOf() { throw 0; } };\nfunction A(props) { void \"@a\"; return null; }\nexport function AA() { return <div><A label={1 + o} /></div>; }\nfunction B(props) { void \"@b\"; return null; }\nexport function BB() { return <div><B ref={t()} /></div>; }\nfunction C(props) { void \"@c\"; return null; }\nexport function CC() { return <div><C label={/*@static*/ t()} /></div>; }\nfunction D(props) { void \"@d\"; return null; }\nexport function DD() { return <div><D {...t()} label={t()} /></div>; }\nfunction E(props) { void \"@e\"; return null; }\nexport function EE() { return <div><E>{late}</E></div>; }\nlet late = 1;\nfunction F(props) { void \"@f\"; return null; }\nexport function FF() { return <div><F label={(/*x*/ t())} /></div>; }",
+        &["a U U", "b U U", "c U U", "d U U", "e P P", "f U U"],
+    ),
+    // Review of F1 G (B1): the SSR builds' `hoistProps` reads a getter's captures at the tag.
+    (
+        "a getter's capture in its temporal dead zone: read at the tag on the server",
+        "function Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { let late = () => 1; const v = <Inner />; function Inner() { return <Row2 label={late()} />; } return <div>{v}</div>; }",
+        &["a P U", "b P P"],
+    ),
+    // Re-review of F1 G (B2): `hoistProps` scans a getter's nested functions for captures too.
+    (
+        "a capture read in a function nested in a getter: read at the tag on the server",
+        "function Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; const late = 1; function Inner() { return <Row label={[0].map(() => late)} />; } return <div>{v}</div>; }\nfunction id(f) { return f; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; let late = 1; function Inner() { return <Row2 label={id(() => late)} />; } return <div>{v}</div>; }\nfunction Kid(props) { return null; }\nexport function C() { const v = <Inner />; let late = 1; function Inner() { return /*<c*/<Kid>{id(() => late)}</Kid>/*>*/; } return <div>{v}</div>; }\nexport function D() { let late = 1; const v = <Inner />; function Inner() { return /*<d*/<Kid>{id(() => late)}</Kid>/*>*/; } return <div>{v}</div>; }",
+        &["a P U", "b P U", "c P U", "d P P"],
+    ),
+    (
+        "what a getter's nested function reads of its own, or of the module, is not hoisted",
+        "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; function Inner() { return <Row label={id(() => { const own = 1; return own; })} />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; function Inner() { return <Row2 label={id(() => late)} />; } return <div>{v}</div>; }\nlet late = 1;\nfunction Row3(props) { void \"@c\"; return null; }\nexport function C() { let late = 1; const v = <Inner />; function Inner() { return <Row3 label={id(() => late)} />; } return <div>{v}</div>; }\nfunction Row4(props) { void \"@d\"; return null; }\nexport function D() { const v = <Inner />; let late = 1; function Inner() { return <Row4 label={id(() => { var late; return late; })} />; } return <div>{v}</div>; }",
+        &["a P P", "b P P", "c P P", "d P P"],
+    ),
+    // Re-review of F1 G (B3): a prop whose value is an element or a fragment is a getter too.
+    (
+        "a capture read in a function nested in an element or fragment prop: read at the tag on the server",
+        "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function A() { const v = <Inner />; const late = 1; function Inner() { return <Row label=<>{id(() => late)}</> />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; let late = 1; function Inner() { return <Row2 label=<b onClick={() => late} /> />; } return <div>{v}</div>; }\nfunction Row3(props) { void \"@c\"; return null; }\nexport function C() { const late = 1; const v = <Inner />; function Inner() { return <Row3 label=<>{id(() => late)}</> />; } return <div>{v}</div>; }\nfunction Row4(props) { void \"@d\"; return null; }\nexport function D() { let late = 1; const v = <Inner />; function Inner() { return <Row4 label=<b onClick={() => late} /> />; } return <div>{v}</div>; }",
+        &["a P U", "b P U", "c P P", "d P P"],
+    ),
+    (
+        "a capture read in a function nested in a `ref`: read at the tag on the server",
+        "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row ref={(el) => late} label={id(1)} />; } return <div>{v}</div>; }",
+        &["a P U"],
+    ),
+    (
+        "what follows a tag still waits for the component",
+        "const t = () => { throw 0; };\nfunction Row(props) { return null; }\nexport function App() { const v = <Row label={t()} />; void \"@a\"; return v; }",
+        &["a U U"],
+    ),
+    (
+        "inside a getter, every step before it still counts",
+        "const t = () => { throw 0; };\nfunction Row(props) { return null; }\nexport function App() { return <div><Row label={[t(), () => { void \"@a\"; }]} /></div>; }",
+        &["a U U"],
+    ),
+    // The creation anchor: a function is created where its expression or declaration runs.
+    (
+        "a function created where it is written",
+        "const t = () => { throw 0; };\n/*{a*/function get() { return 1; }/*}*/\nexport function App() { const f = /*{b*/() => 1/*}*/; const g = /*<c*/() => 1/*>*/; return <p />; }\nexport function B() { t(); const f = /*{d*/() => 1/*}*/; return <p />; }",
+        &["c U U", "a created P P", "b created P P", "d created U U"],
+    ),
+    (
+        "a function never created where it is written",
+        "export function App() { return <p />; /*{a*/function get() { return 1; }/*}*/ }\nexport function B() { if (false) { const f = /*{b*/() => 1/*}*/; } for (const x of [1]) { const g = /*{c*/() => 1/*}*/; } return <button onClick={/*{d*/() => 1/*}*/} />; }\nfunction Never() { const f = /*{e*/() => 1/*}*/; return null; }\nexport function C(props) { const { h = /*{f*/() => 1/*}*/ } = props; return <p />; }",
+        &[
+            "a created U U",
+            "b created U U",
+            "c created U U",
+            "d created U U",
+            "e created U U",
+            "f created U U",
+        ],
+    ),
 ];
 
 #[test]
@@ -633,4 +780,36 @@ fn answers_do_not_depend_on_order() {
         "{messages:?}"
     );
     assert!(messages.contains(&"a P P".to_owned()), "{messages:?}");
+}
+
+/// The anchors and the getters cost a step per pattern, prop and child, and a binary search per
+/// question: linear in the number of local components, each with destructured parameters and a
+/// declarator's pattern, rendered with getter props and children, each asked at its body, its
+/// tag and the function it creates.
+#[test]
+fn anchors_and_getters_are_linear() {
+    assert_linear(
+        "patterns, getter props and children, nested captures, creations",
+        128,
+        |n| {
+            let mut source = String::from("const t = () => { throw 0; };\n");
+            let mut tags = String::new();
+            for index in 0..n {
+                source.push_str(&format!(
+                    "function Row{index}({{ a, b }}, [c] = []) {{ const {{ d, e }} = {{ d: 1 }}; void \"@r{index}\"; const f = /*{{f{index}*/() => 1/*}}*/; return null; }}\n"
+                ));
+                tags.push_str(&format!(
+                    "<Row{index} a={{t()}} b={{t().x}}>text{{t()}}<p class={{t()}} /></Row{index}><Row{index} a={{t()}} c={{[0].map(() => late)}} />"
+                ));
+            }
+            source.push_str(&format!(
+                "export function App() {{ const late = 1; return <div>{tags}</div>; }}\n"
+            ));
+            source
+        },
+        |source| {
+            let found = answers(source);
+            assert!(found.len() >= 2 * 128, "{}", found.len());
+        },
+    );
 }
