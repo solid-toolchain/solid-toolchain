@@ -393,8 +393,9 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// element's tag, for a value in its attribute: the renderer applies it in an effect created
     /// with the element; `Completion::deferred`). The caller vouches that `at` running runs
     /// `span`; nothing checks it. For an attribute that holds only in part: Solid's compiler
-    /// runs the element's inserts first, then one effect with all its template's attributes,
-    /// so a throw in another of those stops the value (#277).
+    /// runs the element's template's inserts first, then one effect with all its attributes,
+    /// so a throw in another of those stops the value (#277); the caller proves those parts
+    /// complete too (`CheckCx::template_stops`).
     pub(crate) fn report_ran_at(
         &mut self,
         at: Span,

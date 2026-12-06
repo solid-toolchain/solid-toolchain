@@ -6,11 +6,11 @@
 
 ## check-readme-facts
 
-- `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
+- `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the template's other parts proven to complete (`CheckCx::template_stops`, #277: the completion list, the signals' getters, the component shapes), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
 
 ## compiler-readme
 
-| `solid/prefer-structured-class` | a native element's `class` built as a string (a template, a `+` chain or a `.join`) that re-runs on a proven read of a signal, memo or store something writes, written in an effect by that attribute alone (no spread, `ref` or other class writer; not with `effectWrapper: false`, not in a server compile), every piece's text known and whole class names, fixed classes before the one part that changes, with a class array of the same parts that Solid 2.0.4 leaves with the same class tokens in the same order after every write (the white space around them aside); Solid 2's `class` takes arrays and objects; no fix |
+| `solid/prefer-structured-class` | a native element's `class` built as a string (a template, a `+` chain or a `.join`) that re-runs on a proven read of a signal, memo or store something writes, written in an effect by that attribute alone (no spread, `ref` or other class writer; not with `effectWrapper: false`, not in a server compile), every other part of its template proven to complete (a literal, a signal read, a props member, a local component proven to return), every piece's text known and whole class names, fixed classes before the one part that changes, with a class array of the same parts that Solid 2.0.4 leaves with the same class tokens in the same order after every write (the white space around them aside); Solid 2's `class` takes arrays and objects; no fix |
 
 ## architecture
 
@@ -21,7 +21,9 @@
   other spelling or refused form, not a custom element; no class token written apart; its one
   write is this value, not under a static marker, `WriteValue::Dynamic { marked }`, and bound
   in an effect, `WritePath::Unknown { effect }` under the host's `RenderConfig::effect_wrapper`;
-  not a compile for the server), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
+  not a compile for the server), the template's other parts (#277, `CheckCx::template_stops`:
+  each insert, component and attribute of the element's template proven to complete, by a
+  positive list), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
   `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
   change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
   nothing writes are not) and the printed text (FACTS2 P: each piece's result leaves,

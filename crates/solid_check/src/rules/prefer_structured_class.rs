@@ -28,6 +28,16 @@
 //!   is silent; so is what it does not prove runs (a callback, a component's children, a
 //!   component whose tag passes a prop it does not prove completes, an element after a
 //!   sibling's dynamic attribute).
+//! - **Every other part of its template completes** (#277: `CheckCx::template_stops`): Solid
+//!   2.0.4's compiler runs a template's inserts first (each dynamic child, each component
+//!   created, later siblings too), then one effect computing every attribute of every element
+//!   of the template in source order, so a throw in any of them stops the class: computed
+//!   never, or once and never again. Each other dynamic part of the element's root template
+//!   must be proven to complete, by a positive list: a literal, a plain signal read, a static
+//!   member of the template's own component's props, `!`, `?:`, logical operators and string
+//!   building over those, a function-literal event handler, a local component the completion
+//!   list proves returns, given such props and children. Everything else (a call, a `ref`, a
+//!   spread, a custom element or `<template>` ancestor, an imported component) is silent.
 //! - **It re-runs** (the evaluation fact, FACTS2 E: `CheckCx::reruns`): `Reruns::Yes`, a proven
 //!   accessor's, memo's or store's read that runs whenever the expression does, of a source
 //!   the module shows can change (a signal or store whose setter is used; a memo that reads
@@ -74,7 +84,8 @@
 //!
 //! Cost: one pass over the element's attributes; the trigger walks each `class` value once
 //! (iteratively); the analysis runs for that value only, each piece's leaves once (the facts
-//! keep their answers by node), each outcome's text once (bounded by 1 KiB);
+//! keep their answers by node), each outcome's text once (bounded by 1 KiB); the templates'
+//! parts are judged in one walk of the module, on the first candidate, each once;
 //! the render facts are planned on first use, after a candidate passed the cheaper checks.
 //!
 //! No fix: the string form writes the whole attribute on every change and wipes classes code
@@ -199,14 +210,24 @@ impl Check for PreferStructuredClass {
             write.path,
             WritePath::Dom { effect: true, .. } | WritePath::Unknown { effect: Some(true) }
         );
-        if ours && effect && write.target == "class" {
-            // The claim is about runtime: the value is computed when the element's effect is
-            // created, with the element, and again on every change. `executes` (research F1)
-            // never proves a node in a native element's attribute (the renderer defers it), so
-            // the filter asks about the element's tag: reported only where the client build is
-            // proven to create the element.
-            cx.report_ran_at(opening.name.span(), expression.span(), MESSAGE, Vec::new());
+        if !(ours && effect && write.target == "class") {
+            return;
         }
+        // The effect computes the value only if every other part of the element's template
+        // completes: the compiler runs the template's inserts first, then one effect with every
+        // attribute of the template (#277). Each other part must be proven to.
+        let Some(stops) = cx.template_stops(node) else {
+            return;
+        };
+        if stops.iter().any(|stop| *stop != expression.span()) {
+            return;
+        }
+        // The claim is about runtime: the value is computed when the element's effect is
+        // created, with the element, and again on every change. `executes` (research F1) never
+        // proves a node in a native element's attribute (the renderer defers it), so the filter
+        // asks about the element's tag: reported only where the client build is proven to
+        // create the element.
+        cx.report_ran_at(opening.name.span(), expression.span(), MESSAGE, Vec::new());
     }
 }
 

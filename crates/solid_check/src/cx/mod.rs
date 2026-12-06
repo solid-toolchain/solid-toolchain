@@ -26,6 +26,7 @@ mod server;
 mod show;
 mod snapshots;
 mod styles;
+mod template_stops;
 mod templates;
 mod types;
 mod update_reach;
@@ -79,6 +80,7 @@ pub struct Shared {
     written: written::Cells,
     snapshots: snapshots::Cells,
     templates: templates::Cells,
+    template_stops: template_stops::Cells,
     component_props: component_props::Cells,
     update_reach: update_reach::Cells,
 }

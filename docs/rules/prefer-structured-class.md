@@ -43,7 +43,8 @@ answer is a fact. The rule reports only what the facts prove; an `Unknown` is si
 | It writes this value | render facts: attribute `i`'s one write targets `class` with `WriteValue::Dynamic { source: this expression, reactive: true, marked: false }`. |
 | In an effect | render facts: the write's path is `WritePath::Dom { effect: true }`, or `WritePath::Unknown { effect: Some(true) }` when only the effect wrapper is known. The host says whether `effectWrapper` is on (`RenderConfig::effect_wrapper`: a compile's own option; a project's `render.effectWrapper`, `true` when left out). Off or unknown: silent. |
 | The output runs on a client | host: `RenderConfig::generate` is not `ssr` (a compile for the server runs nothing again). |
-| The element is created | executes (research F1, #264): the rule declares `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the element's tag: `CheckCx::executes(tag, Client) == Exec::Proven`. The value itself sits in a native element's attribute, which the renderer applies in an effect created with the element (`Completion::deferred`: `executes` proves nothing there), so the filter asks about the tag. A throw in another of the element's inserts or attributes, which the compiler runs first or in the same effect, still stops the value: not judged (#277). |
+| The element is created | executes (research F1, #264): the rule declares `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the element's tag: `CheckCx::executes(tag, Client) == Exec::Proven`. The value itself sits in a native element's attribute, which the renderer applies in an effect created with the element (`Completion::deferred`: `executes` proves nothing there), so the filter asks about the tag. |
+| Every other part of its template completes | completion (research F1, #277): `CheckCx::template_stops(element)` lists no part but the value itself. Solid 2.0.4's compiler runs a template's inserts first (each dynamic child, each component created, later siblings too), then one effect computing every attribute of every element of the template in source order: a throw in any of them stops the class (computed never, or once and never again). A part is proven by a positive list: a literal, a proven `createSignal(value)` getter called with no argument, a static member of the template's own component's props (a plain parameter, never written), `!`, `?:`, `&&`, `\|\|`, `??` over those, a template or `+` over parts that convert to a string without running code, a function-literal event handler, a static attribute, a nested native element whose parts are proven, a local component the completion list proves returns (`Oracle::first_abrupt`) given proven props and children. Everything else is silent: a call, another member read, a `ref`, a spread, a namespaced attribute, a fragment or spread child, an imported component, a custom element or `<template>` in the template. |
 | It re-runs | evaluation (FACTS2 E): `CheckCx::reruns(expression) == Reruns::Yes(evidence)`: a proven accessor's, memo's or store's read that runs whenever the expression does, of a source the module shows can change (`Calls::changes`: a signal or store whose setter is used, a memo whose function reads one whenever it runs). |
 | Each piece's printed texts | constants (FACTS2 P): `Values::leaves(piece)`. Every leaf's value is known (`Known`/`OneOf`), except a leaf whose `Admits` both forms print as nothing: a join's nullish leaf, a filtered join's falsy leaf. |
 | An outcome prints the same tokens as an array's item | printed text (FACTS2 P): `print::class_item(value)`: the string's token sequence, the same as `[value]` prints in `Mode::Dom` and `Mode::Ssr`, every token clean, not quirky (`undefined`, or a name a plain object inherits: `print::INHERITED`), not an array index, not repeated. |
@@ -132,6 +133,21 @@ never moves; with it on it does), and the reported shapes hold in other placemen
 a component, an effect shared with other attributes, under `Show`, in a `For` row) and in dev
 output.
 
+A third counts the class's computations (#277): 35 probes of an element in a template whose
+other parts throw, beside twins that do not, rendered in the client and the hydratable builds,
+production and development, then three writes. The 16 reported probes compute their class four
+times in every build; the 9 dead ones (an attribute before or after the class that throws, a
+throwing insert, child or later sibling, a throwing component, a nested element's attribute, a
+later element's class, `<template>`) at most once, and are silent; 9 are silent though they
+re-run (the recall losses above: a `ref`, a spread, a custom element, `` `n ${kind()}` ``,
+`"a" + kind()`, a component given a prop or child it never reads, `props.t.x`,
+`props.children.x`). One is reported though it computes once: `[<div class={…} />, <Boom />]`,
+a throw outside the template (below).
+
+Not judged: code outside the element's template that throws after it is created (a later item
+of an array, a statement after it, the rest of the parent's render), which disposes the effect
+after its first computation.
+
 That the reported values re-run is the evaluation fact's own agreement
 (`solid_equiv/tests/evaluation.rs`: nine probes of sources nothing changes must be `Unknown`
 and evaluate once); the print table's is `solid_equiv/tests/printed.rs`.
@@ -190,6 +206,15 @@ above.
   props before the component runs), after a step it does not prove completes (a sibling's
   dynamic attribute or child, a loop, a call, a member read, an operator), or in a module
   whose top level it does not prove completes.
+- Another part of the element's template not proven to complete (#277,
+  `CheckCx::template_stops`): a call other than a plain signal read (`title={fmt(x)}`,
+  `title={String(read())}`, a memo's read), a
+  member read other than one of the component's own props (`props.t.x`, a destructured
+  parameter's), string building over a value that is not a literal (`` {`n ${kind()}`} ``,
+  `"a" + kind()`), a `ref`, a spread, a namespaced attribute, a fragment child, an imported
+  component or one whose body the completion list does not prove, a component given such a
+  prop or child (even one that never reads it: a getter not run throws nothing), a custom
+  element or `<template>` in the template.
 - A value whose classes never change, or with no list.
 
 Not seen by any fact: code that writes the element's classes from outside the render (an event

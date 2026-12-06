@@ -1027,3 +1027,131 @@ fn section_s_rows_are_silent() {
         assert!(check(RULE, &source).is_empty(), "{row}");
     }
 }
+
+/// Issue #277: Solid 2.0.4's compiler (`@solidjs/babel-plugin` 2.0.3) runs a template's inserts
+/// and component creations first, then one effect holding every attribute of every element in
+/// the template, in source order. A throw in any of them stops the class effect: it computes
+/// never, or once and never again. The rule reports only where every dynamic part of the
+/// element's root template is proven to complete (a literal, a signal read, a member of the
+/// component's own props, a local component proven to complete, a function-literal handler).
+/// Each row silent, beside a live twin that still reports. The runtime's class evaluations:
+/// `solid_equiv`'s `structured_class` (`a_throw_elsewhere_in_the_template_stops_the_class_effect`).
+#[test]
+fn a_throw_elsewhere_in_the_template_is_silent() {
+    const CLASS: &str = r#"class={`btn ${active() ? "on" : ""}`}"#;
+    let head = "function fail() { throw new Error(\"x\"); }\nfunction Boom() { throw new Error(\"boom\"); }\nfunction Pass() { return <i />; }\n";
+    let component = |jsx: &str| {
+        module(&format!(
+            "{head}export const El = (props) => {};",
+            jsx.replace("@C@", CLASS)
+        ))
+    };
+    for (row, silent, live) in [
+        // The issue's rows, and one more: each throws at runtime.
+        (
+            "an attribute before class throws",
+            "<div title={null.x} @C@ />",
+            "<div title={kind()} @C@ />",
+        ),
+        (
+            "an attribute before class calls a throwing helper",
+            "<div title={fail()} @C@ />",
+            r#"<div title={kind() ? "a" : "b"} @C@ />"#,
+        ),
+        (
+            "a child insert throws",
+            "<div @C@>{null.x}</div>",
+            "<div @C@>{kind()}</div>",
+        ),
+        (
+            "a sibling insert after the element throws",
+            "<section><div @C@ />{null.x}</section>",
+            "<section><div @C@ />{kind()}</section>",
+        ),
+        (
+            "a sibling component after the element throws",
+            "<section><div @C@ /><Boom /></section>",
+            "<section><div @C@ /><Pass /></section>",
+        ),
+        (
+            "an attribute after class throws",
+            "<div @C@ id={null.x} />",
+            "<div @C@ id={kind()} />",
+        ),
+        (
+            "a nested element's attribute throws",
+            "<div @C@><span title={null.x} /></div>",
+            "<div @C@><span title={kind()} /></div>",
+        ),
+        (
+            "under <template>",
+            "<template><div @C@ /></template>",
+            "<section><div @C@ /></section>",
+        ),
+        (
+            "a later element's class throws",
+            r#"<section><div @C@ /><p class={null.x ? "on" : ""} /></section>"#,
+            r#"<section><div @C@ /><p class={active() ? "on" : ""} /></section>"#,
+        ),
+        // Not proven, whether or not they throw (recall losses where they do not): their twins
+        // hold what is proven.
+        (
+            "a ref",
+            "<div @C@ ref={(el) => el} />",
+            "<div @C@ onClick={() => flip()} />",
+        ),
+        ("a spread", "<div @C@ {...{}} />", "<div @C@ />"),
+        (
+            "a template literal child",
+            "<div @C@>{`n ${kind()}`}</div>",
+            "<div @C@>{kind()}</div>",
+        ),
+        (
+            "a concatenation of a string signal",
+            r#"<div @C@ title={"a" + kind()} />"#,
+            r#"<div @C@ title={"a" + (active() ? "x" : "y")} />"#,
+        ),
+        (
+            "a custom element ancestor",
+            "<my-el><div @C@ /></my-el>",
+            "<section><div @C@ /></section>",
+        ),
+        // A component whose props are not proven, even one that reads none (the getters never
+        // run). After the element: a dynamic part before it, in the same function, is no step
+        // research F1 proves completes (`CheckCx::executes` at the tag).
+        (
+            "a component given a throwing prop",
+            "<section><div @C@ /><Pass a={null.x} /></section>",
+            "<section><div @C@ /><Pass a={kind()} /></section>",
+        ),
+        (
+            "a component given throwing children",
+            "<section><div @C@ /><Pass>{null.x}</Pass></section>",
+            "<section><div @C@ /><Pass>{kind()}</Pass></section>",
+        ),
+        (
+            "a props member of a member",
+            "<div title={props.t.x} @C@ />",
+            "<div title={props.t} @C@ />",
+        ),
+        (
+            "an insert of a props member of a member",
+            "<div @C@>{props.children.x}</div>",
+            "<div @C@>{props.children}</div>",
+        ),
+    ] {
+        let (silent, live) = (component(silent), component(live));
+        assert!(check(RULE, &silent).is_empty(), "{row}\n{silent}");
+        assert_eq!(check(RULE, &live).len(), 1, "{row}: twin\n{live}");
+    }
+    // A destructured parameter is no props object the rule follows (a recall loss); its twin
+    // reads the same member through `props`.
+    let destructured = module(&format!(
+        "export const El = ({{ t }}) => <div title={{t.x}} {CLASS} />;"
+    ));
+    assert!(check(RULE, &destructured).is_empty());
+    let twin = module(&format!(
+        "export const El = (props) => <div title={{props.t}} {CLASS} />;"
+    ));
+    assert_eq!(check(RULE, &twin).len(), 1);
+}

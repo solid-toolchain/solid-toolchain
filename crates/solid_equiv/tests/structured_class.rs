@@ -32,12 +32,15 @@
 //! server's element. `effectWrapper: false` has its own test: the class is written once, and
 //! the rule is silent.
 //!
+//! Issue #277 has its own test (`runner/modes.cjs`): the class's computations counted, in the
+//! client and the hydratable builds, where another part of the element's template throws.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
 use oxc_allocator::Allocator;
 use solid_diff::{Input, InputKind};
-use solid_equiv::{Backend, CaseInput, Config, run};
+use solid_equiv::{Backend, CaseInput, Config, Mode, run, runner_dir};
 use solid_kernel::{Document, Severity};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
@@ -1173,10 +1176,11 @@ const PLACEMENTS: &[Placement] = &[
                 "</section>;\nexport const App = () => __jsx;",
             )
     }),
+    // The other attributes proven to complete (#277): `title={String(read())}`, a call, is not.
     ("merged-effect", |module| {
         module.replace(
             " class={",
-            " title={String(read())} lang={active() ? \"a\" : \"b\"} class={",
+            " title={read() ? \"t\" : \"f\"} lang={active() ? \"a\" : \"b\"} class={",
         )
     }),
     ("in-show", |module| {
@@ -1296,4 +1300,187 @@ fn reported_shapes_hold_in_other_placements_and_in_dev_output() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(moved >= 1_000, "{moved} client runs");
+}
+
+/// What a #277 probe's class effect does at runtime, and what the rule says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Runs {
+    /// Reported: the class is computed at creation and at each of the three writes.
+    Live,
+    /// Silent: a throw elsewhere in the template stops the effect (computed at most once).
+    Dead,
+    /// Silent, yet the effect re-runs at each write: a part not proven (a recall loss).
+    Lost,
+    /// Reported, yet a throw outside the template disposes the effect after it is computed
+    /// once: what the check does not judge (the module documentation of
+    /// `solid_check::cx::template_stops`), a false positive kept on record.
+    Outside,
+}
+
+/// Issue #277's probes: the element's JSX (`@C@` its class attribute), and what it does.
+const TEMPLATE_PROBES: &[(&str, Runs)] = &[
+    ("<div @C@ />", Runs::Live),
+    ("<div title={null.x} @C@ />", Runs::Dead),
+    ("<div title={kind()} @C@ />", Runs::Live),
+    ("<div title={fail()} @C@ />", Runs::Dead),
+    (r#"<div title={kind() ? "a" : "b"} @C@ />"#, Runs::Live),
+    ("<div @C@>{null.x}</div>", Runs::Dead),
+    ("<div @C@>{kind()}</div>", Runs::Live),
+    ("<section><div @C@ />{null.x}</section>", Runs::Dead),
+    ("<section><div @C@ />{kind()}</section>", Runs::Live),
+    ("<section><div @C@ /><Boom /></section>", Runs::Dead),
+    ("<section><div @C@ /><Pass /></section>", Runs::Live),
+    ("<div @C@ id={null.x} />", Runs::Dead),
+    ("<div @C@ id={kind()} />", Runs::Live),
+    ("<div @C@><span title={null.x} /></div>", Runs::Dead),
+    ("<div @C@><span title={kind()} /></div>", Runs::Live),
+    ("<template><div @C@ /></template>", Runs::Dead),
+    ("<section><div @C@ /></section>", Runs::Live),
+    (
+        r#"<section><div @C@ /><p class={null.x ? "on" : ""} /></section>"#,
+        Runs::Dead,
+    ),
+    (
+        r#"<section><div @C@ /><p class={active() ? "on" : ""} /></section>"#,
+        Runs::Live,
+    ),
+    ("<div @C@ onClick={() => flip()} />", Runs::Live),
+    ("<div @C@ ref={(el) => el} />", Runs::Lost),
+    ("<div @C@ {...{}} />", Runs::Lost),
+    ("<div @C@>{`n ${kind()}`}</div>", Runs::Lost),
+    (r#"<div @C@ title={"a" + kind()} />"#, Runs::Lost),
+    (
+        r#"<div @C@ title={"a" + (active() ? "x" : "y")} />"#,
+        Runs::Live,
+    ),
+    ("<my-el><div @C@ /></my-el>", Runs::Lost),
+    (
+        "<section><div @C@ /><Pass a={null.x} /></section>",
+        Runs::Lost,
+    ),
+    (
+        "<section><div @C@ /><Pass a={kind()} /></section>",
+        Runs::Live,
+    ),
+    (
+        "<section><div @C@ /><Pass>{null.x}</Pass></section>",
+        Runs::Lost,
+    ),
+    (
+        "<section><div @C@ /><Pass>{kind()}</Pass></section>",
+        Runs::Live,
+    ),
+    ("<div title={props.t} @C@ />", Runs::Live),
+    ("<div title={props.t.x} @C@ />", Runs::Lost),
+    ("<div @C@>{props.children}</div>", Runs::Live),
+    ("<div @C@>{props.children.x}</div>", Runs::Lost),
+    ("[<div @C@ />, <Boom />]", Runs::Outside),
+];
+
+/// A #277 probe's module, its class `class`: the signals, the writer, the helpers and `El`.
+fn template_module(jsx: &str, class: &str) -> String {
+    format!(
+        "// @ts-nocheck\nimport {{ createSignal, flush }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nexport const El = (props) => {};\n",
+        jsx.replace("@C@", &format!("class={{{class}}}"))
+    )
+}
+
+/// Issue #277: a throw elsewhere in the element's template (an attribute before or after the
+/// class, an insert, a later sibling, a component created there, a nested element's attribute,
+/// a `<template>`) stops the class effect: Solid 2.0.4's compiler runs the template's inserts
+/// first, then one effect computing every attribute of every element of the template. Each
+/// probe's `El` is rendered (`t="t"`, a text child) in the client and the hydratable builds
+/// (run fresh), production and development; the class marks each computation, then `flip`
+/// writes `active` three times, each write flushed. A reported probe computes its class four
+/// times in every build; a dead one at most once.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
+    const CHECKED: &str = r#"`btn ${active() ? "on" : ""}`"#;
+    const MARKED: &str = r#"`btn ${(m("class"), active()) ? "on" : ""}`"#;
+    const DRIVER: &str = "if (!isServer) {\n  try { render(() => <El t=\"t\">c</El>, document.body); } catch { m(\"threw\"); }\n  for (let i = 0; i < 3; i++) { try { flush(); flip(); flush(); } catch { m(\"threw\"); } }\n}\n";
+    let environments = [("production", "ours"), ("development", "ours+dev=true")];
+    let mut input = Vec::new();
+    for (index, (jsx, _)) in TEMPLATE_PROBES.iter().enumerate() {
+        let source = format!("{}{DRIVER}", template_module(jsx, MARKED));
+        for (env, side) in environments {
+            let backend = Backend::parse(side).unwrap();
+            let key = format!("template/{index}");
+            let compile = |mode: Mode| match backend.compile(&key, "probe.tsx", &source, mode) {
+                Ok(code) => code,
+                Err(error) => format!("throw new Error({:?});", format!("compile: {error}")),
+            };
+            input.push(serde_json::json!({
+                "key": key,
+                "env": env,
+                "client": compile(Mode::Dom),
+                "hydrate": compile(Mode::DomHydratable),
+                "server": "",
+            }));
+        }
+    }
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("modes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut seen = [0usize; 4];
+    for (index, (jsx, runs)) in TEMPLATE_PROBES.iter().enumerate() {
+        let lint = reported(&template_module(jsx, CHECKED), &host(None, true));
+        if lint != matches!(runs, Runs::Live | Runs::Outside) {
+            failures.push(format!("{jsx}: reported {lint}, expected {runs:?}"));
+        }
+        let mut counts = Vec::new();
+        for result in &results[index * 2..index * 2 + 2] {
+            let env = result["env"].as_str().unwrap();
+            for build in ["client", "hydrate"] {
+                let marks = result[build].as_array().unwrap();
+                let count = marks.iter().filter(|mark| *mark == "class").count();
+                counts.push(format!("{env} {build} {count}"));
+                let expected = match runs {
+                    Runs::Live | Runs::Lost => count == 4,
+                    Runs::Dead | Runs::Outside => count <= 1,
+                };
+                if !expected {
+                    failures.push(format!(
+                        "{jsx} ({runs:?}) {env} {build}: {count} class computations, {:?}",
+                        result["errors"]
+                    ));
+                }
+                // A live probe throws nothing.
+                if *runs == Runs::Live
+                    && (marks.iter().any(|mark| mark == "threw")
+                        || !result["errors"].as_array().unwrap().is_empty())
+                {
+                    failures.push(format!("{jsx} {env} {build}: {:?}", result["errors"]));
+                }
+            }
+        }
+        seen[*runs as usize] += 1;
+        table.push(format!(
+            "{jsx} | {runs:?} | reported {lint} | {}",
+            counts.join(", ")
+        ));
+    }
+    println!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(seen, [16, 9, 9, 1], "{seen:?}");
 }
