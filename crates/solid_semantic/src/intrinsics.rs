@@ -113,7 +113,8 @@
 //!   script (whose top-level `var` and function are the global object's);
 //! - a member named so is written on any receiver, in any write position, or by `prop:` on an
 //!   element (`globalThis.document = …`, `g.document ??= …` on an imported `g`), or it is an
-//!   object literal's or a class field's key, static or not (a patch an unseen copier may put
+//!   object literal's key (a value's, a method's, a getter's or a setter's) or a class field's,
+//!   static or not (a patch an unseen copier may put
 //!   on the global object: `assign(globalThis, { document })`, `util._extend(globalThis, new
 //!   (class { document = … })())`);
 //! - a string the module spells names it as a word (code a module may evaluate: `vm`'s
@@ -121,9 +122,10 @@
 //!
 //! and every name is not intact on route 5 (`Object.assign(globalThis, …)`,
 //! `Object.defineProperty(globalThis, …)`, `g[k] = …`, a prototype written: the global object
-//! inherits `Object.prototype`), on a member or destructuring key named `Object` or `Reflect`
-//! (`globalThis.Reflect.set(…)`, `const { Object: O } = globalThis`: the statics reached where
-//! route 5 cannot follow them; for the groups too), on an object's or class field's computed key
+//! inherits `Object.prototype`), on a member or destructuring key named `Object` or `Reflect`,
+//! or a call's string argument spelling one (`globalThis.Reflect.set(…)`, `const { Object: O } =
+//! globalThis`, `Reflect.get(globalThis, "Reflect")`: the statics reached where route 5 cannot
+//! follow them; for the groups too), on an object's or class field's computed key
 //! the module does not spell, and wherever the module runs code from a string (the second
 //! list of [`Intrinsics::opaque`], and `eval`, `Function`, a member `eval`, `Function`,
 //! `constructor` or `getFunction`, a `with` statement).
@@ -1402,6 +1404,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
+        // `Reflect.get(globalThis, "Reflect")`, `Object.getOwnPropertyDescriptor(g, "Object")`:
+        // the statics reached by reflection with a spelled key.
+        for index in 0..call.arguments.len() {
+            if let Some(name) = Self::spelled(call, index) {
+                self.statics_reached(name);
+            }
+        }
         let name = match callee {
             Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
                 Some(identifier.name.as_str())
@@ -1659,6 +1668,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         self.key(&property.key);
         walk::walk_object_property(self, property);
+    }
+
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        // A method, getter or setter is an own enumerable property too: a copier copies it (a
+        // getter's value) (review of #266's facts, B3).
+        self.key(&property.key);
+        walk::walk_object_method_property(self, property);
     }
 
     fn visit_property_definition(&mut self, definition: &PropertyDefinition<'a>) {

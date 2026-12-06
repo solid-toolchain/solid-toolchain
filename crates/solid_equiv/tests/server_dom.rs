@@ -148,6 +148,46 @@ const INSTALLS: &[(&str, bool, bool)] = &[
         false,
         false,
     ),
+    // B3: an object literal's method, getter and setter, copied by an unseen copier (a
+    // getter's value), and their `documen` twins.
+    (
+        "import util from \"node:util\"; util._extend(globalThis, { document() { return 1; } });",
+        false,
+        true,
+    ),
+    (
+        "import util from \"node:util\"; util._extend(globalThis, { documen() { return 1; } });",
+        true,
+        false,
+    ),
+    (
+        "import util from \"node:util\"; util._extend(globalThis, { get document() { return { title: \"t\" }; } });",
+        false,
+        true,
+    ),
+    (
+        "import util from \"node:util\"; util._extend(globalThis, { get documen() { return { title: \"t\" }; } });",
+        true,
+        false,
+    ),
+    (
+        "import util from \"node:util\"; util._extend(globalThis, { get [[\"docu\", \"ment\"].join(\"\")]() { return { title: \"t\" }; } });",
+        false,
+        true,
+    ),
+    // A setter is copied as its (undefined) value: `document` defined, its `title` read throws
+    // a `TypeError`, not the `ReferenceError` (not an install row; F4 is wide).
+    // `Reflect` reached by reflection with a spelled key; its twin spells another key.
+    (
+        "Reflect.get(globalThis, \"Reflect\").set(globalThis, [\"docu\", \"ment\"].join(\"\"), { title: \"t\" });",
+        false,
+        true,
+    ),
+    (
+        "Reflect.get(globalThis, \"Reflect\").set(globalThis, [\"docu\", \"men\"].join(\"\"), { title: \"t\" });",
+        false,
+        false,
+    ),
     // B2: a class field's key, and a computed key the module does not spell, copied by an
     // unseen copier.
     (
@@ -313,6 +353,16 @@ const GUARD_SETUPS: &[(&str, bool)] = &[
     (
         "try { globalThis.Reflect.set(globalThis, [\"docu\", \"ment\"].join(\"\"), { title: \"t\" }); } catch {}",
         false,
+    ),
+    // B3: a getter copied by an unseen copier (`getBuiltinModule`: the browser bundles cannot
+    // resolve `node:util`).
+    (
+        "try { process.getBuiltinModule(\"node:util\")._extend(globalThis, { get document() { return { title: \"t\" }; } }); } catch {}",
+        false,
+    ),
+    (
+        "try { process.getBuiltinModule(\"node:util\")._extend(globalThis, { get documen() { return { title: \"t\" }; } }); } catch {}",
+        true,
     ),
     (
         "try { globalThis.document = { title: \"t\" }; } catch {}",

@@ -1784,6 +1784,30 @@ fn dom_globals_installed() {
             true,
         ),
         ("export class X { #document = {}; }", true),
+        // B3: an object literal's methods, getters and setters are keys too.
+        ("export const o = { document() {} };", false),
+        ("export const o = { get document() { return 1; } };", false),
+        ("export const o = { set document(v) {} };", false),
+        ("export const o = { ['docu' + 'ment']() {} };", false),
+        (
+            "export const o = { get ['docu' + 'ment']() { return {}; } };",
+            false,
+        ),
+        ("export const o = { async *['docu' + 'ment']() {} };", false),
+        (
+            "export const o = { documen() {}, get windo() { return 1; } };",
+            true,
+        ),
+        // `Object` and `Reflect` reached by reflection with a spelled key.
+        (
+            "Reflect.get(globalThis, 'Reflect').set(globalThis, 'x', 1);",
+            false,
+        ),
+        (
+            "Object.getOwnPropertyDescriptor(globalThis, 'Object').value.keys({});",
+            false,
+        ),
+        ("Reflect.get(globalThis, 'Reflec');", true),
     ];
     let failures: Vec<String> = rows
         .iter()
