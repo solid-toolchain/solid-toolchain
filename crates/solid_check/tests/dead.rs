@@ -78,6 +78,7 @@ fn app(before: &str, jsx: &str) -> String {
 /// Each case: the body after [`IMPORTS`], and each marked key's `key client server`.
 fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
     let show = |when: &str| app("", &format!("<Show {when}><i>{{\"@a\"}}</i></Show>"));
+    let show_child = |child: &str| app("", &format!("<Show when={{false}}>{child}</Show>"));
     vec![
         // D1: `<Show>` with a literal falsy `when` never renders its children.
         ("show false", show("when={false}"), vec!["a D D"]),
@@ -156,6 +157,24 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
             app("", "<Show when={false} fallback={<>{\"@f\"}</>}><i>{\"@a\"}</i></Show>"),
             vec!["f - -", "a D D"],
         ),
+        // Only what the transform puts behind a getter (review B1): a value it passes as it is
+        // runs where the element is created; a function literal so passed is created, never
+        // called.
+        ("twin show false, a literal child", show_child("{\"@a\"}"), vec!["a - -"]),
+        ("twin show false, an assignment child", format!("let x;\n{}", app("", "<Show when={false}>{x = \"@a\"}</Show>")), vec!["a - -"]),
+        ("twin show false, new", format!("class F {{}}\n{}", app("", "<Show when={false}>{new F(\"@a\")}</Show>")), vec!["a - -"]),
+        ("twin show false, a literal children attribute", app("", "<Show when={false} children={\"@a\"} />"), vec!["a - -"]),
+        ("twin show true, a literal fallback", app("", "<Show when fallback={\"@f\"}><i /></Show>"), vec!["f - -"]),
+        ("twin match false, a literal child", app("", "<Switch><Match when={false}>{\"@m\"}</Match></Switch>"), vec!["m - -"]),
+        ("twin show 0 keyed, an assignment child", format!("let n;\n{}", app("", "<Show when={0} keyed>{(n = \"@k\")}</Show>")), vec!["k - -"]),
+        ("twin show false, a sequence holding a callback", app("", "<Show when={false}>{(\"@h\", (v) => <i />)}</Show>"), vec!["h - -"]),
+        ("show false, a call child (dynamic)", format!("const f = (v) => v;\n{}", app("", "<Show when={false}>{f(\"@a\")}</Show>")), vec!["a D D"]),
+        ("show false, a literal beside an element (an array getter)", app("", "<Show when={false}>{\"@a\"}<i /></Show>"), vec!["a D D"]),
+        ("show false, a callback's parameters and body", app("", "<Show when={false}>{(v = \"@p\") => <i>{\"@a\"}</i>}</Show>"), vec!["p D D", "a D D"]),
+        ("show false, a callback children attribute", app("", "<Show when={false} children={(v = \"@p\") => <i />} />"), vec!["p D D"]),
+        ("show true, a callback fallback", app("", "<Show when fallback={(v = \"@p\") => <i />}><i /></Show>"), vec!["p D D"]),
+        ("show true, a dynamic fallback", format!("const f = (v) => v;\n{}", app("", "<Show when fallback={f(\"@f\")}><i /></Show>")), vec!["f D D"]),
+        ("twin show false, a static-marked call", format!("const f = (v) => v;\n{}", app("", "<Show when={false}>{/*@static*/ f(\"@a\")}</Show>")), vec!["a - -"]),
         // `<Match>`: only written directly among a proven `<Switch>`'s children.
         (
             "match false",

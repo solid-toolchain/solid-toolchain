@@ -84,7 +84,9 @@ what guarantees a check is read-only.
   `<Show when={falsy literal}>` and of a `<Match when={falsy literal}>` written directly among a
   proven `<Switch>`'s children, the `fallback` of `<Show when={truthy literal}>`, the
   parameters and body of a function literal written as a `<For each={[]}>`'s child), in a
-  module Solid's transform compiles; and the call graph on those answers in every module
+  module Solid's transform compiles, and only where the transform puts the part behind a
+  getter (the compiler's own dynamic test, `JsxFacts`; a value passed as it is runs where the
+  element is created, a function literal so passed has only its parameters and body dead); and the call graph on those answers in every module
   (`Called::find_every`: a function with no site needs no `Never` elsewhere). Apart from
   `CheckCx::reach`, whose answers stay; nothing until asked, then one more walk only where a
   proven `Show`, `Switch` or `For` is rendered. `solid_equiv`'s `dead` holds each shape and a

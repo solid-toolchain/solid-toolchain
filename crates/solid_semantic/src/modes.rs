@@ -108,20 +108,27 @@
 //! (`false`, `null`, `0`, `""`, `undefined` unbound, `void x`, `!lit`, `[]`; a `when` with no
 //! value is `true`), in both builds, development and production (`solid-js`'s `Show`, `Switch`,
 //! `Match` and `For`, client and server entries; a `<Show>` `lowerShow` rewrites is
-//! `when ? children : fallback`, the same):
+//! `when ? children : fallback`, the same), some parts are never read:
 //!
-//! - `<Show when={falsy}>`: its children (JSX children and a `children` attribute) never run:
-//!   `Show` reads `children` only in its memo's truthy branch. Its `fallback` does.
-//! - `<Show when={truthy}>`: its `fallback` attribute never runs (read only in the falsy
-//!   branch).
+//! - `<Show when={falsy}>`: its children (JSX children and a `children` attribute): `Show`
+//!   reads `children` only in its memo's truthy branch. Its `fallback` is read.
+//! - `<Show when={truthy}>`: its `fallback` attribute (read only in the falsy branch).
 //! - `<Match when={falsy}>` written directly among the JSX children of a proven `Switch` with
-//!   no `children` attribute: its children never run (`Switch` reads a `Match`'s `children`
-//!   only once its `when` is selected). A `Match` anywhere else hands its props to whoever
-//!   holds the element, which may read them.
+//!   no `children` attribute: its children (`Switch` reads a `Match`'s `children` only once its
+//!   `when` is selected). A `Match` anywhere else hands its props to whoever holds the element,
+//!   which may read them.
 //! - `<For each={[]}>`: a function literal written as its child (`{(row) => …}`, or the
-//!   `children` attribute) is never called: `mapArray` calls it once per item. It is created
-//!   (the getter runs), so its head keeps the element's reach; its parameters and body never
-//!   run. Any other child is created when `For` reads `children`, and keeps its reach.
+//!   `children` attribute) is never called: `mapArray` calls it once per item.
+//!
+//! A part never read is dead only where Solid's transform puts it behind a getter, which runs
+//! when the component reads the prop: a prop whose value is dynamic by the compiler's own test
+//! (the module's [`JsxFacts`], Babel's `isDynamic` with `checkMember` and `checkTags`), the
+//! JSX children when two or more are kept or the one kept is an element, a fragment or a
+//! dynamic expression (DOM and SSR alike). A value passed as it is (a literal, an identifier,
+//! an assignment, `x++`, `new F()`, a function literal) is evaluated where the props object is
+//! built, whatever the component reads: it keeps its reach, and only a function literal's
+//! parameters and body are dead (it is created, never called), as a `<For each={[]}>`'s
+//! callback's are (any other child of a `For` is created when it reads `children`).
 //!
 //! The answers are the parts' own: what a function written there calls is the call graph's
 //! ([`crate::called`] on these answers).
@@ -152,7 +159,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::calls::SolidComponent;
 use crate::evaluation::HOST_GLOBALS;
 use crate::imports::{Import, Imports, is_solid_module};
-use crate::jsx::is_component_tag;
+use crate::jsx::{JsxFacts, component_child_kept, is_component_tag};
 use crate::values::{Const, Global, Outside, Value, Values};
 
 /// The deepest nesting the walks descend, in oxc AST nodes (the constants' own bound).
@@ -160,6 +167,17 @@ pub const MAX_DEPTH: usize = crate::values::MAX_DEPTH;
 
 /// The module `isServer` is bound per build from (Solid 2.0.4).
 pub const IS_SERVER_MODULE: &str = "@solidjs/web";
+
+/// What [`Modes::find_with_control`] reads literal control flow with.
+#[derive(Clone, Copy)]
+pub struct LiteralControl<'a> {
+    /// Which of Solid's components a JSX element (by node) renders, where that is proven, and
+    /// only where Solid's transform compiles the module's JSX.
+    pub component: &'a dyn Fn(NodeId) -> Option<SolidComponent>,
+    /// The module's JSX facts, whose dynamic test decides which props the transform puts
+    /// behind a getter.
+    pub jsx: &'a JsxFacts,
+}
 
 /// Whether a node runs in one build (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,11 +407,9 @@ impl Modes {
     }
 
     /// [`Modes::find_with`], with Solid's control flow written with a literal condition read
-    /// as well ([`Control`], see the module documentation, "Literal control flow"):
-    /// `component` answers which of Solid's components a JSX element (by node) renders, where
-    /// that is proven, and only where Solid's transform compiles the module's JSX. The answers
-    /// add [`Run::Never`] where such an element never renders a part; every other answer is
-    /// [`Modes::find_with`]'s.
+    /// as well ([`LiteralControl`], see the module documentation, "Literal control flow"). The
+    /// answers add [`Run::Never`] where such an element never reads a part; every
+    /// other answer is [`Modes::find_with`]'s.
     pub fn find_with_control(
         program: &Program<'_>,
         scoping: &Scoping,
@@ -401,7 +417,7 @@ impl Modes {
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
         env: MetaEnv,
-        component: &dyn Fn(NodeId) -> Option<SolidComponent>,
+        control: LiteralControl<'_>,
     ) -> Modes {
         Modes::find_inner(
             program,
@@ -410,7 +426,7 @@ impl Modes {
             values,
             outside,
             env,
-            Some(component),
+            Some(control),
         )
     }
 
@@ -421,7 +437,7 @@ impl Modes {
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
         env: MetaEnv,
-        control: Option<&dyn Fn(NodeId) -> Option<SolidComponent>>,
+        control: Option<LiteralControl<'_>>,
     ) -> Modes {
         // The imports another module's `isServer` is re-exported to, asked once.
         let reexported: FxHashSet<SymbolId> = match outside {
@@ -492,7 +508,8 @@ impl Modes {
             pending: Vec::new(),
             optional: None,
             components: Vec::new(),
-            control,
+            control: control.map(|control| control.component),
+            jsx: control.map(|control| control.jsx),
             parts: Vec::new(),
             held: false,
             uncalled: None,
@@ -1360,6 +1377,9 @@ struct Walk<'s> {
     /// Which of Solid's components a JSX element renders, proven ([`Modes::find_with_control`]);
     /// `None`: literal control flow is not read.
     control: Option<&'s dyn Fn(NodeId) -> Option<SolidComponent>>,
+    /// With `control`: the module's JSX facts, whose dynamic test decides which of a
+    /// component's props the transform puts behind a getter ([`Walk::deferred`]).
+    jsx: Option<&'s JsxFacts>,
     /// With `control`: for each JSX element and fragment the walk is in, the parts it never
     /// renders ([`Control`]).
     parts: Vec<Control>,
@@ -1755,6 +1775,40 @@ impl Walk<'_> {
         found.flatten()
     }
 
+    /// Whether Solid's transform puts `expression`, a component's prop (or its only child), behind
+    /// a getter, so that it runs only when the component reads the prop: the compiler's own test
+    /// (Babel's `isDynamic` with `checkMember` and `checkTags`, the static marker honored; for a
+    /// spread child, without tags or marker), as the render plans read it
+    /// (`solid_plan::component`). A value that is not dynamic (a literal, an identifier, an
+    /// assignment, `new`, a function literal) is evaluated where the props object is built,
+    /// whatever the component does with it.
+    fn deferred(&self, expression: &Expression<'_>, spread: bool) -> bool {
+        self.jsx
+            .and_then(|jsx| jsx.get(expression.node_id()))
+            .is_some_and(|dynamic| dynamic.is_dynamic(!spread, !spread))
+    }
+
+    /// Whether the transform puts a component's JSX children behind its `children` getter (DOM
+    /// and SSR, `solid_emit_dom`'s and `solid_emit_ssr`'s `children`): always for two kept
+    /// children or more (an array in a getter), and for one that is an element or a fragment;
+    /// for one expression or spread, when it is dynamic ([`Walk::deferred`]); never for text.
+    fn children_deferred(&self, children: &[JSXChild<'_>]) -> bool {
+        let mut kept = children.iter().filter(|child| component_child_kept(child));
+        match (kept.next(), kept.next()) {
+            (None, _) => false,
+            (Some(_), Some(_)) => true,
+            (Some(only), None) => match only {
+                JSXChild::Element(_) | JSXChild::Fragment(_) => true,
+                JSXChild::ExpressionContainer(container) => container
+                    .expression
+                    .as_expression()
+                    .is_some_and(|expression| self.deferred(expression, false)),
+                JSXChild::Spread(spread) => self.deferred(&spread.expression, true),
+                JSXChild::Text(_) => false,
+            },
+        }
+    }
+
     /// Whether an element's only `each` attribute is an empty array literal (`each={[]}`).
     fn empty_each(attributes: &[JSXAttributeItem<'_>]) -> bool {
         let mut each = attributes.iter().filter_map(|item| match item {
@@ -1926,25 +1980,30 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     crate::depth::pruned!(walk_stop);
 
-    /// Literal control flow ([`Control`]): children never rendered, `Match` elements held, the
-    /// function literals a `<For each={[]}>` never calls.
+    /// Literal control flow ([`Control`]): children never read (behind the `children` getter;
+    /// a function literal the transform passes as it is: created, never called), `Match`
+    /// elements held, the function literals a `<For each={[]}>` never calls.
     fn visit_jsx_children(&mut self, children: &oxc_allocator::Vec<'a, JSXChild<'a>>) {
         let control = self.parts.last().copied().unwrap_or_default();
         if control.children
+            && self.children_deferred(children)
             && let (Some(first), Some(last)) = (children.first(), children.last())
         {
             let span = Span::new(first.span().start, last.span().end);
             self.never(span, |walk| walk::walk_jsx_children(walk, children));
             return;
         }
-        if !control.callbacks && !control.switch {
+        // Children never read but passed as they are: a function literal among them is created
+        // and never called; anything else runs.
+        let callbacks = control.callbacks || control.children;
+        if !callbacks && !control.switch {
             walk::walk_jsx_children(self, children);
             return;
         }
         for child in children {
             self.held = control.switch && matches!(child, JSXChild::Element(_));
             self.uncalled = match child {
-                JSXChild::ExpressionContainer(container) if control.callbacks => {
+                JSXChild::ExpressionContainer(container) if callbacks => {
                     function_start(&container.expression)
                 }
                 _ => None,
@@ -1955,25 +2014,33 @@ impl<'a> Visit<'a> for Walk<'_> {
         }
     }
 
-    /// Literal control flow ([`Control`]): a `children` or `fallback` attribute never read, a
-    /// function literal a `<For each={[]}>` never calls.
+    /// Literal control flow ([`Control`]): a `children` or `fallback` attribute never read
+    /// (behind a getter; a function literal passed as it is: created, never called), a function
+    /// literal a `<For each={[]}>` never calls.
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
         let control = self.parts.last().copied().unwrap_or_default();
         let name = match &attribute.name {
             JSXAttributeName::Identifier(name) => name.name.as_str(),
             JSXAttributeName::NamespacedName(_) => "",
         };
+        let unread =
+            (control.children && name == "children") || (control.fallback && name == "fallback");
+        let deferred = match &attribute.value {
+            Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                .expression
+                .as_expression()
+                .is_some_and(|expression| self.deferred(expression, false)),
+            Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)) => true,
+            Some(JSXAttributeValue::StringLiteral(_)) | None => false,
+        };
         match &attribute.value {
-            Some(value)
-                if (control.children && name == "children")
-                    || (control.fallback && name == "fallback") =>
-            {
+            Some(value) if unread && deferred => {
                 self.never(value.span(), |walk| {
                     walk::walk_jsx_attribute(walk, attribute)
                 });
             }
             Some(JSXAttributeValue::ExpressionContainer(container))
-                if control.callbacks && name == "children" =>
+                if unread || (control.callbacks && name == "children") =>
             {
                 self.uncalled = function_start(&container.expression);
                 walk::walk_jsx_attribute(self, attribute);

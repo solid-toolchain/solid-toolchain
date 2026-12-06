@@ -11,9 +11,13 @@
 //!   condition the build folds, after an abrupt completion, in an unreferenced function
 //!   declaration.
 //! - **Literal control flow** (D1, `Modes::find_with_control`): the parts of Solid's `<Show>`,
-//!   `<Match>` (held by a `<Switch>`) and `<For>` written with a literal condition that never
-//!   render, for an element [`solid_semantic::Calls::component`] proves is Solid's, in a module
-//!   Solid's transform compiles ([`solid_semantic::Calls::solid_jsx`]).
+//!   `<Match>` (held by a `<Switch>`) and `<For>` written with a literal condition that are
+//!   never read, for an element [`solid_semantic::Calls::component`] proves is Solid's, in a
+//!   module Solid's transform compiles ([`solid_semantic::Calls::solid_jsx`]). Only what the
+//!   transform puts behind a getter is dead (the compiler's own dynamic test, the module's JSX
+//!   facts): a value it passes as it is (a literal, an identifier, an assignment, `new`) runs
+//!   where the element is created, and a function literal so passed is created, only its
+//!   parameters and body dead.
 //! - **The call graph** (D0, `solid_semantic::called`): a function whose every way to run is a
 //!   site of the module that never runs, read on these answers, and in every module
 //!   (`Called::find_every`: a function with no site needs no `Never` elsewhere), where
@@ -21,7 +25,9 @@
 //!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
 //! by the rules that adopt ruling M. The parts still to come (D2 certain throws, D3 a slot a
-//! local component never reads, D4 an empty array's callback) join here.
+//! local component never reads, D4 an empty array's callback) join here. D3 rests on the same
+//! condition as D1: a prop or child a component never reads is dead only where the transform
+//! puts it behind a getter; one passed as it is runs whether it is read or not.
 //!
 //! Cost: nothing until asked. On the first ask, one walk of the module with literal control
 //! flow read, only where a proven `Show`, `Switch` or `For` is rendered (else the mode facts'
@@ -34,7 +40,7 @@ use solid_kernel::Span;
 use solid_semantic::called::Called;
 use solid_semantic::calls::SolidComponent;
 use solid_semantic::host::Build;
-use solid_semantic::modes::{Mode, Modes, Reach, Run};
+use solid_semantic::modes::{LiteralControl, Mode, Modes, Reach, Run};
 
 use crate::CheckCx;
 
@@ -99,7 +105,10 @@ impl CheckCx<'_, '_> {
                         .as_ref()
                         .map(|outside| outside as &dyn solid_semantic::values::Outside),
                     self.meta_env(),
-                    &|node| calls.component(node),
+                    LiteralControl {
+                        component: &|node| calls.component(node),
+                        jsx: self.facts.jsx(),
+                    },
                 ))
             })
             .as_ref()

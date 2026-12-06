@@ -183,6 +183,74 @@ const PROBES: &[Probe] = &[
         "function helper() { S(h); return 1; }\nconst Row = () => { S(r); return <i />; };\nexport function App() { return <div><Show when={true}><b>{helper()}</b><Row /></Show></div>; }",
         &["h - -", "r - -"],
     ),
+    // Only what the transform puts behind a getter (review B1): a value passed as it is runs
+    // where the element is created, whatever `when` holds; a function literal so passed is
+    // created and never called.
+    (
+        "twin show false, an assignment child",
+        "export function App() { return <div><Show when={false}>{S(a)}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show false, an assignment children attribute",
+        "export function App() { return <div><Show when={false} children={S(a)} /></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show true, an assignment fallback",
+        "export function App() { return <div><Show when fallback={S(f)}><i /></Show></div>; }",
+        &["f - -"],
+    ),
+    (
+        "twin match false, an assignment child",
+        "export function App() { return <div><Switch><Match when={false}>{S(m)}</Match></Switch></div>; }",
+        &["m - -"],
+    ),
+    (
+        "twin show 0 keyed, a parenthesized assignment child",
+        "let n;\nexport function App() { return <div><Show when={0} keyed>{(n = S(k))}</Show></div>; }",
+        &["k - -"],
+    ),
+    (
+        "twin show false, new",
+        "class F { constructor() { S(a); } }\nexport function App() { return <div><Show when={false}>{new F()}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show false, a sequence holding a callback",
+        "export function App() { return <div><Show when={false}>{(S(h), (v) => <i />)}</Show></div>; }",
+        &["h - -"],
+    ),
+    (
+        "show false, a call child (dynamic)",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{f(S(a))}</Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show false, an assignment beside an element (an array getter)",
+        "export function App() { return <div><Show when={false}>{S(a)}<i /></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show false, a callback's parameters and body",
+        "export function App() { return <div><Show when={false}>{(v = S(p)) => <i>{S(a)}</i>}</Show></div>; }",
+        &["p D D", "a D D"],
+    ),
+    (
+        "show true, a callback fallback",
+        "export function App() { return <div><Show when fallback={(v = S(p)) => <i />}><i /></Show></div>; }",
+        &["p D D"],
+    ),
+    (
+        "show true, a dynamic fallback",
+        "const f = (v) => v;\nexport function App() { return <div><Show when fallback={f(S(f))}><i /></Show></div>; }",
+        &["f D D"],
+    ),
+    (
+        "twin show false, a static-marked call",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ f(S(a))}</Show></div>; }",
+        &["a - -"],
+    ),
     // `<Match>` written directly among a `<Switch>`'s children.
     (
         "match false",
