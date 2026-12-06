@@ -669,6 +669,22 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { let late = () => 1; const v = <Inner />; function Inner() { return <Row2 label={late()} />; } return <div>{v}</div>; }",
         &["a P U", "b P P"],
     ),
+    // Re-review of F1 G (B2): `hoistProps` scans a getter's nested functions for captures too.
+    (
+        "a capture read in a function nested in a getter: read at the tag on the server",
+        "function Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; const late = 1; function Inner() { return <Row label={[0].map(() => late)} />; } return <div>{v}</div>; }\nfunction id(f) { return f; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; let late = 1; function Inner() { return <Row2 label={id(() => late)} />; } return <div>{v}</div>; }\nfunction Kid(props) { return null; }\nexport function C() { const v = <Inner />; let late = 1; function Inner() { return /*<c*/<Kid>{id(() => late)}</Kid>/*>*/; } return <div>{v}</div>; }\nexport function D() { let late = 1; const v = <Inner />; function Inner() { return /*<d*/<Kid>{id(() => late)}</Kid>/*>*/; } return <div>{v}</div>; }",
+        &["a P U", "b P U", "c P U", "d P P"],
+    ),
+    (
+        "what a getter's nested function reads of its own, or of the module, is not hoisted",
+        "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; function Inner() { return <Row label={id(() => { const own = 1; return own; })} />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { const v = <Inner />; function Inner() { return <Row2 label={id(() => late)} />; } return <div>{v}</div>; }\nlet late = 1;\nfunction Row3(props) { void \"@c\"; return null; }\nexport function C() { let late = 1; const v = <Inner />; function Inner() { return <Row3 label={id(() => late)} />; } return <div>{v}</div>; }\nfunction Row4(props) { void \"@d\"; return null; }\nexport function D() { const v = <Inner />; let late = 1; function Inner() { return <Row4 label={id(() => { var late; return late; })} />; } return <div>{v}</div>; }",
+        &["a P P", "b P P", "c P P", "d P P"],
+    ),
+    (
+        "a capture read in a function nested in a `ref`: read at the tag on the server",
+        "function id(f) { return f; }\nfunction Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row ref={(el) => late} label={id(1)} />; } return <div>{v}</div>; }",
+        &["a P U"],
+    ),
     (
         "what follows a tag still waits for the component",
         "const t = () => { throw 0; };\nfunction Row(props) { return null; }\nexport function App() { const v = <Row label={t()} />; void \"@a\"; return v; }",
@@ -767,7 +783,7 @@ fn answers_do_not_depend_on_order() {
 #[test]
 fn anchors_and_getters_are_linear() {
     assert_linear(
-        "patterns, getter props and children, creations",
+        "patterns, getter props and children, nested captures, creations",
         128,
         |n| {
             let mut source = String::from("const t = () => { throw 0; };\n");
@@ -777,11 +793,11 @@ fn anchors_and_getters_are_linear() {
                     "function Row{index}({{ a, b }}, [c] = []) {{ const {{ d, e }} = {{ d: 1 }}; void \"@r{index}\"; const f = /*{{f{index}*/() => 1/*}}*/; return null; }}\n"
                 ));
                 tags.push_str(&format!(
-                    "<Row{index} a={{t()}} b={{t().x}}>text{{t()}}<p class={{t()}} /></Row{index}><Row{index} a={{t()}} />"
+                    "<Row{index} a={{t()}} b={{t().x}}>text{{t()}}<p class={{t()}} /></Row{index}><Row{index} a={{t()}} c={{[0].map(() => late)}} />"
                 ));
             }
             source.push_str(&format!(
-                "export function App() {{ return <div>{tags}</div>; }}\n"
+                "export function App() {{ const late = 1; return <div>{tags}</div>; }}\n"
             ));
             source
         },

@@ -714,6 +714,36 @@ const ANCHORS: &[Anchored] = &[
         "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row>{late()}</Row>; } return <div>{v}</div>; }",
         &[("a U U", "R -")],
     ),
+    // Re-review of F1 G (B2): `hoistProps` collects the captures of the functions nested in a
+    // getter too.
+    (
+        "G hoisted props: a capture of a function nested in a getter, in its temporal dead zone",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; const late = 1; function Inner() { return <Row label={[0].map(() => late)} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props: a capture of a function passed through a call, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        // Conservative: the compiler evaluates a ref in the component's setup and the method
+        // reads its temp, so the arrow's capture stays inside it; the fact counts a `ref`'s
+        // nested captures all the same.
+        "G hoisted props: a capture of a function nested in a `ref`, in its temporal dead zone",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Row ref={(el) => late} label={id(1)} />; } return <div>{v}</div>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "G hoisted props control: a nested function's capture initialized before the tag",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { let late = 1; const v = <Inner />; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G hoisted props control: a nested function's module-level capture is not hoisted",
+        "function id(f) { return f; }\nfunction Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; function Inner() { return <Row label={id(() => late)} />; } return <div>{v}</div>; }\nlet late = 1;",
+        &[("a P P", "R R")],
+    ),
     (
         "G twin: ref is evaluated with the tag",
         "function Row(props) { S(a); return null; }\nexport function App() { return <div><Row ref={t()} /></div>; }",

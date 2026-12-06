@@ -78,7 +78,11 @@
 //! or default, written after it. A nested pattern's step, a default's and a computed key's
 //! keep their own spans (each runs before the rest of the outer pattern). The getters the
 //! compiler wraps a local component's dynamic props and children in are recorded
-//! ([`Completion::getter`]): [`Oracle::first_abrupt_eager`] leaves their steps out.
+//! ([`Completion::getter`]): [`Oracle::first_abrupt_eager`] leaves their steps out. What a
+//! function nested in any component's getter prop or child (or `ref`) reads of a function's
+//! `let`, `const`, class or parameter declared outside it is a step of the function holding the
+//! tag, at the getter, in the server builds only ([`Hazard::Hoisted`]: `hoistProps` passes it to
+//! the props constructor).
 //!
 //! # Order
 //!
@@ -173,6 +177,13 @@ enum Hazard {
     /// A read the list does not prove, recorded apart for a caller that vouches for it
     /// ([`Oracle::completes_vouched`]); `Abrupt` everywhere else, as before it was recorded.
     Read(Read),
+    /// A `let`, `const`, class or parameter a function nested in a component's getter prop or
+    /// children reads, declared outside the getter and not at module level: outside the client
+    /// build, the SSR compiler's `hoistProps` passes it to the props constructor, read at the
+    /// tag (`crates/solid_emit_ssr/src/hoist.rs`, whose `Scan` collects references at any
+    /// depth). Recorded in the function holding the tag, at the getter: in its temporal dead
+    /// zone unless initialized first; nothing in the client build.
+    Hoisted(SymbolId),
 }
 
 /// A read the list does not prove completes normally ([`Hazard::Read`]): only a caller that
@@ -317,6 +328,8 @@ impl Completion {
             jsx,
             comments: &program.comments,
             anchor: None,
+            hoists: FxHashSet::default(),
+            hoist: None,
             meta_env,
             record: Completion {
                 items: vec![Vec::new(); count],
@@ -432,8 +445,9 @@ impl Completion {
     /// object, reading none of them: their bodies run when, and whether, the component reads them,
     /// never before its body starts. A spread, `ref`, a static value or a marked one is
     /// evaluated while the tag builds the props. The SSR builds' hoisted props
-    /// (`hoistProps`) read the bindings a getter closes over at the tag too: those reads are
-    /// steps there ([`Oracle::first_abrupt_eager`]).
+    /// (`hoistProps`) read the bindings a getter closes over at the tag too, in a function
+    /// nested in it as well: those reads are steps there ([`Oracle::first_abrupt_eager`],
+    /// [`Hazard::Hoisted`]).
     pub fn getter(&self, span: Span) -> bool {
         within(&self.getters, span.start)
     }
@@ -526,13 +540,20 @@ impl Oracle<'_> {
     /// SSR compiler's `hoistProps` (on by default; no host attests it off) moves a props object
     /// with a getter into a module-level constructor and passes it the bindings the getters
     /// close over as arguments, read at the tag (`crates/solid_emit_ssr/src/hoist.rs`): one in
-    /// its temporal dead zone throws before the component runs. The getters themselves, and
-    /// every other step in them, stay lazy; the DOM builds hoist nothing.
+    /// its temporal dead zone throws before the component runs. What a function nested in the
+    /// getter reads is recorded apart ([`Hazard::Hoisted`]). The getters themselves, and every
+    /// other step in them, stay lazy; the DOM builds hoist nothing. The bindings the compiler
+    /// keeps out (assigned, declared twice or after the site, a getter using its receiver)
+    /// count all the same: which they are depends on the output program (a write in a dropped
+    /// handler does not count, the order is its walk's).
     fn hoisted(item: &Item, ask: Ask) -> bool {
         ask.builds != Builds::Client
             && matches!(
                 item.hazard,
-                Hazard::Lexical(_) | Hazard::Import(_) | Hazard::Always(Kind::Uninitialized)
+                Hazard::Lexical(_)
+                    | Hazard::Import(_)
+                    | Hazard::Hoisted(_)
+                    | Hazard::Always(Kind::Uninitialized)
             )
     }
 
@@ -613,6 +634,10 @@ impl Oracle<'_> {
             },
             Hazard::Tuple(proven) => !proven,
             Hazard::Read(_) => true,
+            Hazard::Hoisted(symbol) => {
+                ask.builds != Builds::Client
+                    && !self.initialized(completion, *symbol, function, item.span.start, via)
+            }
         })
     }
 
@@ -844,7 +869,7 @@ impl Item {
     fn kind(&self) -> Kind {
         match &self.hazard {
             Hazard::Always(kind) | Hazard::Exit(kind) => kind.clone(),
-            Hazard::Lexical(_) | Hazard::Import(_) => Kind::Uninitialized,
+            Hazard::Lexical(_) | Hazard::Import(_) | Hazard::Hoisted(_) => Kind::Uninitialized,
             Hazard::Call(_) | Hazard::Read(Read::Call(_)) => Kind::Call,
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
@@ -863,6 +888,12 @@ struct Items<'w> {
     /// The pattern about to be walked that a declarator with an initializer binds, or a
     /// parameter's, and where its own step ends ([`Completion::anchor`]).
     anchor: Option<(NodeId, u32)>,
+    /// The starts of the props and children of component tags (any tag) the compiler may pass
+    /// behind a getter, hoisted with its captures on the server ([`Hazard::Hoisted`]).
+    hoists: FxHashSet<u32>,
+    /// The outermost such getter the walk is in: the depth of the walk's function stack there,
+    /// and its span.
+    hoist: Option<(usize, Span)>,
     meta_env: bool,
     record: Completion,
     /// The parameters' bindings, read as lexical ones (initialized in order).
@@ -1167,13 +1198,11 @@ impl Items<'_> {
             self.record
                 .deferred
                 .push(Span::new(opening.name.span().end, element.span.end));
-            if let JSXElementName::IdentifierReference(name) = &opening.name
-                && self
+            let local = matches!(&opening.name, JSXElementName::IdentifierReference(name)
+                if self
                     .symbol(name)
-                    .is_some_and(|symbol| self.calls.bound(symbol).is_some())
-            {
-                self.getters(element);
-            }
+                    .is_some_and(|symbol| self.calls.bound(symbol).is_some()));
+            self.getters(element, local);
         } else {
             for attribute in &opening.attributes {
                 if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -1274,15 +1303,27 @@ impl Items<'_> {
 
     /// Records the getters the compiler wraps the props and children of a local component's
     /// `element` in ([`Completion::getter`]).
-    fn getters(&mut self, element: &JSXElement<'_>) {
+    /// `local`: the tag reads a binding holding a function of the module. Every component tag's
+    /// props and children that may be getters, whatever a comment before them says, are
+    /// [`Items::hoists`].
+    fn getters(&mut self, element: &JSXElement<'_>, local: bool) {
         for attribute in &element.opening_element.attributes {
             if let JSXAttributeItem::Attribute(attribute) = attribute
-                && let JSXAttributeName::Identifier(name) = &attribute.name
-                && name.name != "ref"
                 && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
-                && self.dynamic(container)
             {
-                self.record.getters.push(container.span);
+                // A `ref` is a method of the hoisted props object, its captures scanned too.
+                if self.maybe_dynamic(container)
+                    || matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
+                {
+                    self.hoists.insert(container.span.start);
+                }
+                if local
+                    && let JSXAttributeName::Identifier(name) = &attribute.name
+                    && name.name != "ref"
+                    && self.dynamic(container)
+                {
+                    self.record.getters.push(container.span);
+                }
             }
         }
         // `component_children.rs`: one getter returns several kept children; one alone is a
@@ -1294,20 +1335,94 @@ impl Items<'_> {
         match (kept.next(), kept.next()) {
             (None, _) => {}
             (Some(child), None) => {
-                let getter = match child {
-                    JSXChild::Element(_) | JSXChild::Fragment(_) => true,
-                    JSXChild::ExpressionContainer(container) => self.dynamic(container),
-                    JSXChild::Text(_) | JSXChild::Spread(_) => false,
+                let (getter, maybe) = match child {
+                    JSXChild::Element(_) | JSXChild::Fragment(_) => (true, true),
+                    JSXChild::ExpressionContainer(container) => {
+                        (self.dynamic(container), self.maybe_dynamic(container))
+                    }
+                    JSXChild::Text(_) | JSXChild::Spread(_) => (false, false),
                 };
-                if getter {
+                if maybe {
+                    self.hoists.insert(child.span().start);
+                }
+                if getter && local {
                     self.record.getters.push(child.span());
                 }
             }
             (Some(_), Some(_)) => {
                 for child in &element.children {
-                    self.record.getters.push(child.span());
+                    self.hoists.insert(child.span().start);
+                    if local {
+                        self.record.getters.push(child.span());
+                    }
                 }
             }
+        }
+    }
+
+    /// Whether `container`'s expression is dynamic (the JSX facts' `with_tags`), a comment
+    /// before it or not: what may be a getter.
+    fn maybe_dynamic(&self, container: &JSXExpressionContainer<'_>) -> bool {
+        container
+            .expression
+            .as_expression()
+            .is_some_and(|expression| {
+                self.jsx
+                    .get(expression.node_id())
+                    .is_some_and(|dynamic| dynamic.with_tags)
+            })
+    }
+
+    /// Walks `inner`, a component's prop or child starting at `start`: where it may be a getter
+    /// (`Items::hoists`) and the walk is in no other one, it is [`Items::hoist`] (at module
+    /// level too, where the compiler does not hoist: a capture there is a binding of a block,
+    /// counted all the same).
+    fn hoisting(&mut self, start: u32, span: Span, inner: impl FnOnce(&mut Self)) {
+        let open = self.hoist.is_none() && !self.hoists.is_empty() && self.hoists.contains(&start);
+        if open {
+            self.hoist = Some((self.stack.len(), span));
+        }
+        inner(self);
+        if open {
+            self.hoist = None;
+        }
+    }
+
+    /// A reference to `identifier` in a function nested in [`Items::hoist`]'s getter: a
+    /// [`Hazard::Hoisted`] step of the function holding the tag, at the getter, when it reads a
+    /// `let`, `const`, class or parameter declared outside the getter, not at module level.
+    fn captured(&mut self, identifier: &IdentifierReference<'_>) {
+        let Some((depth, getter)) = self.hoist else {
+            return;
+        };
+        if self.stack.len() <= depth {
+            return;
+        }
+        let Some(symbol) = self.symbol(identifier) else {
+            return;
+        };
+        let scoping = self.scoping;
+        if scoping.symbol_scope_id(symbol) == scoping.root_scope_id() {
+            return;
+        }
+        let declared = scoping.symbol_span(symbol).start;
+        if getter.start <= declared && declared < getter.end {
+            return;
+        }
+        let flags = scoping.symbol_flags(symbol);
+        if !(self.params.contains(&symbol)
+            || flags.intersects(
+                SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable | SymbolFlags::Class,
+            ))
+        {
+            return;
+        }
+        if let Some(Some(function)) = self.stack.get(depth - 1) {
+            self.record.items[function.index()].push(Item {
+                span: getter,
+                hazard: Hazard::Hoisted(symbol),
+                getter: false,
+            });
         }
     }
 
@@ -1519,6 +1634,23 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
         self.defer_children(&fragment.children);
         walk::walk_jsx_fragment(self, fragment);
+    }
+
+    fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
+        let span = child.span();
+        self.hoisting(span.start, span, |walk| walk::walk_jsx_child(walk, child));
+    }
+
+    fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
+        self.hoisting(container.span.start, container.span, |walk| {
+            walk::walk_jsx_expression_container(walk, container);
+        });
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.hoist.is_some() {
+            self.captured(identifier);
+        }
     }
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
