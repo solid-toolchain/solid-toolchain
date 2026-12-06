@@ -207,13 +207,13 @@ impl Check for Reactivity {
 
     fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
         expected_function(cx, call);
-        after_await::after_await(cx, call);
     }
 
     fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
         if !component.has_block() {
             return;
         }
+        after_await::after_await(cx, component);
         writes::writes(cx, component);
         for group in scan(cx, component) {
             if group.asked.is_empty() {
