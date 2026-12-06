@@ -11,6 +11,14 @@
 //! be a write the runtime ignored, with development's `STORE_WRITE_OUTSIDE_SETTER` warning, and
 //! every probe's report must be the declared one.
 //!
+//! Fact C4's by-name timer callbacks (#83) too, and the implementer checklist's classes
+//! against them: a function never invoked (S3: never registered, a generator, an `async`
+//! callback stuck before the write), the closed world on function values (S8: a named
+//! function expression that hands itself to a setter, `arguments`, an exported or `let`
+//! callback, a second use through an alias), a replaced built-in (S9: `globalThis.setTimeout`).
+//! The rule is a client build's only (a server's store is a plain object), so no server or
+//! hydration run applies.
+//!
 //! Handlers are never reported: a handler dispatched synchronously inside a setter's callback
 //! (`setState(() => button.click())`, `form.requestSubmit()`) runs inside it, and its write
 //! lands there. Nor is a `markRaw` root, or a timer the module may replace.
@@ -44,7 +52,7 @@ const PROBES: &[Probe] = &[
     Probe {
         name: "timer update",
         source: r#"import { createStore } from "solid-js";
-const [state] = createStore({ count: 0 });
+const [state, setState] = createStore({ count: 0 });
 setTimeout(() => { state.count++; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
@@ -55,7 +63,7 @@ export const result = () => state.count;"#,
     Probe {
         name: "timer assignment",
         source: r#"import { createStore } from "solid-js";
-const [state] = createStore({ count: 0 });
+const [state, setState] = createStore({ count: 0 });
 setTimeout(() => { state.count = 5; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
@@ -66,7 +74,7 @@ export const result = () => state.count;"#,
     Probe {
         name: "timer compound and logical",
         source: r#"import { createStore } from "solid-js";
-const [state] = createStore({ count: 1, name: "" });
+const [state, setState] = createStore({ count: 1, name: "" });
 setTimeout(() => { state.count += 2; state.name ||= "x"; });
 export const App = () => <p />;
 export const result = () => [state.count, state.name];"#,
@@ -77,7 +85,7 @@ export const result = () => [state.count, state.name];"#,
     Probe {
         name: "timer delete",
         source: r#"import { createStore } from "solid-js";
-const [state] = createStore({ flag: true });
+const [state, setState] = createStore({ flag: true });
 setTimeout(() => { delete state.flag; });
 export const App = () => <p />;
 export const result = () => "flag" in state;"#,
@@ -88,7 +96,7 @@ export const result = () => "flag" in state;"#,
     Probe {
         name: "timer computed key",
         source: r#"import { createStore } from "solid-js";
-const [state] = createStore({ count: 0 });
+const [state, setState] = createStore({ count: 0 });
 const key = "count";
 setTimeout(() => { state[key] = 3; });
 export const App = () => <p />;
@@ -105,7 +113,9 @@ const [state] = createStore({ get count() { return seen; }, set count(v) { seen 
 setTimeout(() => { state.count = 6; });
 export const App = () => <p />;
 export const result = () => seen;"#,
-        reported: true,
+        // Lost with fact F1's filter: an accessor in the seed is not in `completes`' list, so the registration (or
+        // the write) may not be reached.
+        reported: false,
         value: "0",
         landed: false,
     },
@@ -116,7 +126,9 @@ const [state, setState] = createStore({ count: 0 });
 setTimeout(() => { setState((s) => { s.count = 1; }); state.count = 9; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        reported: true,
+        // Lost with fact F1's filter: the setter's call before the write is not in `completes`' list, so the registration (or
+        // the write) may not be reached.
+        reported: false,
         value: "1",
         landed: false,
     },
@@ -127,7 +139,9 @@ const [state] = createOptimisticStore({ count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        reported: true,
+        // Lost with fact F1's filter: `createOptimisticStore` is not in `completes`' list, so the registration (or
+        // the write) may not be reached.
+        reported: false,
         value: "0",
         landed: false,
     },
@@ -138,7 +152,9 @@ const [state] = createStore((draft) => { draft.seen = true; }, { count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        reported: true,
+        // Lost with fact F1's filter: a derived `createStore(fn, seed)` is not in `completes`' list, so the registration (or
+        // the write) may not be reached.
+        reported: false,
         value: "0",
         landed: false,
     },
@@ -149,7 +165,9 @@ const state = createProjection((draft) => { draft.seen = true; }, { count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        reported: true,
+        // Lost with fact F1's filter: `createProjection` is not in `completes`' list, so the registration (or
+        // the write) may not be reached.
+        reported: false,
         value: "0",
         landed: false,
     },
@@ -160,14 +178,16 @@ const [state] = createStore({ count: 0 }, { shallow: true });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        reported: true,
+        // Lost with fact F1's filter: `createStore` with options is not in `completes`' list, so the registration (or
+        // the write) may not be reached.
+        reported: false,
         value: "0",
         landed: false,
     },
     Probe {
         name: "@solidjs/signals store",
         source: r#"import { createStore } from "@solidjs/signals";
-const [state] = createStore({ count: 0 });
+const [state, setState] = createStore({ count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
@@ -178,7 +198,7 @@ export const result = () => state.count;"#,
     Probe {
         name: "timers",
         source: r#"import { createStore } from "solid-js";
-const [state] = createStore({ a: 0, b: 0, c: 0 });
+const [state, setState] = createStore({ a: 0, b: 0, c: 0 });
 setTimeout(() => { state.a = 1; }, 1);
 queueMicrotask(() => { state.b = 1; });
 requestAnimationFrame(() => { state.c = 1; });
@@ -260,6 +280,170 @@ export const App = () => <p />;
 export const result = () => state.n;"#,
         reported: false,
         value: "1",
+        landed: true,
+    },
+    // Fact C4 (#83): a timer's callback passed by name, reported; and the implementer
+    // checklist's classes, each silent: never invoked (S3), a closed world on function values
+    // broken (S8), a replaced built-in (S9).
+    Probe {
+        name: "a timer's callback by name",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+const tick = () => { state.count = 5; };
+setTimeout(tick);
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "a click's timer callback by name",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+export const App = () => <button data-probe onClick={() => { const tick = () => { state.count = 7; }; setTimeout(tick); }} />;
+export const result = () => state.count;"#,
+        // Lost with fact F1's filter: a handler is no entry of executes, so the registration (or
+        // the write) may not be reached.
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "S3: a by-name function never registered",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+const tick = () => { state.count = 1; };
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "S3: a generator as the timer's callback",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+const tick = function* () { state.count = 1; };
+setTimeout(tick);
+setTimeout(function* () { state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "S3: an async callback stuck before the write",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+const tick = async () => { await new Promise(() => {}); state.count = 1; };
+setTimeout(tick);
+setTimeout(async () => { await new Promise(() => {}); state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "S8: a named timer callback by name that hands itself to a setter",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+let armed = false;
+const fn = function tick() { if (armed) state.count = 17; else { armed = true; setState(() => tick()); } };
+setTimeout(fn);
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "17",
+        landed: true,
+    },
+    Probe {
+        name: "S8: a named timer callback in place that hands itself to a setter",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+let armed = false;
+setTimeout(function tick() { if (armed) state.count = 18; else { armed = true; setState(() => tick()); } });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "18",
+        landed: true,
+    },
+    Probe {
+        name: "S8: a timer callback reading arguments",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+const fn = function () { state.count = arguments.length + 19; };
+setTimeout(fn);
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        // Declined (`arguments` may hand the function on in sloppy code); ignored here.
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "S8: an exported timer callback a setter also runs",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+export const tick = () => { state.count = 22; };
+setTimeout(tick);
+export const App = () => <button data-probe onClick={() => setState(() => tick())} />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "22",
+        landed: true,
+    },
+    Probe {
+        name: "S8: a let timer callback",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+let tick = () => { state.count = 23; };
+setTimeout(tick);
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        // Declined (`let` may be reassigned); ignored here.
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "S8: a second use through an alias",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+const tick = () => { state.count = 24; };
+const alias = tick;
+setTimeout(tick);
+export const App = () => <button data-probe onClick={() => setState(() => alias())} />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "24",
+        landed: true,
+    },
+    Probe {
+        name: "S8: a by-name callback the setter also runs",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+const tick = () => { state.count = 8; };
+setTimeout(tick);
+export const App = () => <button data-probe onClick={() => setState(tick)} />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "8",
+        landed: true,
+    },
+    Probe {
+        name: "S9: a replaced setTimeout runs the callback inside a setter",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0 });
+globalThis.setTimeout = (fn) => fn();
+const tick = () => { state.count = 25; };
+export const App = () => <button data-probe onClick={() => setState(() => { setTimeout(tick); })} />;
+export const result = () => state.count;"#,
+        reported: false,
+        value: "25",
         landed: true,
     },
     // Silent: the write lands.

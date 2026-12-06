@@ -21,18 +21,24 @@
 //! lifetime premise, a local component's render site that runs, a compute function written in
 //! place to a proven memo or effect that runs). Built lazily per build, on first ask; the
 //! completion record once per module, for it and for `no-write-in-pure-computation`.
+//!
+//! Effective writes (research F2, `solid_semantic::writes`): [`CheckCx::flips`] — a plain
+//! signal provably flips its truthiness after a component's run read it, in the client build,
+//! through a listener or a timer. No rule reads it yet.
 
 use std::cell::OnceCell;
 
 use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
+use solid_semantic::calls::FnId;
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes, Why};
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{MetaEnv, Modes, Reach};
 use solid_semantic::values::Exported;
+use solid_semantic::writes::{Flip, Writes};
 
 use crate::CheckCx;
 
@@ -193,17 +199,77 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                // The component shapes, only where an exported function may be one.
-                let shapes = std::cell::OnceCell::new();
-                let component = |node| {
-                    shapes
-                        .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
-                        .contains(node)
-                };
-                Executes::find(calls, completion, oracle, ask, &component)
-            });
+            let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
             executes.of(calls, completion, oracle, span)
         })
+    }
+
+    /// Whether the plain signal `getter` provably flips its truthiness after `owner`'s run read
+    /// it, in the client build (`solid_semantic::writes`, fact F2): `Some` with the way its
+    /// write runs, `None` unless proven. The DOM lays out a tag unless a universal renderer may
+    /// own it; `executes` is [`CheckCx::executes`] in the client build.
+    pub fn flips(&self, getter: SymbolId, owner: FnId) -> Option<Flip> {
+        let completion = self.completion()?;
+        let calls = self.calls();
+        let executes = |span: Span| self.executes(span, Build::Client) == Exec::Proven;
+        let render = self.render_config();
+        let native = |tag: &str| !self.options.universal_tag(tag) && !render.may_be_universal(tag);
+        self.completes_oracle(Build::Client, |oracle, ask| {
+            Writes {
+                program: &self.module.program,
+                scoping: &self.facts.scoping,
+                calls,
+                completion,
+                oracle,
+                ask,
+                executes: &executes,
+                native: &native,
+            }
+            .flips(getter, owner)
+        })
+    }
+
+    /// [`CheckCx::executes`] for this rule's reports, with the callbacks it vouches are invoked
+    /// once their sites are evaluated (`Executes::find_vouched`): the store rule's global
+    /// timers, under its premise that they are native. Its own, not shared with other rules;
+    /// `None` where the module's call graph is opaque.
+    pub(crate) fn executes_vouched(
+        &self,
+        build: Build,
+        vouched: &[(solid_semantic::calls::FnId, Span)],
+    ) -> Option<Executes> {
+        let completion = self.completion()?;
+        Some(self.completes_oracle(build, |oracle, ask| {
+            self.find_executes(completion, oracle, ask, vouched)
+        }))
+    }
+
+    /// Whether the node at `span` runs in `build`, by `executes` (from
+    /// [`CheckCx::executes_vouched`]).
+    pub(crate) fn executes_by(&self, executes: &Executes, span: Span, build: Build) -> Exec {
+        let Some(completion) = self.completion() else {
+            return Exec::Unknown(Why::Opaque);
+        };
+        self.completes_oracle(build, |oracle, _| {
+            executes.of(self.calls(), completion, oracle, span)
+        })
+    }
+
+    fn find_executes(
+        &self,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        vouched: &[(solid_semantic::calls::FnId, Span)],
+    ) -> Executes {
+        let calls = self.calls();
+        // The component shapes, only where an exported function may be one.
+        let shapes = std::cell::OnceCell::new();
+        let component = |node| {
+            shapes
+                .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
+                .contains(node)
+        };
+        Executes::find_vouched(calls, completion, oracle, ask, &component, vouched)
     }
 }

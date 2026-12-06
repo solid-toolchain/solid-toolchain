@@ -113,31 +113,58 @@ fn client() -> RenderConfig {
     }
 }
 
+/// Each write shape in a timer's callback, each in a module of its own: a holder's first
+/// registration is the only one executes proves runs (a global timer's read is not in
+/// `completes`' list, so a second registration may not be reached).
 #[test]
 fn writes_in_timers() {
-    let source = format!(
-        r#"{STORE}export function start(e) {{
-  setTimeout(() => state.count++);
-  setInterval(() => {{ state.count = 1; state.count += 2; state.flag ||= false; }}, 10);
-  queueMicrotask(() => {{ delete state.flag; }}); // a microtask (#4): not reported (#83)
-  requestAnimationFrame(() => {{ state[e.target.name] = e.target.value; }});
-  requestIdleCallback(function () {{ state.count--; }});
-  setTimeout(() => {{ (state).count = 0; }});
-}}
-"#
-    );
-    assert_eq!(
-        reported(&source),
-        [
-            "state.count",
-            "state.count",
-            "state.count",
-            "state.flag",
-            "state[e.target.name]",
-            "state.count",
-            "(state).count"
-        ]
-    );
+    for (registration, expected) in [
+        ("setTimeout(() => state.count++);", &["state.count"][..]),
+        // Only the first write: a store write is not in `completes`' list (a proxy's trap), so
+        // what follows it may not be reached.
+        (
+            "setInterval(() => { state.count = 1; state.count += 2; state.flag ||= false; }, 10);",
+            &["state.count"],
+        ),
+        (
+            "setInterval(() => { state.count += 2; }, 10);",
+            &["state.count"],
+        ),
+        (
+            "setInterval(() => { state.flag ||= false; }, 10);",
+            &["state.flag"],
+        ),
+        (
+            "const key = \"count\";\nsetTimeout(() => { state[key] = 2; });",
+            &["state[key]"],
+        ),
+        (
+            "setTimeout(function () { state.count--; });",
+            &["state.count"],
+        ),
+        (
+            "setTimeout(() => { (state).count = 0; });",
+            &["(state).count"],
+        ),
+        (
+            "setTimeout(() => { delete state.flag; }, 0);",
+            &["state.flag"],
+        ),
+        // A microtask (#4): not reported (#83).
+        ("queueMicrotask(() => { delete state.flag; });", &[]),
+        // A worker has no `requestAnimationFrame`, Safari no `requestIdleCallback`: reading
+        // either may throw, and the callback never runs.
+        ("requestAnimationFrame(() => { state.count = 1; });", &[]),
+        ("requestIdleCallback(() => { state.count = 1; });", &[]),
+        // The write's own operands throw first (`e` is `undefined`): never runs.
+        ("setTimeout((e) => { state[e.target.name] = 1; });", &[]),
+    ] {
+        assert_eq!(
+            reported(&format!("{STORE}{registration}\n")),
+            expected,
+            "{registration}"
+        );
+    }
 }
 
 /// A native handler may be entered by a synchronous dispatch (`form.requestSubmit()`,
@@ -160,21 +187,41 @@ fn handlers_are_silent() {
     ));
 }
 
+/// Every store kind the rule knows: reported only where executes proves the registration
+/// runs, which needs the store's creation in `completes`' list (`createStore` over an object or
+/// array literal, its tuple destructured with the setter); the others are lost recall.
 #[test]
 fn every_store_kind() {
-    let source = r#"import { createStore, createOptimisticStore, createProjection } from "solid-js";
-const [a] = createStore({ n: 0 });
-const [b, setB] = createOptimisticStore({ n: 0 });
-const [c] = createStore((draft) => { draft.n = 1; }, { n: 0 });
-const d = createProjection((draft) => { draft.n = 2; }, { n: 0 });
-const [e] = createStore([1]);
-const f = createProjection((draft) => { draft.n = 2; });
-setTimeout(() => { a.n = 1; b.n = 1; c.n = 1; d.n = 1; e[0] = 2; f.n = 1; });
-"#;
-    assert_eq!(
-        reported(source),
-        ["a.n", "b.n", "c.n", "d.n", "e[0]", "f.n"]
-    );
+    let header =
+        "import { createStore, createOptimisticStore, createProjection } from \"solid-js\";\n";
+    for (create, expected) in [
+        ("const [a, setA] = createStore({ n: 0 });", &["a.n"][..]),
+        ("const [a, setA] = createStore([1]);", &["a[0]"]),
+        // Lost: a tuple without its setter, an optimistic store, a derived store, a
+        // projection (their creation is not in `completes`' list: the registration after it
+        // may not be reached).
+        ("const [a] = createStore({ n: 0 });", &[]),
+        ("const [a, setA] = createOptimisticStore({ n: 0 });", &[]),
+        (
+            "const [a, setA] = createStore((draft) => { draft.n = 1; }, { n: 0 });",
+            &[],
+        ),
+        (
+            "const a = createProjection((draft) => { draft.n = 2; }, { n: 0 });",
+            &[],
+        ),
+    ] {
+        let write = if create.contains("[1]") {
+            "a[0] = 2"
+        } else {
+            "a.n = 1"
+        };
+        let source = format!("{header}{create}\nsetTimeout(() => {{ {write}; }});\n");
+        assert_eq!(reported(&source), expected, "{create}");
+        // The rule's own logic, before the executes filter, reports every one.
+        let own = solid_check::unfiltered(|| reported(&source));
+        assert_eq!(own.len(), 1, "{create}: {own:?}");
+    }
 }
 
 /// Solid serves a `markRaw`'d root (or one a shallow store ingested, or of an unwrappable
@@ -202,11 +249,19 @@ fn raw_or_unknown_roots_are_silent() {
 fn namespace_and_signals() {
     let source = r#"import * as S from "solid-js";
 import { createStore } from "@solidjs/signals";
-const [a] = S.createStore({ n: 0 });
-const [b] = createStore({ n: 0 });
-setTimeout(() => { a.n = 1; b.n = 1; });
+const [a, setA] = S.createStore({ n: 0 });
+const [b, setB] = createStore({ n: 0 });
+setTimeout(() => { a.n = 1; });
+setTimeout(() => { b.n = 1; });
 "#;
-    assert_eq!(reported(source), ["a.n", "b.n"]);
+    // The second registration follows the first's read of the global timer, not in
+    // `completes`' list: lost.
+    assert_eq!(reported(source), ["a.n"]);
+    let source = r#"import { createStore } from "@solidjs/signals";
+const [b, setB] = createStore({ n: 0 });
+setTimeout(() => { b.n = 1; });
+"#;
+    assert_eq!(reported(source), ["b.n"]);
 }
 
 /// The draft write stays silent: inside a setter's callback, through the draft or the store's
@@ -235,7 +290,6 @@ fn nested_functions_and_helpers_are_silent() {
     for callback in [
         "() => [1].forEach(() => { state.count = 3; })",
         "() => helper()",
-        "named",
         "function f(n) { if (n) f(0); state.count = 4; }",
         "async () => { state.count = 5; }",
         "function* () { state.count = 7; }",
@@ -244,6 +298,95 @@ fn nested_functions_and_helpers_are_silent() {
         silent(&format!(
             "{STORE}function helper() {{ state.count = 1; }}\nconst named = () => {{ state.count = 2; }};\nsetTimeout({callback});\n"
         ));
+    }
+}
+
+/// Fact C4 (#83): a timer's callback passed by name, a `const` function used nowhere else,
+/// and never a function that may reach itself (a named function expression, in place or by
+/// name, or a function expression in a module that reads `arguments`).
+#[test]
+fn timer_callbacks_by_name() {
+    for (code, expected) in [
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);",
+            true,
+        ),
+        (
+            "const named = function () { state.count = 2; };\nsetInterval(named, 10);",
+            true,
+        ),
+        (
+            "export const App = () => { const tick = () => { state.count = 2; }; setTimeout(tick); return <p />; };",
+            true,
+        ),
+        // Lost: `start` is no entry of executes (not component-shaped: who calls it is unseen).
+        (
+            "export function start() { const tick = () => { state.count = 2; }; setTimeout(tick); }",
+            false,
+        ),
+        // The function also runs elsewhere, or may.
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);\nnamed();",
+            false,
+        ),
+        (
+            "export const named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "let named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nconst alias = named;\nsetTimeout(alias);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nexport function start() { setTimeout(named); }",
+            false,
+        ),
+        (
+            "function named() { state.count = 2; }\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = async () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);\nsetTimeout(named);",
+            false,
+        ),
+        // A microtask: not reported (#83), by name as in place.
+        (
+            "const named = () => { state.count = 2; };\nqueueMicrotask(named);",
+            false,
+        ),
+        // A function that may reach itself hands itself to a setter.
+        (
+            "let armed = false;\nconst fn = function tick() { if (armed) state.count = 17; else { armed = true; setState(() => tick()); } };\nsetTimeout(fn);",
+            false,
+        ),
+        (
+            "let armed = false;\nsetTimeout(function tick() { if (armed) state.count = 18; else { armed = true; setState(() => tick()); } });",
+            false,
+        ),
+        (
+            "const fn = function () { state.count = 2; capture(arguments); };\nsetTimeout(fn);",
+            false,
+        ),
+        (
+            "setTimeout(function () { state.count = 2; });\nfunction f() { return arguments.length; }",
+            false,
+        ),
+        // The module may replace the timer.
+        (
+            "globalThis.setTimeout = (fn) => fn();\nconst named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+    ] {
+        let found = reported(&format!("{STORE}{code}\n"));
+        assert_eq!(found.len(), usize::from(expected), "{code}: {found:?}");
     }
 }
 
@@ -335,15 +478,8 @@ fn not_through_a_redirected_solid() {
 /// object, and an unknown build may be the server's.
 #[test]
 fn timers_in_the_client_build() {
-    let source = format!(
-        r#"{STORE}export function start() {{
-  setTimeout(() => {{ state.count++; }}, 10);
-  requestAnimationFrame(() => {{ state.count = 1; }});
-  queueMicrotask(() => {{ delete state.flag; }}); // a microtask (#4): not reported (#83)
-}}
-"#
-    );
-    assert_eq!(reported(&source), ["state.count", "state.count"]);
+    let source = format!("{STORE}setTimeout(() => {{ state.count++; }}, 10);\n");
+    assert_eq!(reported(&source), ["state.count"]);
     for render in [
         RenderConfig::UNKNOWN,
         RenderConfig {
@@ -514,4 +650,247 @@ fn first_review_reproducers_stay_silent() {
         ..Run::default()
     };
     assert_eq!(rejected.go(&source), Vec::<String>::new());
+}
+
+/// The live controls the declines below are measured against: each shape reported alone.
+const LIVE: [&str; 3] = [
+    "setTimeout(() => { state.count = 1; });",
+    "const tick = () => { state.count = 1; };\nsetTimeout(tick);",
+    "setInterval(() => { state.count = 1; }, 10);",
+];
+
+#[test]
+fn live_controls_report() {
+    for live in LIVE {
+        assert_eq!(
+            reported(&format!("{STORE}{live}\n")),
+            ["state.count"],
+            "{live}"
+        );
+    }
+}
+
+/// A module that may replace a timer, cancel one, or reach the global object or code in a
+/// string declines the rule's timer reasoning whole, for a callback written in place and one
+/// passed by name alike (review blocker 1: `document.defaultView.setTimeout = …` landed).
+#[test]
+fn timer_replacement_declines_the_whole_rule() {
+    for decline in [
+        // A member named after a timer, written, whatever the receiver.
+        "document.defaultView.setTimeout = (fn) => fn();",
+        "parent.setTimeout = (fn) => fn();",
+        "Function(\"return this\")().setTimeout = (fn) => fn();",
+        "e.view.setInterval = (fn) => fn();",
+        "x.queueMicrotask = (fn) => fn();",
+        "w.requestAnimationFrame ??= (fn) => fn();",
+        "delete w.setTimeout;",
+        "[w.setTimeout] = [(fn) => fn()];",
+        "w[\"setTimeout\"] = (fn) => fn();",
+        "w[`setTimeout`] = (fn) => fn();",
+        // A key computed, on anything but a store's proxy.
+        "w[k] = (fn) => fn();",
+        "const f = w[k];",
+        "const { [k]: f } = w;",
+        // `Object.assign`, `defineProperty`, `defineProperties`, `Reflect.set`, with a timer's
+        // key or any other.
+        "Object.assign(w, { setTimeout: (fn) => fn() });",
+        "Object.assign(w, patch);",
+        "Object.defineProperty(w, \"setTimeout\", { value: (fn) => fn() });",
+        "Object.defineProperties(w, descriptors);",
+        "Reflect.set(w, key, value);",
+        "const patch = { setTimeout: (fn) => fn() };",
+        // A way to the global object, or to code in a string.
+        "const w = document.defaultView;",
+        "const w = opener;",
+        "const w = top;",
+        "const w = self;",
+        "const w = frames;",
+        "const w = globalThis;",
+        "const w = window;",
+        "const f = (() => {}).constructor;",
+        "const f = Function;",
+        "(0, eval)(\"1\");",
+        "el.innerHTML = html;",
+        "el.setAttribute(\"onclick\", code);",
+        "s.textContent = code;",
+        "document.write(html);",
+        "const el = document.createElement(tag);",
+        "const url = \"javascript:void 0\";",
+        "import(url);",
+        // A canceller, called or not, or named in a string.
+        "clearTimeout(1);",
+        "for (let i = 0; i < 99; i++) clearInterval(i);",
+        "const c = cancelAnimationFrame;",
+        "const name = \"clearTimeout\";",
+        "w.clearTimeout(1);",
+    ] {
+        for live in LIVE {
+            silent(&format!("{STORE}{decline}\n{live}\n"));
+            silent(&format!("{STORE}{live}\n{decline}\n"));
+        }
+    }
+    // JSX: markup or an inline handler as a string.
+    for decline in [
+        "export const A = () => <div innerHTML={html} />;",
+        "export const A = () => <img onerror=\"x()\" />;",
+    ] {
+        for live in LIVE {
+            silent(&format!("{STORE}{live}\n{decline}\n"));
+        }
+    }
+    // A store's own computed key, a numeric key, a parameter or local named like a route: no
+    // decline (after the registration: a member read is not in `completes`' list).
+    for kept in [
+        "const k = \"count\";\nconst read = (key) => state[key];",
+        "const first = [1][0];",
+        "function walk(parent, top) { return parent && top; }",
+        "const node = { parent: null };",
+    ] {
+        for live in LIVE {
+            assert_eq!(
+                reported(&format!("{STORE}{live}\n{kept}\n")),
+                ["state.count"],
+                "{kept}"
+            );
+        }
+    }
+}
+
+/// Review blocker 2: only a registration executes proves runs, of the whitelisted shape: a
+/// whole expression statement in its holder's own statement list, after the callback's `const`
+/// (no temporal dead zone), with nothing before it that may complete abruptly, in a holder that
+/// runs, in a module that never names a canceller; `setTimeout` or `setInterval` alone, the
+/// callback and at most a number literal.
+#[test]
+fn registrations_executes_proves() {
+    for (code, expected) in [
+        // In place.
+        ("setTimeout(() => { state.count = 1; });", true),
+        ("setTimeout(() => { state.count = 1; }, 0);", true),
+        ("setTimeout((() => { state.count = 1; }));", true),
+        // Not a whole statement directly in the holder's body.
+        ("const id = setTimeout(() => { state.count = 1; });", false),
+        ("if (ok) setTimeout(() => { state.count = 1; });", false),
+        ("{ setTimeout(() => { state.count = 1; }); }", false),
+        ("void setTimeout(() => { state.count = 1; });", false),
+        ("setTimeout?.(() => { state.count = 1; });", false),
+        // Arguments that may throw or run code, a delay not written as a number.
+        ("setTimeout(() => { state.count = 1; }, delay);", false),
+        ("setTimeout(() => { state.count = 1; }, Infinity);", false),
+        ("setTimeout(() => { state.count = 1; }, 2147483647);", true),
+        ("setTimeout(() => { state.count = 1; }, 1e10);", false),
+        ("setTimeout(() => { state.count = 1; }, 0, extra);", false),
+        ("setTimeout(...[() => { state.count = 1; }]);", false),
+        // Dead or unreached.
+        ("if (false) setTimeout(() => { state.count = 1; });", false),
+        ("throw 1;\nsetTimeout(() => { state.count = 1; });", false),
+        ("helper();\nsetTimeout(() => { state.count = 1; });", false),
+        (
+            "function never() { setTimeout(() => { state.count = 1; }); }",
+            false,
+        ),
+        (
+            "for (const x of []) setTimeout(() => { state.count = 1; });",
+            false,
+        ),
+        // The callback throws before the write.
+        ("setTimeout(() => { null.x; state.count = 1; });", false),
+        ("setTimeout(() => { helper(); state.count = 1; });", false),
+        // By name.
+        (
+            "const tick = () => { state.count = 1; };\nsetTimeout(tick);",
+            true,
+        ),
+        (
+            "const tick = () => { state.count = 1; };\nsetInterval(tick, 10);",
+            true,
+        ),
+        (
+            "const tick = () => { state.count = 1; };\nconst id = setTimeout(tick);",
+            false,
+        ),
+        (
+            "const tick = () => { state.count = 1; };\nif (ok) setTimeout(tick);",
+            false,
+        ),
+        (
+            "const tick = () => { state.count = 1; };\nhelper();\nsetTimeout(tick);",
+            false,
+        ),
+        (
+            "try { setTimeout(tick); } catch {}\nconst tick = () => { state.count = 1; };",
+            false,
+        ),
+        (
+            "function go() { setTimeout(tick); }\nconst tick = () => { state.count = 1; };\ngo();",
+            false,
+        ),
+        (
+            "function setup() { const tick = () => { state.count = 1; }; return; setTimeout(tick); }\nsetup();",
+            false,
+        ),
+        (
+            "function setup() { const tick = () => { state.count = 1; }; null.x; setTimeout(tick); }\ntry { setup(); } catch {}",
+            false,
+        ),
+        (
+            "function never() { const tick = () => { state.count = 1; }; setTimeout(tick); }",
+            false,
+        ),
+        // Shadowed or imported timers are anyone's function.
+        (
+            "const setTimeout = (f) => f();\nsetTimeout(() => { state.count = 1; });",
+            false,
+        ),
+        (
+            "var setTimeout = (f) => f();\nsetTimeout(() => { state.count = 1; });",
+            false,
+        ),
+        (
+            "setTimeout(() => { state.count = 1; });\nfunction setTimeout(f) { f(); }",
+            false,
+        ),
+        (
+            "function run(setTimeout) { setTimeout(() => { state.count = 1; }); }\nrun((f) => f());",
+            false,
+        ),
+        // Other schedulers.
+        ("requestAnimationFrame(() => { state.count = 1; });", false),
+        ("requestIdleCallback(() => { state.count = 1; });", false),
+        ("queueMicrotask(() => { state.count = 1; });", false),
+    ] {
+        let found = reported(&format!("{STORE}{code}\n"));
+        assert_eq!(found.len(), usize::from(expected), "{code}: {found:?}");
+    }
+    // A timer imported from another module.
+    silent(&format!(
+        "import {{ setTimeout }} from \"x\";\n{STORE}setTimeout(() => {{ state.count = 1; }});\n"
+    ));
+    // In an exported component, the module's code completing; in a local one it renders.
+    assert_eq!(
+        reported(&format!(
+            "{STORE}export const App = () => {{ setTimeout(() => {{ state.count = 1; }}); return <p />; }};\n"
+        )),
+        ["state.count"]
+    );
+    assert_eq!(
+        reported(&format!(
+            "{STORE}const Child = () => {{ const tick = () => {{ state.count = 1; }}; setTimeout(tick); return <p />; }};\nexport const App = () => <Child />;\n"
+        )),
+        ["state.count"]
+    );
+    // A local component nothing renders; an exported one in a module that may throw first.
+    silent(&format!(
+        "{STORE}const Never = () => {{ setTimeout(() => {{ state.count = 1; }}); return <p />; }};\n"
+    ));
+    silent(&format!(
+        "{STORE}helper();\nexport const App = () => {{ setTimeout(() => {{ state.count = 1; }}); return <p />; }};\n"
+    ));
+    // A timer in a timer: the inner one's registration runs when the outer callback does.
+    assert_eq!(
+        reported(&format!(
+            "{STORE}setTimeout(() => {{ setTimeout(() => {{ state.count = 1; }}); }});\n"
+        )),
+        ["state.count"]
+    );
 }

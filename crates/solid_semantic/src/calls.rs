@@ -284,6 +284,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::{ImportKind, Imports};
 
+mod callbacks;
 mod function_use;
 mod kinds;
 
@@ -1646,6 +1647,9 @@ pub struct Calls {
     /// the literal it was given, or another that a run of literal writes right after it ends
     /// with that one (`set(1); set(0);`).
     unchanged: FxHashSet<u32>,
+    /// The setters of the plain signals given one primitive literal and no options every use
+    /// of which is a direct call writing one and the same literal ([`Calls::flips`]' `once`).
+    once: FxHashSet<SymbolId>,
     /// What may hold a function nothing runs however its holder runs ([`Never::Inert`]), as
     /// the walk found it; decided on [`Calls::never`]'s first question ([`Calls::dormant`]),
     /// never before (#207). Empty in an opaque module.
@@ -1703,6 +1707,12 @@ pub struct Calls {
     /// How each function is used ([`Calls::function_use`]), by `FnId`; empty when nothing is
     /// decided (an opaque module).
     function_uses: Vec<FunctionUse>,
+    /// The callbacks [`Calls::when`] may decide (fact C4), and its answers, decided on its
+    /// first question.
+    candidates: callbacks::Candidates,
+    refined: std::sync::OnceLock<FxHashMap<FnId, When>>,
+    /// The functions that may reach themselves ([`Calls::reaches_itself`]).
+    reaching: FxHashSet<FnId>,
 }
 
 impl Calls {
@@ -1777,6 +1787,7 @@ impl Calls {
             members: Vec::new(),
             classes: Vec::new(),
             declaring: VariableDeclarationKind::Var,
+            c4: callbacks::Recorded::default(),
         };
         walk.visit_program(program);
         walk.finish()
@@ -2202,6 +2213,21 @@ impl Calls {
             .get_or_init(|| self.find_ranges())
             .1
             .contains(&getter)
+    }
+
+    /// [`Calls::flips`], narrowed to one write (fact F2, [`crate::writes`]): the signal was
+    /// given one primitive literal and no options (no `equals` holds a write equal, no
+    /// `ownedWrite` rejects one), and every use of its setter is a direct call (not `new`, not
+    /// tagged, no spread; not an updater) given one and the same primitive literal, by its
+    /// text. Whatever writes run, in whatever order or batch, the signal holds its first
+    /// literal until one commits and that other literal after it. Constant time after
+    /// [`Calls::flips`].
+    pub fn flips_once(&self, getter: SymbolId) -> bool {
+        self.flips(getter)
+            && self
+                .setters
+                .get(&getter)
+                .is_some_and(|setter| self.once.contains(setter))
     }
 
     /// The sources [`Calls::range`] answers for, and the signals [`Calls::flips`] holds of.
@@ -2952,6 +2978,8 @@ struct Walk<'s> {
     classes: Vec<(FnId, SymbolId)>,
     /// The kind of the variable declaration whose declarators the walk is in.
     declaring: VariableDeclarationKind,
+    /// What [`Calls::when`] and [`Calls::reaches_itself`] decide (fact C4, `callbacks`).
+    c4: callbacks::Recorded,
 }
 
 /// What the walk found that may hold a function nothing runs ([`Calls::dormant`]).
@@ -4410,6 +4438,10 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        // Fact C4: a function expression may reach itself through `arguments.callee`.
+        if identifier.name == "arguments" {
+            self.c4.arguments = true;
+        }
         let Some(reference) = identifier.reference_id.get() else {
             return;
         };
@@ -5169,6 +5201,13 @@ impl<'a> Visit<'a> for Walk<'_> {
         if function.body.is_none() {
             self.bodiless.insert(self.from());
             self.bodiless_nodes.insert(function.node_id());
+        } else if !function.is_declaration() {
+            // Fact C4: an expression's own name holds it inside ([`Calls::reaches_itself`]).
+            if function.id.is_some() {
+                self.c4.named.push(function.node_id());
+            } else {
+                self.c4.plain.push(function.node_id());
+            }
         }
         walk::walk_function(self, function, flags);
         self.leave_frame();
@@ -5844,6 +5883,7 @@ impl Walk<'_> {
             solid_jsx: host.solid_jsx,
         };
         let mut derive = function_use::Derive::new(&self.recorder, functions.len());
+        let mut by_name: Vec<(FnId, SymbolId, Scheduled, FnId)> = Vec::new();
         for (index, raw) in self.uses.iter().enumerate() {
             solid_kernel::work::tick();
             let call = raw.link.map(|link| &self.calls[link as usize]);
@@ -5904,7 +5944,25 @@ impl Walk<'_> {
                 UseKind::Tag { .. } | UseKind::JsxAttribute => {
                     escape(&mut functions, id, Escape::Jsx);
                 }
-                // Passed to a function by name: only a literal written in place has a role.
+                // Passed to a function by name: only a literal written in place has a role
+                // (fact C4 decides a `const` used only so: [`Calls::when`]).
+                UseKind::Argument { index: 0, .. } => {
+                    escape(&mut functions, id, Escape::Passed);
+                    let record = &self.calls[raw.link.expect("recorded") as usize];
+                    let cleanup = primitives.get(&record.node).is_some_and(|call| {
+                        call.proven && call.primitive == SolidPrimitive::OnCleanup
+                    });
+                    let role = if cleanup {
+                        Some(Scheduled::Cleanup)
+                    } else {
+                        record.host
+                    };
+                    if let Some(role) = role
+                        && scoping.symbol_flags(raw.symbol).is_const_variable()
+                    {
+                        by_name.push((id, raw.symbol, role, used.from));
+                    }
+                }
                 UseKind::Argument { .. } => escape(&mut functions, id, Escape::Passed),
                 UseKind::Typeof => {}
                 UseKind::Write => escape(&mut functions, id, Escape::Reassigned),
@@ -5980,6 +6038,21 @@ impl Walk<'_> {
             primitive.callbacks.sort_unstable();
             primitive.literals.sort_unstable();
         }
+
+        // Fact C4: the functions that may reach themselves, and the candidates
+        // ([`Calls::when`]): none in an opaque module.
+        let recorded = std::mem::take(&mut self.c4);
+        let reaching: FxHashSet<FnId> = recorded
+            .named
+            .iter()
+            .chain(recorded.plain.iter().filter(|_| recorded.arguments))
+            .filter_map(|node| self.by_node.get(node).copied())
+            .collect();
+        let c4 = if opaque {
+            callbacks::Candidates::default()
+        } else {
+            callbacks::Candidates { by_name }
+        };
 
         // Sites by target and by source: counting sorts, linear.
         let count = functions.len();
@@ -6181,6 +6254,8 @@ impl Walk<'_> {
         // primitive literal and no options, each setter's text of it.
         let mut plain_signals: FxHashSet<SymbolId> = FxHashSet::default();
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
+        // The setters every use of which writes one and the same literal ([`Calls::flips`]).
+        let mut once: FxHashSet<SymbolId> = FxHashSet::default();
         // The plain signals given a primitive literal first ([`Calls::held`]).
         let mut held: FxHashMap<SymbolId, Range> = FxHashMap::default();
         // The memos given an arrow whose body is one expression ([`Calls::range`]).
@@ -6300,6 +6375,36 @@ impl Walk<'_> {
                     }
                 }
             }
+            // The setters every use of which writes one and the same literal ([`Calls::flips`]'
+            // `once`, fact F2): of a signal given one primitive literal and no options
+            // (`initial_of`), each use a direct call (its recorded call, by the use's link; not
+            // `new`, not tagged, no spread) given one primitive literal, all of one text. One
+            // pass over the uses.
+            let mut written: FxHashMap<SymbolId, Option<&str>> = FxHashMap::default();
+            for raw in &self.uses {
+                solid_kernel::work::tick();
+                if !initial_of.contains_key(&raw.symbol) {
+                    continue;
+                }
+                let literal = match raw.used.kind {
+                    UseKind::Call { .. } => raw
+                        .link
+                        .map(|link| &self.calls[link as usize])
+                        .filter(|record| !record.plain && record.spread.is_none())
+                        .and_then(|record| record.literal)
+                        .and_then(text),
+                    _ => None,
+                };
+                let entry = written.entry(raw.symbol).or_insert(literal);
+                if *entry != literal {
+                    *entry = None;
+                }
+            }
+            once.extend(
+                written
+                    .into_iter()
+                    .filter_map(|(setter, literal)| literal.map(|_| setter)),
+            );
         }
         // What may hold a function nothing runs ([`Calls::dormant`]): decided when first
         // asked, not here (#207).
@@ -6437,6 +6542,7 @@ impl Walk<'_> {
             setterless,
             plain_signals,
             unchanged,
+            once,
             dormant,
             held,
             writes: std::mem::take(&mut self.writes),
@@ -6490,6 +6596,9 @@ impl Walk<'_> {
             bundled: host.bundled,
             solid_jsx: host.solid_jsx,
             function_uses,
+            candidates: c4,
+            refined: std::sync::OnceLock::new(),
+            reaching,
         }
     }
 }

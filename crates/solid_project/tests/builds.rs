@@ -160,13 +160,15 @@ export function App(props) {
             "/ssr/src/lib/client-only.js",
             "// @ts-nocheck
 import { createEffect } from 'solid-js';
-export function track() { createEffect(() => document.title); }",
+createEffect(() => document.title);
+export function track() {}",
         ),
         (
             "/ssr/src/lib/server-only.js",
             "// @ts-nocheck
 import { createEffect } from 'solid-js';
-export function logRequest() { createEffect(() => 1); }",
+createEffect(() => 1);
+export function logRequest() {}",
         ),
         (
             "/ssr/src/lib/actions.js",
@@ -188,7 +190,7 @@ import { createEffect, createSignal } from 'solid-js';
 import { unused } from './unused.js';
 import { onlyInDeadCode } from './dead.js';
 function never() { return onlyInDeadCode; }
-export function Counter() { const [c] = createSignal(0); createEffect(() => c()); return <b>{c()}</b>; }",
+export function Counter() { const [c, setC] = createSignal(0); createEffect(() => c()); return <b>{c()}</b>; }",
         ),
         (
             "/ssr/src/components/unused.js",
@@ -925,7 +927,7 @@ export const page = App;",
 /// any option not known to leave the page (or written as other than plain data) proves nothing.
 #[test]
 fn solid_s_plugin_only_with_options_that_leave_the_page() {
-    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nglobalThis.__legacy = 1;\ncreateEffect(() => 0);\n";
+    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nexport const legacy = 1;\ncreateEffect(() => 0);\n";
     let disk = [
         (
             "/st/package.json",

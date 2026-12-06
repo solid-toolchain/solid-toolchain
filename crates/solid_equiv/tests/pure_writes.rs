@@ -27,6 +27,10 @@
 //!   [`Scheduled::Timer`] ⇒ none is; and what [`Scheduled`]'s roles document (an eager memo and
 //!   a render effect's halves run while the holder does, an effect's effect half at the flush,
 //!   a cleanup at disposal).
+//! - **When callbacks passed by name run** (fact C4, `Calls::when`). A second module: a `const`
+//!   function passed by name to a timer, `queueMicrotask` or `onCleanup` ⇒ the literal's role
+//!   ([`Scheduled::Timer`] and [`Scheduled::Microtask`] never with the holder,
+//!   [`Scheduled::Cleanup`] at disposal), and `Calls::runs` keeps its answer.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -931,5 +935,94 @@ fn when_functions_run_agrees_with_the_development_build() {
         failures.join("\n"),
         ran.trace,
         ran.errors
+    );
+}
+
+/// Fact C4's module: callbacks passed by name, each logging when it runs.
+const TIMING_C4: &str = r#"import { createRoot, onCleanup } from "solid-js";
+__enter("module");
+const App = () => {
+  __enter("App");
+  const tick = () => __t("by-name timer");
+  setTimeout(tick);
+  const micro = () => __t("by-name microtask");
+  queueMicrotask(micro);
+  const tidy = () => __t("by-name cleanup");
+  onCleanup(tidy);
+  __leave("App");
+  return <div />;
+};
+let disposeRoot;
+createRoot((d) => {
+  disposeRoot = d;
+  return <App />;
+});
+export const dispose = () => disposeRoot();
+__leave("module");
+"#;
+
+/// Each function of [`TIMING_C4`], by the key it logs: what `Calls::when` must say.
+const TIMED_C4: &[(&str, Scheduled)] = &[
+    ("by-name timer", Scheduled::Timer),
+    ("by-name microtask", Scheduled::Microtask),
+    ("by-name cleanup", Scheduled::Cleanup),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn when_callbacks_run_agrees_with_the_development_build() {
+    let ran = run_dev(&[("timing c4".to_owned(), TIMING_C4.to_owned())]);
+    let ran = &ran[0];
+    assert!(ran.errors.is_empty(), "{:?}", ran.errors);
+    let allocator = Allocator::default();
+    let document = Document::new(TIMING_C4, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("the module parses");
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+    let mut failures = Vec::new();
+    for &(key, role) in TIMED_C4 {
+        let at = TIMING_C4
+            .find(&format!("__t(\"{key}\")"))
+            .unwrap_or_else(|| panic!("{key} is in the module"));
+        let id = calls.enclosing(at as u32);
+        let when = calls.when(id);
+        if when != When::Scheduled(role) {
+            failures.push(format!("{key}: the fact says {when:?}, expected {role:?}"));
+        }
+        // Opt-in: `Calls::runs` keeps its answer.
+        if !matches!(calls.runs(id).when, When::Unknown(Unrun::Escapes(_))) {
+            failures.push(format!(
+                "{key}: `runs` changed to {:?}",
+                calls.runs(id).when
+            ));
+        }
+        let runs: Vec<(&str, Vec<&str>)> = ran
+            .trace
+            .iter()
+            .filter_map(|entry| {
+                let (logged, rest) = entry.split_once('@')?;
+                let (phase, holders) = rest.split_once('|')?;
+                (logged == key).then(|| (phase, holders.split(',').collect()))
+            })
+            .collect();
+        if runs.is_empty() {
+            failures.push(format!("{key}: never ran"));
+        }
+        let with_app = |run: &(&str, Vec<&str>)| run.1.contains(&"App");
+        let agrees = match role {
+            Scheduled::Timer | Scheduled::Microtask => runs.iter().all(|run| run.1 == [""]),
+            Scheduled::Cleanup => runs.iter().all(|run| run.0 == "dispose" && !with_app(run)),
+            _ => false,
+        };
+        if !agrees {
+            failures.push(format!("{key}: {role:?}, but it ran as {runs:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{}\ntrace: {:?}",
+        failures.join("\n"),
+        ran.trace
     );
 }

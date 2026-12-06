@@ -197,10 +197,6 @@ pub const EXECUTES_OPT_OUTS: &[(&str, &str)] = &[
         "its claim is about the condition, not about the return running (an early return is conditional by definition): filtering would need a span of its own",
     ),
     (
-        "solid/no-store-mutation-outside-setter",
-        "it reports in timers and other callbacks, which executes does not accept as entries until F2's callbacks are",
-    ),
-    (
         "solid/no-browser-globals-in-server-function",
         "it reports in server functions, which executes does not accept as entries until server functions are",
     ),
@@ -358,6 +354,10 @@ pub struct CheckCx<'c, 'a> {
     /// The build the rule declared [`Needs::executes`] for: its reports at a node not proven
     /// to run there are dropped ([`CheckCx::push`]).
     filtered: Option<solid_semantic::host::Build>,
+    /// The invoked functions with the callbacks the rule vouches for
+    /// ([`CheckCx::vouch_invoked`]): what [`CheckCx::push`] asks instead of
+    /// [`CheckCx::executes`] once set.
+    vouched: Option<solid_semantic::executes::Executes>,
     out: &'c mut Checked,
 }
 
@@ -387,14 +387,48 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }));
     }
 
+    /// [`CheckCx::report`], with the [`Needs::executes`] filter asking whether the node at `at`
+    /// runs instead of the reported one at `span`: `at` is a node whose running runs the
+    /// reported one, where `executes` proves nothing of the reported node itself (a native
+    /// element's tag, for a value in its attribute: the renderer applies it in an effect created
+    /// with the element; `Completion::deferred`). The caller vouches that `at` running runs
+    /// `span`; nothing checks it. For an attribute that holds only in part: Solid's compiler
+    /// runs the element's inserts first, then one effect with all its template's attributes,
+    /// so a throw in another of those stops the value (#277).
+    pub(crate) fn report_ran_at(
+        &mut self,
+        at: Span,
+        span: Span,
+        message: impl Into<String>,
+        suggestions: Vec<Suggestion>,
+    ) {
+        if self.server_code().holds(span) {
+            return;
+        }
+        let diagnostic = Diagnostic {
+            code: self.rule,
+            severity: self.severity,
+            span,
+            message: message.into(),
+            suggestions,
+        };
+        self.push(Case::ReportedAt(diagnostic, at));
+    }
+
     /// The one way a rule's report reaches the output, whichever helper made it: a rule that
     /// declared [`Needs::executes`] for a build reports nothing at a node not proven to run
-    /// there ([`CheckCx::executes`]: `Exec::Proven`); a case left to the host's questions keeps
-    /// only its diagnostics that do (none left: no case).
+    /// there ([`CheckCx::executes`]: `Exec::Proven`; for [`Case::ReportedAt`], at the node it
+    /// names); a case left to the host's questions keeps only its diagnostics that do (none
+    /// left: no case).
     pub(crate) fn push(&mut self, case: Case) {
         match case {
             Case::Reported(diagnostic) => {
                 if self.runs(diagnostic.span) {
+                    self.out.diagnostics.push(diagnostic);
+                }
+            }
+            Case::ReportedAt(diagnostic, at) => {
+                if self.runs(at) {
                     self.out.diagnostics.push(diagnostic);
                 }
             }
@@ -423,8 +457,22 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// one.
     fn runs(&self, span: Span) -> bool {
         self.filtered.is_none_or(|build| {
-            self.executes(span, build) == solid_semantic::executes::Exec::Proven
+            let exec = match &self.vouched {
+                Some(executes) => self.executes_by(executes, span, build),
+                None => self.executes(span, build),
+            };
+            exec == solid_semantic::executes::Exec::Proven
         })
+    }
+
+    /// For a rule that declares [`Needs::executes`]: its later reports count `callbacks` as
+    /// invoked once the site at each span is evaluated, when that site runs
+    /// (`solid_semantic::executes::Executes::find_vouched`). The claim is the rule's own:
+    /// it holds for this rule's reports alone. A rule that does not filter: nothing.
+    pub(crate) fn vouch_invoked(&mut self, callbacks: &[(solid_semantic::calls::FnId, Span)]) {
+        if let Some(build) = self.filtered {
+            self.vouched = self.executes_vouched(build, callbacks);
+        }
     }
 
     // no-invalid-server-capture: begin
@@ -544,6 +592,8 @@ impl<'c, 'a> CheckCx<'c, 'a> {
 /// `questions` resolve ([`Pending`]).
 pub(crate) enum Case {
     Reported(Diagnostic),
+    /// A diagnostic whose node runs when the node at the span does ([`CheckCx::report_ran_at`]).
+    ReportedAt(Diagnostic, Span),
     Asked {
         questions: Vec<Question>,
         yes: Vec<Diagnostic>,
@@ -982,6 +1032,7 @@ fn context<'c, 'a>(
         } else {
             setting.check.needs().executes_build()
         },
+        vouched: None,
         out,
     }
 }
