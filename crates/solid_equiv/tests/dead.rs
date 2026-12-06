@@ -24,7 +24,13 @@
 //! build deletes; a site's spread, which may hold any key; a hole, `reduce` with no initial
 //! value; a slot read under a condition): only the fact's answer is checked.
 //!
-//! A probe named `static:` is compiled with `staticMarker: "static"`.
+//! A probe named `static:` is compiled with `staticMarker: "static"`. One whose name holds
+//! `vite:` is judged under a host that attests Vite (`RenderConfig::vite_env`): a module that
+//! throws at load has its exports dead only there (D2: Vite's loaders rethrow a module that
+//! threw, which webpack under its defaults does not).
+//!
+//! `dead_cycle_runs_an_export` runs D2's module-load premise against Node's own ES modules: a
+//! module whose body throws, with and without an import cycle (no JSX, loaded as written).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -539,9 +545,10 @@ const PROBES: &[Probe] = &[
         "export function App() { const Boom = () => { throw new Error(\"boom\"); };\n  const b = <Boom />; S(a); return b; }",
         &["a D D"],
     ),
-    // The module throws at load: nothing imports it, its exports never run.
+    // The module throws at load, in no import cycle (it imports only Solid's packages):
+    // nothing imports it, its exports never run (cycles: `dead_cycle_runs_an_export`).
     (
-        "throws: module throws at load",
+        "throws: vite: module throws at load",
         "export function App() { S(a); return <p />; }\nnull.x;",
         &["a D D"],
     ),
@@ -551,7 +558,7 @@ const PROBES: &[Probe] = &[
         &["a - -"],
     ),
     (
-        "throws: module throws at load on the server",
+        "throws: vite: module throws at load on the server",
         "import { isServer } from \"@solidjs/web\";\nexport function App() { S(a); return <p />; }\nif (isServer) throw new Error(\"client only\");",
         &["a - D"],
     ),
@@ -840,7 +847,7 @@ fn source(body: &str) -> (String, Vec<String>) {
 
 /// The fact's answers at each marker of `source` (the assignment inside its parentheses), in
 /// the order written: `key client server`.
-fn answers(source: &str) -> Vec<String> {
+fn answers(source: &str, vite: bool) -> Vec<String> {
     struct Ask;
     impl Check for Ask {
         fn rule(&self) -> &'static str {
@@ -880,6 +887,11 @@ fn answers(source: &str) -> Vec<String> {
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
+        vite_env: if vite {
+            Known::Known(true)
+        } else {
+            Known::Unknown
+        },
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
@@ -1039,7 +1051,7 @@ fn dead_holds_at_runtime() {
                 failures.push(format!("{name}: {:?}", run.errors));
             }
         }
-        let found = answers(source);
+        let found = answers(source, name.contains("vite:"));
         if found != *declared {
             failures.push(format!(
                 "{name}: the fact says {found:?}, declared {declared:?}"
@@ -1088,4 +1100,210 @@ fn dead_holds_at_runtime() {
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     assert!(dead >= 80, "{dead} dead answers");
+}
+
+/// A cycle's probe: the module the facts read (`a.mjs`), its partner (`b.mjs`), the module Node
+/// loads first, and each `mark("key")` answer (`key client server`).
+struct Cycle {
+    name: &'static str,
+    a: &'static str,
+    b: &'static str,
+    entry: &'static str,
+    answers: &'static [&'static str],
+    /// What the run logs: each `mark` called, then `a threw` once the entry's import fails.
+    ran: &'static [&'static str],
+    /// The answers where no bundler is attested (webpack hands a later import the exports of a
+    /// module that threw): only what the throw keeps from being created is dead.
+    unattested: &'static [&'static str],
+}
+
+const CYCLES: &[Cycle] = &[
+    // Another module of the cycle evaluates before `a`'s body: a hoisted function is
+    // initialized from the start, and runs before the throw.
+    Cycle {
+        name: "a hoisted export the cycle calls at load",
+        a: "import { fromB } from \"./b.mjs\";\nexport function C() { mark(\"a\"); }\nexport default function () { mark(\"d\"); }\nnull.x;\nexport const seen = fromB;",
+        b: "import D, { C } from \"./a.mjs\";\nC();\nD();\nexport const fromB = 1;",
+        entry: "a.mjs",
+        answers: &["a - -", "d - -"],
+        ran: &["a", "d", "a threw"],
+        unattested: &["a - -", "d - -"],
+    },
+    // A `const` is uninitialized there (TDZ): the call throws a `ReferenceError`.
+    Cycle {
+        name: "an export const arrow the cycle calls at load",
+        a: "import \"./b.mjs\";\nexport const C = () => { mark(\"a\"); };\nnull.x;",
+        b: "import { C } from \"./a.mjs\";\ntry { C(); } catch (error) { mark(\"b \" + error.name); }",
+        entry: "a.mjs",
+        answers: &["a - -"],
+        ran: &["b ReferenceError", "a threw"],
+        unattested: &["a - -"],
+    },
+    // ... but a call the cycle defers runs once the body has evaluated the declaration, though
+    // the body throws after it: not dead either.
+    Cycle {
+        name: "an export const arrow the cycle calls later",
+        a: "import \"./b.mjs\";\nexport const C = () => { mark(\"a\"); };\nnull.x;",
+        b: "import { C } from \"./a.mjs\";\nsetTimeout(() => C(), 0);",
+        entry: "a.mjs",
+        answers: &["a - -"],
+        ran: &["a threw", "a"],
+        unattested: &["a - -"],
+    },
+    // A declaration after the throw is never evaluated: its binding stays uninitialized, the
+    // deferred call throws, and the arrow is dead.
+    Cycle {
+        name: "an export const arrow after the throw",
+        a: "import \"./b.mjs\";\nnull.x;\nexport const C = () => { mark(\"a\"); };",
+        b: "import { C } from \"./a.mjs\";\nsetTimeout(() => { try { C(); } catch (error) { mark(\"b \" + error.name); } }, 0);",
+        entry: "a.mjs",
+        answers: &["a D D"],
+        ran: &["a threw", "b ReferenceError"],
+        unattested: &["a D D"],
+    },
+    // No cycle: `a` imports nothing of the project, so its importer waits on its body, which
+    // throws: the importer never runs, and every export of `a` is dead.
+    Cycle {
+        name: "no cycle: the importer never runs",
+        a: "export function C() { mark(\"a\"); }\nexport const K = () => { mark(\"k\"); };\nnull.x;",
+        b: "import { C, K } from \"./a.mjs\";\nC();\nsetTimeout(() => K(), 0);",
+        entry: "b.mjs",
+        answers: &["a D D", "k D D"],
+        ran: &["a threw"],
+        unattested: &["a - -", "k - -"],
+    },
+];
+
+/// The fact's answers at each `mark("key")` call of `source`, in the order written.
+fn mark_answers(source: &str, vite: bool) -> Vec<String> {
+    struct Ask;
+    impl Check for Ask {
+        fn rule(&self) -> &'static str {
+            "test/dead-cycle"
+        }
+        fn description(&self) -> &'static str {
+            "the dead-code fact at each mark"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let source = cx.source();
+            let mut found = Vec::new();
+            let mut at = 0;
+            while let Some(offset) = source[at..].find("mark(\"") {
+                let start = at + offset;
+                let end = source[start..].find(')').unwrap() + start + 1;
+                let key = &source[start + 6..end - 2];
+                let span = Span::new(start as u32, end as u32);
+                let dead = |build| if cx.dead(span, build) { "D" } else { "-" };
+                found.push(format!(
+                    "{key} {} {}",
+                    dead(Build::Client),
+                    dead(Build::Server)
+                ));
+                at = end;
+            }
+            for message in found {
+                cx.report(Span::new(0, 0), message, Vec::new());
+            }
+        }
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(source, "a.mjs");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    // Node's loader rethrows a module that threw, as Vite's do: the host attests Vite.
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        vite_env: if vite {
+            Known::Known(true)
+        } else {
+            Known::Unknown
+        },
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    static ASK: Ask = Ask;
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(&ASK, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect()
+}
+
+/// D2's module-load premise against Node's own ES modules: a module whose body certainly
+/// throws is never imported, so its exports are dead, only where it is in no import cycle. In
+/// a cycle, another module evaluates first: a hoisted export runs before the throw, an `export
+/// const` arrow cannot then (TDZ) but can once the body has evaluated its declaration (a call
+/// the cycle defers), and only an arrow the throw keeps from being created is dead. Each probe's
+/// modules are loaded as written (no bundler, no compile: they hold no JSX), `entry` first. The
+/// fact is asked under a host that attests Vite, whose loaders rethrow a module that threw as
+/// Node's does, and again with no bundler attested, where only the uncreated arrow is dead.
+/// Every key the fact answers dead must be absent from the run's log.
+#[test]
+#[ignore = "needs Node"]
+fn dead_cycle_runs_an_export() {
+    let root = std::env::temp_dir().join(format!("solid-equiv-dead-cycle-{}", std::process::id()));
+    let mut failures = Vec::new();
+    for (index, cycle) in CYCLES.iter().enumerate() {
+        let found = mark_answers(cycle.a, true);
+        if found != cycle.answers {
+            failures.push(format!(
+                "{}: the fact says {found:?}, declared {:?}",
+                cycle.name, cycle.answers
+            ));
+        }
+        let unattested = mark_answers(cycle.a, false);
+        if unattested != cycle.unattested {
+            failures.push(format!(
+                "{}: with no bundler attested the fact says {unattested:?}, declared {:?}",
+                cycle.name, cycle.unattested
+            ));
+        }
+        let dir = root.join(index.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.mjs"), cycle.a).unwrap();
+        std::fs::write(dir.join("b.mjs"), cycle.b).unwrap();
+        // Two more tasks after the failed import: the deferred calls have run by then.
+        let main = format!(
+            "const log = [];\nglobalThis.mark = (key) => log.push(key);\nimport(\"./{}\").catch(() => log.push(\"a threw\")).then(() => new Promise((resolve) => setTimeout(resolve, 0))).then(() => new Promise((resolve) => setTimeout(resolve, 0))).then(() => process.stdout.write(JSON.stringify(log)));\n",
+            cycle.entry
+        );
+        std::fs::write(dir.join("main.mjs"), main).unwrap();
+        let output = std::process::Command::new("node")
+            .arg(dir.join("main.mjs"))
+            .output()
+            .expect("node");
+        let ran: Vec<String> = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+            panic!(
+                "{}: {}",
+                cycle.name,
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        if ran != cycle.ran {
+            failures.push(format!(
+                "{}: ran {ran:?}, declared {:?}",
+                cycle.name, cycle.ran
+            ));
+        }
+        // The fact claims dead only what never ran.
+        for answer in &found {
+            let key = answer.split(' ').next().unwrap();
+            if answer.contains('D') && ran.iter().any(|mark| mark == key) {
+                failures.push(format!("{}: `{key}` dead, but it ran", cycle.name));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&root).ok();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

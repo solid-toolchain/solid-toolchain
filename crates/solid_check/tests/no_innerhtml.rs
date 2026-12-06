@@ -25,6 +25,8 @@ struct Setup {
     programs: TypeScope,
     generate: Option<OutputMode>,
     accepted: Option<Answer>,
+    /// A project host read the Vite config that compiles the file (`RenderConfig::vite_env`).
+    vite: bool,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM, no type layer.
@@ -33,7 +35,11 @@ const JSX: Setup = Setup {
     programs: TypeScope::Unchecked,
     generate: Some(OutputMode::Dom),
     accepted: None,
+    vite: false,
 };
+
+/// [`JSX`] where the host attests Vite compiles it.
+const VITE: Setup = Setup { vite: true, ..JSX };
 
 /// A `.tsx` file, compiled for the DOM, with no type layer.
 const TSX: Setup = Setup {
@@ -41,6 +47,7 @@ const TSX: Setup = Setup {
     programs: TypeScope::Unknown,
     generate: Some(OutputMode::Dom),
     accepted: None,
+    vite: false,
 };
 
 /// A `.tsx` file, the type layer saying TypeScript accepts the attribute.
@@ -57,6 +64,11 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
     let render = match setup.generate.clone() {
         Some(mode) => RenderConfig {
             generate: Known::Known(mode),
+            vite_env: if setup.vite {
+                Known::Known(true)
+            } else {
+                Known::Unknown
+            },
             ..dom_render()
         },
         None => RenderConfig::UNKNOWN,
@@ -767,12 +779,12 @@ fn code_that_never_runs_is_not_reported() {
         ("not-html", "<div innerHTML=\"plain\" />"),
         ("react", "<div dangerouslySetInnerHTML={{ __html: H }} />"),
     ];
-    let kinds_in = |shape: &str, sink: &str| -> Vec<&'static str> {
+    let kinds_in = |setup: &Setup, shape: &str, sink: &str| -> Vec<&'static str> {
         let body = shape.replace("SINK", sink);
         let source = format!(
             "import {{ Show }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst H = \"<b>x</b>\";\n{body}\n"
         );
-        reports(&JSX, &source)
+        reports(setup, &source)
             .into_iter()
             .map(|(kind, ..)| kind)
             .collect()
@@ -798,6 +810,9 @@ fn code_that_never_runs_is_not_reported() {
         ("export const App = (props) => <main>{[1].map(() => SINK)}</main>;".into(), [true; 5]),
         ("const W = (p) => <p />;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [false; 5]),
         ("const W = (p) => <p>{p.children}</p>;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [true; 5]),
+        // A module that throws at load, where no bundler is attested: webpack under its
+        // defaults hands a later import the exports of a module that threw (`throws_at_load`).
+        ("export function C(props) { return SINK; }\nnull.x;".into(), [true; 5]),
         // Never built by the client: the conflict and `prop:innerHTML` (the browser's writes)
         // are not reported, the rest is (the server prints it).
         (lets("if (isServer)"), [true, false, false, true, true]),
@@ -806,7 +821,33 @@ fn code_that_never_runs_is_not_reported() {
     for (shape, expected) in &shapes {
         for ((kind, sink), reported) in SINKS.iter().zip(expected) {
             let expected: &[&str] = if *reported { &[*kind] } else { &[] };
-            assert_eq!(kinds_in(shape, sink), expected, "{shape} with {sink}");
+            assert_eq!(kinds_in(&JSX, shape, sink), expected, "{shape} with {sink}");
+        }
+    }
+    // A module that throws at load, where the host attests Vite (whose loaders rethrow a module
+    // that threw) and the module imports only Solid's packages, is never imported: its exports
+    // never run. One that imports a module of the project may be in an import cycle, whose other
+    // module runs first and may call the export (a hoisted function before the throw, an arrow
+    // in a deferred call): reported (`solid_equiv`'s `dead_cycle_runs_an_export`).
+    for (shape, reported) in [
+        ("export function C(props) { return SINK; }\nnull.x;", false),
+        ("export const C = (props) => SINK;\nnull.x;", false),
+        (
+            "import \"./b\";\nexport function C(props) { return SINK; }\nnull.x;",
+            true,
+        ),
+        (
+            "import \"./b\";\nexport const C = (props) => SINK;\nnull.x;",
+            true,
+        ),
+    ] {
+        for (kind, sink) in SINKS {
+            let expected: &[&str] = if reported { &[kind] } else { &[] };
+            assert_eq!(
+                kinds_in(&VITE, shape, sink),
+                expected,
+                "Vite: {shape} with {sink}"
+            );
         }
     }
 }

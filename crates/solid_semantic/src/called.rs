@@ -91,7 +91,7 @@ const BUILDS: [(u8, Mode); 2] = [(1, Mode::Client), (2, Mode::Server)];
 const NONE: u32 = u32::MAX;
 
 /// Whether `info`'s every way to run is one of its sites; with `unloaded`, an export is not one
-/// (nothing imports a module whose body never completes).
+/// (the module's body never completes, and it is sealed: [`Called::find_every`]).
 fn closed(info: &FnInfo, unloaded: bool, exported_only: bool) -> bool {
     info.kind == FunctionKind::Function
         && (info.escape.is_none() || (unloaded && exported_only))
@@ -145,7 +145,7 @@ impl Called {
         if !modes.any_never() {
             return None;
         }
-        Called::find_inner(program, modes, calls, directive, false)
+        Called::find_inner(program, modes, calls, directive, false, false)
     }
 
     /// [`Called::find`] in a module the mode facts rule nothing out in too: a function that
@@ -153,15 +153,18 @@ impl Called {
     /// question that needs it (`solid_check`'s `CheckCx::dead`).
     ///
     /// A module whose body never completes in a build ([`Modes::load`]: it certainly throws at
-    /// load, research D2) is never imported there: an export is then no way to run (the
-    /// converse of ruling L).
+    /// load, research D2) and that is `sealed` (no module can read its bindings while its body
+    /// runs, nor after it fails: the caller's proof, [`crate::imports::acyclic`] and a loader
+    /// that rethrows a failed evaluation) is never imported there: an export is then no way to
+    /// run (the converse of ruling L).
     pub fn find_every(
         program: &Program<'_>,
         modes: &Modes,
         calls: &Calls,
         directive: Known<Option<&str>>,
+        sealed: bool,
     ) -> Option<Called> {
-        Called::find_inner(program, modes, calls, directive, true)
+        Called::find_inner(program, modes, calls, directive, true, sealed)
     }
 
     fn find_inner(
@@ -170,6 +173,7 @@ impl Called {
         calls: &Calls,
         directive: Known<Option<&str>>,
         load: bool,
+        sealed: bool,
     ) -> Option<Called> {
         let source = program.source_text;
         // The host's pass on the module, read by [`Called::find_every`] alone (see "What crosses
@@ -241,7 +245,7 @@ impl Called {
         }
         let mut never = vec![0u8; count];
         for (bit, mode) in BUILDS {
-            let unloaded = load && modes.load().of(mode) == Run::Never;
+            let unloaded = load && sealed && modes.load().of(mode) == Run::Never;
             let server = mode == Mode::Server;
             // An extracted function runs (on the server) whenever a reference to it is called,
             // from either build, not at its sites: none is counted. The client never runs it

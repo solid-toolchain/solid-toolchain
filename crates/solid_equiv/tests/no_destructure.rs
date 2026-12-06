@@ -1154,11 +1154,6 @@ const DEAD_FORMS: &[(&str, [&str; 4], [&str; 4])] = &[
         ],
     ),
     ("P", ["", "", "APP_NULL", ""], ["", "", "APP_VOID", ""]),
-    (
-        "P",
-        ["", "", "TAG", "null.x;"],
-        ["", "", "TAG", "void null;"],
-    ),
     ("PBM", ["", "", "", ""], ["", "", "TAG", ""]),
     (
         "PB",
@@ -1227,7 +1222,10 @@ fn dead_forms_never_destructure() {
         }
     }
     // Still reported: a TDZ read before (Vite's default build deletes it), a sibling component
-    // that throws (solid-refresh may catch it), the server's alone, the client's alone.
+    // that throws (solid-refresh may catch it), the server's alone, the client's alone, and a
+    // module that throws at load where no bundler is attested (webpack under its defaults
+    // hands a later import the exports of a module that threw: `solid_check`'s
+    // `a_module_that_throws_at_load`).
     let tdz = dead_form_probe('B', ["", "later;", "TAG", ""])
         .replace("return <div>", "const later = 1;\n  return <div>");
     let boom = dead_form_probe(
@@ -1242,6 +1240,11 @@ fn dead_forms_never_destructure() {
     let server = dead_form_probe('P', ["", "", "{isServer ? TAG : null}", ""]);
     let client = dead_form_probe('B', ["", "", "{!isServer ? TAG : null}", ""]);
     probes.push((tdz, true, [false; 4]));
+    probes.push((
+        dead_form_probe('P', ["", "", "TAG", "null.x;"]),
+        true,
+        [false; 4],
+    ));
     probes.push((boom, true, [false; 4]));
     probes.push((server, true, [false, true, true, false]));
     probes.push((client, true, [true, false, false, true]));

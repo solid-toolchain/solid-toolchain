@@ -22,6 +22,17 @@ pub fn dom_render() -> RenderConfig {
     }
 }
 
+/// [`dom_render`] where a project host read the one Vite config that compiles the module
+/// (`RenderConfig::vite_env`): Vite's loaders, Solid's own renderer, the plugin's options as
+/// read (dead code, D2: a module that throws at load is sealed under it).
+#[allow(dead_code)]
+pub fn vite_render() -> RenderConfig {
+    RenderConfig {
+        vite_env: Known::Known(true),
+        ..dom_render()
+    }
+}
+
 pub const BUILT_INS: [&str; 10] = [
     "For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored",
 ];

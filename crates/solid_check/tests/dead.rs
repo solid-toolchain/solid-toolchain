@@ -7,7 +7,7 @@ use oxc_allocator::Allocator;
 use solid_check::{Check, CheckCx, RuleSetting};
 use solid_kernel::{Severity, SourceType, Span};
 use solid_semantic::AnalysisOptions;
-use solid_semantic::host::{Build, Host, Known, RenderConfig};
+use solid_semantic::host::{Alias, Build, Host, Known, OutputMode, RenderConfig};
 use solid_semantic::modes::Run;
 
 const IMPORTS: &str = "import { createSignal, Show, For, Switch, Match } from 'solid-js';\nimport * as solid from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
@@ -68,12 +68,18 @@ fn answers_with_pass(body: &str) -> Vec<String> {
 }
 
 fn answers_under(body: &str, render: &RenderConfig) -> Vec<String> {
+    answers_hosted(body, render, false)
+}
+
+/// [`answers_under`], `test_module` saying whether the host marks the module a test runner's.
+fn answers_hosted(body: &str, render: &RenderConfig, test_module: bool) -> Vec<String> {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
     let options = AnalysisOptions {
         host: Host {
             render,
+            test_module,
             ..Host::default()
         },
         ..AnalysisOptions::default()
@@ -322,11 +328,9 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin a top-level throwing tag (refresh)", "const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nexport function App() { return <div><Boom /><C /></div>; }".to_owned(), vec!["a - -"]),
         ("twin a top-level throwing component called (refresh)", "function Boom() { throw new Error(\"boom\"); }\nfunction f() { Boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("a top-level throwing helper, lower case", "function boom() { throw new Error(\"boom\"); }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
-        ("module throws at load", "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
-        ("module throws at load on the server", "export function App() { void \"@a\"; return <p />; }\nif (isServer) throw new Error(\"client only\");".to_owned(), vec!["a - D"]),
-        ("twin module that loads", "export function App() { void \"@a\"; return <p />; }\nnull?.x;".to_owned(), vec!["a - -"]),
-        ("twin export called before the throw", "export function App() { void \"@a\"; return <p />; }\nApp();\nnull.x;".to_owned(), vec!["a - -"]),
-        ("twin export passed before the throw", "export function App() { void \"@a\"; return <p />; }\nsetTimeout(App);\nnull.x;".to_owned(), vec!["a - -"]),
+        // A module that throws at load, where no bundler is attested: webpack under its defaults
+        // hands a later import the exports of a module that threw (`load_cases` under Vite).
+        ("twin module throws at load, no bundler attested", "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a - -"]),
         // D3: a local component that never reads a prop: what the render site puts behind its
         // getter never runs; what it passes as it is runs where the element is built.
         ("wrapper drops children", local("const W = (props) => <div />;", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
@@ -404,11 +408,57 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
     ]
 }
 
+/// D2's module load, each case under a host that attests Vite (`support::vite_render`): a
+/// module whose body never completes has its exports dead only where it is in no import cycle.
+fn load_cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
+    vec![
+        ("module throws at load", "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load on the server", "export function App() { void \"@a\"; return <p />; }\nif (isServer) throw new Error(\"client only\");".to_owned(), vec!["a - D"]),
+        ("twin module that loads", "export function App() { void \"@a\"; return <p />; }\nnull?.x;".to_owned(), vec!["a - -"]),
+        ("twin export called before the throw", "export function App() { void \"@a\"; return <p />; }\nApp();\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin export passed before the throw", "export function App() { void \"@a\"; return <p />; }\nsetTimeout(App);\nnull.x;".to_owned(), vec!["a - -"]),
+        // ... in no import cycle (it imports only Solid's packages here), whatever the export's
+        // form: nothing reads a binding of a module whose body never completes.
+        ("module throws at load: export default function", "export default function () { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load: export const arrow", "export const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load: export { f }", "function f() { void \"@a\"; }\nexport { f };\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load: what only an export calls", "function g() { void \"@a\"; }\nexport function App() { g(); return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load: a type-only import", "import type { T } from './b';\nexport type { U } from './b';\nexport function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load: a dynamic import", "export function App() { void \"@a\"; return <p />; }\nimport('./b');\nnull.x;".to_owned(), vec!["a D D"]),
+        // Twins: a module that may be in an import cycle. Another module of the cycle evaluates
+        // first: it may call a hoisted function before the body throws, or defer a call past a
+        // declaration the body evaluates (`solid_equiv`'s `dead_cycle_runs_an_export`).
+        ("twin a cycle: export function", "import './b';\nexport function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle: export default function", "import { b } from './b';\nexport default function () { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle: export const arrow", "import * as b from './b';\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle: export { f }", "import b from './b';\nfunction f() { void \"@a\"; }\nexport { f };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle: what only an export calls", "import './b';\nfunction g() { void \"@a\"; }\nexport function App() { g(); return <p />; }\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle: a hoisted export written after the throw", "import './b';\nnull.x;\nexport function App() { void \"@a\"; return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin a cycle by a re-export", "export * from './b';\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle by a named re-export", "export { y } from './b';\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle by import = require", "import b = require('./b');\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle by a type-specifier import (kept as a side effect)", "import { type T } from './b';\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle by an eager glob", "import.meta.glob('./*.tsx', { eager: true });\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle by a require call (webpack)", "const b = require('./b');\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a cycle by a webpack context", "import.meta.webpackContext('./', { mode: 'sync' });\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        ("twin a stylesheet, no bundler known", "import './a.css';\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
+        // A cycle reads only what the body creates: a function written after the throw is never
+        // created, the binding left uninitialized (calling it throws a `ReferenceError`).
+        ("a cycle: an export const arrow after the throw", "import './b';\nnull.x;\nexport const C = () => { void \"@a\"; return <p />; };".to_owned(), vec!["a D D"]),
+    ]
+}
+
 #[test]
 fn dead_answers() {
     let mut failures = Vec::new();
-    for (name, body, expected) in cases() {
-        let found = answers(&body);
+    let vite = support::vite_render();
+    let cases = cases()
+        .into_iter()
+        .map(|case| (case, &RenderConfig::UNKNOWN));
+    for ((name, body, expected), render) in
+        cases.chain(load_cases().into_iter().map(|case| (case, &vite)))
+    {
+        let found = answers_under(&body, render);
         if found != expected {
             failures.push(format!("{name}: found {found:?}, expected {expected:?}"));
         }
@@ -608,6 +658,171 @@ fn reach_outside_server_function_bodies_is_the_mode_facts() {
         );
         assert!(differs.is_empty(), "{source}: {differs:?}");
     }
+}
+
+/// D2's module load under the host (`CheckCx::sealed`): a module whose body never completes has
+/// its exports dead only where the host attests Vite (whose loaders rethrow a module that
+/// threw: webpack under its defaults hands a later import its exports) with Solid's own
+/// renderer (under a custom one the compiler imports the project's renderer module into every
+/// module with JSX), not for a test runner's module, and the module imports only Solid's
+/// packages, proven. A stylesheet or an asset may be a script: Vite resolves `./theme.css` to
+/// `./theme.css.ts` where no `theme.css` exists, and an alias may send `./logo.svg` to one
+/// (review of round 2, run under Vite 8.4.1: the script imports the module back and calls `C`).
+#[test]
+fn unloaded_module_under_the_host() {
+    let vite = support::vite_render();
+    let bundled = RenderConfig {
+        aliases: Known::Known(Vec::new()),
+        ..vite.clone()
+    };
+    let aliased = RenderConfig {
+        aliases: Known::Known(vec![Alias::Opaque]),
+        ..vite.clone()
+    };
+    let logo_alias = RenderConfig {
+        aliases: Known::Known(vec![Alias::Text {
+            find: "./logo.svg".to_owned(),
+            replacement: "/src/b.js".to_owned(),
+        }]),
+        ..vite.clone()
+    };
+    let mode = |generate| RenderConfig {
+        generate: Known::Known(generate),
+        ..vite.clone()
+    };
+    let (web, ssr, universal, dynamic) = (
+        mode(OutputMode::Web),
+        mode(OutputMode::Ssr),
+        mode(OutputMode::Universal),
+        mode(OutputMode::Dynamic(vec!["div".to_owned()])),
+    );
+    let unknown_mode = RenderConfig {
+        generate: Known::Unknown,
+        ..vite.clone()
+    };
+    let webpack = support::dom_render();
+    let tail = "export const C = () => { void \"@a\"; return <p />; };\nnull.x;";
+    let boxed = "export function C() { void \"@a\"; return <box />; }\nnull.x;";
+    let cases: [(&str, &RenderConfig, bool, String, &str); 18] = [
+        ("Vite, the DOM", &vite, false, tail.to_owned(), "a D D"),
+        ("Vite, both builds", &web, false, tail.to_owned(), "a D D"),
+        ("Vite, the server", &ssr, false, tail.to_owned(), "a D D"),
+        (
+            "twin a stylesheet, bundled",
+            &bundled,
+            false,
+            format!("import './a.css';\n{tail}"),
+            "a - -",
+        ),
+        (
+            "twin a CSS module, bundled",
+            &bundled,
+            false,
+            format!("import styles from './a.module.css';\n{tail}"),
+            "a - -",
+        ),
+        (
+            "twin an asset, bundled",
+            &bundled,
+            false,
+            format!("import logo from './logo.svg';\n{tail}"),
+            "a - -",
+        ),
+        (
+            "twin an aliased asset, bundled",
+            &logo_alias,
+            false,
+            format!("import logo from './logo.svg';\n{tail}"),
+            "a - -",
+        ),
+        (
+            "a type-only import of a stylesheet, bundled (erased)",
+            &bundled,
+            false,
+            format!("import type {{ Theme }} from './theme.css';\n{tail}"),
+            "a D D",
+        ),
+        (
+            "twin a script, bundled",
+            &bundled,
+            false,
+            format!("import './b';\n{tail}"),
+            "a - -",
+        ),
+        (
+            "twin a stylesheet, no bundler known",
+            &vite,
+            false,
+            format!("import './a.css';\n{tail}"),
+            "a - -",
+        ),
+        (
+            "twin Solid aliased away",
+            &aliased,
+            false,
+            tail.to_owned(),
+            "a - -",
+        ),
+        // Blocker 2: no bundler attested (webpack keeps a module that threw).
+        (
+            "twin no bundler attested",
+            &RenderConfig::UNKNOWN,
+            false,
+            tail.to_owned(),
+            "a - -",
+        ),
+        (
+            "twin a DOM compile, no Vite attested",
+            &webpack,
+            false,
+            tail.to_owned(),
+            "a - -",
+        ),
+        (
+            "twin a test runner's module",
+            &vite,
+            true,
+            tail.to_owned(),
+            "a - -",
+        ),
+        // Blocker 1: the compiler's runtime import names a project's renderer.
+        (
+            "twin a universal renderer",
+            &universal,
+            false,
+            boxed.to_owned(),
+            "a - -",
+        ),
+        (
+            "twin a dynamic renderer",
+            &dynamic,
+            false,
+            boxed.to_owned(),
+            "a - -",
+        ),
+        (
+            "twin no output mode known",
+            &unknown_mode,
+            false,
+            boxed.to_owned(),
+            "a - -",
+        ),
+        (
+            "twin a custom renderer, no host",
+            &RenderConfig::UNKNOWN,
+            false,
+            boxed.to_owned(),
+            "a - -",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, render, test_module, body, expected) in cases {
+        let found = answers_hosted(&body, render, test_module);
+        if found != [expected] {
+            failures.push(format!("{name}: found {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 /// The fact is apart: `CheckCx::reach` keeps its answers where only literal control flow or a

@@ -205,9 +205,10 @@
 //! construction), in a destructuring pattern or a `for … in`/`of` target (evaluated after the
 //! value, though written first); an arm keeps the reach it started with. [`Modes::load`] is the
 //! reach at the module body's end: `Never` in a build where it never completes, so that nothing
-//! imports the module ([`crate::called`] then counts an export as no way to run: the converse
-//! of ruling L; a module in an import cycle may have a hoisted export called before its body
-//! throws, a premise of L's own). In a classic script nothing is read.
+//! imports the module ([`crate::called`] then counts an export as no way to run, the converse
+//! of ruling L, only where the caller proves nothing reads its bindings once its body fails:
+//! no import cycle, [`crate::imports::acyclic`], and a loader that rethrows a failed module to
+//! every later import). In a classic script nothing is read.
 //!
 //! A read of a `let`, `const` or class binding before its declaration (a TDZ error) is not a
 //! step: Vite's default production build (Rolldown) deletes such a read as an unused
@@ -886,7 +887,9 @@ impl Modes {
     }
 
     /// Whether the module's body runs to its end, in each build: `Never` where it never
-    /// completes (it certainly throws, or never ends), so that nothing imports it. Read only
+    /// completes (it certainly throws, or never ends), so that no module waiting on it runs (a
+    /// module of an import cycle may run before it, [`crate::imports::acyclic`], and a loader
+    /// may hand a later import the exports of a module that threw). Read only
     /// from [`Modes::find_dead`]'s answers.
     pub fn load(&self) -> Reach {
         self.load
