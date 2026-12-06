@@ -13,11 +13,15 @@
 //!
 //! `SOLID_DIFF_CHECKS_REPORT=<file>` writes every diagnostic (the corpus's too) to a file, with
 //! its span, message and every suggestion's message and edits: the report the delta gate
-//! (`crates/solid_scaling/scripts/delta-gate.sh`) writes on a base and a head and compares.
+//! (`crates/solid_diff/scripts/delta-gate.sh`) writes on a base and a head and compares.
 //! `SOLID_DIFF_CHECKS_INPUTS=<dir>[:<dir>...]` adds the `.tsx`/`.jsx` files under each directory
 //! to the report (keyed `<dir's name>/<path>`): reported only, never in the golden nor fixed.
 //! `SOLID_DIFF_CHECKS_ONLY_INPUTS=1` reports those alone (the in-repo inputs and the corpus left
 //! out, and with them the golden and the fixes' checks).
+//! `SOLID_DIFF_CHECKS_CLIENT_REPORT=<file>` also checks every reported input but the corpus's
+//! (with `SOLID_DIFF_CHECKS_CLIENT_CORPUS=1`, the corpus's too) under a client-build project host
+//! (`client_host_diagnostics`) and writes that report there: the delta gate's `client-host` pass.
+//! Both reports write an input the check refuses as one `(unchecked)` line.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -81,6 +85,117 @@ fn rule_diagnostics(source: &str, options: &CompileOptions) -> Option<Vec<Diagno
     check(source, &options)
         .ok()
         .map(|diagnostics| diagnostics.into_iter().filter(is_rule).collect())
+}
+
+/// The rules' diagnostics on `source` under a client-build project host (the delta gate's
+/// `client-host` pass, `SOLID_DIFF_CHECKS_CLIENT_REPORT`): the compile `options` describe (a DOM
+/// compile, `options.render` under it), checked as a project host checks a module of a Vite
+/// project's client build with no DOM shim installed. The host states the client build, answers
+/// its resolver's question about the module's Solid specifiers (none redirected: Solid 2.0.4,
+/// `Host::ask_redirects`, as `solid_equiv`'s store harness asks it), attests Vite
+/// (`RenderConfig::vite_env`, #208's attestation) and that nothing installs a DOM on the server
+/// (`RenderConfig::server_installs_dom`), and says from the input's `key` whether a test
+/// runner's module it is (`solid_semantic::host::test_module`, as `solid_project`'s store
+/// does). It answers no import (`Host::ask_import`), no load (`Host::answers_loaded`: the build
+/// is known) and no type question: what a compile's `check` cannot ask either. `None` where the
+/// check refuses the module, as [`rule_diagnostics`].
+fn client_host_diagnostics(
+    key: &str,
+    source: &str,
+    options: &CompileOptions,
+) -> Option<Vec<Diagnostic>> {
+    use solid_compile::host::{Build, Known, RenderConfig, TypeScope};
+    use solid_semantic::calls::Redirected;
+    use solid_semantic::host::AskRedirects;
+    fn wrapper<'a>(wrapper: &'a solidjs_compiler::Wrapper, default: &'a str) -> Option<&'a str> {
+        match wrapper {
+            solidjs_compiler::Wrapper::Default => Some(default),
+            solidjs_compiler::Wrapper::Disabled => None,
+            solidjs_compiler::Wrapper::Name(name) if name.is_empty() => None,
+            solidjs_compiler::Wrapper::Name(name) => Some(name.as_str()),
+        }
+    }
+    assert!(
+        matches!(options.generate, solidjs_compiler::Generate::Dom),
+        "the client-host pass checks a DOM compile"
+    );
+    let filename = options.filename.as_deref();
+    let attested = RenderConfig {
+        build: Ok(Build::Client),
+        vite_env: Known::Known(true),
+        server_installs_dom: Known::Known(false),
+        ..options.render.clone()
+    };
+    let transform = solid_compile::TransformOptions {
+        host: solid_compile::host::Host {
+            programs: TypeScope::from_option(options.check_js),
+            render: &attested,
+            test_module: solid_semantic::host::test_module(key),
+            ..solid_compile::host::Host::default()
+        },
+        server_directive: options.server_directive.as_deref(),
+        filename,
+        require_import_source: options.require_import_source.as_deref(),
+        tsrx: filename.is_some_and(|name| name.ends_with(".tsrx")),
+        source_map: false,
+        static_marker: &options.static_marker,
+        built_ins: &options.built_ins,
+        lower_show: options.lower_show,
+        generate: solid_compile::Generate::Dom(solid_compile::DomOptions {
+            module_name: &options.module_name,
+            hydratable: options.hydratable,
+            context_to_custom_elements: options.context_to_custom_elements,
+            omit_quotes: options.omit_quotes,
+            omit_attribute_spacing: options.omit_attribute_spacing,
+            inline_styles: options.inline_styles,
+            omit_nested_closing_tags: options.omit_nested_closing_tags,
+            omit_last_closing_tag: options.omit_last_closing_tag,
+            validate: options.validate,
+            wrap_conditionals: options.wrap_conditionals,
+            effect_wrapper: wrapper(&options.effect_wrapper, "effect"),
+            dev: options.dev,
+            delegate_events: options.delegate_events,
+            delegated_events: &options.delegated_events,
+            memo_wrapper: wrapper(&options.memo_wrapper, "memo"),
+            binding_names: false,
+            location_base: None,
+            component_names: false,
+        }),
+        passes: solid_compile::Passes::default(),
+    };
+    let render = transform.render_config();
+    let redirects = || Redirected::NONE;
+    let transform = solid_compile::TransformOptions {
+        host: solid_compile::host::Host {
+            render: &render,
+            ask_redirects: Some(AskRedirects(&redirects)),
+            ..transform.host
+        },
+        ..transform
+    };
+    let rules = solid_compile::check::recommended();
+    solid_compile::check(
+        source,
+        &solid_compile::CheckOptions::new(&transform, &rules),
+    )
+    .ok()
+    .map(|diagnostics| {
+        diagnostics
+            .iter()
+            .map(Diagnostic::from)
+            .filter(is_rule)
+            .collect()
+    })
+}
+
+/// The report's line for an input the check refuses (a parse or analysis error): a pseudo-rule
+/// `(unchecked)` at 1:1, so an input that one side checks and the other refuses is a row of its
+/// own in the delta gate, not only the reports it gains or loses.
+fn report_unchecked(report: &mut String, key: &str) {
+    let _ = writeln!(
+        report,
+        "{key}:1:1 (unchecked)\n  the check refused the input\n  > \n  span 1:1-1:1"
+    );
 }
 
 fn line_column(source: &str, offset: u32) -> (usize, usize) {
@@ -184,9 +299,29 @@ fn rules_over_every_input() {
     let mut counts: BTreeMap<(&'static str, String), usize> = BTreeMap::new();
     let mut failures = Vec::new();
     let mut fixes = 0;
+    // The client-host pass (`client_host_diagnostics`): its own report, of the same inputs (the
+    // corpus only with `SOLID_DIFF_CHECKS_CLIENT_CORPUS`).
+    let client_path = std::env::var_os("SOLID_DIFF_CHECKS_CLIENT_REPORT");
+    let client_corpus = std::env::var_os("SOLID_DIFF_CHECKS_CLIENT_CORPUS").is_some();
+    let mut client = String::new();
+    let mut client_pass = |key: &str, input: &Input, options: &CompileOptions| {
+        if client_path.is_none() || (input.in_corpus() && !client_corpus) {
+            return;
+        }
+        match client_host_diagnostics(key, &input.source, options) {
+            Some(diagnostics) => {
+                for diagnostic in &diagnostics {
+                    report_entry(&mut client, key, &input.source, diagnostic);
+                }
+            }
+            None => report_unchecked(&mut client, key),
+        }
+    };
     for input in &inputs {
         let options = compile_options(input);
+        client_pass(&input.key(), input, &options);
         let Some(diagnostics) = rule_diagnostics(&input.source, &options) else {
+            report_unchecked(&mut report, &input.key());
             continue;
         };
         let group = if input.in_corpus() { "corpus" } else { "repo" };
@@ -241,7 +376,12 @@ fn rules_over_every_input() {
     let extra = extra_inputs();
     for (key, input) in &extra {
         let options = compile_options(input);
-        for diagnostic in rule_diagnostics(&input.source, &options).unwrap_or_default() {
+        client_pass(key, input, &options);
+        let Some(diagnostics) = rule_diagnostics(&input.source, &options) else {
+            report_unchecked(&mut report, key);
+            continue;
+        };
+        for diagnostic in diagnostics {
             report_entry(&mut report, key, &input.source, &diagnostic);
             *counts
                 .entry(("extra", diagnostic.code.clone()))
@@ -250,6 +390,9 @@ fn rules_over_every_input() {
     }
     if let Some(path) = std::env::var_os("SOLID_DIFF_CHECKS_REPORT") {
         std::fs::write(path, &report).expect("write the report");
+    }
+    if let Some(path) = &client_path {
+        std::fs::write(path, &client).expect("write the client-host report");
     }
     eprintln!(
         "{} inputs and {} extra, {fixes} fixes applied; diagnostics: {counts:#?}",
