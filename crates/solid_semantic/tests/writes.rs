@@ -5,6 +5,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Statement;
+use oxc_syntax::symbol::SymbolId;
 use solid_html::content::Context as Html;
 use solid_kernel::Document;
 use solid_semantic::calls::{Calls, Host};
@@ -12,7 +13,7 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes};
 use solid_semantic::modes::Modes;
-use solid_semantic::writes::{Via, Writes, branches_differ, decides};
+use solid_semantic::writes::{self, Module, Via, Writes, branches_differ, decides};
 use solid_semantic::{Imports, build_scoping};
 
 const IMPORTS: &str =
@@ -28,8 +29,51 @@ fn answer(body: &str) -> char {
 /// `return` the first run takes and of the other run's), checked to imply `flips`.
 fn ask(body: &str) -> (char, Option<(char, String, String)>) {
     let source = format!("{IMPORTS}{body}");
+    questions(&source, |writes, module, symbol, calls| {
+        let owner = calls.bound(symbol("App")).expect("App is a function");
+        let flip = writes.flips(module, symbol("open"), owner);
+        let choice = writes.flips_choice(module, symbol("open"), owner);
+        // The shared answers are F2's before `Module`: every premise found per question.
+        assert_eq!(
+            writes.unshared(symbol("open"), owner),
+            (flip, choice),
+            "shared and unshared answers differ:\n{source}"
+        );
+        let flips = letter(flip.map(|flip| flip.via));
+        let text = |span: oxc_span::Span| source[span.start as usize..span.end as usize].to_owned();
+        let chosen = choice.map(|choice| {
+            (
+                letter(Some(choice.flip.via)),
+                text(choice.taken),
+                text(choice.other),
+            )
+        });
+        if let Some((via, taken, other)) = &chosen {
+            assert_eq!(*via, flips, "flips_choice implies flips");
+            assert_ne!(taken, other);
+        }
+        (flips, chosen)
+    })
+}
+
+/// A flip's letter: `L` (listener), `T` (timer), `A` (array method), `-` (`None`).
+fn letter(via: Option<Via>) -> char {
+    match via {
+        Some(Via::Listener) => 'L',
+        Some(Via::Timer) => 'T',
+        Some(Via::ArrayNow) => 'A',
+        None => '-',
+    }
+}
+
+/// Runs `question` with the client build's [`Writes`] of `source`, the [`Module`] it shares,
+/// a lookup of a binding by name, and the call facts.
+fn questions<T>(
+    source: &str,
+    question: impl FnOnce(&Writes<'_, '_>, &Module, &dyn Fn(&str) -> SymbolId, &Calls) -> T,
+) -> T {
     let allocator = Allocator::default();
-    let document = Document::new(&source, "probe.tsx");
+    let document = Document::new(source, "probe.tsx");
     let module = solid_syntax::parse(&allocator, &document).expect("parses");
     let program = &module.program;
     let scoping = build_scoping(&module);
@@ -63,7 +107,6 @@ fn ask(body: &str) -> (char, Option<(char, String, String)>) {
             .find(|&symbol| scoping.symbol_name(symbol) == name)
             .unwrap_or_else(|| panic!("no `{name}`"))
     };
-    let owner = calls.bound(symbol("App")).expect("App is a function");
     let writes = Writes {
         program,
         scoping: &scoping,
@@ -74,26 +117,33 @@ fn ask(body: &str) -> (char, Option<(char, String, String)>) {
         executes: &executes,
         native: &|_| true,
     };
-    let letter = |via: Option<Via>| match via {
-        Some(Via::Listener) => 'L',
-        Some(Via::Timer) => 'T',
-        Some(Via::ArrayNow) => 'A',
-        None => '-',
-    };
-    let flips = letter(writes.flips(symbol("open"), owner).map(|flip| flip.via));
-    let text = |span: oxc_span::Span| source[span.start as usize..span.end as usize].to_owned();
-    let chosen = writes.flips_choice(symbol("open"), owner).map(|choice| {
-        (
-            letter(Some(choice.flip.via)),
-            text(choice.taken),
-            text(choice.other),
-        )
-    });
-    if let Some((via, taken, other)) = &chosen {
-        assert_eq!(*via, flips, "flips_choice implies flips");
-        assert_ne!(taken, other);
-    }
-    (flips, chosen)
+    let module = writes.module();
+    question(&writes, &module, &symbol, &calls)
+}
+
+/// Every question of `source` (each binding, each function), the shared answers against
+/// [`Writes::unshared`]; how many answered yes.
+fn every_question(source: &str) -> usize {
+    questions(source, |writes, module, _, calls| {
+        let mut yes = 0;
+        for getter in writes.scoping.symbol_ids() {
+            for owner in calls.ids() {
+                let shared = (
+                    writes.flips(module, getter, owner),
+                    writes.flips_choice(module, getter, owner),
+                );
+                assert_eq!(
+                    writes.unshared(getter, owner),
+                    shared,
+                    "`{}` in function {}:\n{source}",
+                    writes.scoping.symbol_name(getter),
+                    owner.index(),
+                );
+                yes += usize::from(shared.0.is_some());
+            }
+        }
+        yes
+    })
 }
 
 /// `App` declaring `open`, rendering `template` (`OPEN` is the decision, `{open() ? "yes" :
@@ -1842,8 +1892,167 @@ fn both_questions_are_linear() {
     scaling::assert_linear("writes: inlined bodies", 256, inlined, |module| ask(module));
 }
 
+/// n exported components, each with its signal and its listener, each asked both questions:
+/// the module's premises found once (`Writes::module`), each owner found by its span and read
+/// alone. Linear, where asking each the unshared way (`Writes::unshared`) is quadratic.
+#[test]
+fn a_module_of_components_is_linear() {
+    let components = |n: usize| {
+        let mut source = String::from(IMPORTS);
+        for index in 0..n {
+            source.push_str(&format!(
+                "export const A{index} = (props) => {{\nconst [s{index}, set{index}] = createSignal(false);\nconst on{index} = () => s{index}();\nif (on{index}()) return <i>yes</i>;\nreturn <b onClick={{() => set{index}(true)}}>no</b>;\n}};\n"
+            ));
+        }
+        source
+    };
+    let answered = |source: &String| {
+        questions(source, |writes, module, symbol, calls| {
+            let mut count = 0;
+            let mut index = 0;
+            while source.contains(&format!("A{index} ")) {
+                let owner = calls
+                    .bound(symbol(&format!("A{index}")))
+                    .expect("a component");
+                let getter = symbol(&format!("s{index}"));
+                count += usize::from(writes.flips(module, getter, owner).is_some());
+                count += usize::from(writes.flips_choice(module, getter, owner).is_some());
+                index += 1;
+            }
+            count
+        })
+    };
+    assert_eq!(answered(&components(3)), 6);
+    scaling::assert_linear("writes: a module of components", 64, components, answered);
+}
+
+/// An owner creating more than `writes::SIGNALS` signals is declined, whatever is asked first:
+/// 16 answer, 17 do not (the cost bound, read from the source).
+#[test]
+fn an_owner_of_more_than_sixteen_signals_is_declined() {
+    let with = |extra: usize| {
+        let more: String = (0..extra)
+            .map(|k| format!("const [x{k}, setX{k}] = createSignal(0);\n"))
+            .collect();
+        app(&more, BUTTON)
+    };
+    assert_eq!(writes::SIGNALS, 16);
+    assert_eq!(answer(&with(15)), 'L');
+    assert_eq!(answer(&with(16)), '-');
+}
+
+/// One component with n signals, each asked both questions: past `writes::SIGNALS` each
+/// question stops before the owner's code. Linear.
+#[test]
+fn a_component_of_many_signals_is_linear() {
+    let component = |n: usize| {
+        let mut source = format!("{IMPORTS}export function App() {{\n");
+        for k in 0..n {
+            source.push_str(&format!(
+                "const [s{k}, set{k}] = createSignal(false);\nconst g{k} = () => s{k}();\n"
+            ));
+        }
+        for k in 0..n {
+            source.push_str(&format!("if (g{k}()) return <i>{k}</i>;\n"));
+        }
+        let writes: String = (0..n).map(|k| format!("set{k}(true);")).collect();
+        source.push_str(&format!(
+            "return <b onClick={{() => {{{writes}}}}}>no</b>;\n}}\n"
+        ));
+        (source, n)
+    };
+    let answered = |(source, n): &(String, usize)| {
+        questions(source, |writes, module, symbol, calls| {
+            let owner = calls.bound(symbol("App")).expect("App");
+            (0..*n)
+                .filter(|k| {
+                    let getter = symbol(&format!("s{k}"));
+                    writes.flips(module, getter, owner).is_some()
+                        | writes.flips_choice(module, getter, owner).is_some()
+                })
+                .count()
+        })
+    };
+    scaling::assert_linear("writes: one component, n signals", 32, component, answered);
+}
+
 /// [`ask`]'s answers as a letter and whether `flips_choice` answered.
 fn choice_letter(module: &str) -> (char, bool) {
     let (flips, chosen) = ask(module);
     (flips, chosen.is_some())
+}
+
+/// The shared answers (`Writes::module`, the owner found by its span) are F2's before them
+/// (`Writes::unshared`: every premise found again per question, the owner met by a visit of
+/// the whole program), for every binding and every function of every module of [`cases`] and
+/// [`review`], and of modules with several components, declarators and export forms.
+#[test]
+fn every_question_answers_as_unshared() {
+    let component = |name: &str, signal: &str| {
+        format!(
+            "function {name}(props) {{\nconst [{signal}, set_{signal}] = createSignal(false);\nconst on_{signal} = () => {signal}();\nif (on_{signal}()) return <i>yes</i>;\nreturn <b onClick={{() => set_{signal}(true)}}>no</b>;\n}}\n"
+        )
+    };
+    let arrow = |name: &str, signal: &str| {
+        format!(
+            "{name} = (props) => {{\nconst [{signal}, set_{signal}] = createSignal(false);\nsetTimeout(() => set_{signal}(true));\nreturn <p>{{{signal}() ? 'y' : 'n'}}</p>;\n}}"
+        )
+    };
+    let shapes = [
+        format!(
+            "export {}export {}export {}",
+            component("A", "a"),
+            component("B", "b"),
+            component("C", "c")
+        ),
+        format!(
+            "export const {}, {}, {};",
+            arrow("A", "a"),
+            arrow("B", "b"),
+            arrow("C", "c")
+        ),
+        format!(
+            "const x = 1, {};\nexport const {};\nexport {{ A }};",
+            arrow("A", "a"),
+            arrow("B", "b")
+        ),
+        format!("export default {}", component("A", "a")),
+        format!(
+            "{}{}export {{ A, B as Page }};",
+            component("A", "a"),
+            component("B", "b")
+        ),
+        format!(
+            "export {}const Shown = () => <A />;\nexport {}",
+            component("A", "a"),
+            component("B", "b")
+        ),
+        format!(
+            "export {}export const helpers = {{ go() {{ return 1; }}, run: () => 2 }};\nclass K {{ m() {{ const f = () => 3; return f; }} }}\nexport {}",
+            component("A", "a"),
+            component("B", "b")
+        ),
+        format!(
+            "if (true) {{ var hoisted = () => 1; }}\nexport {}{}\nexport const {};",
+            component("A", "a"),
+            "const C = () => { const inner = () => { const deep = () => 4; return deep; }; return inner; };",
+            arrow("B", "b")
+        ),
+        format!(
+            "export function App(props) {{\nconst [open, setOpen] = createSignal(false);\nconst [two, setTwo] = createSignal(0);\nconst [three, setThree] = createSignal('');\nconst on = () => open();\nconst off = () => !open();\nconst tw = () => two();\nsetTimeout(() => setTwo(1));\nif (on()) return <i>yes</i>;\nif (tw()) return <u>two</u>;\nreturn <b onClick={{() => setOpen(true)}}>{{three()}}</b>;\n}}\nexport {}",
+            component("B", "b")
+        ),
+    ];
+    // The yes answers: one per exported component only the importer renders (`Shown` renders
+    // `A`), none in the module declaring a class (a premise of the whole module's
+    // fails), none for `App`'s second signal (`on()` reads another signal before its
+    // `return`).
+    let yes: Vec<usize> = shapes
+        .iter()
+        .map(|shape| every_question(&format!("{IMPORTS}{shape}")))
+        .collect();
+    assert_eq!(yes, [3, 3, 2, 1, 2, 1, 0, 2, 1]);
+    for (_, module, _) in cases().into_iter().chain(review()) {
+        every_question(&format!("{IMPORTS}{module}"));
+    }
 }

@@ -1891,6 +1891,12 @@ impl Calls {
         self.bindings.values().any(|&function| function == id)
     }
 
+    /// Every function some plain binding holds: [`Calls::plainly_bound`]'s, all at once.
+    /// Linear in the module's plain bindings.
+    pub fn plain_bindings(&self) -> impl Iterator<Item = FnId> + '_ {
+        self.bindings.values().copied()
+    }
+
     /// The binding `symbol` aliases, through every plain `const g = f`; itself otherwise.
     /// Constant time.
     pub fn canonical(&self, symbol: SymbolId) -> SymbolId {
