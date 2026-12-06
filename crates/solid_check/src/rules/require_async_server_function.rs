@@ -24,6 +24,35 @@
 //! literals without spreads, computed keys, `then` or `__proto__`, and `&&`/`||`/`??`/`? :`/`,`
 //! over those). Reported at the function's head, in server-only code too.
 //!
+//! **Only a value the client receives** (#287 P-1): Solid's runtime encodes the result with
+//! seroval, which rejects a function or a symbol anywhere in it, and then the client's call
+//! *rejects* ("could not be encoded"): no Promise of the value. So every `return` must also give
+//! a value the runtime encodes (`solid_semantic::serializable`: literals, operator results and
+//! array and object literals of those; no method, getter, setter, function, call, member or
+//! unknown binding), where an identifier is accepted only as a parameter of the site that the
+//! module cannot have changed: in a strict module (no sloppy `f.arguments`) with no direct
+//! `eval`, a plain binding with no default, of a function that reads no `arguments` and whose
+//! parameter list holds no pattern or rest; and, since rich arguments keep identity across the
+//! arguments (`f(o, o)` decodes into `a === b`), every parameter of the list never written or
+//! redeclared, with every reference to it
+//! either a part of a returned value or an operand of a primitive operator or a test (a binary
+//! operator but `instanceof`, a unary operator, an untagged template, the test of an `if`, a
+//! loop, a `switch` or a `? :`, a discarded expression statement, through parentheses,
+//! logicals, branches and sequences). A client call's
+//! argument is what the client encoded and the server decoded, which the runtime encodes again;
+//! the residual is a caller (unseen) handing it a `Blob`, a `File` or, under rich arguments, an
+//! async iterable, which the server decodes into a value it does not encode back (probed), and
+//! a user codec's plugin that decodes objects carrying their own methods.
+//!
+//! **The module's own conversions**, for every report: an inert read runs a built-in
+//! prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on an argument, a top-level string
+//! an array's `join`, the encoder `toJSON`. So nothing is reported where the module writes
+//! through a built-in prototype, writes a `join`, or writes a member named `toString`,
+//! `valueOf` or `toJSON` on any receiver or a key it does not spell (`CheckCx::intrinsics`, F4:
+//! `ObjectStatics` and `ArrayProto` intact, `conversions_written` false; the last covers a
+//! prototype reached through reflection, #290). A replacement in another module is the unseen
+//! caller's premise.
+//!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
 //! it rejects a `return 1` whose expected return type is a Promise (TS2322). The rule reports
 //! only functions with no expected return type at all: a function declaration or a variable's
@@ -37,9 +66,13 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{ReferenceId, Scoping, SymbolId};
 use oxc_span::Span;
-use oxc_syntax::{node::NodeId, scope::ScopeFlags};
+use oxc_syntax::{
+    node::NodeId,
+    scope::{ScopeFlags, ScopeId},
+};
+use rustc_hash::FxHashSet;
 use solid_semantic::Needs;
 
 use crate::{Check, CheckCx};
@@ -93,6 +126,13 @@ impl Check for RequireAsyncServerFunction {
             let mut find = Find {
                 sites,
                 scoping: &cx.facts.scoping,
+                arguments: cx.reads_arguments(),
+                closable: cx.module.program.source_type.is_strict()
+                    && !cx
+                        .facts
+                        .scoping
+                        .root_unresolved_references()
+                        .contains_key("eval"),
                 uncontextual: None,
                 frame: None,
                 heads: Vec::new(),
@@ -100,6 +140,27 @@ impl Check for RequireAsyncServerFunction {
             find.visit_program(&cx.module.program);
             find.heads
         };
+        // The module's own conversions (F4, `CheckCx::intrinsics`), for every head: a returned
+        // parameter's inert reads run the built-in prototypes' `valueOf`/`toString`/
+        // `Symbol.toPrimitive` (`x > 1`, `` `${x}` ``, `k in x`), a top-level string an array's
+        // `join`, the encoder `toJSON`. The module must write through no built-in prototype (F4's
+        // route 5 touches every group), no `join` (the array group), and no member named
+        // `toString`, `valueOf` or `toJSON` on any receiver nor a key it does not spell (a
+        // prototype reached through reflection touches no group, #290). Asked once a head is
+        // found.
+        if heads.is_empty() {
+            return;
+        }
+        {
+            use solid_semantic::intrinsics::Builtin;
+            let intrinsics = cx.intrinsics();
+            if !intrinsics.intact(Builtin::ObjectStatics)
+                || !intrinsics.intact(Builtin::ArrayProto)
+                || intrinsics.conversions_written()
+            {
+                return;
+            }
+        }
         for head in heads {
             cx.report_in_server_code(head, MESSAGE);
         }
@@ -113,8 +174,56 @@ struct Frame {
     nested: u32,
     /// A `return <value>` seen.
     valued: bool,
-    /// Every `return` seen gives a value that is never a Promise.
+    /// Every `return` seen gives a value that is never a Promise and that the runtime encodes,
+    /// its parameters aside (`returned`).
     proven: bool,
+    /// The site's parameters a returned value may hold: plain bindings with no default, of a
+    /// function that does not read its `arguments` and whose list holds no pattern or rest.
+    params: FxHashSet<SymbolId>,
+    /// Every binding of that list: under rich arguments seroval keeps identity across them
+    /// (`f(o, o)` gives `a === b`), so a write through any one changes a returned one.
+    siblings: Vec<SymbolId>,
+    /// The parameters a `return` gives as its value or a part of it.
+    returned: FxHashSet<SymbolId>,
+    /// References to those read where they neither alias nor change: a part of a returned
+    /// value, an operand of a primitive operator, a test, a discarded value.
+    inert: FxHashSet<ReferenceId>,
+}
+
+impl Frame {
+    /// A returned identifier: one of the site's parameters (checked when the site is done).
+    fn leaf(&mut self, scoping: &Scoping, identifier: &IdentifierReference<'_>) -> bool {
+        let Some(reference) = identifier.reference_id.get() else {
+            return false;
+        };
+        let Some(symbol) = scoping.get_reference(reference).symbol_id() else {
+            return false;
+        };
+        if !self.params.contains(&symbol) {
+            return false;
+        }
+        self.returned.insert(symbol);
+        self.inert.insert(reference);
+        true
+    }
+
+    /// Whether the module cannot have changed the returned parameters: once one is returned,
+    /// every parameter (any may be the same object) never written nor redeclared, every
+    /// reference inert.
+    fn closed(&self, scoping: &Scoping) -> bool {
+        self.returned.is_empty()
+            || self.siblings.iter().all(|&symbol| {
+                scoping.symbol_redeclarations(symbol).is_empty()
+                    && scoping
+                        .get_resolved_reference_ids(symbol)
+                        .iter()
+                        .all(|&reference| {
+                            solid_kernel::work::tick();
+                            !scoping.get_reference(reference).is_write()
+                                && self.inert.contains(&reference)
+                        })
+            })
+    }
 }
 
 /// One walk of the module: each candidate site's own `return`s.
@@ -122,6 +231,12 @@ struct Find<'s> {
     /// The pass's sites, sorted.
     sites: &'s [NodeId],
     scoping: &'s Scoping,
+    /// The `function`s that read their `arguments` (`CheckCx::reads_arguments`).
+    arguments: &'s FxHashSet<ScopeId>,
+    /// Whether a parameter can be closed at all: strict code (a sloppy function's
+    /// `f.arguments` lets any callee change it, `with` turns a name into a member) and no direct
+    /// `eval` (which may name it).
+    closable: bool,
     /// The function a variable declarator initializes directly, with no declarator type.
     uncontextual: Option<NodeId>,
     frame: Option<Frame>,
@@ -150,19 +265,93 @@ impl Find<'_> {
         }
     }
 
-    fn site(&mut self, head: Span, body: &FunctionBody<'_>) {
+    /// `own_arguments`: the scope of a `function` (an arrow has no `arguments` of its own).
+    fn site(
+        &mut self,
+        head: Span,
+        params: &FormalParameters<'_>,
+        own_arguments: Option<ScopeId>,
+        body: &FunctionBody<'_>,
+    ) {
+        // Every binding the list declares, each with whether it has a default; none at all where
+        // one is a pattern or a rest (its own reads are member reads of an argument).
+        let bindings: Option<Vec<(SymbolId, bool)>> = if !self.closable
+            || params.rest.is_some()
+            || own_arguments.is_some_and(|scope| self.arguments.contains(&scope))
+        {
+            None
+        } else {
+            params
+                .items
+                .iter()
+                .map(|param| match &param.pattern {
+                    BindingPattern::BindingIdentifier(binding) => binding
+                        .symbol_id
+                        .get()
+                        .map(|symbol| (symbol, param.initializer.is_some())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let bindings = bindings.unwrap_or_default();
         self.frame = Some(Frame {
             head,
             nested: 0,
             valued: false,
             proven: true,
+            params: bindings
+                .iter()
+                .filter(|(_, default)| !default)
+                .map(|&(symbol, _)| symbol)
+                .collect(),
+            siblings: bindings.into_iter().map(|(symbol, _)| symbol).collect(),
+            returned: FxHashSet::default(),
+            inert: FxHashSet::default(),
         });
         self.visit_function_body(body);
         if let Some(frame) = self.frame.take()
             && frame.valued
             && frame.proven
+            && frame.closed(self.scoping)
         {
             self.heads.push(frame.head);
+        }
+    }
+
+    /// Marks the references `expression` reads as an operand of a primitive operator or a test:
+    /// through parentheses, TypeScript wrappers, logicals, branches and sequences, whose value
+    /// is the operand's. A worklist.
+    fn inert(&mut self, expression: &Expression<'_>) {
+        let Some(frame) = self.frame.as_mut().filter(|frame| !frame.params.is_empty()) else {
+            return;
+        };
+        let mut work = vec![expression];
+        while let Some(expression) = work.pop() {
+            solid_kernel::work::tick();
+            match expression {
+                Expression::Identifier(identifier) => {
+                    if let Some(reference) = identifier.reference_id.get() {
+                        frame.inert.insert(reference);
+                    }
+                }
+                Expression::LogicalExpression(logical) => {
+                    work.push(&logical.left);
+                    work.push(&logical.right);
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    work.push(&conditional.consequent);
+                    work.push(&conditional.alternate);
+                }
+                Expression::SequenceExpression(sequence) => {
+                    work.extend(sequence.expressions.iter())
+                }
+                Expression::ParenthesizedExpression(inner) => work.push(&inner.expression),
+                Expression::TSAsExpression(inner) => work.push(&inner.expression),
+                Expression::TSSatisfiesExpression(inner) => work.push(&inner.expression),
+                Expression::TSNonNullExpression(inner) => work.push(&inner.expression),
+                Expression::TSTypeAssertion(inner) => work.push(&inner.expression),
+                _ => {}
+            }
         }
     }
 
@@ -272,7 +461,7 @@ impl<'a> Visit<'a> for Find<'_> {
             && let Some(body) = &function.body
         {
             let head = Span::new(function.span.start, body.span.start);
-            self.site(head, body);
+            self.site(head, &function.params, function.scope_id.get(), body);
         } else {
             self.nested(|find| walk::walk_function(find, function, flags));
         }
@@ -285,7 +474,7 @@ impl<'a> Visit<'a> for Find<'_> {
             && let Some(body) = arrow.get_function_body()
         {
             let head = Span::new(arrow.span.start, body.span.start);
-            self.site(head, body);
+            self.site(head, &arrow.params, None, body);
         } else {
             self.nested(|find| walk::walk_arrow_function_expression(find, arrow));
         }
@@ -295,12 +484,67 @@ impl<'a> Visit<'a> for Find<'_> {
         self.nested(|find| walk::walk_class(find, class));
     }
 
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.frame.is_some() {
+            match expression {
+                Expression::BinaryExpression(binary)
+                    if binary.operator != BinaryOperator::Instanceof =>
+                {
+                    self.inert(&binary.left);
+                    self.inert(&binary.right);
+                }
+                Expression::UnaryExpression(unary) => self.inert(&unary.argument),
+                // Untagged: a tag's quasi is visited as a template literal, not an expression.
+                Expression::TemplateLiteral(template) => {
+                    for expression in &template.expressions {
+                        self.inert(expression);
+                    }
+                }
+                Expression::ConditionalExpression(conditional) => self.inert(&conditional.test),
+                _ => {}
+            }
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if self.frame.is_some() {
+            match statement {
+                Statement::IfStatement(statement) => self.inert(&statement.test),
+                Statement::WhileStatement(statement) => self.inert(&statement.test),
+                Statement::DoWhileStatement(statement) => self.inert(&statement.test),
+                Statement::ForStatement(statement) => {
+                    if let Some(test) = &statement.test {
+                        self.inert(test);
+                    }
+                }
+                Statement::SwitchStatement(statement) => self.inert(&statement.discriminant),
+                // A value discarded.
+                Statement::ExpressionStatement(statement) => self.inert(&statement.expression),
+                _ => {}
+            }
+        }
+        walk::walk_statement(self, statement);
+    }
+
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         if let Some(frame) = &self.frame
             && frame.nested == 0
         {
             let (valued, proven) = match &statement.argument {
-                Some(argument) => (true, self.never_a_promise(argument)),
+                Some(argument) => {
+                    let never = self.never_a_promise(argument);
+                    let scoping = self.scoping;
+                    let encoded = never
+                        && self.frame.as_mut().is_some_and(|frame| {
+                            solid_semantic::serializable::serializable(
+                                argument,
+                                scoping,
+                                |identifier| frame.leaf(scoping, identifier),
+                            )
+                        });
+                    (true, encoded)
+                }
                 None => (false, true),
             };
             if let Some(frame) = &mut self.frame {

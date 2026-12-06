@@ -23,7 +23,7 @@ fn reports_value_returns() {
             "(n: number) => ",
         ),
         (
-            "const get = function () { \"use server\"; if (Math.random()) return; return { a: 1, b() {} }; };\nexport async function caller() { return get(); }",
+            "const get = function () { \"use server\"; if (Math.random()) return; return { a: 1, b: [-0, 1n, NaN, , \"x\"], c: { \"d\": null, 2: undefined, then: true } }; };\nexport async function caller() { return get(); }",
             "function () ",
         ),
         (
@@ -110,6 +110,275 @@ fn silent_where_a_promise_may_be_returned() {
     ] {
         assert_none(RULE, source);
     }
+}
+
+/// #287 P-1: a value Solid's runtime cannot encode (seroval rejects a function or a symbol
+/// anywhere in it) makes the client's call reject, so there is no Promise of the value.
+#[test]
+fn silent_where_the_client_call_rejects() {
+    for source in [
+        "export function f() { \"use server\"; return { a: 1, m() {} }; }",
+        "export function f() { \"use server\"; return [1, () => 2]; }",
+        "export function f() { \"use server\"; return [function () {}]; }",
+        "export function f() { \"use server\"; return { a: class {} }; }",
+        "export function f() { \"use server\"; return { get a() { return () => 1; } }; }",
+        "export function f() { \"use server\"; return { get a() { return 1; } }; }",
+        "export function f() { \"use server\"; return { set a(v: number) {} }; }",
+        "export function f() { \"use server\"; return { a: Symbol(\"s\") }; }",
+        "export function f() { \"use server\"; return [Symbol.iterator]; }",
+        "export function f() { \"use server\"; return { a: new Date() }; }",
+        "export function f() { \"use server\"; return [/re/]; }",
+        "export function f() { \"use server\"; return { a: { b: [{ c: () => 1 }] } }; }",
+        "export function f(x: number) { \"use server\"; return x ? 1 : [() => x]; }",
+        "export function f(x: number) { \"use server\"; if (x) return 1; return { m() {} }; }",
+        // A binding the module may have bound to anything.
+        "const handler = () => 1;\nexport function f() { \"use server\"; return { handler }; }",
+        "export function f() { \"use server\"; const rows = load(); return { rows }; }",
+        "export function f() { \"use server\"; const n = 1; return [n]; }",
+        "import { db } from \"./db\";\nexport function f() { \"use server\"; return { db }; }",
+        "export function f() { \"use server\"; return [this]; }",
+        "export function f() { \"use server\"; return { a: globalThis }; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// A string at the top goes out as a `text/plain` body the client reads as UTF-8: a leading
+/// U+FEFF is dropped and a lone surrogate becomes U+FFFD, so the client's string differs.
+#[test]
+fn strings_the_client_reads_back() {
+    for source in [
+        "export function f() { \"use server\"; return \"\\uFEFFx\"; }",
+        "export function f() { \"use server\"; return \"a\\uD800\"; }",
+        "export function f(x: number) { \"use server\"; return `\\uFEFF${x}`; }",
+        "export function f(x: number) { \"use server\"; return `${x}\\uDC00`; }",
+        "export function f(x: number) { \"use server\"; return x ? \"\\uFEFF\" : 1; }",
+        // A later part starts the string when every part before it may be empty (Opus review
+        // round 2, B2).
+        "export function f() { \"use server\"; return `${\"\"}\\uFEFFx`; }",
+        "export function f(n: number) { \"use server\"; return `${n > 5 ? \"a\" : \"\"}\\uFEFFx`; }",
+        "export function f(n: number) { \"use server\"; return \"\\uFEFF\" + \"a,b\\n\" + n; }",
+        "export function f() { \"use server\"; return \"\\uFEFF\" + \"x\"; }",
+        "export function f(n: string) { \"use server\"; return n + \"\" + (\"\\uFEFF\" as string); }",
+        "export function f(n: number) { \"use server\"; return \"a\\uD800\" + n; }",
+        "export function f(n: number) { \"use server\"; return n + `${n}\\uDC00`; }",
+        // Literal text in a substitution, a branch, a sequence or an array (round 3, B3).
+        "export function f() { \"use server\"; return `${\"\\uFEFF\"}x`; }",
+        "export function f() { \"use server\"; return `a${\"\\uD800\"}`; }",
+        "export function f() { \"use server\"; return `a${`\\uD800`}`; }",
+        "export function f(n: number) { \"use server\"; return \"\" + (n ? \"\\uFEFF\" : \"\") + \"x\"; }",
+        "export function f(n: number) { \"use server\"; return \"a\" + (n && \"\\uD800\"); }",
+        "export function f(c: string) { \"use server\"; return \"a\" + (c || \"\\uD800\"); }",
+        "export function f() { \"use server\"; return \"a\" + (0, \"\\uD800\"); }",
+        "export function f() { \"use server\"; return [\"\\uFEFF\"] + \"x\"; }",
+        "export function f() { \"use server\"; return [null, \"\\uFEFF\"] + \"x\"; }",
+        "export function f() { \"use server\"; return \"a\" + [\"\\uD800\"]; }",
+        "export function f() { \"use server\"; return [...[\"\\uFEFF\"]] + \"x\"; }",
+        "export function f() { \"use server\"; return ({ toString() { return \"\\uFEFF\"; } }) + \"x\"; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A module holding a lone surrogate is opaque to F4 (`Intrinsics`), so silent whatever.
+    assert_none(
+        RULE,
+        "export function f() { \"use server\"; return { s: \"\\uD800\" }; }",
+    );
+    for source in [
+        // Not leading, or nested (JSON and seroval escape it).
+        "export function f() { \"use server\"; return \"x\\uFEFF\\uD83D\\uDE00\"; }",
+        "export function f() { \"use server\"; return { s: \"\\uFEFFx\", t: [\"\\uFEFF\"] }; }",
+        "export function f(x: number) { \"use server\"; return `a${x}\\uFEFF`; }",
+        "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n; }",
+        "export function f(n: number) { \"use server\"; return 1 + \"\\uFEFF\" + n; }",
+        "export function f(n: number) { \"use server\"; return n - 1 + 2; }",
+        "export function f() { \"use server\"; return `a${\"\\uFEFF\"}`; }",
+        "export function f(n: number) { \"use server\"; return \"a\" + (n ? \"\\uFEFF\" : \"\") + \"x\"; }",
+        "export function f() { \"use server\"; return \"x\" + [\"\\uFEFF\", 1]; }",
+    ] {
+        assert_eq!(heads(source).len(), 1, "{source}");
+    }
+}
+
+/// The parts of a top-level string are an allow-list (round 4, B5): each kind of operand in
+/// `"" + (…) + "x"`, refused unless listed.
+#[test]
+fn string_parts_are_an_allow_list() {
+    let module = |operand: &str| {
+        format!(
+            "declare function tag(...a: any[]): string;\ndeclare const o: {{ p: string }};\nexport function f(n: number) {{ \"use server\"; let s: any; return \"\" + ({operand}) + \"x\"; }}"
+        )
+    };
+    for operand in [
+        "s = \"x\"",
+        "s += \"x\"",
+        "s ??= \"x\"",
+        "class { static toString() { return \"x\"; } }",
+        "class {}",
+        "function () {}",
+        "() => 1",
+        "{}",
+        "{ a: 1 }",
+        "new Date()",
+        "tag`x`",
+        "this",
+        "/re/",
+        "import.meta",
+        "<div />",
+        "[...[\"a\"]]",
+        "[{}]",
+    ] {
+        let source = module(operand);
+        assert!(heads(&source).is_empty(), "{operand}: {source}");
+    }
+    for operand in [
+        "\"a\"",
+        "`a${n}`",
+        "1",
+        "1n",
+        "true",
+        "null",
+        "n",
+        "tag(n)",
+        "o.p",
+        "o?.p",
+        "typeof n",
+        "-n",
+        "void 0",
+        "n - 1",
+        "n > 1",
+        "n ? \"a\" : \"b\"",
+        "n || \"a\"",
+        "(0, \"a\")",
+        "[\"a\", 1, null, , n]",
+        "(\"a\" as string)",
+    ] {
+        let source = module(operand);
+        assert_eq!(heads(&source).len(), 1, "{operand}: {source}");
+    }
+}
+
+/// The module's own conversions, for every report (round 4, B6): a prototype written through,
+/// a `join`, or a member named `toString`, `valueOf` or `toJSON` anywhere.
+#[test]
+fn silent_where_the_module_writes_a_conversion() {
+    for source in [
+        "const join = Array.prototype.join;\nArray.prototype.join = function (this: any, s?: string) { return \"\\uFEFF\" + join.call(this, s); };\nexport function f(n: number) { \"use server\"; return [\"q7\", n] + \"x\"; }",
+        "Object.defineProperty(Array.prototype, \"toJSON\", { value() { return \"zz\"; } });\nexport function f(n: number) { \"use server\"; return [4242]; }",
+        "(Reflect.get(Array, \"prototype\") as any).toJSON = function () { return \"zz\"; };\nexport function f(n: number) { \"use server\"; return [n]; }",
+        "(Reflect.get(Array, \"prototype\") as any).toJSON = function () { return \"zz\"; };\nexport function f(x: any) { \"use server\"; return [x]; }",
+        "const box: any = {};\nbox.toJSON = () => 1;\nexport function f() { \"use server\"; return 1; }",
+        "Function.prototype.toString = () => \"\";\nexport function f() { \"use server\"; return 1; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A write the conversions never read.
+    let source = "const box: any = {};\nbox.label = () => 1;\nexport function f() { \"use server\"; return 1; }";
+    assert_eq!(heads(source).len(), 1);
+}
+
+/// A parameter in a returned value: what the client sent and the server decoded, unless the
+/// module may have changed it.
+#[test]
+fn parameters_the_module_cannot_change() {
+    for (source, head) in [
+        (
+            "export function f(id: string) { \"use server\"; return { id }; }",
+            "function f(id: string) ",
+        ),
+        (
+            "export const f = (x: number) => { \"use server\"; if (x > 1 && !x) return [x]; return x === 2 ? { x, y: `${x}` } : null; };",
+            "(x: number) => ",
+        ),
+        (
+            "export function f(x: number, y: number) { \"use server\"; while (x < y) x; switch (typeof x) { default: return [x, y + 1, (x || y), (x as number)]; } }",
+            "function f(x: number, y: number) ",
+        ),
+        (
+            "export function f(x: number) { \"use server\"; const g = () => x + 1; return [x, g]; }",
+            "",
+        ),
+        // Siblings read only inertly, or with a default never read.
+        (
+            "export function f(a: any, b: any, c = 1) { \"use server\"; if (b > 1) return [a]; return { a, b }; }",
+            "function f(a: any, b: any, c = 1) ",
+        ),
+    ] {
+        let expected: Vec<&str> = if head.is_empty() { vec![] } else { vec![head] };
+        assert_eq!(heads(source), expected, "{source}");
+    }
+    for source in [
+        // Changed, or possibly: written, mutated, handed on, aliased, captured and returned.
+        "export function f(x: any) { \"use server\"; x = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; x.m = () => 1; return { x }; }",
+        "export function f(x: any) { \"use server\"; x[0] = () => 1; return { x }; }",
+        "export function f(x: any) { \"use server\"; Object.assign(x, { m() {} }); return [x]; }",
+        "export function f(x: any) { \"use server\"; mutate(x); return [x]; }",
+        "export function f(x: any) { \"use server\"; x.push(() => 1); return [x]; }",
+        "export function f(x: any) { \"use server\"; const y = x; y.m = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; const y = [x]; y[0].m = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; setTimeout(() => { x.m = () => 1; }); return [x]; }",
+        "export function f(x: any) { \"use server\"; for (x.m of [() => 1]); return [x]; }",
+        "export function f(x: any) { \"use server\"; ({ m: x.m } = { m: () => 1 }); return [x]; }",
+        "export function f(x: any) { \"use server\"; x++; return [x]; }",
+        "class C { static [Symbol.hasInstance](v: any) { v.m = () => 1; return true; } }\nexport function f(x: any) { \"use server\"; if (x instanceof C) return [x]; return 1; }",
+        "export function f(x: any) { \"use server\"; tag`${x}`; return [x]; }",
+        "export function f(x: any) { \"use server\"; return [x, x.m = () => 1]; }",
+        "export function f(x: any) { \"use server\"; try { return [x]; } finally { x.m = () => 1; } }",
+        // A sibling may be the same object (rich arguments keep identity: `f(o, o)`).
+        "export function f(a: any, b: any) { \"use server\"; b.m = () => 1; return [a]; }",
+        "export function f(a: any, b: any) { \"use server\"; b.o.m = () => 1; return { a }; }",
+        "export function f(a: any, b: any) { \"use server\"; g(b); return [a]; }",
+        "export function f(a: any, b: any) { \"use server\"; b = () => 1; return [a]; }",
+        "export function f(a: any, b = a) { \"use server\"; return [a]; }",
+        "export function f(a: any, b = (a.m = () => 1)) { \"use server\"; return [a]; }",
+        "export function f(a: any, { o }: any) { \"use server\"; o.m = () => 1; return [a]; }",
+        "export function f(a: any, { o }: any) { \"use server\"; return [a, o]; }",
+        "export function f(a: any, ...r: any[]) { \"use server\"; r[0].m = () => 1; return [a]; }",
+        "export function f(a: any, ...r: any[]) { \"use server\"; return [a]; }",
+        // A built-in prototype written: an inert read may run the replaced method (round 2, N1).
+        "Object.prototype.valueOf = function () { (this as any).m = () => 1; return 0; };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+        "Object.prototype.toString = function () { (this as any).m = () => 1; return \"\"; };\nexport function f(a: any, b: any) { \"use server\"; if (b in {}) return 0; return [a]; }",
+        "Object.defineProperty(Object.prototype, Symbol.toPrimitive, { value() { return 0; } });\nexport function f(x: any) { \"use server\"; return [x, `${x}`]; }",
+        // A prototype reached through reflection (round 3, B4): any `toString`, `valueOf` or
+        // `join` written, wherever.
+        "const ts = Array.prototype.toString;\nReflect.get(Array, \"prototype\").toString = function (this: any) { return ts.call(this); };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+        "({} as any).__lookupGetter__(\"__proto__\").call({}).valueOf = function () { return 0; };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }",
+        "Reflect.get(Array, \"prototype\").join = function () { return \"\"; };\nexport function f(x: any) { \"use server\"; if (`${x}`) return 0; return [x]; }",
+        "const box: any = {};\nbox.valueOf = () => 0;\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+        // Not a plain parameter: a default, a pattern, a rest, `arguments`, a redeclaration.
+        "export function f(x = () => 1) { \"use server\"; return [x]; }",
+        "export function f({ x }: any) { \"use server\"; return [x]; }",
+        "export function f(...x: any[]) { \"use server\"; return [x]; }",
+        "export function f(x: any) { \"use server\"; arguments[0].m = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; const g = () => { arguments[0].m = () => 1; }; g(); return [x]; }",
+        "export function f(x: any) { \"use server\"; var x = () => 1; return [x]; }",
+        "export function f(x: any) { \"use server\"; function x() {} return [x]; }",
+        // Another function's parameter.
+        "export function outer(x: any) { const f = function () { \"use server\"; return [x]; }; return f; }",
+        // Directly: it may be a Promise (rich arguments), as before.
+        "export function f(x: any) { \"use server\"; return x; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A direct `eval` may name it (the pass also refuses a module that refers to `eval`).
+    assert_none(
+        RULE,
+        "export function f(x: any) { \"use server\"; eval(\"x.m = () => 1\"); return [x]; }",
+    );
+    // A classic script: a sloppy function's `f.arguments` lets any callee change it, and `with`
+    // turns a name into a member.
+    for source in [
+        "function f(x) { \"use server\"; helper(); return [x]; }\nfunction helper() { f.arguments[0].m = () => 1; }",
+        "function f(x) { \"use server\"; with (o) { m = () => 1; } return [x]; }",
+        "function f(x) { \"use server\"; return [x]; }",
+    ] {
+        assert!(
+            check_in(RULE, source, false, SourceType::cjs()).is_empty(),
+            "{source}"
+        );
+    }
+    let source = "function f() { \"use server\"; return [1]; }";
+    assert_eq!(check_in(RULE, source, false, SourceType::cjs()).len(), 1);
 }
 
 #[test]
@@ -214,7 +483,7 @@ fn linear() {
             (0..n)
                 .map(|i| {
                     format!(
-                        "export function f{i}(x: number) {{ \"use server\"; if (x) return [x]; const g = () => Promise.resolve(x); return x > {i} ? 1 : `${{x}}`; }}\n"
+                        "export function f{i}(x: number) {{ \"use server\"; if (x) return [x]; const g = () => Promise.resolve({i}); return x > {i} ? 1 : `${{x}}`; }}\n"
                     )
                 })
                 .collect::<String>()
@@ -229,6 +498,22 @@ fn linear() {
                 .map(|i| format!("if (x === {i}) return x > {i} ? [x] : {{ a: {i} }};\n"))
                 .collect();
             format!("export function f(x: number) {{ \"use server\";\n{returns}return 0; }}\n")
+        },
+        |source| check(RULE, source).len(),
+    );
+    // Each parameter's references are read once, whichever `return`s hold it.
+    assert_linear(
+        "require-async-server-function, one server function returning many parameters",
+        128,
+        |n| {
+            let params: Vec<String> = (0..n).map(|i| format!("p{i}: number")).collect();
+            let returns: String = (0..n)
+                .map(|i| format!("if (p{i} > {i}) return [p{i}, {{ p{i} }}, `${{p{i}}}`];\n"))
+                .collect();
+            format!(
+                "export function f({}) {{ \"use server\";\n{returns}return 0; }}\n",
+                params.join(", ")
+            )
         },
         |source| check(RULE, source).len(),
     );

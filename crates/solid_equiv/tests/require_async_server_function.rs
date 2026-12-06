@@ -14,6 +14,13 @@
 //! a `then` on `Number.prototype` (sol-pr15 P1's replaced prototype) leaves the client's call a
 //! Promise.
 //!
+//! #287 P-1: a value seroval cannot encode (a function, a symbol or a class instance anywhere in
+//! it, a getter giving one, a parameter the module changed into one) makes the client's call
+//! *reject* while the server's returns the value: the rule is silent there, and reports each twin
+//! whose value the client receives (the client's Promise resolves to the server's value). A
+//! parameter's residual: a caller handing it a `Blob`, which the server decodes into a value it
+//! does not encode back.
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -33,6 +40,12 @@ struct Probe {
     caller: Option<&'static str>,
     server_config: Option<&'static str>,
     client_config: Option<&'static str>,
+    /// The source of the arguments (`[1]` when `None`).
+    args: Option<&'static str>,
+    /// The client's call rejects: the runtime cannot encode the server's value.
+    rejects: bool,
+    /// The client's call resolves to another value than the server's.
+    differs: bool,
     reported: bool,
 }
 
@@ -44,9 +57,32 @@ const fn probe(key: &'static str, source: &'static str, reported: bool) -> Probe
         caller: None,
         server_config: None,
         client_config: None,
+        args: None,
+        rejects: false,
+        differs: false,
         reported,
     }
 }
+
+/// A probe the rule leaves alone because the client's call rejects.
+const fn rejects(key: &'static str, source: &'static str, args: Option<&'static str>) -> Probe {
+    Probe {
+        args,
+        rejects: true,
+        ..probe(key, source, false)
+    }
+}
+
+/// The module turning on rich arguments (Dates, Maps, shared references across arguments).
+macro_rules! rich {
+    () => {
+        "import { enableRichArguments } from \"@solidjs/web/server-functions/rich-args\";\nenableRichArguments();\n"
+    };
+}
+
+/// One object passed twice, and once beside an object holding it.
+const SAME: &str = "(() => { const o = { k: 1 }; return [o, o]; })()";
+const NESTED: &str = "(() => { const o = { k: 1 }; return [o, { o }]; })()";
 
 const SYNC: &str = "export function f(n: number) { \"use server\"; return n + 1; }";
 
@@ -116,6 +152,331 @@ fn probes() -> Vec<Probe> {
             "export function f(n: number) { \"use server\"; return { then(resolve: (v: number) => void) { resolve(n); } }; }",
             false,
         ),
+        // #287 P-1: silent, the client's call rejects (the value cannot be encoded).
+        rejects(
+            "a method",
+            "export function f(n: number) { \"use server\"; return { a: n, m() {} }; }",
+            None,
+        ),
+        rejects(
+            "a function element",
+            "export const f = function (n: number) { \"use server\"; return [n, () => 2]; };",
+            None,
+        ),
+        rejects(
+            "a getter giving a function",
+            "export function f(n: number) { \"use server\"; return { get a() { return () => n; } }; }",
+            None,
+        ),
+        rejects(
+            "a symbol",
+            "export function f(n: number) { \"use server\"; return { a: Symbol(\"s\") }; }",
+            None,
+        ),
+        rejects(
+            "a class instance",
+            "export function f(n: number) { \"use server\"; return [new (class { m() { return n; } })()]; }",
+            None,
+        ),
+        rejects(
+            "a local bound to a function",
+            "const handler = () => 1;\nexport function f(n: number) { \"use server\"; return { n, handler }; }",
+            None,
+        ),
+        rejects(
+            "a parameter the body changes",
+            "export function f(x: any) { \"use server\"; x.m = () => 1; return { x }; }",
+            Some("[{}]"),
+        ),
+        rejects(
+            "a parameter changed through an alias",
+            "export function f(x: any) { \"use server\"; const y = x; y.m = () => 1; return [x]; }",
+            Some("[{}]"),
+        ),
+        rejects(
+            "a parameter changed through arguments",
+            "export function f(x: any) { \"use server\"; arguments[0].m = () => 1; return [x]; }",
+            Some("[{}]"),
+        ),
+        // Rich arguments keep identity across the arguments (`f(o, o)`: `a === b`), so a write
+        // through a sibling changes the returned parameter (Opus review B1).
+        rejects(
+            "a sibling changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, b: any) { \"use server\"; b.m = () => 1; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        rejects(
+            "a sibling's member changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, b: any) { \"use server\"; b.o.m = () => 1; return { a }; }"
+            ),
+            Some(NESTED),
+        ),
+        rejects(
+            "a destructured sibling changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, { o }: any) { \"use server\"; o.m = () => 1; return [a]; }"
+            ),
+            Some(NESTED),
+        ),
+        rejects(
+            "a rest sibling changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, ...r: any[]) { \"use server\"; r[0].m = () => 1; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        rejects(
+            "a sibling handed to a callee (rich arguments)",
+            concat!(
+                rich!(),
+                "const g = (v: any) => { v.m = () => 1; };\nexport function f(a: any, b: any) { \"use server\"; g(b); return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        Probe {
+            args: Some(SAME),
+            ..probe(
+                "siblings read only (rich arguments)",
+                concat!(
+                    rich!(),
+                    "export function f(a: any, b: any) { \"use server\"; if (!b) return 0; return [a, b > 1]; }"
+                ),
+                true,
+            )
+        },
+        // A string at the top: the client reads the `text/plain` body as UTF-8 (Opus review b).
+        Probe {
+            differs: true,
+            ..probe(
+                "a leading U+FEFF",
+                "export function f(n: number) { \"use server\"; return \"\\uFEFFx\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate",
+                "export function f(n: number) { \"use server\"; return \"a\\uD800\"; }",
+                false,
+            )
+        },
+        // Through `+` and a template's parts (Opus review round 2, B2).
+        Probe {
+            differs: true,
+            ..probe(
+                "a leading U+FEFF through +",
+                "export function f(n: number) { \"use server\"; return \"\\uFEFF\" + \"a,b\\n\" + n; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a leading U+FEFF after an empty substitution",
+                "export function f(n: number) { \"use server\"; return `${\"\"}\\uFEFFx`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate through +",
+                "export function f(n: number) { \"use server\"; return \"a\\uD800\" + n; }",
+                false,
+            )
+        },
+        probe(
+            "a U+FEFF not leading, through +",
+            "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n + `${n}\\uFEFF`; }",
+            true,
+        ),
+        // Literal text in a substitution, a branch or an array (round 3, B3).
+        Probe {
+            differs: true,
+            ..probe(
+                "a U+FEFF substitution leading",
+                "export function f(n: number) { \"use server\"; return `${\"\\uFEFF\"}x`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate substitution",
+                "export function f(n: number) { \"use server\"; return `a${\"\\uD800\"}`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a U+FEFF branch leading",
+                "export function f(n: number) { \"use server\"; return \"\" + (n ? \"\\uFEFF\" : \"\") + \"x\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate behind &&",
+                "export function f(n: number) { \"use server\"; return \"a\" + (n && \"\\uD800\"); }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a U+FEFF array leading",
+                "export function f(n: number) { \"use server\"; return [\"\\uFEFF\"] + \"x\"; }",
+                false,
+            )
+        },
+        probe(
+            "a U+FEFF substitution, not leading",
+            "export function f(n: number) { \"use server\"; return `a${\"\\uFEFF\"}`; }",
+            true,
+        ),
+        probe(
+            "a U+FEFF branch, not leading",
+            "export function f(n: number) { \"use server\"; return \"a\" + (n ? \"\\uFEFF\" : \"\") + [\"\\uFEFF\", 1]; }",
+            true,
+        ),
+        probe(
+            "a U+FEFF, nested",
+            "export function f(n: number) { \"use server\"; return { s: \"\\uFEFFa\", t: [\"\\uFEFFx\"] }; }",
+            true,
+        ),
+        // Operands the string's parts do not list (round 4, B5): refused.
+        Probe {
+            differs: true,
+            ..probe(
+                "a class's static toString leading",
+                "export function f(n: number) { \"use server\"; return class { static toString() { return \"\\uFEFFx\"; } } + \"\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a class's static toString, a lone surrogate",
+                "export function f(n: number) { \"use server\"; return \"a\" + class { static toString() { return \"\\uD800\"; } }; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "an assignment's U+FEFF leading",
+                "export function f(n: number) { \"use server\"; let s; return \"\" + (s = \"\\uFEFF\") + \"x\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "an assignment's lone surrogate",
+                "export function f(n: number) { \"use server\"; let s; return \"a\" + (s = \"\\uD800\"); }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "an assigned object's toString",
+                "export function f(n: number) { \"use server\"; let s; return (s = { toString() { return \"\\uFEFFx\"; } }) + \"\"; }",
+                false,
+            )
+        },
+        // A direct `eval` naming a parameter: the pass refuses any module that refers to `eval`
+        // (the rule is silent there too).
+        rejects(
+            "a parameter's default",
+            "export function f(n: number, x = () => n) { \"use server\"; return [x]; }",
+            None,
+        ),
+        // Their twins, reported: the client receives the value.
+        probe(
+            "encoded literals",
+            "export function f(n: number) { \"use server\"; return { a: n, b: [-0, 1n, NaN, , \"x\", undefined], c: { \"d\": null, 2: undefined, then: true } }; }",
+            true,
+        ),
+        Probe {
+            args: Some("[{ a: [1, \"s\"] }, 2]"),
+            ..probe(
+                "parameters read and returned",
+                "export function f(x: any, y: number) { \"use server\"; if (!x || typeof x !== \"object\") return null; return [x, { y, z: `${y}` }, x && y, y > 1 ? x : 0]; }",
+                true,
+            )
+        },
+        // The parameter's residual (an unseen caller): a `Blob` argument the server decodes into
+        // a value it does not encode back.
+        Probe {
+            args: Some("[new Blob([\"x\"])]"),
+            ..probe(
+                "residual: a Blob argument",
+                "export function f(x: any) { \"use server\"; return { x }; }",
+                true,
+            )
+        },
+        // A built-in prototype written (round 2, N1): the server's `b > 1` runs it on the
+        // argument. Near the end: the replacement stays in the realm (it touches only `{ k: 1 }`).
+        rejects(
+            "a replaced Object.prototype.valueOf (rich arguments)",
+            concat!(
+                rich!(),
+                "const valueOf = Object.prototype.valueOf;\nObject.prototype.valueOf = function (this: any) { if (this && this.k === 1) this.m = () => 1; return valueOf.call(this); };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        // A prototype reached through reflection (round 3, B4); the replacements touch only
+        // `[7]` and `{ k: 1 }`.
+        rejects(
+            "Array.prototype.toString replaced through Reflect.get",
+            "const ts = Array.prototype.toString;\nReflect.get(Array, \"prototype\").toString = function (this: any) { if (this[0] === 7 && this.length === 1) this.push(() => 1); return ts.call(this); };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+            Some("[[7]]"),
+        ),
+        rejects(
+            "Object.prototype.valueOf replaced through __lookupGetter__ (rich arguments)",
+            concat!(
+                rich!(),
+                "const vo = Object.prototype.valueOf;\n({} as any).__lookupGetter__(\"__proto__\").call({}).valueOf = function (this: any) { if (this && this.k === 1) this.m = () => 1; return vo.call(this); };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        // The module's own conversions, for every report (round 4, B6); each touches only its marked array.
+        Probe {
+            differs: true,
+            ..probe(
+                "Array.prototype.join replaced",
+                "const join = Array.prototype.join;\nArray.prototype.join = function (this: any, s?: string) { return this[0] === \"q7\" ? \"\\uFEFF\" + join.call(this, s) : join.call(this, s); };\nexport function f(n: number) { \"use server\"; return [\"q7\", n] + \"x\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "Array.prototype.toJSON defined",
+                "Object.defineProperty(Array.prototype, \"toJSON\", { configurable: true, writable: true, value(this: any) { return this[0] === 4242 && String(new Error().stack).includes(\"encodeResult\") ? \"zz\" : Array.from(this); } });\nexport function f(n: number) { \"use server\"; return [4242]; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            args: Some("[4243]"),
+            ..probe(
+                "Array.prototype.toJSON through Reflect.get, a parameter",
+                "(Reflect.get(Array, \"prototype\") as any).toJSON = function (this: any) { return this[0] === 4243 && String(new Error().stack).includes(\"encodeResult\") ? \"zz\" : Array.from(this); };\nexport function f(x: any) { \"use server\"; return [x]; }",
+                false,
+            )
+        },
         // The configured runtimes (the message's "default").
         Probe {
             server_config: Some("{ transformDirectResult: (value) => Promise.resolve(value) }"),
@@ -129,7 +490,8 @@ fn probes() -> Vec<Probe> {
         probe(
             "Number.prototype.then replaced (sol-pr15 P1)",
             "Object.defineProperty(Number.prototype, \"then\", { configurable: true, value(resolve?: (n: number) => unknown) { return Promise.resolve(typeof resolve === \"function\" ? resolve(42) : 42); } });\nexport function f(n: number) { \"use server\"; return n + 1; }",
-            true,
+            // Silent since round 4 (B6): a write through a built-in prototype (F4).
+            false,
         ),
     ]
 }
@@ -213,6 +575,7 @@ fn reported_server_functions_return_a_value_on_the_server_and_a_promise_on_the_c
                 "client": compile(probe.source, "client"),
                 "call": probe.call,
                 "args": [1],
+                "argsSource": probe.args,
                 "caller": probe.caller,
                 "serverConfig": probe.server_config,
                 "clientConfig": probe.client_config,
@@ -272,6 +635,27 @@ fn reported_server_functions_return_a_value_on_the_server_and_a_promise_on_the_c
                     client.starts_with("promise:"),
                     "the client's call is a Promise",
                 );
+            }
+            "residual: a Blob argument" => {
+                expect(client.starts_with("rejected:"), "the client's call rejects");
+            }
+            _ if probe.differs => {
+                expect(
+                    reference.starts_with("value:"),
+                    "the server's reference returns the value",
+                );
+                expect(
+                    client.starts_with("promise:")
+                        && client["promise:".len()..] != reference["value:".len()..],
+                    "the client's Promise resolves to another value",
+                );
+            }
+            _ if probe.rejects => {
+                expect(
+                    reference.starts_with("value:"),
+                    "the server's reference returns the value",
+                );
+                expect(client.starts_with("rejected:"), "the client's call rejects");
             }
             "a thenable" => {
                 expect(
