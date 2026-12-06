@@ -2399,6 +2399,13 @@ impl Calls {
         self.components.get(&element).copied()
     }
 
+    /// Whether some JSX element renders one of `components`, proven ([`Calls::component`]).
+    pub fn renders_any(&self, components: &[SolidComponent]) -> bool {
+        self.components
+            .values()
+            .any(|component| components.contains(component))
+    }
+
     /// Every function literal given a role by a proven primitive call or a proven setter
     /// ([`Role`]), with the call. Render sites (own-binding tags) are not listed: see
     /// [`Calls::sites`] and [`Calls::rendered`].
