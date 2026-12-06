@@ -565,7 +565,9 @@ fn a_narrowing_the_fix_would_lose_withholds_it() {
 #[test]
 fn a_narrowing_the_fix_keeps_leaves_it() {
     let i = signal_site("<I first={s()} />");
-    let j = signal_site("<J first={s()} />");
+    // A use in a handler keeps the fix only where the key does not follow a signal (#224):
+    // `first` constant, `n` the signal's read rendered.
+    let j = signal_site("<J first=\"x\" n={s()} />");
     for (source, fixed_source) in [
         // Narrowed in place, or in the handler that uses it.
         (
@@ -573,8 +575,8 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
             format!("function I(props: {{ first: string | number }}) {{\n  return <b>{{typeof props.first === \"string\" ? props.first.toUpperCase() : props.first}}</b>;\n}}{i}"),
         ),
         (
-            format!("function J({{ first }}: {{ first: string | number }}) {{\n  return <b onClick={{() => {{ if (typeof first === \"string\") console.log(first.toUpperCase()); }}}}>{{first}}</b>;\n}}{j}"),
-            format!("function J(props: {{ first: string | number }}) {{\n  return <b onClick={{() => {{ if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}}}>{{props.first}}</b>;\n}}{j}"),
+            format!("function J({{ first, n }}: {{ first: string | number; n: string }}) {{\n  return <b onClick={{() => {{ if (typeof first === \"string\") console.log(first.toUpperCase()); }}}}>{{first}}{{n}}</b>;\n}}{j}"),
+            format!("function J(props: {{ first: string | number; n: string }}) {{\n  return <b onClick={{() => {{ if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}}}>{{props.first}}{{props.n}}</b>;\n}}{j}"),
         ),
         // A test of another prop, the props' type proven not a union.
         (
@@ -586,11 +588,20 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
     }
     // A file TypeScript does not check: nothing to keep. (Rendered with a signal's read: the
     // fix is offered where nothing narrows.)
+    // `first`, used in a handler, constant (#224); `n` the signal's read rendered.
     let narrowed = format!(
         "{}{}",
-        NARROWED[0].replacen("export function", "function", 1),
-        signal_site("<A first={s()} />")
+        NARROWED[0]
+            .replacen("export function", "function", 1)
+            .replacen(
+                "({ first }: { first: string | number })",
+                "({ first, n }: { first: string | number; n: string })",
+                1
+            )
+            .replacen("{first}</b>", "{first}{n}</b>", 1),
+        signal_site("<A first=\"x\" n={s()} />")
     );
+    assert!(narrowed.contains("{first}{n}</b>"), "{narrowed}");
     assert!(check(RULE, &narrowed)[0].suggestions.is_empty());
     let source = format!("// @ts-nocheck\n{narrowed}");
     let diagnostics = check(RULE, &source);
@@ -645,6 +656,9 @@ fn the_narrowing_costs_linear_work() {
             "function A({{ first }}: {{ first: string }}) {{\n{consts}{tests}  return <b>{{first}}</b>;\n}}\n{site}"
         )
     };
+    // Uses in handlers keep the fix where the key does not follow a signal (#224): `first`
+    // constant, `label` the signal's read rendered.
+    let handled = signal_site("<A first=\"x\" label={s()} />");
     let handlers = |n: usize| {
         let tests: String = (0..n)
             .map(|i| format!("  if (globalThis.n === {i}) console.log({i});\n"))
@@ -653,7 +667,7 @@ fn the_narrowing_costs_linear_work() {
             .map(|i| format!("<i onClick={{() => console.log(first, {i})}}>{{String(first)}}</i>"))
             .collect();
         format!(
-            "function A({{ first }}: {{ first: string }}) {{\n{tests}  return <b>{uses}</b>;\n}}\n{site}"
+            "function A({{ first, label }}: {{ first: string; label: string }}) {{\n{tests}  return <b>{uses}{{label}}</b>;\n}}\n{handled}"
         )
     };
     // #170 review: n aliases of one comma-separated declaration, all read by one test: each
@@ -987,7 +1001,7 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
         "function A({ inbox, label }) { mutate(inbox); return <p>{inbox.value}{label}</p>; }",
         "function A({ inbox, label }) { inbox.sort(); return <p>{inbox.length}{label}</p>; }",
         "function A({ inbox, label }) { console.error(inbox); return <><ErrorComponent error={inbox} />{label}</>; }",
-        "function A({ inbox, label }) { return <ul><For each={inbox}>{(item) => <li>{item}{label}</li>}</For></ul>; }",
+        "function A({ inbox, label }) { return <ul><For each={inbox}>{(item) => <li>{item}</li>}</For>{label}</ul>; }",
         "function A({ inbox, label }) { const copy = { ...inbox }; return <p>{inbox.value}{label}</p>; }",
         "function A({ inbox, label }) { const initial = inbox; return <p>{String(inbox === initial)}{label}</p>; }",
     ];
@@ -1444,10 +1458,18 @@ export const App = () => {tag};"
         "return <><div>{icon}</div><div>{icon}</div></>;",
         "return <div>{[icon, icon]}</div>;",
         "const again = icon; return <><div>{icon}</div><div>{again}</div></>;",
-        "return <><div>{icon}</div><div>{(() => icon)()}</div></>;",
     ] {
         assert_eq!(fixes(body, once), [1], "{body}");
     }
+    // Read inside a function written in place: it may run after a write of the signal, where
+    // the local and the moved read part (#224). Withheld, though this one runs at once.
+    assert_eq!(
+        fixes(
+            "return <><div>{icon}</div><div>{(() => icon)()}</div></>;",
+            once
+        ),
+        [0]
+    );
     assert_eq!(
         fixes(
             "return <div>{icon}</div>;",
@@ -1488,4 +1510,54 @@ fn a_site_spread_computed_anew_withholds_the_parameter_fix() {
     assert_eq!(fixes("<A {...{ inbox: s(), n: tick() }} />"), [0]);
     assert_eq!(fixes("<A {...{ inbox: s(), n: [1] }} />"), [0]);
     assert_eq!(fixes("<A {...{ inbox: s() }} n={tick()} />"), [1]);
+}
+
+/// #224: a local read in a function written in the component (a handler, a callback) holds
+/// what the component read, and the moved read what the signal holds when the function runs;
+/// a `ref` given the local is assigned the element (`ref={r}` compiles to `r = el`), which
+/// `props.r = el` drops. Both withhold the fix (`solid_fuzz/fixes/no-destructure-handler-bare.tsx`,
+/// `-ref-bare-null.tsx`); a key passed a constant, a use at render and a `ref` callback keep it.
+#[test]
+fn a_handler_read_of_a_signal_key_or_a_ref_withholds_the_fix() {
+    let fixes = |body: &str, site: &str| -> Vec<usize> {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [closed, setClosed] = createSignal(false);\nexport {{ setClosed }};\n{body}\nexport const App = () => {site};"
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    let signal = "<Panel open={closed()} />";
+    for body in [
+        "function Panel({ open }) { return <i onClick={() => console.log(String(open))}>b</i>; }",
+        "function Panel({ open }) { setTimeout(() => console.log(open)); return <i>{open}</i>; }",
+        "function Panel({ open }) { const read = () => open; return <i onClick={read}>{open}</i>; }",
+    ] {
+        assert_eq!(fixes(body, signal), [0], "{body}");
+    }
+    for body in [
+        "function Panel({ open }) { return <i>{open}</i>; }",
+        "function Panel({ open }) { const shown = String(open); return <i onClick={() => console.log(shown)}>{open}</i>; }",
+        "function Panel({ open }) { return <i ref={(el) => el.focus()}>{open}</i>; }",
+    ] {
+        assert_eq!(fixes(body, signal), [1], "{body}");
+    }
+    // A key passed a constant beside one following a signal: its local may be read anywhere.
+    assert_eq!(
+        fixes(
+            "function Panel({ open, label }) { return <i onClick={() => console.log(label)}>{open}</i>; }",
+            "<Panel open={closed()} label=\"x\" />"
+        ),
+        [1]
+    );
+    // A `ref`'s whole value, any key, any wrapping the compiler looks through.
+    let element = "<Panel r={closed() ? null : null} open={closed()} />";
+    for body in [
+        "function Panel({ r, open }) { return <p><i ref={r}>b</i>{open}</p>; }",
+        "function Panel({ r, open }) { return <p><i ref={(r)}>b</i>{open}</p>; }",
+        "function Panel({ r, open }) { return <Child ref={r}>{open}</Child>; }",
+    ] {
+        assert_eq!(fixes(body, element), [0], "{body}");
+    }
 }

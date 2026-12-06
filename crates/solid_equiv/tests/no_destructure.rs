@@ -468,6 +468,8 @@ export const App = () => {
         fixed: FIX,
         differs: false,
     },
+    // Read inside a function written in place: withheld since #224 (such a function may run
+    // after a write of the signal), though this one runs at once and renders the same.
     Probe {
         name: "call-jsx-twice",
         once: r#"import { createSignal } from "solid-js";
@@ -479,7 +481,15 @@ export const App = () => {
   return <Twice icon={icon()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+function Twice(props) {
+  return <><div>{props.icon}</div><div>{(() => props.icon)()}</div></>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Twice icon={icon()} />;
+};
+"#,
         differs: false,
     },
     Probe {

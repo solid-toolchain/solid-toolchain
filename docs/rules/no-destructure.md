@@ -205,3 +205,17 @@ another module, so no render site is seen, and where one is, every key is consta
 pattern is not reported. It remains where a module renders its own component and passes some
 key a signal's read (`crates/solid_fuzz/fixes/no-destructure-call.tsx`). That is the cost of
 the principle, accepted: the report still names every destructuring.
+
+## Fixes withheld where a local is read after the render, or assigned by a `ref` (#224)
+
+A key that follows a signal (`open={closed()}`) is read once by the destructuring. A local
+read in a function written in the component (an event handler, a timer, a callback) holds that
+first value when the function runs later; the moved read (`props.open`) holds what the signal
+holds then. The parameter fix is withheld for such a key
+(`crates/solid_fuzz/fixes/no-destructure-handler-bare.tsx`); a key passed a constant keeps it,
+and so does a value computed at render and read in the handler (`const shown = String(open)`).
+
+A local that is a `ref`'s whole value (`ref={r}`) is assigned the element when it is no
+function: the compiler writes `r = el` (on a component, `ref(r$) { … r = r$ }`). After the fix
+that is `props.r = el`, a write to the getter the compiler defines, which drops it. Any such
+`ref` withholds the fix (`-ref-bare-null.tsx`); a `ref` callback (`ref={(el) => …}`) keeps it.
