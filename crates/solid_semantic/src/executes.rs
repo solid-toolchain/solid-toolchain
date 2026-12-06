@@ -1,0 +1,425 @@
+//! Executes (research F1): the reported code really runs, in one build.
+//!
+//! **Question.** Does the node at a span run at least once in a build (the client's or the
+//! server's), as far as this module shows?
+//!
+//! **Answer.** [`Exec::Proven`] only when all three hold, [`Exec::Unknown`] with the first that
+//! fails otherwise ([`Why`]):
+//!
+//! 1. **Invocation.** The function whose own code holds the node (the module, or the innermost
+//!    function or class body: `Calls::enclosing`) is invoked at least once in the build, from
+//!    an entry, along a chain of sites ([`Chains`]), each site proven to run (points 2 and 3,
+//!    at the site) in the function holding it. The entries and the sites, and nothing else:
+//!    - the module body (a build that loads the module runs it);
+//!    - an exported component (component-shaped, `crate::components`; not `async`, not a
+//!      generator, not in a derived class's constructor; held by a plain binding, never
+//!      written, so an anonymous default export is not one), under the owner's lifetime premise:
+//!      an importer renders it, after the module's own code completed, which is required
+//!      (a module that may throw at load exports nothing anyone calls); its reads of the
+//!      module's bindings are then initialized. An import cycle that calls it during the
+//!      module's evaluation is the unseen caller's;
+//!    - a local component (a function a tag of this module renders, `Role::Render`, that does
+//!      not escape, neither `async` nor a generator nor in a derived class's constructor) from
+//!      a render site that runs: Solid 2.0.4's `createComponent` calls it at once, in both
+//!      builds; a cycle no entry reaches is never invoked;
+//!    - a compute function written in place to a proven `createMemo(fn)`,
+//!      `createEffect(fn, effect)` or `createRenderEffect(fn, effect)` (no options argument, no
+//!      spread: a `lazy` memo runs when read), from a call that runs: both builds compute it at
+//!      creation ([`computes_at_creation`]).
+//!
+//!    Not a direct call, a callback of any other kind (an event handler, a timer, an array
+//!    method, `createRoot`), a function stored or passed: `Unknown`.
+//! 2. **Reach and place.** The mode facts prove the node runs whenever its function's body runs
+//!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
+//!    children, a native element's expression container: `Completion::deferred`), and not in
+//!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
+//!    in a destructuring pattern (`Completion::reordered`: it runs after the value it
+//!    destructures, written after it).
+//!
+//!    The node is the span without the parentheses enclosing all of it ([`unwrapped`]: the
+//!    parser keeps none, so a `(` lies outside the operand's interval in the mode facts).
+//! 3. **Completion.** Everything its function evaluates before it, from the body's entry,
+//!    completes normally ([`crate::effects::Oracle::completes`] on the chain that reached the
+//!    function), the node's own operands included: only its own step is not judged (a step
+//!    counts when it ends before the node, or ends with it and starts inside it:
+//!    [`crate::effects::before`]).
+//!
+//! **Cost.** Once per build and module, lazily: one pass over the module's sites from the
+//! entries, each function entered once (by the first chain found, a stack of sites in their
+//! order), its own steps scanned once. A question is then a binary search
+//! (`Calls::enclosing`), the mode facts at the span, and two binary searches.
+
+use oxc_span::Span;
+use oxc_syntax::node::NodeId;
+use rustc_hash::FxHashMap;
+
+use crate::calls::{
+    Calls, Escape, FnId, FunctionKind, PrimitiveCall, Role, Site, SiteKind, SolidPrimitive,
+};
+use crate::effects::{Ask, Completion, Oracle, Runs, before};
+use crate::modes::Run;
+
+/// Whether a node runs ([module documentation](self)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exec {
+    Proven,
+    Unknown(Why),
+}
+
+/// Why [`Exec::Unknown`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The module's call graph is opaque (`eval`, `with`, a classic script, too deep).
+    Opaque,
+    /// The function holding it is not proven invoked from an entry.
+    Invoked(FnId),
+    /// The mode facts do not prove it runs where its function runs.
+    Reach(Run),
+    /// The renderer defers it.
+    Deferred,
+    /// In a loop or a `catch` clause of its own function.
+    Looped,
+    /// In a destructuring pattern: it runs after the value, written after it
+    /// (`Completion::reordered`).
+    Reordered,
+    /// What its function evaluates before it may complete abruptly: the first such step.
+    Abrupt(Runs),
+    /// The span starts with a `(` whose match is not provably its last character
+    /// ([`unwrapped`]).
+    Parenthesized,
+}
+
+/// `span` without the parentheses that enclose all of it, and the whitespace and comments
+/// inside them: the operand the facts recorded (the parser keeps no parentheses: a
+/// parenthesized operand's node, and its interval in the mode facts, starts after the `(`, so
+/// the `(` itself would read the reach around a short-circuited operand). TypeScript's
+/// wrappers (`as`, `satisfies`, `!`, `<T>`) need nothing: each is a node, the operand's
+/// own. `None` where the span starts with a `(` this scan cannot match (a string or a regular
+/// expression it misreads): the answer is then not decided. `source` is the module's text.
+pub fn unwrapped(source: &str, span: Span) -> Option<Span> {
+    let bytes = source.as_bytes();
+    let (mut start, mut end) = (span.start as usize, (span.end as usize).min(bytes.len()));
+    loop {
+        (start, end) = trimmed(source, start, end);
+        if start >= end || bytes[start] != b'(' {
+            return Some(Span::new(start as u32, end as u32));
+        }
+        match closing(source, start, end)? {
+            close if close + 1 == end => {
+                start += 1;
+                end -= 1;
+            }
+            // The `(` closes earlier (`(a)(b)`, an arrow's parameters): a node of its own.
+            _ => return Some(Span::new(start as u32, end as u32)),
+        }
+    }
+}
+
+/// `start..end` without leading and trailing whitespace and comments.
+fn trimmed(source: &str, mut start: usize, mut end: usize) -> (usize, usize) {
+    loop {
+        let text = &source[start..end];
+        let trimmed = text.trim_start();
+        start += text.len() - trimmed.len();
+        if source[start..end].starts_with("/*") {
+            match source[start + 2..end].find("*/") {
+                Some(at) => start += 2 + at + 2,
+                None => break,
+            }
+        } else if source[start..end].starts_with("//") {
+            match source[start..end].find('\n') {
+                Some(at) => start += at + 1,
+                None => break,
+            }
+        } else {
+            break;
+        }
+    }
+    let text = &source[start..end];
+    end -= text.len() - text.trim_end().len();
+    (start, end)
+}
+
+/// The offset of the `)` matching the `(` at `open`, before `end`; `None` where it is not
+/// found or the scan meets what it does not read (a regular expression, an unclosed string).
+fn closing(source: &str, open: usize, end: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut index = open;
+    while index < end {
+        match bytes[index] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            quote @ (b'"' | b'\'' | b'`') => {
+                index += 1;
+                while index < end && bytes[index] != quote {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                if index >= end {
+                    return None;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = source[index + 2..end]
+                    .find("*/")
+                    .map(|at| index + 2 + at + 1)?;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                index = source[index..end].find('\n').map(|at| index + at)?;
+            }
+            // A division or a regular expression: not read.
+            b'/' => return None,
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The functions a build is proven to run along chains of sites from some entries, each with
+/// the chain it was reached by and the first step of its own code that may complete abruptly
+/// there (`Oracle::first_abrupt`). One pass: [`Chains::enter`] the entries, then
+/// [`Chains::spread`].
+pub struct Chains {
+    reached: Vec<bool>,
+    via: Vec<Option<(FnId, u32)>>,
+    first: Vec<Option<Runs>>,
+    /// Entered and not yet spread from, in order.
+    pending: Vec<FnId>,
+}
+
+impl Chains {
+    pub fn new(calls: &Calls) -> Self {
+        let count = calls.functions().len();
+        Chains {
+            reached: vec![false; count],
+            via: vec![None; count],
+            first: vec![None; count],
+            pending: Vec::new(),
+        }
+    }
+
+    /// Enters `function`, reached through `via` (the function running it and the site's
+    /// start; `None` for the module): its first abrupt step on that chain is found now.
+    pub fn enter(
+        &mut self,
+        function: FnId,
+        via: Option<(FnId, u32)>,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+    ) {
+        self.reached[function.index()] = true;
+        self.via[function.index()] = via;
+        let first = {
+            let chain = |function: FnId| self.via[function.index()];
+            oracle.first_abrupt(completion, function, Some(&chain), ask)
+        };
+        self.first[function.index()] = first;
+        self.pending.push(function);
+    }
+
+    /// Follows every site `accept` admits from the entered functions, depth first (a stack, in
+    /// the sites' order): a site runs when nothing before its end in its function may complete
+    /// abruptly, it is not in a loop or a `catch` there, and the mode facts prove it runs
+    /// (`Run::Runs`); never into a generator (a call runs none of its body). Each function is
+    /// entered once, by the first chain found.
+    pub fn spread(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        accept: &dyn Fn(&Site) -> bool,
+    ) {
+        let mut stack = std::mem::take(&mut self.pending);
+        while let Some(function) = stack.pop() {
+            solid_kernel::work::tick();
+            let first = self.first(function).map(|runs| runs.span);
+            for site in calls.sites_from(function) {
+                solid_kernel::work::tick();
+                let to = site.to;
+                if self.reached[to.index()] || completion.generator(to) || !accept(site) {
+                    continue;
+                }
+                let evaluated = Span::new(site.span.start, completion.site_end(site));
+                if first.is_some_and(|first| before(first, evaluated))
+                    || completion.looped(calls, site.span.start)
+                    || completion.reordered(site.span)
+                    || (oracle.reach)(site.span) != Run::Runs
+                {
+                    continue;
+                }
+                self.enter(
+                    to,
+                    Some((function, site.span.start)),
+                    completion,
+                    oracle,
+                    ask,
+                );
+                stack.append(&mut self.pending);
+            }
+        }
+    }
+
+    /// Whether `function` was reached.
+    pub fn reached(&self, function: FnId) -> bool {
+        self.reached[function.index()]
+    }
+
+    /// The first step of a reached function's own code that may complete abruptly on its
+    /// chain.
+    pub fn first(&self, function: FnId) -> Option<&Runs> {
+        self.first[function.index()].as_ref()
+    }
+
+    /// `function` is reached, and its own code runs to the node at `span` with nothing before
+    /// it that may complete abruptly, outside its loops and `catch` clauses.
+    pub fn runs_to(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        function: FnId,
+        span: Span,
+    ) -> bool {
+        self.reached(function)
+            && self
+                .first(function)
+                .is_none_or(|runs| !before(runs.span, span))
+            && !completion.looped(calls, span.start)
+            && !completion.reordered(span)
+    }
+}
+
+/// The compute function a proven primitive call runs when it is created, in both builds: a
+/// `createMemo(fn)`'s, a `createEffect(fn, effect)`'s or a `createRenderEffect(fn, effect)`'s,
+/// with no options argument (a `lazy` memo runs when read; a throwing option, given or
+/// inherited, stops the call). Solid 2.0.4's `server.js` computes a memo with no options, and
+/// either effect, at creation too.
+pub fn computes_at_creation(call: &PrimitiveCall) -> bool {
+    match call.primitive {
+        SolidPrimitive::CreateMemo => call.arity == Some(1),
+        SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect => call.arity == Some(2),
+        _ => false,
+    }
+}
+
+/// The functions a build is proven to invoke ([module documentation](self)).
+pub struct Executes {
+    chains: Chains,
+}
+
+impl Executes {
+    /// The invoked functions of the module whose call graph is `calls` (not opaque), in the
+    /// build `ask` and `oracle` ask about; `component`: whether a function node is
+    /// component-shaped (asked only of an exported function).
+    pub fn find(
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        component: &dyn Fn(NodeId) -> bool,
+    ) -> Self {
+        Self::find_with(calls, completion, oracle, ask, component, &|_| false)
+    }
+
+    /// [`Executes::find`], following also every site `also` admits (a caller's invocation
+    /// kinds beyond the module documentation's: F2's listeners and timers), from any function
+    /// reached, when it runs there (completion, not in a loop or a `catch`, the mode facts).
+    /// `also` makes its own premises: it is asked only of a site the default rejects.
+    pub fn find_with(
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        component: &dyn Fn(NodeId) -> bool,
+        also: &dyn Fn(&Site) -> bool,
+    ) -> Self {
+        let mut chains = Chains::new(calls);
+        chains.enter(FnId::MODULE, None, completion, oracle, ask);
+        // The exported components, once the module's own code completes.
+        if chains.first(FnId::MODULE).is_none() {
+            for id in calls.ids() {
+                solid_kernel::work::tick();
+                let info = calls.get(id);
+                if info.kind == FunctionKind::Function
+                    && info.escape == Some(Escape::Exported)
+                    // `Escape` keeps the first reason: a binding written too (`App = …`, here
+                    // or in a function of the module) is not what importers render.
+                    && calls.plainly_bound(id)
+                    && !info.deferred
+                    && !info.derived
+                    && info.node.is_some_and(component)
+                {
+                    chains.enter(id, Some((FnId::MODULE, u32::MAX)), completion, oracle, ask);
+                }
+            }
+        }
+        let computes: FxHashMap<FnId, NodeId> = calls
+            .callbacks()
+            .filter(|(_, role, _)| *role == Role::Compute)
+            .map(|(function, _, call)| (function, call))
+            .collect();
+        let default = |site: &Site| {
+            let to = calls.get(site.to);
+            if to.kind != FunctionKind::Function
+                || to.deferred
+                || to.derived
+                || completion.deferred(site.span)
+            {
+                return false;
+            }
+            match site.kind {
+                SiteKind::Callback(Role::Render) => to.escape.is_none(),
+                SiteKind::Callback(Role::Compute) => computes
+                    .get(&site.to)
+                    .and_then(|call| calls.primitive(*call))
+                    .is_some_and(|call| call.proven && !call.spread && computes_at_creation(call)),
+                _ => false,
+            }
+        };
+        let accept = |site: &Site| default(site) || also(site);
+        chains.spread(calls, completion, oracle, ask, &accept);
+        Executes { chains }
+    }
+
+    /// Whether the node at `span` runs ([module documentation](self)); `oracle` asks about the
+    /// build [`Executes::find`] was asked about.
+    pub fn of(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        span: Span,
+    ) -> Exec {
+        let function = calls.enclosing(span.start);
+        if !self.chains.reached(function) {
+            return Exec::Unknown(Why::Invoked(function));
+        }
+        let run = (oracle.reach)(span);
+        if run != Run::Runs {
+            return Exec::Unknown(Why::Reach(run));
+        }
+        if completion.deferred(span) {
+            return Exec::Unknown(Why::Deferred);
+        }
+        if completion.looped(calls, span.start) {
+            return Exec::Unknown(Why::Looped);
+        }
+        if completion.reordered(span) {
+            return Exec::Unknown(Why::Reordered);
+        }
+        match self.chains.first(function) {
+            Some(runs) if before(runs.span, span) => Exec::Unknown(Why::Abrupt(runs.clone())),
+            _ => Exec::Proven,
+        }
+    }
+}

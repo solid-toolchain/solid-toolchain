@@ -1,0 +1,1446 @@
+//! "Completes normally, whatever runs" (research F1, [`Oracle::completes`]): a looser question
+//! than [`super::Effect::Pure`]. User code may run, provided it is proven to return. One list,
+//! moved here from `solid/no-write-in-pure-computation`'s private model (#105), which now reads
+//! it; [`crate::executes`] composes it with reach and invocation.
+//!
+//! **Question.** In one build, from the entry of a function's body (or the module's), does every
+//! evaluation of its own code before a point complete normally? The point is the end of a node
+//! ([`Upto`]): the node's own step (a call, an assignment, a `return`) is not judged, everything
+//! it evaluates first is. Code a function holds (a nested function, a callback) is its own.
+//!
+//! **Answer.** [`Completes::Completes`], or [`Completes::Abrupt`] with the first step, in the
+//! order the steps end, that may complete abruptly ([`Runs`]: its span and [`Kind`]). Anything
+//! the list below does not name is `Abrupt`: a miss loses an answer, never grants one.
+//!
+//! # The list
+//!
+//! - **Proven to complete normally**: literals (a template only without substitutions);
+//!   function and arrow literals; `!`, `typeof`, `void`, `===`, `!==`, `&&`, `||`, `??`,
+//!   `?:`, sequences, parentheses, TypeScript's assertions; array and object literals without
+//!   spreads or computed keys; a read of a `var`, a function, a `catch` binding, an import the
+//!   oracle vouches initialized ([`Oracle::ready`]: Solid's own packages where the host proves
+//!   their identity, an import the host proves is `isServer` re-exported; they import nothing
+//!   of the module), `undefined`, `NaN`, `Infinity`, `globalThis` (not `window` or `document`:
+//!   a Web Worker lacks them); a read of, or an assignment (`=`, `&&=`, `||=`, `??=`) to, a
+//!   `let`, `const`, class or parameter initialized before it on the chain (a parameter at the
+//!   end of its own, its default included: a default reads only the parameters before it, and
+//!   none of the body's declarations) (its declaration ends before the site that leads out of
+//!   the function declaring it, or before the read there; never one declared directly in a
+//!   `switch` case); a static member of a namespace import the oracle vouches for, of
+//!   `import.meta`, and `import.meta.env.*` where the host attests Vite replaces it; a native
+//!   element whose attributes are literals or event handlers (`on…` holding a function, `null`,
+//!   `undefined`, a string or a number: [`Items::handler`]) and whose children are text,
+//!   literals or elements; `const [a, setA] = createSignal(…)` (a proven primitive's tuple); a
+//!   call of
+//!   - (each with no options argument at all, not even `undefined`, and no spread argument:
+//!     Solid reads options, given or inherited, and acts on them: `lazy`, `name`,
+//!     `_extraConfig`; #105 round 4)
+//!   - `createSignal(value)`, or `createStore` over an array literal or an object literal
+//!     [`plain_object`] accepts (over `null` or a primitive it throws in the browser; it reads
+//!     the seed's prototype);
+//!   - `createMemo(fn)` (a function literal in place): Solid 2.0.4 catches what the compute
+//!     function throws at creation, with or without an `Errored` boundary, in both builds
+//!     (`solid_equiv`'s `pure_writes_reach`, "creation"; `completes`);
+//!   - `createEffect(fn, effect)` (function literals in place): the client build catches what
+//!     the compute function throws at creation; the server build (`server.js`'s
+//!     `serverEffect`) runs both halves at creation and rethrows, so there only when both are
+//!     proven to complete normally;
+//!   - `createRenderEffect(fn, effect)` (function literals in place), which lets either half
+//!     throw at creation, when both are proven to complete normally;
+//!   - a function of the module (a plain binding's, or an IIFE) whose own code is all proven
+//!     to complete normally, that is neither `async` nor a generator: its `return`s are how it
+//!     completes; a `var`'s only once its declarator ran (before, the `var` holds `undefined`):
+//!     written directly in its function's body and ending before the call on the chain, as a
+//!     lexical binding's initialization; a binding it reads from an enclosing function counts as uninitialized (the
+//!     proof is not tied to one chain); a recursive call is not proven, nor a chain of such
+//!     calls deeper than [`DEEPEST`].
+//! - **Everything else may not**: `throw`; `return`, `break` and `continue` in the chain's own
+//!   code (a fold the facts do not decide may leave there); loops (they may not end); `await`,
+//!   `yield`; other operators (`+`, `<`, `==`, unary `-`: `valueOf`), templates with
+//!   substitutions (`toString`), member reads (getters), `new`, tagged templates, `import()`,
+//!   spreads, destructuring (iterators, getters), classes, decorators, `enum`s, TypeScript
+//!   namespaces; every other call: a setter, a function from another module, a method, Solid's
+//!   other primitives; a component or custom element; a native element with a `ref`, a
+//!   directive, a spread or a dynamic attribute or child; any other global (`process` throws
+//!   in the browser).
+//!
+//! What the build never runs (the oracle's [`Oracle::reach`]: `Run::Never`) is left out
+//! wherever it is. A site's evaluation ends with its call ([`Completion::site_end`]): a
+//! callback runs once every argument of the call it is given to is evaluated, a component once
+//! its element's props are. Whether a node is written in a loop or a `catch` clause of its own
+//! function (it may run zero times) is [`Completion::looped`]; whether it sits where the
+//! renderer defers it (a component's props and children, a native element's expression
+//! containers) is [`Completion::deferred`]; whether it sits in a destructuring pattern (it runs
+//! after the value, written after it) is [`Completion::reordered`].
+//!
+//! # Order
+//!
+//! Whether a module function returns is decided once per build and kept, and never depends on
+//! what was asked before: a call is followed only where the build may run it, a function
+//! reached again while it is being proven is in a cycle (not proven, whichever is asked first),
+//! and the depth bound is the length of the longest chain of calls below the function, not the
+//! depth a question happened to reach it at.
+//!
+//! # Cost
+//!
+//! One walk of the program ([`Completion::of`]) recording each function's own steps, sorted by
+//! their end; a question scans one function's steps in order, a binary search into the mode
+//! facts per step; whether a function returns is memoized per build.
+
+use std::cell::RefCell;
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_span::{GetSpan, Span};
+use oxc_str::CompactStr;
+use oxc_syntax::{
+    node::NodeId,
+    operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
+    scope::{ScopeFlags, ScopeId},
+    symbol::{SymbolFlags, SymbolId},
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::{Ask, Builds, Kind, Oracle, Runs};
+use crate::calls::{Calls, FnId, FunctionKind, Site, SolidPrimitive};
+use crate::imports::Imports;
+use crate::modes::Run;
+
+/// The longest chain of calls of module functions below a function proven to return.
+pub const DEEPEST: u32 = 16;
+
+/// How many functions a proof that a function returns may be proving at once (calls through a
+/// render effect's halves start a chain of their own): past it, nothing is proven or kept.
+const RECURSION: usize = 64;
+
+/// [`Oracle::completes`]' answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Completes {
+    Completes,
+    /// The first step, in the order steps end, that may complete abruptly.
+    Abrupt(Runs),
+}
+
+/// The range [`Oracle::completes`] asks about: `function`'s own code from its entry, through
+/// the node at `start..end` (that node itself is not judged; a step inside it is: [`before`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Upto {
+    pub function: FnId,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Whether the step at `step` runs before the node at `node` completes: it ends first, or it
+/// ends with it and starts inside it (an operand that ends where the node ends, `x = t()`,
+/// `void t()`). A step holding the node is the node's own evaluation, not judged.
+pub fn before(step: Span, node: Span) -> bool {
+    step.end < node.end || (step.end == node.end && step.start > node.start)
+}
+
+/// How a function was reached on a chain: the function whose own code ran it, and the start
+/// of the site there. A lexical binding of a function on the chain is initialized when its
+/// declaration ends before the site that leads out of it.
+pub type Via<'v> = &'v dyn Fn(FnId) -> Option<(FnId, u32)>;
+
+/// What may complete abruptly in a function's own code.
+#[derive(Clone, Debug)]
+enum Hazard {
+    /// Whenever it runs.
+    Always(Kind),
+    /// `return`, `break`, `continue`: the rest of the chain's function may not run; a called
+    /// function's `return` is how it completes.
+    Exit(Kind),
+    /// A read of, or an assignment to, a `let`, `const`, class or parameter: in its temporal
+    /// dead zone unless initialized first.
+    Lexical(SymbolId),
+    /// A read of an import (or a static member of a namespace import): initialized only where
+    /// the oracle vouches for it ([`Oracle::ready`]).
+    Import(SymbolId),
+    /// A call: one of Solid's primitives (whether it completes), or the function of the module
+    /// it calls by name or in place.
+    Call(Callee),
+    /// `const [a, b] = call(…)`: iterates what the call returns; a proven primitive's tuple.
+    Tuple(bool),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Callee {
+    /// A call of one of Solid's primitives: it completes normally, or (a render effect) when
+    /// both function literals it is given do.
+    Primitive(Primitive),
+    /// Any other call, with the module's function it calls (by name, or in place).
+    Function(Option<FnId>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Primitive {
+    Completes(bool),
+    /// `createEffect(fn, effect)`: the client build catches what either half throws at
+    /// creation; the server build's (`serverEffect`) runs both and rethrows.
+    Effect(Option<FnId>, Option<FnId>),
+    RenderEffect(Option<FnId>, Option<FnId>),
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    span: Span,
+    hazard: Hazard,
+}
+
+/// What a module function's proof found ([`Oracle::returns`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    /// Every step completes normally but its `return`s, and the longest chain of calls below
+    /// it has this many calls.
+    Returns(u32),
+    No,
+}
+
+/// One module's record for [`Oracle::completes`] (module documentation): each function's own
+/// steps, by their end, and what a question needs about them. Built by [`Completion::of`].
+pub struct Completion {
+    /// Each function's own items, by their end.
+    items: Vec<Vec<Item>>,
+    /// The walk recorded the function's own code.
+    walked: Vec<bool>,
+    /// `async` or a generator: a call returns before its body ends.
+    lazy: Vec<bool>,
+    /// A generator: a call runs none of its body.
+    generator: Vec<bool>,
+    /// Each function's own loops and `catch` clauses, the outermost only, in source order.
+    loops: Vec<Vec<Span>>,
+    /// The places the renderer defers, the outermost only, in source order.
+    deferred: Vec<Span>,
+    /// The destructuring patterns, the outermost only, in source order: what a pattern
+    /// evaluates (computed keys, defaults, member targets) runs after the value it destructures,
+    /// written after it (`const { [k]: x } = t()`, `[o[k]] = t()`, a default).
+    reordered: Vec<Span>,
+    /// Where a site's evaluation ends, by the site's start: a function literal given to a call
+    /// runs after the call's arguments, a component after its element's props.
+    ends: FxHashMap<u32, u32>,
+    /// The end of each `let`, `const` and class declaration, by its binding, of each `var`
+    /// declarator written directly in a function's body (what a call of the function it holds
+    /// waits for), and of each parameter (its default included: a default reads the parameters
+    /// before it only).
+    declared: FxHashMap<SymbolId, u32>,
+    /// The lexical bindings declared directly in a `switch` case (a jump to a later case skips
+    /// their initialization).
+    jumpy: FxHashSet<SymbolId>,
+    /// The function each function scope is, by the scope.
+    homes: FxHashMap<ScopeId, FnId>,
+    /// Whether each function returns, per build: decided once, whatever asks first.
+    returns: RefCell<FxHashMap<(Builds, FnId), Proof>>,
+}
+
+impl Completion {
+    /// The record of `program`, whose call graph is `calls` and imports `imports`; `meta_env`:
+    /// the host attests Vite replaces `import.meta.env.*`. One walk of the program: callers
+    /// keep it under the depth gate (a module whose `calls` is opaque is never asked).
+    pub fn of(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        calls: &Calls,
+        imports: &Imports,
+        meta_env: bool,
+    ) -> Self {
+        let count = calls.functions().len();
+        let mut items = Items {
+            scoping,
+            calls,
+            imports,
+            meta_env,
+            record: Completion {
+                items: vec![Vec::new(); count],
+                walked: vec![false; count],
+                lazy: vec![false; count],
+                generator: vec![false; count],
+                loops: vec![Vec::new(); count],
+                deferred: Vec::new(),
+                reordered: Vec::new(),
+                ends: FxHashMap::default(),
+                declared: FxHashMap::default(),
+                jumpy: FxHashSet::default(),
+                homes: FxHashMap::default(),
+                returns: RefCell::default(),
+            },
+            params: FxHashSet::default(),
+            stack: vec![Some(FnId::MODULE)],
+            depths: vec![0],
+            tuple: None,
+            lexical: false,
+            direct: FxHashSet::default(),
+            in_direct: false,
+            scopes: vec![None],
+            parameters: None,
+        };
+        items.record.walked[FnId::MODULE.index()] = true;
+        items.visit_program(program);
+        let mut record = items.record;
+        for items in &mut record.items {
+            // Among steps ending together, the inner one (it starts later) first: it runs first,
+            // and a node's [`before`] reads only the first abrupt step.
+            items.sort_by_key(|item| (item.span.end, std::cmp::Reverse(item.span.start)));
+        }
+        record.deferred = outermost(std::mem::take(&mut record.deferred));
+        record.reordered = outermost(std::mem::take(&mut record.reordered));
+        record
+    }
+
+    /// Where `site`'s evaluation ends: the call a function literal is given to (its arguments
+    /// are evaluated first), the element a component's tag opens (its props are built first),
+    /// the site's own end otherwise.
+    pub fn site_end(&self, site: &Site) -> u32 {
+        self.ends
+            .get(&site.span.start)
+            .copied()
+            .unwrap_or(site.span.end)
+            .max(site.span.end)
+    }
+
+    /// Whether the node starting at `start` is written in a loop or a `catch` clause of its
+    /// own function (the innermost function or arrow holding it, class bodies aside): it may
+    /// run zero times.
+    pub fn looped(&self, calls: &Calls, start: u32) -> bool {
+        let mut function = calls.enclosing(start);
+        while calls.get(function).kind == FunctionKind::Class {
+            let Some(parent) = calls.get(function).parent else {
+                break;
+            };
+            function = parent;
+        }
+        within(&self.loops[function.index()], start)
+    }
+
+    /// Whether `span` sits where the renderer defers its evaluation: a component's props and
+    /// children (getters the component reads when, and whether, it likes), a native element's
+    /// expression containers (attributes and children an effect applies). Its tag is not.
+    pub fn deferred(&self, span: Span) -> bool {
+        within(&self.deferred, span.start)
+    }
+
+    /// Whether `span` sits in a destructuring pattern: it runs after the value destructured,
+    /// which is written after it, so the order of the steps' ends is not the order they run in
+    /// (review of #F1).
+    pub fn reordered(&self, span: Span) -> bool {
+        within(&self.reordered, span.start)
+    }
+
+    /// `async` or a generator: a call does not run its whole body.
+    pub fn lazy(&self, function: FnId) -> bool {
+        self.lazy[function.index()]
+    }
+
+    /// A generator: a call runs none of its body.
+    pub fn generator(&self, function: FnId) -> bool {
+        self.generator[function.index()]
+    }
+}
+
+/// Whether one of `regions` (disjoint, in source order) holds `offset`.
+fn within(regions: &[Span], offset: u32) -> bool {
+    let after = regions.partition_point(|region| region.start <= offset);
+    after
+        .checked_sub(1)
+        .is_some_and(|index| offset < regions[index].end)
+}
+
+/// `regions` sorted, those inside another dropped.
+fn outermost(mut regions: Vec<Span>) -> Vec<Span> {
+    regions.sort_by_key(|region| (region.start, std::cmp::Reverse(region.end)));
+    let mut kept: Vec<Span> = Vec::with_capacity(regions.len());
+    for region in regions {
+        solid_kernel::work::tick();
+        if kept.last().is_none_or(|last| region.start >= last.end) {
+            kept.push(region);
+        }
+    }
+    kept
+}
+
+impl Oracle<'_> {
+    /// Whether `range.function`'s own code completes normally from its entry through the step
+    /// ending at `range.end` (module documentation): on the chain `via` reached it by, where a
+    /// `return`, `break` or `continue` before the point stops it and a binding of a function up
+    /// the chain counts as initialized when its declaration ends before the site leading out of
+    /// that function.
+    pub fn completes(
+        &self,
+        completion: &Completion,
+        range: Upto,
+        via: Via<'_>,
+        ask: Ask,
+    ) -> Completes {
+        match self.first_abrupt(completion, range.function, Some(via), ask) {
+            Some(runs) if before(runs.span, Span::new(range.start, range.end)) => {
+                Completes::Abrupt(runs)
+            }
+            _ => Completes::Completes,
+        }
+    }
+
+    /// The first step of `function`'s own code, in the order steps end, that may complete
+    /// abruptly: on the chain `via` reached it by, or (`None`) wherever it is called, where
+    /// its `return`s are how it completes and no binding of an enclosing function is
+    /// initialized. A function the walk did not record stops at its start.
+    pub fn first_abrupt(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+    ) -> Option<Runs> {
+        if !completion.walked[function.index()] {
+            return Some(Runs {
+                span: Span::empty(0),
+                kind: Kind::Unlisted,
+            });
+        }
+        let mut proving = Vec::new();
+        completion.items[function.index()]
+            .iter()
+            .find(|item| {
+                solid_kernel::work::tick();
+                self.abrupt(completion, function, item, via, ask, &mut proving)
+                    .unwrap_or(true)
+            })
+            .map(|item| Runs {
+                span: item.span,
+                kind: item.kind(),
+            })
+    }
+
+    /// `item` of `function`'s own code may complete abruptly: on a chain (`via`), or wherever
+    /// it is called. `None`: a proof it needs recursed too deep to know.
+    fn abrupt(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        item: &Item,
+        via: Option<Via<'_>>,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+    ) -> Option<bool> {
+        if (self.reach)(item.span) == Run::Never {
+            return Some(false);
+        }
+        Some(match &item.hazard {
+            Hazard::Always(_) => true,
+            Hazard::Exit(_) => via.is_some(),
+            Hazard::Lexical(symbol) => {
+                !self.initialized(completion, *symbol, function, item.span.start, via)
+            }
+            Hazard::Import(symbol) => !(self.ready)(*symbol),
+            Hazard::Call(Callee::Primitive(Primitive::Completes(completes))) => !completes,
+            Hazard::Call(Callee::Primitive(Primitive::Effect(compute, effect)))
+                if ask.builds == Builds::Client =>
+            {
+                compute.is_none() || effect.is_none()
+            }
+            // Each half a chain of its own (a function literal written in place).
+            Hazard::Call(Callee::Primitive(
+                Primitive::RenderEffect(compute, effect) | Primitive::Effect(compute, effect),
+            )) => {
+                for half in [compute, effect] {
+                    let Some(half) = half else {
+                        return Some(true);
+                    };
+                    if !self.prove(completion, *half, ask, proving)?.returns() {
+                        return Some(true);
+                    }
+                }
+                false
+            }
+            Hazard::Call(Callee::Function(callee)) => match callee {
+                Some(callee) => !self.prove(completion, *callee, ask, proving)?.returns(),
+                None => true,
+            },
+            Hazard::Tuple(proven) => !proven,
+        })
+    }
+
+    /// The lexical binding `symbol` is initialized when `function` reads it at `at`: declared
+    /// before in the function itself, or, on the chain, before the site that leads out of the
+    /// function declaring it (at most 64 steps up).
+    fn initialized(
+        &self,
+        completion: &Completion,
+        symbol: SymbolId,
+        function: FnId,
+        at: u32,
+        via: Option<Via<'_>>,
+    ) -> bool {
+        if completion.jumpy.contains(&symbol) {
+            return false;
+        }
+        let Some(&end) = completion.declared.get(&symbol) else {
+            return false;
+        };
+        let home = self.home(completion, symbol);
+        if home == function {
+            return end <= at;
+        }
+        let Some(via) = via else {
+            return false;
+        };
+        let mut current = function;
+        for _ in 0..64 {
+            solid_kernel::work::tick();
+            let Some((from, exit)) = via(current) else {
+                return false;
+            };
+            if from == home {
+                return end <= exit;
+            }
+            current = from;
+        }
+        false
+    }
+
+    /// The function whose own scope declares `symbol` (the module's when none does).
+    fn home(&self, completion: &Completion, symbol: SymbolId) -> FnId {
+        let scoping = self.scoping;
+        let mut scope = Some(scoping.symbol_scope_id(symbol));
+        while let Some(id) = scope {
+            solid_kernel::work::tick();
+            if let Some(&function) = completion.homes.get(&id) {
+                return function;
+            }
+            scope = scoping.scope_parent_id(id);
+        }
+        FnId::MODULE
+    }
+
+    /// Whether `function`, called, completes normally in `ask`'s build (module documentation),
+    /// kept per build once decided: `None` when the proof recursed too deep to know (nothing
+    /// on that path is kept). `proving`: the functions being proven, outermost first; one
+    /// reached again is in a cycle, and not proven whichever is asked first.
+    fn prove(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+    ) -> Option<Proof> {
+        let index = function.index();
+        if let Some(&known) = completion.returns.borrow().get(&(ask.builds, function)) {
+            return Some(known);
+        }
+        if proving.contains(&function) {
+            return Some(Proof::No);
+        }
+        if !completion.walked[index] || completion.lazy[index] {
+            return Some(self.keep(completion, function, ask, Proof::No));
+        }
+        if proving.len() > RECURSION {
+            return None;
+        }
+        proving.push(function);
+        let mut height = 0;
+        let mut proof = Proof::Returns(0);
+        for item in &completion.items[index] {
+            solid_kernel::work::tick();
+            let abrupt = match &item.hazard {
+                // The chain of calls below: its length decides, not the depth asked from.
+                Hazard::Call(Callee::Function(Some(callee)))
+                    if (self.reach)(item.span) != Run::Never =>
+                {
+                    match self.prove(completion, *callee, ask, proving) {
+                        None => None,
+                        Some(Proof::Returns(below)) => {
+                            height = height.max(below + 1);
+                            Some(height > DEEPEST)
+                        }
+                        Some(Proof::No) => Some(true),
+                    }
+                }
+                _ => self.abrupt(completion, function, item, None, ask, proving),
+            };
+            match abrupt {
+                None => {
+                    proving.pop();
+                    return None;
+                }
+                Some(true) => {
+                    proof = Proof::No;
+                    break;
+                }
+                Some(false) => {}
+            }
+        }
+        proving.pop();
+        if let Proof::Returns(_) = proof {
+            proof = Proof::Returns(height);
+        }
+        Some(self.keep(completion, function, ask, proof))
+    }
+
+    fn keep(&self, completion: &Completion, function: FnId, ask: Ask, proof: Proof) -> Proof {
+        completion
+            .returns
+            .borrow_mut()
+            .insert((ask.builds, function), proof);
+        proof
+    }
+}
+
+impl Proof {
+    /// Proven to return: every step completes, and the chain of calls below is short enough.
+    fn returns(self) -> bool {
+        matches!(self, Proof::Returns(height) if height <= DEEPEST)
+    }
+}
+
+impl Item {
+    fn kind(&self) -> Kind {
+        match &self.hazard {
+            Hazard::Always(kind) | Hazard::Exit(kind) => kind.clone(),
+            Hazard::Lexical(_) | Hazard::Import(_) => Kind::Uninitialized,
+            Hazard::Call(_) => Kind::Call,
+            Hazard::Tuple(_) => Kind::Iterator,
+        }
+    }
+}
+
+/// The walk behind [`Completion::of`]: each function's own items.
+struct Items<'w> {
+    scoping: &'w Scoping,
+    calls: &'w Calls,
+    imports: &'w Imports,
+    meta_env: bool,
+    record: Completion,
+    /// The parameters' bindings, read as lexical ones (initialized in order).
+    params: FxHashSet<SymbolId>,
+    /// The functions the walk is in, innermost last (`None`: not one of the call graph's).
+    stack: Vec<Option<FnId>>,
+    /// For each of them, how many loops and `catch` clauses of its own code the walk is in.
+    depths: Vec<u32>,
+    /// The array pattern of `const [a, b] = call(…)` about to be walked, and the call.
+    tuple: Option<(NodeId, NodeId)>,
+    /// The walk is in a `let`, `const` or `using` declaration.
+    lexical: bool,
+    /// The starts of the `var` declarations written directly in a function's body or the
+    /// module's (an `export` aside): the only ones whose declarators run whenever the code
+    /// before them completes.
+    direct: FxHashSet<u32>,
+    /// The walk is in one of [`Items::direct`]'s declarations.
+    in_direct: bool,
+    /// The scope of each function the walk is in, innermost last.
+    scopes: Vec<Option<ScopeId>>,
+    /// The walk is in the parameters of the function of this scope (its body's declarations
+    /// are not visible to them, or not initialized yet).
+    parameters: Option<ScopeId>,
+}
+
+/// The globals a read of cannot throw in the browser: not `window` or `document`, which a Web
+/// Worker lacks (the client build's entries load there too).
+const GLOBALS: [&str; 4] = ["undefined", "NaN", "Infinity", "globalThis"];
+
+impl Items<'_> {
+    /// Records the `var` declarations written directly in `statements` ([`Items::direct`]).
+    fn directly(&mut self, statements: &[Statement<'_>]) {
+        for statement in statements {
+            let declaration = match statement {
+                Statement::VariableDeclaration(declaration) => Some(&**declaration),
+                Statement::ExportDeclaration(export) => match &export.declaration {
+                    Declaration::VariableDeclaration(declaration) => Some(&**declaration),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(declaration) = declaration
+                && declaration.kind == VariableDeclarationKind::Var
+            {
+                self.direct.insert(declaration.span.start);
+            }
+        }
+    }
+
+    fn push(&mut self, span: Span, hazard: Hazard) {
+        if let Some(Some(function)) = self.stack.last() {
+            self.record.items[function.index()].push(Item { span, hazard });
+        }
+    }
+
+    fn always(&mut self, span: Span, kind: Kind) {
+        self.push(span, Hazard::Always(kind));
+    }
+
+    /// Walks `inner`, the loop or `catch` clause at `span`, in the current function.
+    fn region(&mut self, span: Span, inner: impl FnOnce(&mut Self)) {
+        if let (Some(depth), Some(Some(function))) = (self.depths.last_mut(), self.stack.last()) {
+            if *depth == 0 {
+                self.record.loops[function.index()].push(span);
+            }
+            *depth += 1;
+        } else if let Some(depth) = self.depths.last_mut() {
+            *depth += 1;
+        }
+        inner(self);
+        if let Some(depth) = self.depths.last_mut() {
+            *depth -= 1;
+        }
+    }
+
+    fn enter(&mut self, node: NodeId, scope: Option<ScopeId>, lazy: bool, generator: bool) {
+        let function = self.calls.function(node);
+        if let Some(function) = function {
+            self.record.walked[function.index()] = true;
+            self.record.lazy[function.index()] = lazy || generator;
+            self.record.generator[function.index()] = generator;
+            if let Some(scope) = scope {
+                self.record.homes.insert(scope, function);
+            }
+        }
+        self.stack.push(function);
+        self.depths.push(0);
+        self.scopes.push(scope);
+    }
+
+    fn leave(&mut self) {
+        self.stack.pop();
+        self.depths.pop();
+        self.scopes.pop();
+    }
+
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        self.scoping
+            .get_reference(identifier.reference_id())
+            .symbol_id()
+    }
+
+    /// A read of `identifier`.
+    fn read(&mut self, identifier: &IdentifierReference<'_>) {
+        let span = identifier.span;
+        let Some(symbol) = self.symbol(identifier) else {
+            if !GLOBALS.contains(&identifier.name.as_str()) {
+                self.always(
+                    span,
+                    Kind::Global(CompactStr::from(identifier.name.as_str())),
+                );
+            }
+            return;
+        };
+        if self.params.contains(&symbol) {
+            self.push(span, Hazard::Lexical(symbol));
+            return;
+        }
+        if self
+            .parameters
+            .is_some_and(|scope| self.scoping.symbol_scope_id(symbol) == scope)
+        {
+            self.always(span, Kind::Uninitialized);
+            return;
+        }
+        let flags = self.scoping.symbol_flags(symbol);
+        if flags.is_ambient() {
+            self.always(span, Kind::Uninitialized);
+        } else if flags.is_import() {
+            self.push(span, Hazard::Import(symbol));
+        } else if flags.intersects(
+            SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable | SymbolFlags::Class,
+        ) {
+            self.push(span, Hazard::Lexical(symbol));
+        } else if !flags.intersects(
+            SymbolFlags::Function
+                | SymbolFlags::FunctionExpression
+                | SymbolFlags::FunctionScopedVariable
+                | SymbolFlags::CatchVariable,
+        ) {
+            self.always(span, Kind::Unlisted);
+        }
+    }
+
+    /// `object.property` cannot run a getter: a static member of a namespace import (a module
+    /// namespace has no accessors; initialized where the oracle vouches for the import),
+    /// `import.meta`'s, or `import.meta.env`'s where the host attests Vite replaces it.
+    fn member(&mut self, member: &StaticMemberExpression<'_>) {
+        let plain = match &member.object {
+            Expression::Identifier(object) => match self.symbol(object) {
+                Some(symbol)
+                    if self
+                        .imports
+                        .get(symbol)
+                        .is_some_and(|import| import.is_namespace()) =>
+                {
+                    self.push(member.span, Hazard::Import(symbol));
+                    true
+                }
+                _ => false,
+            },
+            Expression::ImportMeta(_) => true,
+            Expression::StaticMemberExpression(inner) => {
+                inner.property.name == "env"
+                    && matches!(inner.object, Expression::ImportMeta(_))
+                    && self.meta_env
+            }
+            _ => false,
+        };
+        if !plain {
+            self.always(member.span, Kind::Getter);
+        }
+    }
+
+    fn call(&mut self, call: &CallExpression<'_>) {
+        let argument = |index: usize| {
+            call.arguments
+                .get(index)
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+        };
+        let object = match argument(0) {
+            Some(Expression::ObjectExpression(seed)) => plain_object(seed),
+            Some(Expression::ArrayExpression(_)) => true,
+            _ => false,
+        };
+        let callee = match self.calls.primitive(call.node_id()) {
+            Some(primitive) => Callee::Primitive(if !primitive.proven || primitive.spread {
+                // #105 round 4: no options argument at all (Solid reads options it is not
+                // given, and what it is given: `lazy`, `name`, `_extraConfig`, an inherited
+                // getter), no spread.
+                Primitive::Completes(false)
+            } else {
+                let literal = |index: usize| {
+                    primitive
+                        .callbacks
+                        .iter()
+                        .find(|(at, _)| *at == index)
+                        .map(|(_, function)| *function)
+                };
+                match primitive.primitive {
+                    SolidPrimitive::CreateSignal => Primitive::Completes(
+                        primitive.value_first && matches!(primitive.arity, Some(0 | 1)),
+                    ),
+                    SolidPrimitive::CreateStore => Primitive::Completes(
+                        primitive.value_first && object && primitive.arity == Some(1),
+                    ),
+                    // Solid 2.0.4 catches what the compute function throws, with or without an
+                    // `Errored` boundary (`solid_equiv`'s `pure_writes_reach`, "creation").
+                    SolidPrimitive::CreateMemo => Primitive::Completes(primitive.arity == Some(1)),
+                    SolidPrimitive::CreateEffect if primitive.arity == Some(2) => {
+                        Primitive::Effect(literal(0), literal(1))
+                    }
+                    SolidPrimitive::CreateRenderEffect if primitive.arity == Some(2) => {
+                        Primitive::RenderEffect(literal(0), literal(1))
+                    }
+                    _ => Primitive::Completes(false),
+                }
+            }),
+            None => Callee::Function(match call.callee.get_inner_expression() {
+                Expression::Identifier(identifier) => {
+                    let symbol = self.symbol(identifier);
+                    let bound = symbol.and_then(|symbol| self.calls.bound(symbol));
+                    // A `var` holds its function only once its declarator ran (`undefined`
+                    // before, and a call of it throws): initialized as a lexical binding is,
+                    // where its declaration is written directly in its function's body
+                    // (`Items::direct`); never otherwise. A `let`'s or `const`'s read is one
+                    // already, a function declaration's binding is initialized at entry.
+                    if let (Some(symbol), Some(_)) = (symbol, bound)
+                        && self
+                            .scoping
+                            .symbol_flags(symbol)
+                            .contains(SymbolFlags::FunctionScopedVariable)
+                        && !self
+                            .scoping
+                            .symbol_flags(symbol)
+                            .contains(SymbolFlags::Function)
+                    {
+                        self.push(identifier.span, Hazard::Lexical(symbol));
+                    }
+                    bound
+                }
+                callee => literal(callee).and_then(|node| self.calls.function(node)),
+            }),
+        };
+        self.push(call.span, Hazard::Call(callee));
+        for argument in &call.arguments {
+            if let Some(expression) = argument.as_expression()
+                && literal(expression).is_some()
+            {
+                self.record
+                    .ends
+                    .insert(expression.without_parentheses().span().start, call.span.end);
+            }
+        }
+    }
+
+    fn element(&mut self, element: &JSXElement<'_>) {
+        let opening = &element.opening_element;
+        let native = matches!(&opening.name, JSXElementName::Identifier(name)
+            if !name.name.contains('-'));
+        let component = matches!(
+            &opening.name,
+            JSXElementName::IdentifierReference(_)
+                | JSXElementName::MemberExpression(_)
+                | JSXElementName::ThisExpression(_)
+        );
+        // What the renderer defers: a component's props and children (getters), a native
+        // element's expression containers (an effect applies them).
+        if component {
+            self.record
+                .deferred
+                .push(Span::new(opening.name.span().end, element.span.end));
+        } else {
+            for attribute in &opening.attributes {
+                if let JSXAttributeItem::Attribute(attribute) = attribute
+                    && let Some(JSXAttributeValue::ExpressionContainer(container)) =
+                        &attribute.value
+                {
+                    self.record.deferred.push(container.span);
+                }
+            }
+            self.defer_children(&element.children);
+        }
+        if !native {
+            self.always(element.span, Kind::Jsx);
+            // The tag is read before the props (a binding in its temporal dead zone throws);
+            // a member tag may run a getter.
+            match &opening.name {
+                JSXElementName::IdentifierReference(name) => {
+                    self.record.ends.insert(name.span.start, element.span.end);
+                    self.read(name);
+                }
+                name => self.always(name.span(), Kind::Jsx),
+            }
+            // A spread is read while the props are built, before the component runs.
+            for attribute in &opening.attributes {
+                if let JSXAttributeItem::SpreadAttribute(spread) = attribute {
+                    self.always(spread.span, Kind::Jsx);
+                }
+            }
+            return;
+        }
+        for attribute in &opening.attributes {
+            match attribute {
+                JSXAttributeItem::SpreadAttribute(spread) => self.always(spread.span, Kind::Jsx),
+                JSXAttributeItem::Attribute(attribute) => {
+                    let JSXAttributeName::Identifier(name) = &attribute.name else {
+                        self.always(attribute.span, Kind::Jsx);
+                        continue;
+                    };
+                    let plain = match &attribute.value {
+                        None | Some(JSXAttributeValue::StringLiteral(_)) => name.name != "ref",
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            name.name != "ref"
+                                && match &container.expression {
+                                    JSXExpression::EmptyExpression(_) => true,
+                                    expression => {
+                                        expression.as_expression().is_some_and(|expression| {
+                                            if name.name.starts_with("on") {
+                                                self.handler(expression)
+                                            } else {
+                                                expression.is_literal()
+                                            }
+                                        })
+                                    }
+                                }
+                        }
+                        Some(_) => false,
+                    };
+                    if !plain {
+                        self.always(attribute.span, Kind::Jsx);
+                    }
+                }
+            }
+        }
+        for child in &element.children {
+            match child {
+                JSXChild::ExpressionContainer(container) => {
+                    let plain = match &container.expression {
+                        JSXExpression::EmptyExpression(_) => true,
+                        expression => expression
+                            .as_expression()
+                            .is_some_and(Expression::is_literal),
+                    };
+                    if !plain {
+                        self.always(container.span, Kind::Jsx);
+                    }
+                }
+                JSXChild::Spread(spread) => self.always(spread.span, Kind::Jsx),
+                JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
+            }
+        }
+    }
+
+    /// Whether a native element's `on…` attribute holding `expression` is attached without
+    /// throwing: a function literal, the function a plain binding holds (`undefined` before its
+    /// `var` ran), `null`, `undefined`, or a string or number literal (both compilers write it
+    /// into the template). A listener that is any other primitive throws in the browser
+    /// (`addEventListener`'s listener must be an object; with delegation off, `onClick` is one
+    /// too: review of #F1).
+    fn handler(&self, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::NullLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_) => true,
+            Expression::Identifier(identifier) => match self.symbol(identifier) {
+                Some(symbol) => self.calls.bound(symbol).is_some(),
+                None => identifier.name == "undefined",
+            },
+            _ => false,
+        }
+    }
+
+    /// The expression containers and spreads among `children`: the renderer defers them.
+    fn defer_children(&mut self, children: &[JSXChild<'_>]) {
+        for child in children {
+            match child {
+                JSXChild::ExpressionContainer(container) => {
+                    self.record.deferred.push(container.span);
+                }
+                JSXChild::Spread(spread) => self.record.deferred.push(spread.span),
+                JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
+            }
+        }
+    }
+
+    fn assignment(&mut self, assignment: &AssignmentExpression<'_>) {
+        // A compound or logical assignment reads its target before the right-hand side runs.
+        if assignment.operator != AssignmentOperator::Assign {
+            match &assignment.left {
+                AssignmentTarget::AssignmentTargetIdentifier(identifier) => self.read(identifier),
+                target => self.always(target.span(), Kind::Getter),
+            }
+        }
+        let plain = matches!(
+            assignment.operator,
+            AssignmentOperator::Assign
+                | AssignmentOperator::LogicalAnd
+                | AssignmentOperator::LogicalOr
+                | AssignmentOperator::LogicalNullish
+        );
+        let target = match &assignment.left {
+            AssignmentTarget::AssignmentTargetIdentifier(identifier) if plain => {
+                self.symbol(identifier)
+            }
+            _ => None,
+        };
+        let Some(symbol) = target else {
+            self.always(assignment.span, Kind::Setter);
+            return;
+        };
+        if self.params.contains(&symbol) {
+            self.push(assignment.span, Hazard::Lexical(symbol));
+            return;
+        }
+        if self
+            .parameters
+            .is_some_and(|scope| self.scoping.symbol_scope_id(symbol) == scope)
+        {
+            self.always(assignment.span, Kind::Uninitialized);
+            return;
+        }
+        let flags = self.scoping.symbol_flags(symbol);
+        if flags.is_ambient() || flags.is_const_variable() || flags.is_import() {
+            self.always(assignment.span, Kind::Write);
+        } else if flags.intersects(SymbolFlags::BlockScopedVariable) {
+            self.push(assignment.span, Hazard::Lexical(symbol));
+        } else if !flags
+            .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::CatchVariable)
+        {
+            self.always(assignment.span, Kind::Write);
+        }
+    }
+
+    /// Classifies `expression` itself (its operands are classified on their own).
+    fn expression(&mut self, expression: &Expression<'_>) {
+        match expression {
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ConditionalExpression(_)
+            | Expression::LogicalExpression(_)
+            | Expression::SequenceExpression(_)
+            | Expression::ParenthesizedExpression(_)
+            | Expression::ThisExpression(_)
+            | Expression::ImportMeta(_)
+            | Expression::NewTarget(_)
+            | Expression::JSXFragment(_)
+            | Expression::TSAsExpression(_)
+            | Expression::TSSatisfiesExpression(_)
+            | Expression::TSTypeAssertion(_)
+            | Expression::TSNonNullExpression(_)
+            | Expression::TSInstantiationExpression(_) => {}
+            // Each substitution is converted as soon as it is evaluated, before the next one; a
+            // primitive literal converts without running anything.
+            Expression::TemplateLiteral(template) => {
+                for substitution in &template.expressions {
+                    if !matches!(
+                        substitution.get_inner_expression(),
+                        Expression::StringLiteral(_)
+                            | Expression::NumericLiteral(_)
+                            | Expression::BooleanLiteral(_)
+                            | Expression::NullLiteral(_)
+                            | Expression::BigIntLiteral(_)
+                    ) {
+                        self.always(substitution.span(), Kind::Conversion);
+                    }
+                }
+            }
+            Expression::Identifier(identifier) => self.read(identifier),
+            Expression::AssignmentExpression(assignment) => self.assignment(assignment),
+            Expression::BinaryExpression(binary) => {
+                if !matches!(
+                    binary.operator,
+                    BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                ) {
+                    self.always(binary.span, Kind::Conversion);
+                }
+            }
+            Expression::UnaryExpression(unary) => {
+                if !matches!(
+                    unary.operator,
+                    UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
+                ) {
+                    self.always(unary.span, Kind::Conversion);
+                }
+            }
+            Expression::CallExpression(call) => self.call(call),
+            Expression::StaticMemberExpression(member) => self.member(member),
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => self.call(call),
+                ChainElement::StaticMemberExpression(member) => self.member(member),
+                ChainElement::TSNonNullExpression(_) => {}
+                other => self.always(other.span(), Kind::Getter),
+            },
+            // Classified where every element is visited (a child element is not an expression).
+            Expression::JSXElement(_) => {}
+            Expression::NewExpression(new) => self.always(new.span, Kind::New),
+            Expression::TaggedTemplateExpression(tagged) => {
+                self.always(tagged.span, Kind::TaggedTemplate);
+            }
+            Expression::AwaitExpression(expression) => self.always(expression.span, Kind::Thenable),
+            Expression::YieldExpression(expression) => self.always(expression.span, Kind::Suspends),
+            Expression::ImportExpression(expression) => self.always(expression.span, Kind::Import),
+            Expression::ClassExpression(class) => self.always(class.span, Kind::Class),
+            Expression::UpdateExpression(update) => self.always(update.span, Kind::Write),
+            Expression::ComputedMemberExpression(member) => {
+                self.always(member.span, Kind::Getter);
+            }
+            other => self.always(other.span(), Kind::Unlisted),
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Items<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        self.expression(expression);
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.element(element);
+        walk::walk_jsx_element(self, element);
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        self.defer_children(&fragment.children);
+        walk::walk_jsx_fragment(self, fragment);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // `typeof undeclared` does not throw.
+        if unary.operator == UnaryOperator::Typeof
+            && let Expression::Identifier(identifier) = unary.argument.without_parentheses()
+            && self.symbol(identifier).is_none()
+        {
+            return;
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.enter(
+            function.node_id(),
+            function.scope_id.get(),
+            function.r#async,
+            function.generator,
+        );
+        let outer = self.parameters.take();
+        walk::walk_function(self, function, flags);
+        self.parameters = outer;
+        self.leave();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.enter(arrow.node_id(), arrow.scope_id.get(), arrow.r#async, false);
+        let outer = self.parameters.take();
+        walk::walk_arrow_function_expression(self, arrow);
+        self.parameters = outer;
+        self.leave();
+    }
+
+    fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
+        let bindings = parameters
+            .items
+            .iter()
+            .map(|item| (item.pattern.get_binding_identifiers(), item.span.end))
+            .chain(
+                parameters
+                    .rest
+                    .iter()
+                    .map(|rest| (rest.rest.argument.get_binding_identifiers(), rest.span.end)),
+            );
+        for (identifiers, end) in bindings {
+            for identifier in identifiers {
+                if let Some(symbol) = identifier.symbol_id.get() {
+                    self.record.declared.insert(symbol, end);
+                    self.params.insert(symbol);
+                }
+            }
+        }
+        let outer = std::mem::replace(&mut self.parameters, self.scopes.last().copied().flatten());
+        walk::walk_formal_parameters(self, parameters);
+        self.parameters = outer;
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        self.always(class.span, Kind::Class);
+        if let Some(id) = &class.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.record.declared.insert(symbol, class.span.end);
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_program(&mut self, program: &Program<'a>) {
+        self.directly(&program.body);
+        walk::walk_program(self, program);
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        self.directly(&body.statements);
+        walk::walk_function_body(self, body);
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        if declaration.kind.is_using() {
+            self.always(declaration.span, Kind::Unlisted);
+        }
+        let outer = std::mem::replace(&mut self.lexical, declaration.kind.is_lexical());
+        let direct = std::mem::replace(
+            &mut self.in_direct,
+            declaration.kind == VariableDeclarationKind::Var
+                && self.direct.contains(&declaration.span.start),
+        );
+        walk::walk_variable_declaration(self, declaration);
+        self.lexical = outer;
+        self.in_direct = direct;
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if self.lexical || self.in_direct {
+            for identifier in declarator.id.get_binding_identifiers() {
+                if let Some(symbol) = identifier.symbol_id.get() {
+                    self.record.declared.insert(symbol, declarator.span.end);
+                }
+            }
+        }
+        if let BindingPattern::ArrayPattern(pattern) = &declarator.id
+            && let Some(Expression::CallExpression(call)) = declarator
+                .init
+                .as_ref()
+                .map(Expression::without_parentheses)
+        {
+            self.tuple = Some((pattern.node_id(), call.node_id()));
+        }
+        walk::walk_variable_declarator(self, declarator);
+        self.tuple = None;
+    }
+
+    fn visit_array_pattern(&mut self, pattern: &ArrayPattern<'a>) {
+        self.record.reordered.push(pattern.span);
+        match self.tuple.take() {
+            Some((node, call)) if node == pattern.node_id() => {
+                let proven = self
+                    .calls
+                    .primitive(call)
+                    .is_some_and(|call| call.proven && call.setter.is_some());
+                self.push(pattern.span, Hazard::Tuple(proven));
+            }
+            _ => self.always(pattern.span, Kind::Iterator),
+        }
+        walk::walk_array_pattern(self, pattern);
+    }
+
+    fn visit_object_pattern(&mut self, pattern: &ObjectPattern<'a>) {
+        self.record.reordered.push(pattern.span);
+        self.always(pattern.span, Kind::Getter);
+        walk::walk_object_pattern(self, pattern);
+    }
+
+    fn visit_array_assignment_target(&mut self, target: &ArrayAssignmentTarget<'a>) {
+        self.record.reordered.push(target.span);
+        walk::walk_array_assignment_target(self, target);
+    }
+
+    fn visit_object_assignment_target(&mut self, target: &ObjectAssignmentTarget<'a>) {
+        self.record.reordered.push(target.span);
+        walk::walk_object_assignment_target(self, target);
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        // A computed key is converted as soon as it is evaluated, before the value.
+        if let Some(key) = property.key.as_expression()
+            && !key.is_literal()
+        {
+            self.always(key.span(), Kind::Conversion);
+        }
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.always(spread.span, Kind::Iterator);
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
+        self.always(statement.span, Kind::Leaves);
+        walk::walk_throw_statement(self, statement);
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        self.push(statement.span, Hazard::Exit(Kind::Leaves));
+        walk::walk_return_statement(self, statement);
+    }
+
+    fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
+        self.push(statement.span, Hazard::Exit(Kind::Control));
+    }
+
+    fn visit_continue_statement(&mut self, statement: &ContinueStatement<'a>) {
+        self.push(statement.span, Hazard::Exit(Kind::Control));
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        self.always(statement.span, Kind::Control);
+        self.region(statement.span, |walk| {
+            walk::walk_for_statement(walk, statement)
+        });
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.always(statement.span, Kind::Control);
+        self.region(statement.span, |walk| {
+            walk::walk_for_in_statement(walk, statement)
+        });
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.always(statement.span, Kind::Control);
+        self.region(statement.span, |walk| {
+            walk::walk_for_of_statement(walk, statement)
+        });
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.always(statement.span, Kind::Control);
+        self.region(statement.span, |walk| {
+            walk::walk_while_statement(walk, statement)
+        });
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.always(statement.span, Kind::Control);
+        self.region(statement.span, |walk| {
+            walk::walk_do_while_statement(walk, statement)
+        });
+    }
+
+    fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        self.region(clause.span, |walk| walk::walk_catch_clause(walk, clause));
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        for statement in &case.consequent {
+            let identifiers = match statement {
+                Statement::VariableDeclaration(declaration) if declaration.kind.is_lexical() => {
+                    declaration
+                        .declarations
+                        .iter()
+                        .flat_map(|declarator| declarator.id.get_binding_identifiers())
+                        .collect()
+                }
+                Statement::ClassDeclaration(class) => class.id.iter().collect(),
+                _ => Vec::new(),
+            };
+            for identifier in identifiers {
+                if let Some(symbol) = identifier.symbol_id.get() {
+                    self.record.jumpy.insert(symbol);
+                }
+            }
+        }
+        walk::walk_switch_case(self, case);
+    }
+
+    fn visit_decorator(&mut self, decorator: &Decorator<'a>) {
+        self.always(decorator.span, Kind::Unlisted);
+        walk::walk_decorator(self, decorator);
+    }
+
+    fn visit_ts_enum_declaration(&mut self, declaration: &TSEnumDeclaration<'a>) {
+        self.always(declaration.span, Kind::Unlisted);
+        walk::walk_ts_enum_declaration(self, declaration);
+    }
+
+    fn visit_ts_namespace_declaration(&mut self, declaration: &TSNamespaceDeclaration<'a>) {
+        if !declaration.declare {
+            self.always(declaration.span, Kind::Unlisted);
+        }
+        walk::walk_ts_namespace_declaration(self, declaration);
+    }
+
+    fn visit_ts_import_equals_declaration(&mut self, declaration: &TSImportEqualsDeclaration<'a>) {
+        self.always(declaration.span, Kind::Unlisted);
+        walk::walk_ts_import_equals_declaration(self, declaration);
+    }
+
+    fn visit_ts_export_assignment(&mut self, assignment: &TSExportAssignment<'a>) {
+        self.always(assignment.span, Kind::Unlisted);
+        walk::walk_ts_export_assignment(self, assignment);
+    }
+
+    // Types run nothing.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+
+    fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// The function literal `expression` is, parentheses aside.
+fn literal(expression: &Expression<'_>) -> Option<NodeId> {
+    match expression.without_parentheses() {
+        Expression::FunctionExpression(function) => Some(function.node_id()),
+        Expression::ArrowFunctionExpression(arrow) => Some(arrow.node_id()),
+        _ => None,
+    }
+}
+
+/// An object literal Solid may read any property of without running code: every property a
+/// plain `key: value` under a static key (no spread, getter, setter, method or computed key),
+/// none named `__proto__` (it installs a prototype whose getters an absent option's read runs;
+/// `__proto__: null` too, the same shape). Its values are items of their own.
+pub fn plain_object(object: &ObjectExpression<'_>) -> bool {
+    object.properties.iter().all(|property| match property {
+        ObjectPropertyKind::ObjectProperty(property) => match &property.key {
+            PropertyKey::StaticIdentifier(name) => name.name != "__proto__",
+            PropertyKey::StaticStringLiteral(name) => name.value != "__proto__",
+            PropertyKey::StaticNumericLiteral(_) => true,
+            _ => false,
+        },
+        _ => false,
+    })
+}
