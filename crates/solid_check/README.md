@@ -425,6 +425,55 @@ code for where they report):
 - `validate-jsx-nesting`: the JSX facts' pre-filter (`JsxFacts::may_restructure`), the template verdicts (`invalid_templates`, the render facts' plans laid out once per mode), the host's modes and `compiles`; for a refused template only, the call graph's `solid_jsx` and the mode facts (`reach`).
 <!-- rule-list:check-facts end -->
 
+**Executes** (research F1, `solid_semantic::executes`): a rule that declares
+`Needs::executes(build)` reports nothing at a node not proven to run in that build (one private
+push behind `CheckCx::report` and every `report_*`/`ask*` helper); the opt-outs
+(`solid_check::EXECUTES_OPT_OUTS`) report code that may never run, each for its reason:
+
+<!-- rule-list:check-executes begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
+| Rule | Executes |
+| --- | --- |
+| `solid/no-write-in-pure-computation` | silent unless proven to run in the client build |
+| `solid/jsx-no-script-url` | opts out: a `javascript:` URL ships in the markup or the bundle whether or not the element renders, and a later change may render it |
+| `solid/reactivity` | opts out: a read that loses reactivity is wrong in the code as written; it misbehaves whenever the component runs, and the fix keeps code that never runs correct |
+| `solid/components-return-once` | opts out: its claim is about the condition, not about the return running (an early return is conditional by definition): filtering would need a span of its own |
+| `solid/no-store-mutation-outside-setter` | opts out: it reports in timers and other callbacks, which executes does not accept as entries until F2's callbacks are |
+| `solid/no-browser-globals-in-server-function` | opts out: it reports in server functions, which executes does not accept as entries until server functions are |
+<!-- rule-list:check-executes end -->
+
+The dead-path harness (`tests/dead_paths.rs`) moves each statement a rule's tests report on
+where it never runs (`if (false)`, after `return;`, after a throwing IIFE, an uncalled function,
+a short-circuited operand, `<Show when={false}>`). A flagged rule must stay silent there (the
+test fails otherwise); a test rule with its filter turned off shows the harness fails it. Every
+other rule's count prints with `cargo test -p solid_check --test dead_paths -- --nocapture`:
+what is left of this class of false report. As of fact F1 (reporting literals, mutants that
+parse, mutants still reported; rules with no reporting literal left out; an opt-out may be
+right to report, see its reason above):
+
+| Rule | Literals | Mutants | Reported |
+| --- | --- | --- | --- |
+| `solid/components-return-once` | 766 | 4640 | 976 |
+| `solid/event-handlers` | 62 | 187 | 181 |
+| `solid/jsx-no-script-url` | 82 | 250 | 115 |
+| `solid/no-browser-globals-in-server-function` | 27 | 242 | 0 |
+| `solid/no-destructure` | 139 | 323 | 83 |
+| `solid/no-innerhtml` | 982 | 3921 | 2532 |
+| `solid/no-invalid-server-capture` | 18 | 155 | 60 |
+| `solid/no-react-specific-props` | 6 | 18 | 18 |
+| `solid/no-restated-default-options` | 2928 | 27649 | 27635 |
+| `solid/no-single-arg-create-effect` | 1190 | 24586 | 3175 |
+| `solid/no-store-mutation-outside-setter` | 347 | 4707 | 3537 |
+| `solid/no-unassigned-vars` | 60 | 375 | 51 |
+| `solid/no-unused-signal` | 1 | 3 | 0 |
+| `solid/prefer-for` | 467 | 3816 | 1481 |
+| `solid/prefer-structured-class` | 52 | 416 | 156 |
+| `solid/reactivity` | 337 | 3790 | 2923 |
+| `solid/removed-api` | 152 | 480 | 360 |
+| `solid/require-async-server-function` | 10 | 27 | 27 |
+| `solid/self-closing-comp` | 48 | 149 | 144 |
+| `solid/style-prop` | 951 | 5908 | 3254 |
+| `solid/valid-use-server` | 15 | 113 | 6 |
+
 **With a type layer** (D12; the table above is the fast-facts behavior, what the compile's own
 checks report): `solid/prefer-for` asks whether the `.map` is an array's, unless the value
 origins already prove it, and is reported only on a yes (without a type layer, only the

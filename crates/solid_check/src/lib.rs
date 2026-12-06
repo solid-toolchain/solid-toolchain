@@ -69,7 +69,11 @@ pub trait Check: Sync {
     /// when a rule it runs declares them ([`reads_plans`]), so a rule that reads plans without
     /// declaring them finds `None` there ([`CheckCx::render`] plans the module on first use
     /// instead). [`Needs::TYPES`] when it may ask the type layer
-    /// ([`CheckCx::ask`]; [`asks_types`]).
+    /// ([`CheckCx::ask`]; [`asks_types`]). [`Needs::executes`] for a build when every report
+    /// must be at a node proven to run there ([`CheckCx::push`]). [`EXECUTES_OPT_OUTS`] lists
+    /// the rules that decline the filter on purpose, with why; nothing checks that a rule
+    /// neither flagged nor listed stays silent in dead code (the probe bank's audit reports
+    /// those, issues #259 to #267), only that a listed rule exists and does not flag.
     fn needs(&self) -> Needs {
         Needs::JSX
     }
@@ -158,6 +162,49 @@ pub static REGISTRY: &[RuleMeta] = rules::REGISTRY;
 
 /// Every rule's check, in [`REGISTRY`]'s order.
 pub static RULES: &[&dyn Check] = rules::RULES;
+
+thread_local! {
+    /// [`unfiltered`] is running on this thread.
+    static UNFILTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` with every rule's [`Needs::executes`] ignored on this thread: what a flagged
+/// rule's own logic reports, for its tests (the dead-path harness's reference, the fixes'
+/// tests). Never for a host.
+#[doc(hidden)]
+pub fn unfiltered<R>(run: impl FnOnce() -> R) -> R {
+    let before = UNFILTERED.replace(true);
+    let result = run();
+    UNFILTERED.set(before);
+    result
+}
+
+/// The rules that do not filter on `executes` (research F1, [`Needs::executes`]) although
+/// they report code that may never run, each with why: what they report is wrong as written
+/// wherever it is, or their reports sit where `executes` proves nothing yet. Listed in
+/// `crates/solid_check/README.md` (`rule-list:check-executes`).
+pub const EXECUTES_OPT_OUTS: &[(&str, &str)] = &[
+    (
+        "solid/jsx-no-script-url",
+        "a `javascript:` URL ships in the markup or the bundle whether or not the element renders, and a later change may render it",
+    ),
+    (
+        "solid/reactivity",
+        "a read that loses reactivity is wrong in the code as written; it misbehaves whenever the component runs, and the fix keeps code that never runs correct",
+    ),
+    (
+        "solid/components-return-once",
+        "its claim is about the condition, not about the return running (an early return is conditional by definition): filtering would need a span of its own",
+    ),
+    (
+        "solid/no-store-mutation-outside-setter",
+        "it reports in timers and other callbacks, which executes does not accept as entries until F2's callbacks are",
+    ),
+    (
+        "solid/no-browser-globals-in-server-function",
+        "it reports in server functions, which executes does not accept as entries until server functions are",
+    ),
+];
 
 /// What a rule declares besides its [`Check`]: its levels in eslint-plugin-solid's presets and
 /// the options it reads. `solid_project` builds the presets and the option checks from it.
@@ -308,6 +355,9 @@ pub struct CheckCx<'c, 'a> {
     types: bool,
     /// Whether the rule declared [`Needs::COVERAGE`] (it reads [`CheckCx::type_scope`]).
     coverage: bool,
+    /// The build the rule declared [`Needs::executes`] for: its reports at a node not proven
+    /// to run there are dropped ([`CheckCx::push`]).
+    filtered: Option<solid_semantic::host::Build>,
     out: &'c mut Checked,
 }
 
@@ -328,26 +378,66 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         if self.server_code().holds(span) {
             return;
         }
-        self.out.diagnostics.push(Diagnostic {
+        self.push(Case::Reported(Diagnostic {
             code: self.rule,
             severity: self.severity,
             span,
             message: message.into(),
             suggestions,
-        });
+        }));
+    }
+
+    /// The one way a rule's report reaches the output, whichever helper made it: a rule that
+    /// declared [`Needs::executes`] for a build reports nothing at a node not proven to run
+    /// there ([`CheckCx::executes`]: `Exec::Proven`); a case left to the host's questions keeps
+    /// only its diagnostics that do (none left: no case).
+    pub(crate) fn push(&mut self, case: Case) {
+        match case {
+            Case::Reported(diagnostic) => {
+                if self.runs(diagnostic.span) {
+                    self.out.diagnostics.push(diagnostic);
+                }
+            }
+            Case::Asked {
+                questions,
+                mut yes,
+                mut no,
+                mut unknown,
+            } => {
+                if self.filtered.is_some() {
+                    for diagnostics in [&mut yes, &mut no, &mut unknown] {
+                        diagnostics.retain(|diagnostic| self.runs(diagnostic.span));
+                    }
+                    if yes.is_empty() && no.is_empty() && unknown.is_empty() {
+                        return;
+                    }
+                }
+                self.out
+                    .pending
+                    .push(Pending::new(questions, yes, no, unknown));
+            }
+        }
+    }
+
+    /// The node at `span` may be reported: the rule filters on no build, or it runs in that
+    /// one.
+    fn runs(&self, span: Span) -> bool {
+        self.filtered.is_none_or(|build| {
+            self.executes(span, build) == solid_semantic::executes::Exec::Proven
+        })
     }
 
     // no-invalid-server-capture: begin
     /// [`CheckCx::report`], in server-only code too: for what is wrong with the server code
     /// itself (a server function's captures), with no fix. (`valid-use-server`'s helper too.)
     pub(crate) fn report_in_server_code(&mut self, span: Span, message: impl Into<String>) {
-        self.out.diagnostics.push(Diagnostic {
+        self.push(Case::Reported(Diagnostic {
             code: self.rule,
             severity: self.severity,
             span,
             message: message.into(),
             suggestions: Vec::new(),
-        });
+        }));
     }
     // no-invalid-server-capture: end
 
@@ -421,12 +511,12 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         if yes.is_none() && no.is_none() && unknown.is_none() {
             return;
         }
-        self.out.pending.push(Pending::new(
+        self.push(Case::Asked {
             questions,
-            yes.into_iter().collect(),
-            no.into_iter().collect(),
-            unknown.into_iter().collect(),
-        ));
+            yes: yes.into_iter().collect(),
+            no: no.into_iter().collect(),
+            unknown: unknown.into_iter().collect(),
+        });
     }
     // no-invalid-server-capture: end
 
@@ -441,10 +531,25 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         if yes.is_empty() {
             return;
         }
-        self.out
-            .pending
-            .push(Pending::new(questions, yes, Vec::new(), Vec::new()));
+        self.push(Case::Asked {
+            questions,
+            yes,
+            no: Vec::new(),
+            unknown: Vec::new(),
+        });
     }
+}
+
+/// What a rule records ([`CheckCx::push`]): a diagnostic, or a case the host's answers to
+/// `questions` resolve ([`Pending`]).
+pub(crate) enum Case {
+    Reported(Diagnostic),
+    Asked {
+        questions: Vec<Question>,
+        yes: Vec<Diagnostic>,
+        no: Vec<Diagnostic>,
+        unknown: Vec<Diagnostic>,
+    },
 }
 
 /// Runs `rules` on `module`, analyzed into `facts` (and `plans`) under `options`; their
@@ -542,6 +647,8 @@ pub fn run_typed(
                 .union(Needs::PLANS)
                 .union(Needs::TYPES)
                 .union(Needs::COVERAGE)
+                .union(Needs::EXECUTES_CLIENT)
+                .union(Needs::EXECUTES_SERVER)
                 .contains(needs)
         );
         debug_assert!(
@@ -870,6 +977,11 @@ fn context<'c, 'a>(
         severity: setting.severity,
         types: setting.check.needs().contains(Needs::TYPES),
         coverage: setting.check.needs().contains(Needs::COVERAGE),
+        filtered: if UNFILTERED.get() {
+            None
+        } else {
+            setting.check.needs().executes_build()
+        },
         out,
     }
 }

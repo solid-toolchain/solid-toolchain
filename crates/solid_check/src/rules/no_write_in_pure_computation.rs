@@ -125,7 +125,7 @@ use solid_semantic::executes::{Chains, computes_at_creation};
 use solid_semantic::host::Build;
 use solid_semantic::modes::Run;
 
-use crate::{Check, CheckCx, Loads};
+use crate::{Check, CheckCx, Loads, Needs};
 
 pub struct NoWriteInPureComputation;
 
@@ -140,6 +140,11 @@ impl Check for NoWriteInPureComputation {
 
     fn description(&self) -> &'static str {
         "a signal or store written in `createMemo`, the compute half of `createEffect`/`createRenderEffect`, or a component's setup: pure owned scopes, where Solid 2's development build throws in the browser (only where the mode facts prove the client build runs the write)"
+    }
+
+    fn needs(&self) -> Needs {
+        // Silent unless the write is proven to run in the client build (research F1).
+        Needs::JSX | Needs::executes(Build::Client)
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
