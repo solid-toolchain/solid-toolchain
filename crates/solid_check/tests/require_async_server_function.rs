@@ -143,6 +143,29 @@ fn silent_where_the_client_call_rejects() {
     }
 }
 
+/// A string at the top goes out as a `text/plain` body the client reads as UTF-8: a leading
+/// U+FEFF is dropped and a lone surrogate becomes U+FFFD, so the client's string differs.
+#[test]
+fn strings_the_client_reads_back() {
+    for source in [
+        "export function f() { \"use server\"; return \"\\uFEFFx\"; }",
+        "export function f() { \"use server\"; return \"a\\uD800\"; }",
+        "export function f(x: number) { \"use server\"; return `\\uFEFF${x}`; }",
+        "export function f(x: number) { \"use server\"; return `${x}\\uDC00`; }",
+        "export function f(x: number) { \"use server\"; return x ? \"\\uFEFF\" : 1; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    for source in [
+        // Not leading, or nested (JSON and seroval escape it).
+        "export function f() { \"use server\"; return \"x\\uFEFF\\uD83D\\uDE00\"; }",
+        "export function f() { \"use server\"; return { s: \"\\uD800\", t: [\"\\uFEFF\"] }; }",
+        "export function f(x: number) { \"use server\"; return `a${x}\\uFEFF`; }",
+    ] {
+        assert_eq!(heads(source).len(), 1, "{source}");
+    }
+}
+
 /// A parameter in a returned value: what the client sent and the server decoded, unless the
 /// module may have changed it.
 #[test]
@@ -163,6 +186,11 @@ fn parameters_the_module_cannot_change() {
         (
             "export function f(x: number) { \"use server\"; const g = () => x + 1; return [x, g]; }",
             "",
+        ),
+        // Siblings read only inertly, or with a default never read.
+        (
+            "export function f(a: any, b: any, c = 1) { \"use server\"; if (b > 1) return [a]; return { a, b }; }",
+            "function f(a: any, b: any, c = 1) ",
         ),
     ] {
         let expected: Vec<&str> = if head.is_empty() { vec![] } else { vec![head] };
@@ -186,6 +214,17 @@ fn parameters_the_module_cannot_change() {
         "export function f(x: any) { \"use server\"; tag`${x}`; return [x]; }",
         "export function f(x: any) { \"use server\"; return [x, x.m = () => 1]; }",
         "export function f(x: any) { \"use server\"; try { return [x]; } finally { x.m = () => 1; } }",
+        // A sibling may be the same object (rich arguments keep identity: `f(o, o)`).
+        "export function f(a: any, b: any) { \"use server\"; b.m = () => 1; return [a]; }",
+        "export function f(a: any, b: any) { \"use server\"; b.o.m = () => 1; return { a }; }",
+        "export function f(a: any, b: any) { \"use server\"; g(b); return [a]; }",
+        "export function f(a: any, b: any) { \"use server\"; b = () => 1; return [a]; }",
+        "export function f(a: any, b = a) { \"use server\"; return [a]; }",
+        "export function f(a: any, b = (a.m = () => 1)) { \"use server\"; return [a]; }",
+        "export function f(a: any, { o }: any) { \"use server\"; o.m = () => 1; return [a]; }",
+        "export function f(a: any, { o }: any) { \"use server\"; return [a, o]; }",
+        "export function f(a: any, ...r: any[]) { \"use server\"; r[0].m = () => 1; return [a]; }",
+        "export function f(a: any, ...r: any[]) { \"use server\"; return [a]; }",
         // Not a plain parameter: a default, a pattern, a rest, `arguments`, a redeclaration.
         "export function f(x = () => 1) { \"use server\"; return [x]; }",
         "export function f({ x }: any) { \"use server\"; return [x]; }",

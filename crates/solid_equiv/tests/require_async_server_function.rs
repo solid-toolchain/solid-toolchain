@@ -44,6 +44,8 @@ struct Probe {
     args: Option<&'static str>,
     /// The client's call rejects: the runtime cannot encode the server's value.
     rejects: bool,
+    /// The client's call resolves to another value than the server's.
+    differs: bool,
     reported: bool,
 }
 
@@ -57,6 +59,7 @@ const fn probe(key: &'static str, source: &'static str, reported: bool) -> Probe
         client_config: None,
         args: None,
         rejects: false,
+        differs: false,
         reported,
     }
 }
@@ -69,6 +72,17 @@ const fn rejects(key: &'static str, source: &'static str, args: Option<&'static 
         ..probe(key, source, false)
     }
 }
+
+/// The module turning on rich arguments (Dates, Maps, shared references across arguments).
+macro_rules! rich {
+    () => {
+        "import { enableRichArguments } from \"@solidjs/web/server-functions/rich-args\";\nenableRichArguments();\n"
+    };
+}
+
+/// One object passed twice, and once beside an object holding it.
+const SAME: &str = "(() => { const o = { k: 1 }; return [o, o]; })()";
+const NESTED: &str = "(() => { const o = { k: 1 }; return [o, { o }]; })()";
 
 const SYNC: &str = "export function f(n: number) { \"use server\"; return n + 1; }";
 
@@ -183,6 +197,81 @@ fn probes() -> Vec<Probe> {
             "a parameter changed through arguments",
             "export function f(x: any) { \"use server\"; arguments[0].m = () => 1; return [x]; }",
             Some("[{}]"),
+        ),
+        // Rich arguments keep identity across the arguments (`f(o, o)`: `a === b`), so a write
+        // through a sibling changes the returned parameter (Opus review B1).
+        rejects(
+            "a sibling changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, b: any) { \"use server\"; b.m = () => 1; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        rejects(
+            "a sibling's member changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, b: any) { \"use server\"; b.o.m = () => 1; return { a }; }"
+            ),
+            Some(NESTED),
+        ),
+        rejects(
+            "a destructured sibling changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, { o }: any) { \"use server\"; o.m = () => 1; return [a]; }"
+            ),
+            Some(NESTED),
+        ),
+        rejects(
+            "a rest sibling changed (rich arguments)",
+            concat!(
+                rich!(),
+                "export function f(a: any, ...r: any[]) { \"use server\"; r[0].m = () => 1; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        rejects(
+            "a sibling handed to a callee (rich arguments)",
+            concat!(
+                rich!(),
+                "const g = (v: any) => { v.m = () => 1; };\nexport function f(a: any, b: any) { \"use server\"; g(b); return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        Probe {
+            args: Some(SAME),
+            ..probe(
+                "siblings read only (rich arguments)",
+                concat!(
+                    rich!(),
+                    "export function f(a: any, b: any) { \"use server\"; if (!b) return 0; return [a, b > 1]; }"
+                ),
+                true,
+            )
+        },
+        // A string at the top: the client reads the `text/plain` body as UTF-8 (Opus review b).
+        Probe {
+            differs: true,
+            ..probe(
+                "a leading U+FEFF",
+                "export function f(n: number) { \"use server\"; return \"\\uFEFFx\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate",
+                "export function f(n: number) { \"use server\"; return \"a\\uD800\"; }",
+                false,
+            )
+        },
+        probe(
+            "a lone surrogate, nested",
+            "export function f(n: number) { \"use server\"; return { s: \"a\\uD800\", t: [\"\\uFEFFx\"] }; }",
+            true,
         ),
         // A direct `eval` naming a parameter: the pass refuses any module that refers to `eval`
         // (the rule is silent there too).
@@ -375,6 +464,17 @@ fn reported_server_functions_return_a_value_on_the_server_and_a_promise_on_the_c
             }
             "residual: a Blob argument" => {
                 expect(client.starts_with("rejected:"), "the client's call rejects");
+            }
+            _ if probe.differs => {
+                expect(
+                    reference.starts_with("value:"),
+                    "the server's reference returns the value",
+                );
+                expect(
+                    client.starts_with("promise:")
+                        && client["promise:".len()..] != reference["value:".len()..],
+                    "the client's Promise resolves to another value",
+                );
             }
             _ if probe.rejects => {
                 expect(

@@ -31,15 +31,18 @@
 //! array and object literals of those; no method, getter, setter, function, call, member or
 //! unknown binding), where an identifier is accepted only as a parameter of the site that the
 //! module cannot have changed: in a strict module (no sloppy `f.arguments`) with no direct
-//! `eval`, a plain binding with no default, of a function that reads no `arguments`, never
-//! written or redeclared, and every reference to it
+//! `eval`, a plain binding with no default, of a function that reads no `arguments` and whose
+//! parameter list holds no pattern or rest; and, since rich arguments keep identity across the
+//! arguments (`f(o, o)` decodes into `a === b`), every parameter of the list never written or
+//! redeclared, with every reference to it
 //! either a part of a returned value or an operand of a primitive operator or a test (a binary
 //! operator but `instanceof`, a unary operator, an untagged template, the test of an `if`, a
 //! loop, a `switch` or a `? :`, a discarded expression statement, through parentheses,
 //! logicals, branches and sequences). A client call's
 //! argument is what the client encoded and the server decoded, which the runtime encodes again;
 //! the residual is a caller (unseen) handing it a `Blob`, a `File` or, under rich arguments, an
-//! async iterable, which the server decodes into a value it does not encode back (probed).
+//! async iterable, which the server decodes into a value it does not encode back (probed), and
+//! a user codec's plugin that decodes objects carrying their own methods.
 //!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
 //! it rejects a `return 1` whose expected return type is a Promise (TS2322). The rule reports
@@ -145,8 +148,11 @@ struct Frame {
     /// its parameters aside (`returned`).
     proven: bool,
     /// The site's parameters a returned value may hold: plain bindings with no default, of a
-    /// function that does not read its `arguments`.
+    /// function that does not read its `arguments` and whose list holds no pattern or rest.
     params: FxHashSet<SymbolId>,
+    /// Every binding of that list: under rich arguments seroval keeps identity across them
+    /// (`f(o, o)` gives `a === b`), so a write through any one changes a returned one.
+    siblings: Vec<SymbolId>,
     /// The parameters a `return` gives as its value or a part of it.
     returned: FxHashSet<SymbolId>,
     /// References to those read where they neither alias nor change: a part of a returned
@@ -171,11 +177,12 @@ impl Frame {
         true
     }
 
-    /// Whether the module cannot have changed the returned parameters: each never written nor
-    /// redeclared, every reference inert.
+    /// Whether the module cannot have changed the returned parameters: once one is returned,
+    /// every parameter (any may be the same object) never written nor redeclared, every
+    /// reference inert.
     fn closed(&self, scoping: &Scoping) -> bool {
         self.returned.is_empty()
-            || self.returned.iter().all(|&symbol| {
+            || self.siblings.iter().all(|&symbol| {
                 scoping.symbol_redeclarations(symbol).is_empty()
                     && scoping
                         .get_resolved_reference_ids(symbol)
@@ -236,27 +243,38 @@ impl Find<'_> {
         own_arguments: Option<ScopeId>,
         body: &FunctionBody<'_>,
     ) {
-        let params = if !self.closable
+        // Every binding the list declares, each with whether it has a default; none at all where
+        // one is a pattern or a rest (its own reads are member reads of an argument).
+        let bindings: Option<Vec<(SymbolId, bool)>> = if !self.closable
+            || params.rest.is_some()
             || own_arguments.is_some_and(|scope| self.arguments.contains(&scope))
         {
-            FxHashSet::default()
+            None
         } else {
             params
                 .items
                 .iter()
-                .filter(|param| param.initializer.is_none())
-                .filter_map(|param| match &param.pattern {
-                    BindingPattern::BindingIdentifier(binding) => binding.symbol_id.get(),
+                .map(|param| match &param.pattern {
+                    BindingPattern::BindingIdentifier(binding) => binding
+                        .symbol_id
+                        .get()
+                        .map(|symbol| (symbol, param.initializer.is_some())),
                     _ => None,
                 })
                 .collect()
         };
+        let bindings = bindings.unwrap_or_default();
         self.frame = Some(Frame {
             head,
             nested: 0,
             valued: false,
             proven: true,
-            params,
+            params: bindings
+                .iter()
+                .filter(|(_, default)| !default)
+                .map(|&(symbol, _)| symbol)
+                .collect(),
+            siblings: bindings.into_iter().map(|(symbol, _)| symbol).collect(),
             returned: FxHashSet::default(),
             inert: FxHashSet::default(),
         });

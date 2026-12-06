@@ -26,6 +26,10 @@ registered function. On the client, it is the reference, over the server's own H
 | `return { a: n, b: [-0, 1n, NaN, , "x", undefined], c: { … then: true } }` (reported) | the value | the value | Promise → the value |
 | ``return [x, { y, z: `${y}` }, x && y, y > 1 ? x : 0]`` (reported) | the value | the value | Promise → the value |
 | `return { x }`, called with a `Blob` (reported; the residual) | `{ x }` | | rejects |
+| rich arguments, `f(o, o)`: `b.m = () => 1; return [a]`, `b.o.m`, a destructured or rest sibling, `g(b)` (silent) | the value | the value | rejects |
+| rich arguments, `f(o, o)`: `if (!b) return 0; return [a, b > 1]` (reported) | the value | the value | Promise → the value |
+| `return "\uFEFFx"`, `return "a\uD800"` (silent) | the string | the string | Promise → `"x"`, `"a\uFFFD"` |
+| `return { s: "a\uD800", t: ["\uFEFFx"] }` (reported) | the value | the value | Promise → the value |
 
 So a non-`async` server function works for callers that `await` it. What differs is the
 call's result: by default, the server's in-process call returns the value and the client's
@@ -52,6 +56,10 @@ configured, as the table shows, so the message makes no claim about the server's
   (`solid_semantic::serializable`, by syntax):
   - literals, except regular expressions;
   - templates;
+  - but at the top (not inside an array or object), no string literal or template whose text
+    starts with U+FEFF or holds a lone surrogate. A top-level string goes out as a
+    `text/plain` body that the client reads as UTF-8, which drops the U+FEFF and turns the
+    surrogate into U+FFFD. The residual is a substitution or an operand that brings one in;
   - the results of unary, binary and update operators;
   - unbound `undefined`, `NaN` and `Infinity`;
   - array literals whose every element qualifies (holes too, no spread);
@@ -62,14 +70,17 @@ configured, as the table shows, so the message makes no claim about the server's
   - inside an array or object literal, a parameter of the function that the module cannot have
     changed. The module must be strict (a sloppy function's `f.arguments` lets any callee
     change it) with no direct `eval`. The parameter must be a plain binding with no default, of
-    a function that does not read `arguments`, never written or redeclared. Every reference to
-    it must be a part of a returned value or an operand of a primitive operator or a test: a
+    a function that does not read `arguments` and whose parameter list holds no pattern or
+    rest. Rich arguments keep identity across the arguments (`f(o, o)` decodes into
+    `a === b`), so once one parameter is returned, every parameter of the list must be never
+    written or redeclared, and every reference to each must be a part of a returned value or an operand of a primitive operator or a test: a
     binary operator but `instanceof`, a unary operator, an untagged template, the test of an
     `if`, a loop, a `switch` or a `? :`, or a discarded expression statement. A client call's
     argument is a value the client encoded and the server decoded, and the runtime encodes it
     again. The residual is an unseen caller that hands it a `Blob`, a `File` or, under rich
     arguments, an async iterable: the server decodes these into values it does not encode
-    back (probed).
+    back (probed). A user codec's plugin that decodes objects carrying their own methods is
+    residual too.
 
   Anything else is silent: a function, a class, a call, `new`, a member, `this`, a regular
   expression, any other binding (a local or an import may hold a function), and a getter
