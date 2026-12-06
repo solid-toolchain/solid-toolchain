@@ -162,6 +162,19 @@ fn strings_the_client_reads_back() {
         "export function f(n: string) { \"use server\"; return n + \"\" + (\"\\uFEFF\" as string); }",
         "export function f(n: number) { \"use server\"; return \"a\\uD800\" + n; }",
         "export function f(n: number) { \"use server\"; return n + `${n}\\uDC00`; }",
+        // Literal text in a substitution, a branch, a sequence or an array (round 3, B3).
+        "export function f() { \"use server\"; return `${\"\\uFEFF\"}x`; }",
+        "export function f() { \"use server\"; return `a${\"\\uD800\"}`; }",
+        "export function f() { \"use server\"; return `a${`\\uD800`}`; }",
+        "export function f(n: number) { \"use server\"; return \"\" + (n ? \"\\uFEFF\" : \"\") + \"x\"; }",
+        "export function f(n: number) { \"use server\"; return \"a\" + (n && \"\\uD800\"); }",
+        "export function f(c: string) { \"use server\"; return \"a\" + (c || \"\\uD800\"); }",
+        "export function f() { \"use server\"; return \"a\" + (0, \"\\uD800\"); }",
+        "export function f() { \"use server\"; return [\"\\uFEFF\"] + \"x\"; }",
+        "export function f() { \"use server\"; return [null, \"\\uFEFF\"] + \"x\"; }",
+        "export function f() { \"use server\"; return \"a\" + [\"\\uD800\"]; }",
+        "export function f() { \"use server\"; return [...[\"\\uFEFF\"]] + \"x\"; }",
+        "export function f() { \"use server\"; return ({ toString() { return \"\\uFEFF\"; } }) + \"x\"; }",
     ] {
         assert_none(RULE, source);
     }
@@ -173,6 +186,9 @@ fn strings_the_client_reads_back() {
         "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n; }",
         "export function f(n: number) { \"use server\"; return 1 + \"\\uFEFF\" + n; }",
         "export function f(n: number) { \"use server\"; return n - 1 + 2; }",
+        "export function f() { \"use server\"; return `a${\"\\uFEFF\"}`; }",
+        "export function f(n: number) { \"use server\"; return \"a\" + (n ? \"\\uFEFF\" : \"\") + \"x\"; }",
+        "export function f() { \"use server\"; return \"x\" + [\"\\uFEFF\", 1]; }",
     ] {
         assert_eq!(heads(source).len(), 1, "{source}");
     }
@@ -241,6 +257,12 @@ fn parameters_the_module_cannot_change() {
         "Object.prototype.valueOf = function () { (this as any).m = () => 1; return 0; };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
         "Object.prototype.toString = function () { (this as any).m = () => 1; return \"\"; };\nexport function f(a: any, b: any) { \"use server\"; if (b in {}) return 0; return [a]; }",
         "Object.defineProperty(Object.prototype, Symbol.toPrimitive, { value() { return 0; } });\nexport function f(x: any) { \"use server\"; return [x, `${x}`]; }",
+        // A prototype reached through reflection (round 3, B4): any `toString`, `valueOf` or
+        // `join` written, wherever.
+        "const ts = Array.prototype.toString;\nReflect.get(Array, \"prototype\").toString = function (this: any) { return ts.call(this); };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+        "({} as any).__lookupGetter__(\"__proto__\").call({}).valueOf = function () { return 0; };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }",
+        "Reflect.get(Array, \"prototype\").join = function () { return \"\"; };\nexport function f(x: any) { \"use server\"; if (`${x}`) return 0; return [x]; }",
+        "const box: any = {};\nbox.valueOf = () => 0;\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
         // Not a plain parameter: a default, a pattern, a rest, `arguments`, a redeclaration.
         "export function f(x = () => 1) { \"use server\"; return [x]; }",
         "export function f({ x }: any) { \"use server\"; return [x]; }",

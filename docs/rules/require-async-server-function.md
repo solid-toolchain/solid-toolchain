@@ -33,6 +33,9 @@ registered function. On the client, it is the reference, over the server's own H
 | `return "\uFEFF" + "a,b\n" + n`, ``return `${""}\uFEFFx` ``, `return "a\uD800" + n` (silent) | the string | the string | Promise → another string |
 | ``return "a,b" + "\uFEFF" + n + `${n}\uFEFF` `` (reported) | the string | the string | Promise → the string |
 | rich arguments, `f(o, o)`, `Object.prototype.valueOf` replaced to write: `if (b > 1) return 0; return [a]` (silent) | the value | the value | rejects |
+| ``return `${"\uFEFF"}x` ``, ``return `a${"\uD800"}` ``, `return "" + (n ? "\uFEFF" : "") + "x"`, `return "a" + (n && "\uD800")`, `return ["\uFEFF"] + "x"` (silent) | the string | the string | Promise → another string |
+| ``return `a${"\uFEFF"}` ``, `return "a" + (n ? "\uFEFF" : "") + ["\uFEFF", 1]` (reported) | the string | the string | Promise → the string |
+| `toString` replaced through `Reflect.get(Array, "prototype")`, `valueOf` through `__lookupGetter__("__proto__")` (rich), a parameter read by `>` (silent) | the value | the value | rejects |
 
 So a non-`async` server function works for callers that `await` it. What differs is the
 call's result: by default, the server's in-process call returns the value and the client's
@@ -60,13 +63,16 @@ configured, as the table shows, so the message makes no claim about the server's
   - literals, except regular expressions;
   - templates;
   - but at the top (not inside an array or object), a string literal, template or `+` chain
-    is read part by part, in order. No literal text (a string literal's, a template quasi's)
-    may hold a lone surrogate. None may start with U+FEFF while every part before it may be
-    empty (an empty text, a substitution, an operand that is no literal): `"\uFEFF" + csv` and
-    `` `${""}\uFEFFx` `` are silent. A top-level string goes out as a `text/plain` body that
+    is read part by part, in order: a template's quasis and substitutions, `+`, both branches
+    of `? :` and both sides of `&&`/`||`/`??` (each from the same point), the last item of `,`,
+    an array literal's elements (`join`, each from the same point), and wrappers. No literal
+    text may hold a lone surrogate. None may start with U+FEFF while every part before it may
+    be empty (an empty text, a branch, an operand that is no literal): `"\uFEFF" + csv`,
+    `` `${""}\uFEFFx` ``, `` `${"\uFEFF"}x` ``, `"" + (n ? "\uFEFF" : "") + "x"` and
+    `["\uFEFF"] + "x"` are silent. An object literal or an array spread there is refused. A top-level string goes out as a `text/plain` body that
     the client reads as UTF-8, which drops a leading U+FEFF and turns a lone surrogate into
-    U+FFFD. The residual is a substitution or an operand that is no literal and brings one in,
-    such as a parameter's string that starts with U+FEFF;
+    U+FFFD. The residual is an operand that is no literal (an identifier, a call, a member)
+    and brings one in, such as a parameter's string that starts with U+FEFF;
   - the results of unary, binary and update operators;
   - unbound `undefined`, `NaN` and `Infinity`;
   - array literals whose every element qualifies (holes too, no spread);
@@ -89,10 +95,14 @@ configured, as the table shows, so the message makes no claim about the server's
     arguments, an async iterable: the server decodes these into values it does not encode
     back (probed). A user codec's plugin that decodes objects carrying their own methods is
     residual too. An inert read runs a built-in prototype's `valueOf`, `toString` or
-    `Symbol.toPrimitive` on the argument (`x > 1`, `` `${x}` ``, `k in x`), so a parameter is
-    accepted only where the module writes through no built-in prototype
-    (`CheckCx::intrinsics`, F4: such a write touches every group). A replacement in another
-    module is the unseen caller's premise, as a replaced `toJSON` already breaks any result.
+    `Symbol.toPrimitive` (or an array's `join`) on the argument (`x > 1`, `` `${x}` ``,
+    `k in x`). So a parameter is accepted only where the module writes through no built-in
+    prototype, writes no `join`, and writes no member named `toString` or `valueOf` on any
+    receiver nor a key it does not spell (`CheckCx::intrinsics`, F4: `ObjectStatics` and
+    `ArrayProto` intact, `conversions_written` false). The last covers a prototype reached
+    through reflection (`Reflect.get(Array, "prototype")`, `__lookupGetter__("__proto__")`),
+    which touches no F4 group (#290). A replacement in another module is the unseen caller's
+    premise, as a replaced `toJSON` already breaks any result.
 
   Anything else is silent: a function, a class, a call, `new`, a member, `this`, a regular
   expression, any other binding (a local or an import may hold a function), and a getter

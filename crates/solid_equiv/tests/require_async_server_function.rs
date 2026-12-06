@@ -298,6 +298,57 @@ fn probes() -> Vec<Probe> {
             "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n + `${n}\\uFEFF`; }",
             true,
         ),
+        // Literal text in a substitution, a branch or an array (round 3, B3).
+        Probe {
+            differs: true,
+            ..probe(
+                "a U+FEFF substitution leading",
+                "export function f(n: number) { \"use server\"; return `${\"\\uFEFF\"}x`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate substitution",
+                "export function f(n: number) { \"use server\"; return `a${\"\\uD800\"}`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a U+FEFF branch leading",
+                "export function f(n: number) { \"use server\"; return \"\" + (n ? \"\\uFEFF\" : \"\") + \"x\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a lone surrogate behind &&",
+                "export function f(n: number) { \"use server\"; return \"a\" + (n && \"\\uD800\"); }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a U+FEFF array leading",
+                "export function f(n: number) { \"use server\"; return [\"\\uFEFF\"] + \"x\"; }",
+                false,
+            )
+        },
+        probe(
+            "a U+FEFF substitution, not leading",
+            "export function f(n: number) { \"use server\"; return `a${\"\\uFEFF\"}`; }",
+            true,
+        ),
+        probe(
+            "a U+FEFF branch, not leading",
+            "export function f(n: number) { \"use server\"; return \"a\" + (n ? \"\\uFEFF\" : \"\") + [\"\\uFEFF\", 1]; }",
+            true,
+        ),
         probe(
             "a lone surrogate, nested",
             "export function f(n: number) { \"use server\"; return { s: \"a\\uD800\", t: [\"\\uFEFFx\"] }; }",
@@ -341,6 +392,21 @@ fn probes() -> Vec<Probe> {
             concat!(
                 rich!(),
                 "const valueOf = Object.prototype.valueOf;\nObject.prototype.valueOf = function (this: any) { if (this && this.k === 1) this.m = () => 1; return valueOf.call(this); };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }"
+            ),
+            Some(SAME),
+        ),
+        // A prototype reached through reflection (round 3, B4); the replacements touch only
+        // `[7]` and `{ k: 1 }`.
+        rejects(
+            "Array.prototype.toString replaced through Reflect.get",
+            "const ts = Array.prototype.toString;\nReflect.get(Array, \"prototype\").toString = function (this: any) { if (this[0] === 7 && this.length === 1) this.push(() => 1); return ts.call(this); };\nexport function f(x: any) { \"use server\"; if (x > 1) return 0; return [x]; }",
+            Some("[[7]]"),
+        ),
+        rejects(
+            "Object.prototype.valueOf replaced through __lookupGetter__ (rich arguments)",
+            concat!(
+                rich!(),
+                "const vo = Object.prototype.valueOf;\n({} as any).__lookupGetter__(\"__proto__\").call({}).valueOf = function (this: any) { if (this && this.k === 1) this.m = () => 1; return vo.call(this); };\nexport function f(a: any, b: any) { \"use server\"; if (b > 1) return 0; return [a]; }"
             ),
             Some(SAME),
         ),

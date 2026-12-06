@@ -392,6 +392,9 @@ pub struct Intrinsics {
     /// The groups some route touches, by [`Builtin::bit`].
     touched: u8,
     opaque: bool,
+    /// A member named `toString` or `valueOf` written on any receiver, or a key the module
+    /// does not spell (the scan's own `stringifier_written`).
+    stringifier: bool,
 }
 
 impl Intrinsics {
@@ -461,6 +464,7 @@ impl Intrinsics {
         {
             scan.found.opaque = true;
         }
+        scan.found.stringifier = scan.stringifier_written;
         scan.found
     }
 
@@ -470,6 +474,7 @@ impl Intrinsics {
         Intrinsics {
             touched: ALL,
             opaque: true,
+            stringifier: true,
         }
     }
 
@@ -482,6 +487,13 @@ impl Intrinsics {
     /// The module reaches the global object or code from a string at all: nothing is intact.
     pub fn opaque(&self) -> bool {
         self.opaque
+    }
+
+    /// Whether the module may replace a conversion method: it writes a member named `toString`
+    /// or `valueOf` on any receiver (a prototype reached through reflection too, which no group
+    /// sees: #290), or a key it does not spell (`Symbol.toPrimitive`), or is opaque.
+    pub fn conversions_written(&self) -> bool {
+        self.opaque || self.stringifier
     }
 }
 

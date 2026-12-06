@@ -44,9 +44,11 @@
 //! async iterable, which the server decodes into a value it does not encode back (probed), and
 //! a user codec's plugin that decodes objects carrying their own methods. An inert read runs a
 //! built-in prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on the argument: a
-//! parameter is accepted only where the module writes through no built-in prototype
-//! (`CheckCx::intrinsics`, F4: such a write touches every group; a replacement elsewhere is the
-//! unseen caller's premise, as a replaced `toJSON` already breaks any result).
+//! parameter is accepted only where the module writes through no built-in prototype, no `join`
+//! and no member named `toString` or `valueOf` on any receiver (`CheckCx::intrinsics`, F4:
+//! `ObjectStatics` and `ArrayProto` intact, `conversions_written` false; the last covers a
+//! prototype reached through reflection, #290). A replacement elsewhere is the unseen caller's
+//! premise, as a replaced `toJSON` already breaks any result.
 //!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
 //! it rejects a `return 1` whose expected return type is a Promise (TS2322). The rule reports
@@ -136,15 +138,20 @@ impl Check for RequireAsyncServerFunction {
             find.heads
         };
         // A returned parameter's inert reads run the built-in prototypes' `valueOf`/`toString`/
-        // `Symbol.toPrimitive` (`x > 1`, `` `${x}` ``, `k in x`): a module that writes through a
-        // built-in prototype touches every F4 group (`Intrinsics`, route 5), so any group intact
-        // proves them its own. Asked only for such a head.
+        // `join`/`Symbol.toPrimitive` (`x > 1`, `` `${x}` ``, `k in x`): the module must write
+        // through no built-in prototype (F4's route 5 touches every group), no `join` (the
+        // array group), and no member named `toString` or `valueOf` on any receiver nor a key it
+        // does not spell (a prototype reached through reflection touches no group, #290).
+        // Asked only for such a head.
         let mut intact = None;
         for (head, params) in heads {
             if params
                 && !*intact.get_or_insert_with(|| {
-                    cx.intrinsics()
-                        .intact(solid_semantic::intrinsics::Builtin::ObjectStatics)
+                    use solid_semantic::intrinsics::Builtin;
+                    let intrinsics = cx.intrinsics();
+                    intrinsics.intact(Builtin::ObjectStatics)
+                        && intrinsics.intact(Builtin::ArrayProto)
+                        && !intrinsics.conversions_written()
                 })
             {
                 continue;
