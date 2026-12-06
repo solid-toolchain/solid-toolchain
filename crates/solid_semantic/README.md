@@ -179,6 +179,21 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   outside the module may run it). `solid_check`
   exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
   (no reverse query over importers).
+  And `intrinsics` (`Intrinsics::find`, F4; no rule reads it yet): whether the module may
+  replace or observe a group of built-ins (`Builtin::{Timer, Listener, ArrayProto,
+  FunctionProto, ObjectStatics, Dom}`). `intact(group)` holds unless the module visibly writes
+  or shadows one of the group's globals, writes one of its names as a member on any receiver
+  (or a subclass defines it), writes a computed member or calls `Object.assign` and its kin on
+  anything but a fresh literal, holds one of those writers other than as a direct callee
+  (`const d = Object.defineProperty`, `.call`, `.bind`), holds `Object`, `Reflect` or a
+  built-in prototype as a value, or (timers) names a canceller or writes or holds `Promise`, or
+  (the DOM) names an observer or a custom element. `opaque()` (nothing intact): the module
+  reaches the global object (`globalThis`, `window`, `defaultView`, `Function`, `eval`,
+  `.constructor`, sloppy `this`, `with`, ...; a destructuring key counts as a member) or runs
+  code from a string (markup sinks, a string handler, `setTimeout` held other than as a direct
+  callee or given anything but a function it proves, a `javascript:` URL, an unspelled
+  navigation, an `import()` it does not spell). `CheckCx::intrinsics` caches it. A replacement in another module, or by fake timers, is the
+  unseen caller's premise. One walk and one pass over the symbols.
   And `values` (`Values::find`, FACTS.md C: constants, folded once): what JavaScript computes
   for an expression at compile time, `Value::{Known, OneOf, Dynamic(Source), Unknown}`. One walk
   translates every `const` initializer into a small owned form (the foldable shapes only), and

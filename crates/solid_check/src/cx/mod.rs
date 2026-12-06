@@ -15,6 +15,7 @@ mod forwarded;
 mod guards;
 mod host;
 mod imports;
+mod intrinsics;
 mod literal_consts;
 mod modes;
 mod origins;
@@ -63,6 +64,7 @@ pub struct Shared {
     styles: styles::Cells,
     rerendered: components::Cells,
     calls: calls::Cells,
+    intrinsics: intrinsics::Cells,
     types: types::Cells,
     values: values::Cells,
     depth: depth::Cells,

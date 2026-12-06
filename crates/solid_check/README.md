@@ -112,7 +112,10 @@ what guarantees a check is read-only.
   asks it beside the call graph. `CheckCx::standard_prototypes()` (`cx/prototypes.rs`):
   `Err(Extended::Named)` when the source names a prototype (`prototype`, `getPrototypeOf`,
   `setPrototypeOf`, `__proto__`): the evidence, inside the module, against the premise that
-  `Object.prototype` defines nothing a fact calls absent.
+  `Object.prototype` defines nothing a fact calls absent. `CheckCx::intrinsics()`
+  (`cx/intrinsics.rs`, a cell; no rule reads it yet): F4, `solid_semantic::intrinsics`, which
+  built-in groups the module may replace or observe and whether it is opaque; a module too
+  deep to walk is `Intrinsics::unknown()` (nothing intact).
 - `fix::remove_property(module, properties, index, plain)`: an object literal's property with
   the comma that separates it (its own comma when it has one, else the one before it unless a
   comment stands between, which then stays as a trailing comma), under the same comment
