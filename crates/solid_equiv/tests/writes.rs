@@ -1646,6 +1646,103 @@ fn consumers() -> Vec<Consumer> {
             false,
             Some(false),
         ),
+        // The review of F2-a's runtime rows (`opus-f2a-returned-conditional.md`).
+        cro(
+            "cro: a returned `&&`, a microtask",
+            final_pair(
+                "b()",
+                "queueMicrotask(() => setB(true));",
+                "open() && <b>yes</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `?:` against `0`",
+            final_pair(
+                "b()",
+                "",
+                "open() ? 0 : <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a nested `?:`, the selected branch nested",
+            final_pair(
+                "b()",
+                "",
+                "open() ? <i>yes</i> : open() ? null : <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: `0 && …`, a timer",
+            {
+                let (a, b) =
+                    final_pair("b()", "setTimeout(() => setB(1));", "open() && <b>yes</b>");
+                let start = |side: String| side.replace("createSignal(false)", "createSignal(0)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: `'' && …`, a timer",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "setTimeout(() => setB('x'));",
+                    "open() && <b>yes</b>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal('')");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `?:` against text",
+            final_pair(
+                "b()",
+                "",
+                "open() ? 'yes' : <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        // The review's finding: `1 && …` written `0` (reported, the fragment fix only), and its
+        // boolean twin (both fixes): `and_fixes_render_what_the_expression_means`.
+        cro(
+            "cro: `1 && …` written `0`",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() && <b id=\"t\" onClick={() => setB(0)}>yes</b>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal(1)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: `true && …` written `false`",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() && <b id=\"t\" onClick={() => setB(false)}>yes</b>",
+                );
+                let start =
+                    |side: String| side.replace("createSignal(false)", "createSignal(true)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
         // The fix reproduction's `Choice` (`crates/solid_fuzz/fixes/`), as written there.
         cro(
             "cro: the reproduction's final conditional",
@@ -1940,6 +2037,193 @@ fn consumers_hold_at_runtime() {
             "{} | {} | reported {reported} | stale (client, hydrate, rehydrate) x (prod, dev) {verdicts:?}",
             probe.name, probe.rule
         ));
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The fixes `rule` offers on `source` (each suggestion applied alone): its message and the
+/// fixed source.
+fn rule_fixes(source: &str, rule: &str) -> Vec<(String, String)> {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        effect_wrapper: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(rule).expect("the rule");
+    let diagnostics = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(check, Severity::Warning)],
+    );
+    diagnostics
+        .iter()
+        .flat_map(|diagnostic| &diagnostic.suggestions)
+        .map(|suggestion| {
+            let mut fixed = source.to_owned();
+            let mut edits: Vec<_> = suggestion.edits.iter().collect();
+            edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
+            for edit in edits {
+                fixed.replace_range(
+                    edit.span.start as usize..edit.span.end as usize,
+                    &edit.replacement,
+                );
+            }
+            (suggestion.message.clone(), fixed)
+        })
+        .collect()
+}
+
+/// The review of F2-a: `components-return-once`'s `<Show>` fix for a returned `left && right`
+/// must render what the expression means (its fragment fix, `<>{left && right}</>`) after
+/// every change, not only at first: `{0 && x}` renders `0` where `<Show when={0}>` renders
+/// nothing, a difference the fix check's first-render contract does not see. Each row: the
+/// module (after [`HEADER`]), whether the rule offers `<Show>`, and the left and right as a
+/// hand-written `<Show>` would use them. Every offered fix renders what the fragment renders
+/// before and after the click, in all six builds; a hand-written `<Show>` differs from it
+/// after the click exactly where the rule withholds the fix.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn and_fixes_render_what_the_expression_means() {
+    let module = |first: &str, write: &str, accessor: &str, left: &str| {
+        format!(
+            "export function App() {{\nconst [b, setB] = createSignal({first});\nconst open = () => {accessor};\nreturn {left} && <b id=\"t\" onClick={{() => setB({write})}}>yes</b>;\n}}"
+        )
+    };
+    let right = "<b id=\"t\" onClick={() => setB(WRITE)}>yes</b>";
+    // (name, first literal, written literal, accessor body, left, Show offered)
+    let rows = [
+        (
+            "the review's input: `1`, written `0`",
+            "1",
+            "0",
+            "b()",
+            "open()",
+            false,
+        ),
+        (
+            "twin: `true`, written `false`",
+            "true",
+            "false",
+            "b()",
+            "open()",
+            true,
+        ),
+        (
+            "a direct read: `1`, written `0`",
+            "1",
+            "0",
+            "b()",
+            "b()",
+            false,
+        ),
+        (
+            "twin: a direct read of `true`",
+            "true",
+            "false",
+            "b()",
+            "b()",
+            true,
+        ),
+        (
+            "the accessor negates",
+            "false",
+            "true",
+            "!b()",
+            "open()",
+            true,
+        ),
+        ("a comparison", "1", "0", "b()", "b() > 0", true),
+    ];
+    let mut prepared: Vec<(String, String, &str)> = Vec::new();
+    let mut layout = Vec::new();
+    let mut failures = Vec::new();
+    for (name, first, write, accessor, left, show) in rows {
+        let source = format!("{HEADER}{}", module(first, write, accessor, left));
+        let fixes = rule_fixes(&source, CRO);
+        let offered = fixes.iter().any(|(message, _)| message.contains("<Show>"));
+        if offered != show {
+            failures.push(format!("{name}: <Show> offered {offered}, declared {show}"));
+        }
+        let Some((_, fragment)) = fixes
+            .iter()
+            .find(|(message, _)| message.contains("fragment"))
+        else {
+            failures.push(format!("{name}: no fragment fix: {fixes:?}"));
+            continue;
+        };
+        let hand = source.replace(
+            &format!("return {left} && {};", right.replace("WRITE", write)),
+            &format!(
+                "return <Show when={{{left}}}>{}</Show>;",
+                right.replace("WRITE", write)
+            ),
+        );
+        assert_ne!(hand, source, "{name}: the hand-written <Show>");
+        let start = prepared.len();
+        prepared.push((format!("{name}: fragment"), fragment.clone(), "{}"));
+        prepared.push((format!("{name}: hand-written <Show>"), hand, "{}"));
+        for (message, fixed) in fixes
+            .iter()
+            .filter(|(message, _)| !message.contains("fragment"))
+        {
+            prepared.push((format!("{name}: {message}"), fixed.clone(), "{}"));
+        }
+        layout.push((name, show, start, prepared.len()));
+    }
+    let ran = run_with(&prepared, true);
+    let builds = |index: usize| &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+    let text = |marks: &[String]| {
+        (
+            mark(marks, "before:").map(str::to_owned),
+            mark(marks, "after:").map(str::to_owned),
+        )
+    };
+    let mut table = Vec::new();
+    for (name, show, start, end) in layout {
+        let fragment = builds(start);
+        let mut hand_differs = Vec::new();
+        for (index, (label, _, _)) in prepared.iter().enumerate().take(end).skip(start + 1) {
+            for (reference, other) in fragment.iter().zip(builds(index)) {
+                for (a, b) in [
+                    (&reference.client, &other.client),
+                    (&reference.hydrate, &other.hydrate),
+                    (&reference.rehydrate, &other.rehydrate),
+                ] {
+                    let same = text(a) == text(b);
+                    if index == start + 1 {
+                        hand_differs.push(!same);
+                    } else if !same {
+                        failures.push(format!(
+                            "{}: renders {:?}, the fragment {:?}",
+                            label,
+                            text(b),
+                            text(a)
+                        ));
+                    }
+                }
+            }
+        }
+        // The hand-written `<Show>` differs in every build exactly where the fix is withheld.
+        if hand_differs.contains(&show) {
+            failures.push(format!(
+                "{name}: hand-written <Show> differs {hand_differs:?}, <Show> offered {show}"
+            ));
+        }
+        table.push(format!("{name} | <Show> offered {show} | hand-written <Show> differs after the click {hand_differs:?}"));
     }
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -1504,24 +1504,32 @@ pub struct Range {
     pub finite: bool,
     /// Every value is the number `+0`.
     pub zero: bool,
+    /// Every falsy value is `false` or `null`, which render nothing as a JSX child: never `0`
+    /// or `""`, which render text (a literal written as such is never `NaN` or `-0`).
+    pub blank: bool,
 }
 
 impl Range {
     /// What a primitive literal written as such holds (no parentheses), alone.
     pub fn literal(expression: &Expression<'_>) -> Option<Range> {
-        let (truthy, nullish, finite, zero) = match expression {
-            Expression::BooleanLiteral(literal) => (literal.value, false, false, false),
+        let (truthy, nullish, finite, zero, blank) = match expression {
+            Expression::BooleanLiteral(literal) => (literal.value, false, false, false, true),
             Expression::NumericLiteral(literal) => {
                 let value = literal.value;
+                let truthy = value != 0.0 && !value.is_nan();
                 (
-                    value != 0.0 && !value.is_nan(),
+                    truthy,
                     false,
                     value.is_finite() && value >= 0.0 && value.is_sign_positive(),
                     value == 0.0 && value.is_sign_positive(),
+                    truthy,
                 )
             }
-            Expression::StringLiteral(literal) => (!literal.value.is_empty(), false, false, false),
-            Expression::NullLiteral(_) => (false, true, false, false),
+            Expression::StringLiteral(literal) => {
+                let truthy = !literal.value.is_empty();
+                (truthy, false, false, false, truthy)
+            }
+            Expression::NullLiteral(_) => (false, true, false, false, true),
             _ => return None,
         };
         Some(Range {
@@ -1529,6 +1537,7 @@ impl Range {
             nullish: Some(nullish),
             finite,
             zero,
+            blank,
         })
     }
 
@@ -1540,6 +1549,7 @@ impl Range {
             nullish: shared(self.nullish, other.nullish),
             finite: self.finite && other.finite,
             zero: self.zero && other.zero,
+            blank: self.blank && other.blank,
         }
     }
 

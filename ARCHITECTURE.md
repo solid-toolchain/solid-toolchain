@@ -534,7 +534,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns (the
   first such statement at the top of the body). Fixed with `<Show>` (`<Show
   when={!(t)}>` for an empty
-  consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
+  consequent; for `a && b` only where `a` renders nothing whenever it is falsy: a boolean,
+  `!`, a comparison, `Boolean(x)`, or a source none of whose literals is `0` or `""`,
+  `Range::blank`, directly or through a derived accessor, since `{0 && x}` renders `0` where
+  `<Show when={0}>` renders nothing), `<Switch>`/`<Match>` for a chain, when those names are
+  the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
   `import { Show as When }`, is written instead: `CheckCx::built_ins_for_fix`) and every

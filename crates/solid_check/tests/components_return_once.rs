@@ -107,12 +107,22 @@ fn nested_ternary_to_switch() {
 
 #[test]
 fn logical() {
+    // `<Show>` for `&&` only where the left renders nothing whenever it is falsy: `{0 && x}`
+    // renders `0`, `<Show when={0}>` nothing. A prop may be `0` or `""`: the fragment only.
     let source =
         "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }";
     let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 0),
-        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
+        "export function A(props) { return <>{props.open && <dialog>{props.children}</dialog>}</>; }"
+    );
+    let source =
+        "export function A(props) { return !props.closed && <dialog>{props.children}</dialog>; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!props.closed}><dialog>{props.children}</dialog></Show>; }"
     );
     let source = "export function A(props) { return props.content || <Empty />; }";
     let diagnostics = check(RULE, source);
@@ -292,8 +302,8 @@ fn a_branch_reading_what_the_condition_narrows_keeps_the_fragment() {
     // may narrow `s.a`, not `s`).
     for (source, show) in [
         (
-            "export function A(props) { return props.open && <dialog>{props.children}</dialog>; }",
-            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }",
+            "export function A(props) { return !!props.open && <dialog>{props.children}</dialog>; }",
+            "import { Show } from \"solid-js\";\nexport function A(props) { return <Show when={!!props.open}><dialog>{props.children}</dialog></Show>; }",
         ),
         (
             "export function A(props) { return !props.post() ? <p /> : <h2>{props.post().title}</h2>; }",
@@ -2569,4 +2579,46 @@ fn returned_conditionals_cost_linear_time() {
         chain,
         |source| check(RULE, source).len(),
     );
+}
+
+/// The review of F2-a: `<Show when={left}>right</Show>` for a returned `left && right` only
+/// where `left` renders nothing whenever it is falsy (a boolean, or a source none of whose
+/// literals is `0` or `""`: `Range::blank`): `{0 && x}` renders `0`, `<Show when={0}>`
+/// nothing. The fragment fix always. Plain sources (the fix and delta gates read them);
+/// runtime: `solid_equiv` `writes` `and_fixes_render_what_the_expression_means`.
+#[test]
+fn the_and_show_fix_only_where_falsy_renders_nothing() {
+    const REVIEW: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(1);\nconst open = () => b();\nreturn open() && <b onClick={() => setB(0)}>yes</b>;\n}\n";
+    const REVIEW_BOOLEAN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(true);\nconst open = () => b();\nreturn open() && <b onClick={() => setB(false)}>yes</b>;\n}\n";
+    const DIRECT_NUMBER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(1);\nreturn b() && <b onClick={() => setB(0)}>yes</b>;\n}\n";
+    const DIRECT_BOOLEAN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(true);\nreturn b() && <b onClick={() => setB(false)}>yes</b>;\n}\n";
+    const EMPTY_STRING: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal('a');\nreturn b() && <b onClick={() => setB('')}>yes</b>;\n}\n";
+    const NEGATED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => !b();\nreturn open() && <b onClick={() => setB(true)}>yes</b>;\n}\n";
+    const COMPARED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(1);\nreturn b() > 0 && <b onClick={() => setB(0)}>yes</b>;\n}\n";
+    for (source, show) in [
+        (REVIEW, false),
+        (REVIEW_BOOLEAN, true),
+        (DIRECT_NUMBER, false),
+        (DIRECT_BOOLEAN, true),
+        (EMPTY_STRING, false),
+        (NEGATED, true),
+        (COMPARED, true),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let messages: Vec<&str> = diagnostics[0]
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.message.as_str())
+            .collect();
+        assert_eq!(
+            messages.iter().any(|message| message.contains("<Show>")),
+            show,
+            "{source}: {messages:?}"
+        );
+        assert!(
+            messages.iter().any(|message| message.contains("fragment")),
+            "{source}: {messages:?}"
+        );
+    }
 }

@@ -8,8 +8,8 @@
 //! `switch` whose discriminant is one, against a `case`; a loop whose test or iterated value is
 //! one, but a `do … while`'s first pass and a loop over an array literal run whatever they
 //! hold); a final `return cond ? a : b`, `return cond && a` or `return a || b` whose first test
-//! (the logical's left) is one (TypeScript's wrappers aside: `return (c ? a : b) as T`). A condition changes when it reads, whenever it is evaluated, a
-//! source that changes (the evaluation fact's certain slot, `Slots::certain`: an accessor's call, a store's
+//! (the logical's left) is one (TypeScript's wrappers aside: `return (c ? a : b) as T`). A
+//! condition changes when it reads, whenever it is evaluated, a source that changes (the evaluation fact's certain slot, `Slots::certain`: an accessor's call, a store's
 //! member, whose writer the module shows, a memo's whose value `Timing::changes` shows changes,
 //! not one that re-runs to the same value, #149; through a proven `untrack(fn)` too, read once
 //! there), or, under the props premise (Solid's contract: a parent may pass any prop as a
@@ -65,7 +65,9 @@
 //! (`docs/rules/listing/components-return-once.md`, `signal_writes` `*-disposed-child`).
 //!
 //! The fixes move the condition into JSX: always a fragment around it (`<>{cond ? a : b}</>`,
-//! same rendering, now reactive), and `<Show>` or `<Switch>`/`<Match>` when those names can
+//! same rendering, now reactive), and `<Show>` (for `a && b` only where `a` renders nothing
+//! whenever it is falsy, [`Scan::blank_when_falsy`]: `{0 && x}` renders `0`, `<Show when={0}>`
+//! nothing) or `<Switch>`/`<Match>` when those names can
 //! render the runtime's built-ins there (`CheckCx::built_ins_for_fix`: the fix imports one the
 //! file does not, so TypeScript resolves it too) and every branch they make a child is never a
 //! function ([`never_function`]: a function child is a render callback, called with the
@@ -332,8 +334,9 @@ impl<'a> Scan<'_, '_, 'a> {
             .map(|via| via != Via::Timer)
     }
 
-    /// The way the write runs, where fact F2 proves the final `return`'s choice stale (`CheckCx::flips_choice`,
-    /// `solid_semantic::writes::Returned`): `test`, its conditional's first test or its
+    /// The way the write runs, where fact F2 proves the final `return`'s choice stale
+    /// (`CheckCx::flips_choice`, `solid_semantic::writes::Returned`): `test`, its
+    /// conditional's first test or its
     /// logical's left, calls a plain signal's getter, or a derived accessor reading one
     /// (`Slots::derived`, fact C7), through `!`; F2 proves a write of the other truthiness
     /// commits after the run read it, and a run would then return another value from this
@@ -606,10 +609,15 @@ impl<'a> Scan<'_, '_, 'a> {
         suggestions
     }
 
+    /// The fixes of a final `return left && right` or `left || right`: always the fragment;
+    /// `<Show when={left}>right</Show>` for `&&` only where `left` renders nothing whenever it
+    /// is falsy ([`Scan::blank_when_falsy`]): `{0 && x}` renders `0` (and `""` a text node),
+    /// where `<Show when={0}>` renders nothing.
     fn logical(&self, logical: &LogicalExpression<'a>, scope: Option<ScopeId>) -> Vec<Suggestion> {
         let mut suggestions = Vec::new();
         if logical.operator == LogicalOperator::And
             && never_function(&logical.right)
+            && self.blank_when_falsy(&logical.left)
             && !narrowed_in(
                 self.cx,
                 &self.props,
@@ -634,6 +642,97 @@ impl<'a> Scan<'_, '_, 'a> {
         }
         suggestions.push(self.fragment_of(logical.span));
         suggestions
+    }
+
+    /// Whether every falsy value `expression` can take renders nothing as a JSX child
+    /// (`false`, `null`, `undefined`; never `0`, `-0`, `0n`, `NaN` or `""`): a boolean (`!`, a
+    /// comparison, `in`, `instanceof`, `Boolean(x)` of the global, a boolean literal), `null`,
+    /// a call with no argument of a source whose every value is a primitive literal none of
+    /// which is `0` or `""` (`Calls::range`, `Range::blank`: a signal's first literal and every
+    /// write's, a memo's), or of one of the component's derived accessors (a `const` arrow with
+    /// no parameter and an expression body, written at the top of its body) whose body is one
+    /// (followed once). TypeScript's wrappers aside. Anything else may be `0` or `""`.
+    fn blank_when_falsy(&self, expression: &Expression<'a>) -> bool {
+        let cx = self.cx;
+        let scoping = &cx.facts.scoping;
+        let mut node = expression;
+        for _ in 0..2 {
+            node = super::unwrap_ts(node);
+            match node {
+                Expression::UnaryExpression(unary)
+                    if unary.operator == oxc_syntax::operator::UnaryOperator::LogicalNot =>
+                {
+                    return true;
+                }
+                Expression::BinaryExpression(binary) => {
+                    return binary.operator.is_equality()
+                        || binary.operator.is_compare()
+                        || matches!(
+                            binary.operator,
+                            BinaryOperator::In | BinaryOperator::Instanceof
+                        );
+                }
+                Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => return true,
+                Expression::CallExpression(call) if !call.optional => {
+                    let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
+                        return false;
+                    };
+                    let symbol = callee
+                        .reference_id
+                        .get()
+                        .and_then(|reference| scoping.get_reference(reference).symbol_id());
+                    let Some(symbol) = symbol else {
+                        return callee.name == "Boolean"
+                            && matches!(call.arguments.as_slice(), [argument] if argument.as_expression().is_some());
+                    };
+                    if !call.arguments.is_empty() {
+                        return false;
+                    }
+                    if let Some(range) = cx.calls().range(symbol) {
+                        return range.blank;
+                    }
+                    let Some(body) = self.accessor_body(symbol) else {
+                        return false;
+                    };
+                    node = body;
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The body of the component's derived accessor bound to `symbol`: a `const` declarator at
+    /// the top of the component's body whose initializer is an arrow with no parameter, not
+    /// `async`, with an expression body.
+    fn accessor_body(&self, symbol: SymbolId) -> Option<&Expression<'a>> {
+        self.body.iter().find_map(|statement| {
+            solid_kernel::work::tick();
+            let Statement::VariableDeclaration(declaration) = statement else {
+                return None;
+            };
+            if declaration.kind != VariableDeclarationKind::Const {
+                return None;
+            }
+            declaration.declarations.iter().find_map(|declarator| {
+                let BindingPattern::BindingIdentifier(binding) = &declarator.id else {
+                    return None;
+                };
+                if binding.symbol_id.get() != Some(symbol) {
+                    return None;
+                }
+                match declarator.init.as_ref().map(super::unwrap_ts) {
+                    Some(Expression::ArrowFunctionExpression(arrow))
+                        if !arrow.r#async
+                            && arrow.params.items.is_empty()
+                            && arrow.params.rest.is_none() =>
+                    {
+                        arrow.get_expression()
+                    }
+                    _ => None,
+                }
+            })
+        })
     }
 
     fn fragment_of(&self, span: Span) -> Suggestion {

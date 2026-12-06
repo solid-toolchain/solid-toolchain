@@ -118,8 +118,8 @@
 //! which `return` statement a run would enter, or which branch of it, while Solid 2.0.4 runs
 //! the component once. `Some(`[`Choice`]`)` with the flip, both `return`s and both values;
 //! `None` when the walk finds the same `return` and value, none, or one it cannot prove
-//! reached (the same `return` past the same branches is the first run's path, proven). Only the entry is proven: that the other
-//! `return`'s expression completes, or renders something different, is the consumer's to
+//! reached (the same `return` past the same branches is the first run's path, proven). Only
+//! the entry is proven: that the other `return`'s expression completes, or renders something different, is the consumer's to
 //! prove (C8's [`branches_differ`]). [`Writes::flips`] keeps its own question.
 //!
 //! **Residuals** (premises, by the owner's criterion: an unseen caller, page or module
