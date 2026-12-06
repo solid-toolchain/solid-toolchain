@@ -1,4 +1,4 @@
-//! Dead code (research D0–D2, ruling M): [`CheckCx::dead`].
+//! Dead code (research D0–D4, ruling M): [`CheckCx::dead`].
 //!
 //! Question: is the node at a span proven never to run in a build? Answer: `true` only where a
 //! fact proves it, in every build of that kind (development and production, hydratable or
@@ -29,26 +29,38 @@
 //!   top level is not read (solid-refresh may register it: its proxy runs a rendered component
 //!   in a memo, which catches). A module whose body never completes in a build makes the
 //!   functions it only exports never run there (`Modes::load`, the converse of ruling L).
+//! - **Slots a local component never reads** (D3, `Dead::unread`, [`CheckCx::prop_unread`]):
+//!   at a render site of a component whose code names every key of its props object it may
+//!   read (no parameter, an object pattern with static keys, or a parameter whose every use is
+//!   a static member read: C1's member-reads-only test), a prop or the children it never reads,
+//!   under D1's getter condition. Each site builds its own props object, which only the
+//!   component receives, so whether it escapes or is rendered elsewhere does not matter.
+//! - **An empty array's callback** (D4, `Dead::arrays`): a function literal given to `[].map`,
+//!   `[].forEach` and the other methods that call it only per element (`reduce` with an
+//!   initial value), where `Array.prototype` is intact in the module
+//!   ([`CheckCx::intrinsics`], F4).
 //! - **The call graph** (D0, `solid_semantic::called`): a function whose every way to run is a
 //!   site of the module that never runs, read on these answers, and in every module
 //!   (`Called::find_every`: a function with no site needs no `Never` elsewhere), where
 //!   [`CheckCx::reach`] reads it only in a module with a `Never`.
 //!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
-//! by the rules that adopt ruling M. The parts still to come (D3 a slot a local component
-//! never reads, D4 an empty array's callback) join here. D3 rests on the same condition as D1:
-//! a prop or child a component never reads is dead only where the transform puts it behind a
-//! getter; one passed as it is runs whether it is read or not.
+//! by the rules that adopt ruling M. Every part's `Never` feeds the call graph: a function
+//! whose only sites are in a dead getter or an empty array's callback never runs either.
 //!
 //! Cost: nothing until asked. On the first ask, two walks of the module (the first records
-//! which functions never return, the second reads literal control flow and every certain
-//! throw), and one pass of the call graph. A query is two binary searches.
+//! which functions never return, the second reads literal control flow, unread slots, empty
+//! arrays' callbacks and every certain throw), and one pass of the call graph; at the first
+//! local component element, one walk recording each function's parameters, then one pass per
+//! component over its parameter's uses; at the first empty array's callback, F4. A query is
+//! two binary searches.
 
 use std::cell::OnceCell;
 
 use solid_kernel::Span;
 use solid_semantic::called::Called;
 use solid_semantic::host::Build;
+use solid_semantic::intrinsics::Builtin;
 use solid_semantic::modes::{Dead, LiteralControl, Mode, Modes, Reach, Run};
 
 use crate::CheckCx;
@@ -115,6 +127,10 @@ impl CheckCx<'_, '_> {
                     let registered = registered(symbol) || registered(calls.canonical(symbol));
                     (!registered).then(|| calls.get(id).span.start)
                 };
+                // A local component's props it never reads (D3), and whether an empty array's
+                // methods are the built-ins (D4, F4), asked where the walk needs them.
+                let unread = |symbol, key: &str| self.prop_unread(symbol, key);
+                let arrays = || self.intrinsics().intact(Builtin::ArrayProto);
                 Some(Modes::find_dead(
                     &self.module.program,
                     &self.facts.scoping,
@@ -130,6 +146,8 @@ impl CheckCx<'_, '_> {
                             jsx: self.facts.jsx(),
                         }),
                         bound: &bound,
+                        unread: Some(&unread),
+                        arrays: Some(&arrays),
                     },
                 ))
             })

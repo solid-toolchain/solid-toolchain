@@ -32,6 +32,7 @@ mod snapshots;
 mod styles;
 mod templates;
 mod types;
+mod unread;
 mod update_reach;
 mod values;
 mod written;
@@ -64,6 +65,7 @@ pub struct Shared {
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     dead: dead::Cells,
+    unread: unread::Cells,
     origins: origins::Cells,
     server: server::Cells,
     styles: styles::Cells,
