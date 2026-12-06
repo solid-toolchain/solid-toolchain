@@ -2120,17 +2120,31 @@ fn both_questions_are_linear() {
     scaling::assert_linear("writes: repeated attributes", 256, repeated, |module| {
         ask(module)
     });
-    // One attribute of n `+` and comparisons, the read last: each operand walked once. Up to
-    // 16 terms: past the checker's depth gate (`MAX_PLANNED_DEPTH`) the call graph is opaque
-    // and F2 answers nothing, so the gate bounds the chain.
+    // n elements, each with a title of 8 `+` and comparisons, the read last: each operand
+    // walked once, its primitiveness found bottom-up in the same walk. Fixed-length chains:
+    // one chain's length is bounded by the checker's depth gate (`MAX_PLANNED_DEPTH`, past
+    // which F2 answers nothing), and its first 16 terms ramp F4's per-attribute fold up to its
+    // budget (`intrinsics::FOLD_BUDGET`, constant per attribute), which a growing single chain
+    // shows as curvature.
+    let chains = |n: usize| {
+        let terms: String = (0..8).map(|i| format!("\"{i}\" + ({i} < 1) + ")).collect();
+        let elements: String = (0..n)
+            .map(|_| format!("<p title={{{terms}(open() === false)}}>t</p>"))
+            .collect();
+        early(&format!(
+            "return <div>{elements}<button onClick={{() => setOpen(true)}}>x</button></div>;"
+        ))
+    };
+    assert_eq!(choice_letter(&chains(4)), ('L', false), "{}", chains(4));
+    scaling::assert_linear("writes: `+` chains", 64, chains, |module| ask(module));
+    // One chain as long as the depth gate lets F2 answer.
     let chain = |n: usize| {
         let terms: String = (0..n).map(|i| format!("\"{i}\" + ({i} < 1) + ")).collect();
         early(&format!(
             "return <button title={{{terms}(open() === false)}} onClick={{() => setOpen(true)}}>x</button>;"
         ))
     };
-    assert_eq!(choice_letter(&chain(16)), ('L', false), "{}", chain(16));
-    scaling::assert_linear("writes: a `+` chain", 4, chain, |module| ask(module));
+    assert_eq!(choice_letter(&chain(24)), ('L', false), "{}", chain(24));
 }
 
 /// n exported components, each with its signal and its listener, each asked both questions:
