@@ -648,6 +648,87 @@ fn reported_writes_throw_in_the_development_build() {
     assert!(ran_silent >= 8, "{ran_silent} silent writes ran");
 }
 
+/// A component given children (`<Kid>x</Kid>`): its closing tag is part of its element, so
+/// the component is rendered only by this module's tags and its setup is a proven pure scope
+/// (the call graph counted the closing tag as an escaping use before). Each case is a module of
+/// its own: (id, body, whether the rule reports the write, whether the development build
+/// throws there). The twins: the same component self-closing (reported, throws), and the
+/// same write to a signal created with `ownedWrite: true` (silent, runs).
+const CLOSING_TAGS: &[(&str, &str, bool, bool)] = &[
+    (
+        "children",
+        r#"const Kid = (props) => { __w("kid"), setN(1), __ok("kid"); return <p>{props.children}</p>; };
+const App = () => <div><Kid>x</Kid></div>;"#,
+        true,
+        true,
+    ),
+    (
+        "nested in itself",
+        r#"let depth = 0;
+const Kid = (props) => { if (depth++ === 1) { __w("kid"), setN(1), __ok("kid"); } return <p>{props.children}</p>; };
+const App = () => <div><Kid><Kid>x</Kid></Kid></div>;"#,
+        false,
+        true,
+    ),
+    (
+        "self-closing twin",
+        r#"const Kid = (props) => { __w("kid"), setN(1), __ok("kid"); return <p>{props.children}</p>; };
+const App = () => <div><Kid /></div>;"#,
+        true,
+        true,
+    ),
+    (
+        "ownedWrite twin",
+        r#"const [m, setM] = createSignal(0, { ownedWrite: true });
+const Kid = (props) => { __w("kid"), setM(1), __ok("kid"); return <p>{props.children}</p>; };
+const App = () => <div><Kid>x</Kid></div>;"#,
+        false,
+        false,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn closing_tags_in_the_development_build() {
+    let cases: Vec<(String, String)> = CLOSING_TAGS
+        .iter()
+        .map(|(id, body, ..)| {
+            (
+                (*id).to_owned(),
+                flagged(&format!("{HEADER}{body}\n{FOOTER}")),
+            )
+        })
+        .collect();
+    let ran = run_dev(&cases);
+    let mut failures = Vec::new();
+    for ((id, body, report, throws), ran) in CLOSING_TAGS.iter().zip(&ran) {
+        let checked = flagged(&format!("{HEADER}{body}\nconst root = <App />;\n"));
+        let reported = reported(&checked);
+        let hit = ran.hits.iter().any(|key| key == "kid");
+        let ok = ran.oks.iter().any(|key| key == "kid");
+        eprintln!(
+            "CLOSING | {id} | reports {reported:?} | hit {hit} ok {ok} | {:?}",
+            ran.errors
+        );
+        if reported
+            != (if *report {
+                vec!["kid".to_owned()]
+            } else {
+                vec![]
+            })
+        {
+            failures.push(format!("{id}: reports {reported:?}, declared {report}"));
+        }
+        if !hit || ok != !throws {
+            failures.push(format!(
+                "{id}: hit {hit}, ok {ok}, declared throws {throws} ({:?})",
+                ran.errors
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn the_prop_table_agrees_with_the_development_build() {

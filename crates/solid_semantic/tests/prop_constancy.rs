@@ -344,8 +344,7 @@ fn every_render_site_must_be_a_tag_of_this_module() {
             "never rendered",
             "function Label(props) { /*C*/ return <b>{props.text}</b>; }\nexport const App = () => null;",
         ),
-        // With a closing tag (the call graph counts its name as an escaping use, and keeps the
-        // first escape only): every other use is still seen.
+        // With a closing tag (part of its element, no use): every other use is still seen.
         (
             "closing tag, exported later",
             "function Label(props) { /*C*/ return <b>{props.text}</b>; }\nexport const App = () => <Label text=\"a\">t</Label>;\nexport { Label };",
@@ -627,10 +626,9 @@ export const App = (p) => <><icons.Close size={16} />{slot}</>;
 "#;
     let constant = "const icons = { Close: (p) => { /*C*/ return <svg width={p.size} />; } };";
     for (object, slot) in [
-        // A value not proven at one tag; a spread; children closing the tag.
+        // A value not proven at one tag; a spread.
         (constant, "<icons.Close size={p.size} />"),
         (constant, "<icons.Close size={v} {...p} />"),
-        (constant, "<icons.Close size={1}>x</icons.Close>"),
         // Rendered or run some other way, written, handed on, exported.
         (
             constant,
@@ -659,6 +657,16 @@ export const App = (p) => <><icons.Close size={16} />{slot}</>;
         let source = base.replace("{object}", object).replace("{slot}", slot);
         assert!(!prop(&source, "size").is_constant(), "{object} {slot}");
     }
+    // Given children: the closing tag is part of its element (one `createComponent`, no read
+    // of `icons` there), not a use that hands the object on.
+    let source = base
+        .replace("{object}", constant)
+        .replace("{slot}", "<icons.Close size={1}>x</icons.Close>");
+    assert_eq!(prop(&source, "size"), Constancy::Constant);
+    let source = base
+        .replace("{object}", constant)
+        .replace("{slot}", "<icons.Close size={p.size}>x</icons.Close>");
+    assert!(!prop(&source, "size").is_constant());
     // Never rendered: no site seen.
     let source = "const icons = { Close: (p) => { /*C*/ return <svg width={p.size} />; } };\nexport const App = () => null;";
     assert_eq!(unknown(prop(source, "size")), Some(Unproven::Sites));

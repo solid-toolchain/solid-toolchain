@@ -356,6 +356,41 @@ const EXECUTES: &[Probe] = &[
         "function Row() { S(a); return <i />; }\nconst view = <Row />;",
         &["a P P"],
     ),
+    // A component given children: its closing tag is part of the element (one
+    // `createComponent`), not a use that hands it on; twins a token apart never render it.
+    (
+        "a local component given children",
+        "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row>x</Row></div>; }",
+        &["a P P"],
+    ),
+    // Not proven, the same answers as the self-closing forms (`<Row children={<Row />} />`,
+    // `<Row children={((Row) => <Row />)(Other)} />`): a recall limit of F1 (a render site in
+    // the props of a component other than Solid's own) that closing tags do not change.
+    (
+        "a local component given children, nested in itself",
+        "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row><Row>x</Row></Row></div>; }",
+        &["a U U"],
+    ),
+    (
+        "a local component given children under a shadowing parameter",
+        "function Row(props) { S(a); return <i>{props.children}</i>; }\nfunction Other(props) { S(b); return <b>{props.children}</b>; }\nexport function App() { return <div><Row>{((Row) => <Row>x</Row>)(Other)}</Row></div>; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "a local component given children that call a function",
+        "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div><Row>{((n) => n)(1)}</Row></div>; }",
+        &["a P P"],
+    ),
+    (
+        "S3 a local component given children under <Show when={false}>",
+        "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <Show when={false}><Row>x</Row></Show>; }",
+        &["a U U"],
+    ),
+    (
+        "S3 a local component given children in a .map over []",
+        "function Row(props) { S(a); return <i>{props.children}</i>; }\nexport function App() { return <div>{[].map(() => <Row>x</Row>)}</div>; }",
+        &["a U U"],
+    ),
     (
         "a memo's and an effect's compute functions (the server proves the effect before `c` only where both halves return: its marker writes the module's binding, which a called function's proof does not vouch for)",
         "export function App() { createMemo(() => { S(a); return 1; }); createEffect(() => { S(b); }, () => {}); createRenderEffect(() => { S(c); }, () => {}); return <p />; }",
