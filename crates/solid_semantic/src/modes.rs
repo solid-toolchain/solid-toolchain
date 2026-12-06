@@ -135,6 +135,26 @@
 //! The answers are the parts' own: what a function written there calls is the call graph's
 //! ([`crate::called`] on these answers).
 //!
+//! **Slots a local component never reads** ([`Modes::find_dead`] with [`Dead::unread`] only,
+//! research D3). Under the same transform, for a component element with no spread attribute
+//! whose tag is a plain identifier, where the caller proves the component its binding always
+//! holds never reads the prop `key` of the props object a render site builds (`solid_check`'s
+//! `CheckCx::prop_unread`): its JSX children and `children` attribute (`key` `children`), and
+//! each other attribute but a namespaced one and `ref` (the transform applies a component's
+//! `ref` where the element is built), are parts never read, under the same getter condition: a
+//! dynamic value is dead, a function literal passed as it is has only its parameters and body
+//! dead, any other value runs where the element is built. Under SSR `hoistProps` (on by
+//! default) a getter reads the bindings it closes over off its props object, which the tag
+//! fills when it builds it: the values are read there, the getter's own code still never runs.
+//!
+//! **An empty array's callback** ([`Modes::find_dead`] with [`Dead::arrays`] only, research
+//! D4). A call of `every`, `filter`, `find`, `findIndex`, `findLast`, `findLastIndex`,
+//! `flatMap`, `forEach`, `map`, `some`, `sort` or `toSorted` (and `reduce` or `reduceRight`
+//! given an initial value: without one they throw) on an empty array literal (`[]`, through
+//! parentheses and TypeScript's wrappers; not a hole, `[,]`) never calls its first argument,
+//! given `Array.prototype` intact in the module (F4, the caller's): a function literal written
+//! there has its parameters and body dead, created and never called.
+//!
 //! **Certain throws** ([`Modes::find_dead`] only, research D2). A step that certainly throws
 //! ends the path like a `throw`: what follows it straight-line in its own function never runs,
 //! and the existing control flow says where that ends (a `catch` runs on a throw, as data; an
@@ -230,10 +250,49 @@ pub struct Dead<'a> {
     /// module that is not opaque); `None` for any other binding, and for one a pass may wrap
     /// (solid-refresh registers a top-level component in a development build).
     pub bound: Holds<'a>,
+    /// With `control` (research D3): whether the component a tag's binding always holds never
+    /// reads the prop `key` of the props object a render site builds for it (`None`: not read).
+    pub unread: Option<Unread<'a>>,
+    /// Whether `Array.prototype` is intact in this module (F4, research D4): asked at most
+    /// once, at the first empty array literal's method call given a function literal (`None`:
+    /// not read).
+    pub arrays: Option<&'a dyn Fn() -> bool>,
 }
 
 /// [`Dead::bound`].
 type Holds<'a> = &'a dyn Fn(SymbolId) -> Option<u32>;
+
+/// [`Dead::unread`].
+type Unread<'a> = &'a dyn Fn(SymbolId, &str) -> bool;
+
+/// What [`Modes::find_inner`] reads beyond the mode facts: literal control flow, certain
+/// throws, the slots a local component never reads and an empty array's callbacks.
+#[derive(Clone, Copy, Default)]
+struct Extra<'a> {
+    control: Option<LiteralControl<'a>>,
+    bound: Option<Holds<'a>>,
+    unread: Option<Unread<'a>>,
+    arrays: Option<&'a dyn Fn() -> bool>,
+}
+
+/// The methods of `Array.prototype` that call their function argument only for an element (or
+/// a pair of them, `sort`'s comparator) and never otherwise (research D4): on an empty array,
+/// never. `reduce` and `reduceRight` are read apart (only with an initial value: without one
+/// they throw).
+const PER_ELEMENT: [&str; 12] = [
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flatMap",
+    "forEach",
+    "map",
+    "some",
+    "sort",
+    "toSorted",
+];
 
 /// The certain throws a walk reads ([`Dead`]): the first walk records which functions never
 /// return, the second reads them at their calls.
@@ -508,7 +567,7 @@ impl Modes {
             values,
             outside,
             (env, dom),
-            (None, None),
+            Extra::default(),
         )
     }
 
@@ -532,7 +591,10 @@ impl Modes {
             values,
             outside,
             (env, ServerDom::Unknown),
-            (Some(control), None),
+            Extra {
+                control: Some(control),
+                ..Extra::default()
+            },
         )
     }
 
@@ -549,7 +611,8 @@ impl Modes {
         env: MetaEnv,
         dead: Dead<'_>,
     ) -> Modes {
-        let bound = (!crate::script::is_script(program)).then_some(dead.bound);
+        // In a classic script, nothing: a binding may be written by another script.
+        let module = !crate::script::is_script(program);
         Modes::find_inner(
             program,
             scoping,
@@ -557,7 +620,12 @@ impl Modes {
             values,
             outside,
             (env, ServerDom::Unknown),
-            (dead.control, bound),
+            Extra {
+                control: dead.control,
+                bound: module.then_some(dead.bound),
+                unread: dead.unread.filter(|_| module),
+                arrays: dead.arrays,
+            },
         )
     }
 
@@ -570,9 +638,15 @@ impl Modes {
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
         attested: (MetaEnv, ServerDom),
-        (control, binding): (Option<LiteralControl<'_>>, Option<Holds<'_>>),
+        extra: Extra<'_>,
     ) -> Modes {
         let (env, dom) = attested;
+        let Extra {
+            control,
+            bound: binding,
+            unread,
+            arrays,
+        } = extra;
         // The imports another module's `isServer` is re-exported to, asked once.
         let reexported: FxHashSet<SymbolId> = match outside {
             Some(outside) => imports
@@ -653,6 +727,9 @@ impl Modes {
             parts: Vec::new(),
             held: false,
             uncalled: None,
+            unread: control.and(unread),
+            arrays,
+            intact: None,
             heads: Vec::new(),
             entangled: flow.entangled,
             cuts: 0,
@@ -1493,6 +1570,9 @@ struct Control {
     callbacks: bool,
     /// A proven `Switch`: the `Match` elements written directly among its children are held.
     switch: bool,
+    /// A local component's element (research D3): the binding its tag names, whose component
+    /// [`Walk::unread`] answers for each attribute (its `children` are in `children`).
+    local: Option<SymbolId>,
 }
 
 /// The start of the function literal a JSX child or attribute holds (`{(row) => …}`), through
@@ -1559,8 +1639,15 @@ struct Walk<'s> {
     /// children.
     held: bool,
     /// The start of the function literal the walk enters next when it is never called (a
-    /// `<For each={[]}>`'s child).
+    /// `<For each={[]}>`'s child, an empty array's callback).
     uncalled: Option<u32>,
+    /// With `control`: whether the component a tag's binding holds never reads a prop
+    /// ([`Dead::unread`]).
+    unread: Option<Unread<'s>>,
+    /// Whether `Array.prototype` is intact ([`Dead::arrays`]); its answer, once asked, in
+    /// `intact`.
+    arrays: Option<&'s dyn Fn() -> bool>,
+    intact: Option<bool>,
     /// Each function's start and its body's ([`Modes::in_body`]).
     heads: Vec<(u32, u32)>,
     entangled: bool,
@@ -2043,6 +2130,72 @@ impl Walk<'_> {
         }
     }
 
+    /// What the element of a local component never reads (research D3, [`Dead::unread`]): its
+    /// tag a plain identifier naming a binding, with no spread attribute (checked by the
+    /// caller). Its `children` here, each other attribute where the walk meets it.
+    fn local_control(&self, element: &JSXElement<'_>) -> Control {
+        let Some(unread) = self.unread else {
+            return Control::default();
+        };
+        let name = &element.opening_element.name;
+        let JSXElementName::IdentifierReference(identifier) = name else {
+            return Control::default();
+        };
+        let Some(symbol) = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            .filter(|_| is_component_tag(name))
+        else {
+            return Control::default();
+        };
+        Control {
+            children: unread(symbol, "children"),
+            local: Some(symbol),
+            ..Control::default()
+        }
+    }
+
+    /// Whether `call` is a method of an empty array literal that never calls its function
+    /// argument there (research D4, [`PER_ELEMENT`]; `reduce` and `reduceRight` given an
+    /// initial value), given `Array.prototype` intact: the start of that argument, a function
+    /// literal.
+    fn empty_callback(&mut self, call: &CallExpression<'_>) -> Option<u32> {
+        let arrays = self.arrays?;
+        let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+            return None;
+        };
+        let Expression::ArrayExpression(array) = member.object.get_inner_expression() else {
+            return None;
+        };
+        let name = member.property.name.as_str();
+        let initial = matches!(name, "reduce" | "reduceRight");
+        if !array.elements.is_empty() || !(initial || PER_ELEMENT.contains(&name)) {
+            return None;
+        }
+        // Without an initial value, `reduce` throws on an empty array: not read.
+        if initial
+            && !call
+                .arguments
+                .get(1)
+                .is_some_and(|argument| argument.as_expression().is_some())
+        {
+            return None;
+        }
+        let start = match call
+            .arguments
+            .first()?
+            .as_expression()?
+            .without_parentheses()
+        {
+            Expression::ArrowFunctionExpression(arrow) => arrow.span.start,
+            Expression::FunctionExpression(function) => function.span.start,
+            _ => return None,
+        };
+        let intact = *self.intact.get_or_insert_with(arrays);
+        intact.then_some(start)
+    }
+
     /// Whether an element's only `each` attribute is an empty array literal (`each={[]}`).
     fn empty_each(attributes: &[JSXAttributeItem<'_>]) -> bool {
         let mut each = attributes.iter().filter_map(|item| match item {
@@ -2070,9 +2223,6 @@ impl Walk<'_> {
     /// proven `Switch`'s children. Only for a proven component of Solid's ([`Walk::control`])
     /// with no spread attribute (a spread may override any prop).
     fn control_of(&self, element: &JSXElement<'_>, held: bool) -> Control {
-        let Some(component) = self.control.and_then(|control| control(element.node_id())) else {
-            return Control::default();
-        };
         let attributes = &element.opening_element.attributes;
         if attributes
             .iter()
@@ -2080,6 +2230,9 @@ impl Walk<'_> {
         {
             return Control::default();
         }
+        let Some(component) = self.control.and_then(|control| control(element.node_id())) else {
+            return self.local_control(element);
+        };
         match component {
             SolidComponent::Show => match self.literal_when(attributes) {
                 Some(false) => Control {
@@ -2309,8 +2462,14 @@ impl<'a> Visit<'a> for Walk<'_> {
             JSXAttributeName::Identifier(name) => name.name.as_str(),
             JSXAttributeName::NamespacedName(_) => "",
         };
-        let unread =
-            (control.children && name == "children") || (control.fallback && name == "fallback");
+        let unread = (control.children && name == "children")
+            || (control.fallback && name == "fallback")
+            || control.local.is_some_and(|symbol| {
+                // Namespaced (`""`), and `ref`, which the transform applies where the element
+                // is built: never read here.
+                !matches!(name, "" | "children" | "ref")
+                    && self.unread.is_some_and(|unread| unread(symbol, name))
+            });
         let deferred = match &attribute.value {
             Some(JSXAttributeValue::ExpressionContainer(container)) => container
                 .expression
@@ -2755,7 +2914,13 @@ impl<'a> Visit<'a> for Walk<'_> {
         if call.optional {
             self.optional_point(&call.callee);
         }
-        for argument in &call.arguments {
+        // An empty array's callback (research D4): created where it is written, never called.
+        let uncalled = self.empty_callback(call);
+        for (index, argument) in call.arguments.iter().enumerate() {
+            let first = index == 0 && uncalled.is_some();
+            if first {
+                self.uncalled = uncalled;
+            }
             match argument {
                 Argument::SpreadElement(spread) => self.chained(&spread.argument),
                 other => {
@@ -2763,6 +2928,9 @@ impl<'a> Visit<'a> for Walk<'_> {
                         self.chained(expression);
                     }
                 }
+            }
+            if first {
+                self.uncalled = None;
             }
         }
         self.depth -= 1;

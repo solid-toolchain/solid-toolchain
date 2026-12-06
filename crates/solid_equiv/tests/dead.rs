@@ -1,4 +1,4 @@
-//! Dead code (research D0–D2, ruling M: `CheckCx::dead`) against Solid 2.0.4.
+//! Dead code (research D0–D4, ruling M: `CheckCx::dead`) against Solid 2.0.4.
 //!
 //! Each shape the fact proves never runs, beside a twin one token apart that runs. Wherever the
 //! fact says dead in a build, the marker must run in none of that build's runs; a twin the fact
@@ -21,7 +21,8 @@
 //! error is expected, and its twins need not run in `rehydrate`, which hydrates the markup its
 //! server build never rendered. A probe named `unclaimed:` is a shape the fact does not claim
 //! although this harness's unminified bundle never runs it (a TDZ read, which Vite's default
-//! build deletes): only the fact's answer is checked.
+//! build deletes; a site's spread, which may hold any key; a hole, `reduce` with no initial
+//! value; a slot read under a condition): only the fact's answer is checked.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -534,6 +535,264 @@ const PROBES: &[Probe] = &[
         "throws: module throws at load on the server",
         "import { isServer } from \"@solidjs/web\";\nexport function App() { S(a); return <p />; }\nif (isServer) throw new Error(\"client only\");",
         &["a - D"],
+    ),
+    // D3: a local component that never reads a prop: what the render site puts behind its
+    // getter never runs; what it passes as it is runs where the element is built.
+    (
+        "wrapper drops children",
+        "const W = (props) => <div />;\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin wrapper reads children",
+        "const W = (props) => <div>{props.children}</div>;\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "unread prop",
+        "const W = (props) => <div>{props.x}</div>;\nexport function App() { return <div><W k={<i>{S(a)}</i>} x={1} /></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin read prop",
+        "const W = (props) => <div>{props.k}</div>;\nexport function App() { return <div><W k={<i>{S(a)}</i>} x={1} /></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin a static child, passed as it is",
+        "const W = (props) => <div />;\nexport function App() { return <div><W>{S(a)}</W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin a static prop, passed as it is",
+        "const W = (props) => <div />;\nexport function App() { return <div><W k={S(a)} /></div>; }",
+        &["a - -"],
+    ),
+    (
+        "two children, one static: one getter",
+        "const W = (props) => <div />;\nexport function App() { return <div><W>{S(a)}<i /></W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin two children, read",
+        "const W = (props) => <div>{props.children}</div>;\nexport function App() { return <div><W>{S(a)}<i /></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "a function child never called",
+        "const W = (props) => <div />;\nexport function App() { return <div><W>{() => S(a)}</W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin a function child called",
+        "const W = (props) => <div>{props.children()}</div>;\nexport function App() { return <div><W>{() => S(a)}</W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "a dynamic call child",
+        "const g = (x) => x;\nconst W = (props) => <div />;\nexport function App() { return <div><W>{g(S(a))}</W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin a call child marked static",
+        "const g = (x) => x;\nconst W = (props) => <div />;\nexport function App() { return <div><W>{/*@static*/ g(S(a))}</W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "a children attribute",
+        "const W = (props) => <div />;\nexport function App() { return <div><W children={<i>{S(a)}</i>} /></div>; }",
+        &["a D D"],
+    ),
+    (
+        "no parameter",
+        "function W() { return <div />; }\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin no parameter, reading arguments",
+        "function W() { return <div>{arguments[0].children}</div>; }\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "a pattern",
+        "const W = ({ x }) => <div>{x}</div>;\nexport function App() { return <div><W x={1}><i>{S(a)}</i></W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin a pattern naming children",
+        "const W = ({ children }) => <div>{children}</div>;\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin a pattern with a rest",
+        "const W = ({ x, ...rest }) => <div>{rest.children}</div>;\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin read in an effect",
+        "const W = (props) => { solid.createRenderEffect(() => props.children, () => {}); return <div />; };\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin children() helper",
+        "const W = (props) => { const c = solid.children(() => props.children); return <div>{c()}</div>; };\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin props spread",
+        "const W = (props) => <div {...props} />;\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin props merged",
+        "const W = (props) => { const p = solid.merge({ x: 1 }, props); return <div>{p.children}</div>; };\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin a method called on props",
+        "const W = (props) => <div>{props.render()}</div>;\nexport function App() { return <div><W render={function () { return this.children; }}><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "unclaimed: a spread at the site (not read: it may hold any key)",
+        "const W = (props) => <div>{props.x}</div>;\nexport function App() { return <div><W {...{ x: 1 }}><i>{S(a)}</i></W></div>; }",
+        &["a - -"],
+    ),
+    (
+        "rendered at two sites, none reads",
+        "const W = (props) => <div />;\nexport function App() { return <div><W><i>{S(a)}</i></W><W><b>{S(b)}</b></W></div>; }",
+        &["a D D", "b D D"],
+    ),
+    (
+        "twin rendered at two sites, it reads",
+        "const W = (props) => <div>{props.children}</div>;\nexport function App() { return <div><W><i>{S(a)}</i></W><W><b>{S(b)}</b></W></div>; }",
+        &["a - -", "b - -"],
+    ),
+    (
+        "unclaimed: two sites, one reads where it renders",
+        "const W = (props) => <div>{props.on ? props.children : null}</div>;\nexport function App() { return <div><W on={true}><i>{S(a)}</i></W><W on={false}><b>{S(b)}</b></W></div>; }",
+        &["a - -", "b - -"],
+    ),
+    (
+        "escaping: each site has its own props",
+        "export const W = (props) => <div />;\nexport function App() { return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "defined in a component",
+        "export function App() { const W = (props) => <div />; return <div><W><i>{S(a)}</i></W></div>; }",
+        &["a D D"],
+    ),
+    (
+        "a helper only the dead getter runs",
+        "function g() { S(h); return 1; }\nconst W = (props) => <div />;\nexport function App() { return <div><W><b>{g()}</b></W></div>; }",
+        &["h D D"],
+    ),
+    // D4: an empty array literal's method never calls its function argument.
+    (
+        "[].forEach",
+        "function f() { [].forEach(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].map",
+        "function f() { [].map(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].filter",
+        "function f() { [].filter(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].some",
+        "function f() { [].some(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].every",
+        "function f() { [].every(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].find",
+        "function f() { [].find(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].findIndex",
+        "function f() { [].findIndex(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].findLast",
+        "function f() { [].findLast(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].findLastIndex",
+        "function f() { [].findLastIndex(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].flatMap",
+        "function f() { [].flatMap(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].sort",
+        "function f() { [].sort(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].toSorted",
+        "function f() { [].toSorted(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].reduce",
+        "function f() { [].reduce(() => S(a), 0); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "[].reduceRight",
+        "function f() { [].reduceRight(() => S(a), 0); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "unclaimed: [].reduce without an initial value throws",
+        "function f() { try { [].reduce(() => S(a)); } catch {} }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin a non-empty array",
+        "function f() { [1].forEach(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin [undefined].map",
+        "function f() { [undefined].map(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "unclaimed: a holey array",
+        "function f() { [,].forEach(() => S(a)); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin Array.prototype written",
+        "function f() { const saved = Array.prototype.findLast;\n  Array.prototype.findLast = function (g) { g(); };\n  try { [].findLast(() => S(a)); } finally { Array.prototype.findLast = saved; } }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "the callback's own argument runs",
+        "function f() { [].forEach(() => S(a), S(b)); }\nexport function App() { f(); return <p />; }",
+        &["a D D", "b - -"],
+    ),
+    (
+        "a helper only the callback calls",
+        "function g() { S(a); }\nfunction f() { [].forEach(() => g()); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
     ),
 ];
 
