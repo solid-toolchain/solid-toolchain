@@ -1647,6 +1647,9 @@ pub struct Calls {
     /// the literal it was given, or another that a run of literal writes right after it ends
     /// with that one (`set(1); set(0);`).
     unchanged: FxHashSet<u32>,
+    /// The setters of the plain signals given one primitive literal and no options every use
+    /// of which is a direct call writing one and the same literal ([`Calls::flips`]' `once`).
+    once: FxHashSet<SymbolId>,
     /// What may hold a function nothing runs however its holder runs ([`Never::Inert`]), as
     /// the walk found it; decided on [`Calls::never`]'s first question ([`Calls::dormant`]),
     /// never before (#207). Empty in an opaque module.
@@ -2210,6 +2213,21 @@ impl Calls {
             .get_or_init(|| self.find_ranges())
             .1
             .contains(&getter)
+    }
+
+    /// [`Calls::flips`], narrowed to one write (fact F2, [`crate::writes`]): the signal was
+    /// given one primitive literal and no options (no `equals` holds a write equal, no
+    /// `ownedWrite` rejects one), and every use of its setter is a direct call (not `new`, not
+    /// tagged, no spread; not an updater) given one and the same primitive literal, by its
+    /// text. Whatever writes run, in whatever order or batch, the signal holds its first
+    /// literal until one commits and that other literal after it. Constant time after
+    /// [`Calls::flips`].
+    pub fn flips_once(&self, getter: SymbolId) -> bool {
+        self.flips(getter)
+            && self
+                .setters
+                .get(&getter)
+                .is_some_and(|setter| self.once.contains(setter))
     }
 
     /// The sources [`Calls::range`] answers for, and the signals [`Calls::flips`] holds of.
@@ -6236,6 +6254,8 @@ impl Walk<'_> {
         // primitive literal and no options, each setter's text of it.
         let mut plain_signals: FxHashSet<SymbolId> = FxHashSet::default();
         let mut unchanged: FxHashSet<u32> = FxHashSet::default();
+        // The setters every use of which writes one and the same literal ([`Calls::flips`]).
+        let mut once: FxHashSet<SymbolId> = FxHashSet::default();
         // The plain signals given a primitive literal first ([`Calls::held`]).
         let mut held: FxHashMap<SymbolId, Range> = FxHashMap::default();
         // The memos given an arrow whose body is one expression ([`Calls::range`]).
@@ -6355,6 +6375,36 @@ impl Walk<'_> {
                     }
                 }
             }
+            // The setters every use of which writes one and the same literal ([`Calls::flips`]'
+            // `once`, fact F2): of a signal given one primitive literal and no options
+            // (`initial_of`), each use a direct call (its recorded call, by the use's link; not
+            // `new`, not tagged, no spread) given one primitive literal, all of one text. One
+            // pass over the uses.
+            let mut written: FxHashMap<SymbolId, Option<&str>> = FxHashMap::default();
+            for raw in &self.uses {
+                solid_kernel::work::tick();
+                if !initial_of.contains_key(&raw.symbol) {
+                    continue;
+                }
+                let literal = match raw.used.kind {
+                    UseKind::Call { .. } => raw
+                        .link
+                        .map(|link| &self.calls[link as usize])
+                        .filter(|record| !record.plain && record.spread.is_none())
+                        .and_then(|record| record.literal)
+                        .and_then(text),
+                    _ => None,
+                };
+                let entry = written.entry(raw.symbol).or_insert(literal);
+                if *entry != literal {
+                    *entry = None;
+                }
+            }
+            once.extend(
+                written
+                    .into_iter()
+                    .filter_map(|(setter, literal)| literal.map(|_| setter)),
+            );
         }
         // What may hold a function nothing runs ([`Calls::dormant`]): decided when first
         // asked, not here (#207).
@@ -6492,6 +6542,7 @@ impl Walk<'_> {
             setterless,
             plain_signals,
             unchanged,
+            once,
             dormant,
             held,
             writes: std::mem::take(&mut self.writes),
