@@ -19,7 +19,11 @@
 //!   and each twin, the snippet's and each shape's live form, differs: the write lands in
 //!   production, and throws `REACTIVE_WRITE_IN_OWNED_SCOPE` in development
 //!   (`the_runtime_agrees_with_the_rule_under_the_shapes`).
+//! - The audit (`review_bank/audit.rs`): the bank wired to every behavioural rule, report-only
+//!   (a rule's report in dead code is printed, never a failure; calibration and the reach gate
+//!   fail hard).
 //!
+//! The harness's workers: `BANK_THREADS` (default 3).
 //! The Node-backed tests need `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -29,7 +33,19 @@ use solid_kernel::{Document, Severity};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::{Build, Host, RenderConfig};
 
-const THREADS: usize = 8;
+/// The bank wired to every behavioural rule, report-only (`review_bank/audit.rs`).
+#[path = "review_bank/audit.rs"]
+mod audit;
+
+/// The harness's worker count: `BANK_THREADS`, 3 by default (the bank shares the machine with
+/// other gates; raise it where the machine is free).
+fn threads() -> usize {
+    std::env::var("BANK_THREADS")
+        .ok()
+        .and_then(|threads| threads.parse().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or(3)
+}
 
 // ---- Calibration ---------------------------------------------------------------------------
 
@@ -109,7 +125,7 @@ fn every_shape_is_calibrated() {
             shape.id
         );
     }
-    let failures = bank::run(&probes, THREADS);
+    let failures = bank::run(&probes, threads());
     assert_held(&probes, &failures);
 }
 
@@ -141,7 +157,7 @@ fn a_disabled_wrapper_is_caught() {
         probes.iter().map(|p| p.kind).collect::<Vec<_>>(),
         [Kind::Twin, Kind::Shaped, Kind::Live]
     );
-    let failures = bank::run(&probes, THREADS);
+    let failures = bank::run(&probes, threads());
     // The twins hold: the probe sees the site's difference, the carrier left live included.
     assert!(failures[0].is_empty(), "{:#?}", failures[0]);
     assert!(failures[2].is_empty(), "{:#?}", failures[2]);
@@ -179,7 +195,7 @@ fn the_reach_gate_fails_a_marker_that_never_logs() {
     bare.a = TIMER.source.replacen("@SITE@", TIMER.site, 1);
     bare.b = TIMER.source.replacen("@SITE@", "", 1);
     probes.push(bare);
-    let failures = bank::run(&probes, THREADS);
+    let failures = bank::run(&probes, threads());
     assert!(failures[0].is_empty(), "{:#?}", failures[0]);
     assert!(failures[2].is_empty(), "{:#?}", failures[2]);
     // The dead form shows no difference: only the gate fails it.
@@ -382,6 +398,6 @@ fn the_rule_is_silent_under_the_shapes() {
 #[ignore = "needs Node and `pnpm install`"]
 fn the_runtime_agrees_with_the_rule_under_the_shapes() {
     let probes = worked_probes();
-    let failures = bank::run(&probes, THREADS);
+    let failures = bank::run(&probes, threads());
     assert_held(&probes, &failures);
 }
