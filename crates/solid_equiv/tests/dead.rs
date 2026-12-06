@@ -1,0 +1,536 @@
+//! Dead code (research D0–D1, ruling M: `CheckCx::dead`) against Solid 2.0.4.
+//!
+//! Each shape the fact proves never runs, beside a twin one token apart that runs. Wherever the
+//! fact says dead in a build, the marker must run in none of that build's runs; a twin the fact
+//! does not claim must run in every run of both builds (so each probe can tell). A marker `S(key)`
+//! is `(__s_<key> = 1)`, an assignment to a `let` the module declares first.
+//!
+//! The probe is compiled by this compiler; after it, outside the source the facts read, the
+//! harness renders the `App` it exports and logs each marker that ran once one more task has run.
+//! `runner/modes.cjs` runs it, under the `production` and the `development` condition, as:
+//!
+//! - `client`: DOM, `render` into the body;
+//! - `hydrate`: DOM hydratable, a fresh `render` (client navigation);
+//! - `rehydrate`: DOM hydratable, `hydrate` over the markup `ssr` rendered;
+//! - `server`: SSR, `renderToString`;
+//! - `ssr`: SSR hydratable, `renderToString`.
+//!
+//! The facts judge the client build by the first three, the server build by the last two.
+//!
+//! Needs Node and `pnpm install`, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use oxc_allocator::Allocator;
+use solid_check::{Check, CheckCx, RuleSetting};
+use solid_equiv::{Backend, Mode, runner_dir};
+use solid_kernel::{Document, Severity, Span};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Build, Host, Known, OutputMode, RenderConfig};
+
+const HEADER: &str = "import { createSignal, Show, For, Switch, Match } from \"solid-js\";\nimport * as solid from \"solid-js\";\n";
+
+/// After a client build: render `App` into the body (`@RENDER@`: `render`, or `hydrate` into
+/// `#root`), flush, log the markers (`@MARKS@`) once one more task has run.
+const CLIENT_FOOTER: &str = "\nimport { createComponent as __cc, flush as __fl } from \"solid-js\";\nimport { render as __render, hydrate as __hydrate } from \"@solidjs/web\";\ntry { @RENDER@; __fl(); } catch (__e) { m(\"error:\" + (__e && __e.message)); } finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// After a server build: render `App` to a string (`html:` and the markup, which `rehydrate`
+/// hydrates), log the markers once one more task has run.
+const SERVER_FOOTER: &str = "\nimport { createComponent as __cc } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\ntry { m(\"html:\" + __rts(() => __cc(App, {}))); } catch (__e) { m(\"error:\" + (__e && __e.message)); } finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// (name, body after [`HEADER`] with `S(key)` markers, each key's `key client server`: `D` the
+/// fact proves it dead in that build, `-` it does not).
+type Probe = (&'static str, &'static str, &'static [&'static str]);
+
+const PROBES: &[Probe] = &[
+    // `<Show>` with a literal falsy `when`: its children never render.
+    (
+        "show false",
+        "export function App() { return <div><Show when={false}><i>{S(a)}</i></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show null",
+        "export function App() { return <div><Show when={null}><i>{S(a)}</i></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show 0",
+        "export function App() { return <div><Show when={0}><i>{S(a)}</i></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show empty string",
+        "export function App() { return <div><Show when=\"\"><i>{S(a)}</i></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show undefined",
+        "export function App() { return <div><Show when={undefined}><i>{S(a)}</i></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show void 0",
+        "export function App() { return <div><Show when={void 0}><i>{S(a)}</i></Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin show true",
+        "export function App() { return <div><Show when={true}><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show 1",
+        "export function App() { return <div><Show when={1}><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show \"0\"",
+        "export function App() { return <div><Show when=\"0\"><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show undefined declared",
+        "export function App() { const undefined = 1; return <div><Show when={undefined}><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show data",
+        "export function App() { const [on] = createSignal(true); return <div><Show when={on()}><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show spread",
+        "export function App() { return <div><Show when={false} {...{ when: true }}><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    // As the component's own value (not inside a native element) and nested in a component.
+    (
+        "show false returned",
+        "export function App() { return <Show when={false}><i>{S(a)}</i></Show>; }",
+        &["a D D"],
+    ),
+    (
+        "twin show true returned",
+        "export function App() { return <Show when={true}><i>{S(a)}</i></Show>; }",
+        &["a - -"],
+    ),
+    // Function children, keyed and not.
+    (
+        "show false callback",
+        "export function App() { return <div><Show when={false}>{(v) => <i>{S(a)}</i>}</Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show 0 keyed callback",
+        "export function App() { return <div><Show when={0} keyed>{(v) => <i>{S(a)}</i>}</Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin show 1 keyed callback",
+        "export function App() { return <div><Show when={1} keyed>{(v) => <i>{S(a)}</i>}</Show></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin show \"\" keyed callback, a string",
+        "export function App() { return <div><Show when=\" \" keyed>{(v) => <i>{S(a)}</i>}</Show></div>; }",
+        &["a - -"],
+    ),
+    // The fallback renders when `when` is falsy, never when it is truthy.
+    (
+        "show false fallback",
+        "export function App() { return <div><Show when={false} fallback={<b>{S(f)}</b>}><i>{S(a)}</i></Show></div>; }",
+        &["f - -", "a D D"],
+    ),
+    (
+        "show true fallback",
+        "export function App() { return <div><Show when={true} fallback={<b>{S(f)}</b>}><i>{S(a)}</i></Show></div>; }",
+        &["f D D", "a - -"],
+    ),
+    (
+        "show bare when fallback",
+        "export function App() { return <div><Show when fallback={<b>{S(f)}</b>}><i>{S(a)}</i></Show></div>; }",
+        &["f D D", "a - -"],
+    ),
+    // A `children` attribute; a namespace member; a local `Show`.
+    (
+        "show false children attribute",
+        "export function App() { return <div><Show when={false} children={<i>{S(a)}</i>} /></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin show true children attribute",
+        "export function App() { return <div><Show when={true} children={<i>{S(a)}</i>} /></div>; }",
+        &["a - -"],
+    ),
+    (
+        "show namespace",
+        "export function App() { return <div><solid.Show when={false}><i>{S(a)}</i></solid.Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "twin show local",
+        "export function App() { const Show = (p) => p.children; return <div><Show when={false}><i>{S(a)}</i></Show></div>; }",
+        &["a - -"],
+    ),
+    // What only the dead children run.
+    (
+        "show false: a helper and a component only it runs",
+        "function helper() { S(h); return 1; }\nconst Row = () => { S(r); return <i />; };\nexport function App() { return <div><Show when={false}><b>{helper()}</b><Row /></Show></div>; }",
+        &["h D D", "r D D"],
+    ),
+    (
+        "twin show true: the helper and the component",
+        "function helper() { S(h); return 1; }\nconst Row = () => { S(r); return <i />; };\nexport function App() { return <div><Show when={true}><b>{helper()}</b><Row /></Show></div>; }",
+        &["h - -", "r - -"],
+    ),
+    // `<Match>` written directly among a `<Switch>`'s children.
+    (
+        "match false",
+        "export function App() { return <div><Switch><Match when={false}><i>{S(a)}</i></Match><Match when={true}><b>{S(b)}</b></Match></Switch></div>; }",
+        &["a D D", "b - -"],
+    ),
+    (
+        "match null keyed callback",
+        "export function App() { return <div><Switch fallback={<p>{S(f)}</p>}><Match when={null} keyed>{(v) => <i>{S(a)}</i>}</Match></Switch></div>; }",
+        &["f - -", "a D D"],
+    ),
+    (
+        "twin match true",
+        "export function App() { return <div><Switch><Match when={true}><i>{S(a)}</i></Match></Switch></div>; }",
+        &["a - -"],
+    ),
+    (
+        "twin match outside switch",
+        "const held = <Match when={false}><i>{S(a)}</i></Match>;\nexport function App() { return <div>{held.children}</div>; }",
+        &["a - -"],
+    ),
+    // `<For each={[]}>`: its function child is never called.
+    (
+        "for empty",
+        "export function App() { return <ul><For each={[]}>{(row) => <li>{S(a)}</li>}</For></ul>; }",
+        &["a D D"],
+    ),
+    (
+        "for empty function expression",
+        "export function App() { return <ul><For each={[]}>{function (row) { return <li>{S(a)}</li>; }}</For></ul>; }",
+        &["a D D"],
+    ),
+    (
+        "for empty children attribute",
+        "export function App() { return <ul><For each={[]} children={(row) => <li>{S(a)}</li>} /></ul>; }",
+        &["a D D"],
+    ),
+    (
+        "for empty parameter default",
+        "export function App() { return <ul><For each={[]}>{(row = S(p)) => <li />}</For></ul>; }",
+        &["p D D"],
+    ),
+    (
+        "twin for one item",
+        "export function App() { return <ul><For each={[1]}>{(row) => <li>{S(a)}</li>}</For></ul>; }",
+        &["a - -"],
+    ),
+    (
+        "twin for a hole",
+        "export function App() { return <ul><For each={[,]}>{(row) => <li>{S(a)}</li>}</For></ul>; }",
+        &["a - -"],
+    ),
+    (
+        "twin for element child (created)",
+        "export function App() { return <ul><For each={[]}><li>{S(a)}</li></For></ul>; }",
+        &["a - -"],
+    ),
+    (
+        "twin for spread",
+        "export function App() { return <ul><For each={[]} {...{ each: [1] }}>{(row) => <li>{S(a)}</li>}</For></ul>; }",
+        &["a - -"],
+    ),
+    (
+        "for empty fallback, and a helper only its callback calls",
+        "const helper = () => { S(h); return 1; };\nexport function App() { return <ul><For each={[]} fallback={<b>{S(f)}</b>}>{(row) => <li>{helper()}</li>}</For></ul>; }",
+        &["h D D", "f - -"],
+    ),
+    (
+        "twin for one item: the helper",
+        "const helper = () => { S(h); return 1; };\nexport function App() { return <ul><For each={[1]}>{(row) => <li>{helper()}</li>}</For></ul>; }",
+        &["h - -"],
+    ),
+    // D0: `Called` in a module with no other `Never`.
+    (
+        "uncalled arrow",
+        "const never = () => { S(a); };\nexport function App() { return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin called arrow",
+        "const never = () => { S(a); };\nexport function App() { never(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "never-rendered local component",
+        "const Row = () => { S(a); return <i />; };\nexport function App() { return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin rendered local component",
+        "const Row = () => { S(a); return <i />; };\nexport function App() { return <p><Row /></p>; }",
+        &["a - -"],
+    ),
+];
+
+/// The probe's source the facts read: [`HEADER`], the markers' flags, the body.
+fn source(body: &str) -> (String, Vec<String>) {
+    let mut body = body.to_owned();
+    let mut keys: Vec<String> = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = body[at..].find("S(") {
+        let start = at + offset;
+        let end = body[start..].find(')').unwrap() + start;
+        let key = body[start + 2..end].to_owned();
+        let marker = format!("(__s_{key} = 1)");
+        body.replace_range(start..=end, &marker);
+        at = start + marker.len();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let flags: String = keys
+        .iter()
+        .map(|key| format!("let __s_{key} = 0;\n"))
+        .collect();
+    (format!("{HEADER}{flags}{body}"), keys)
+}
+
+/// The fact's answers at each marker of `source` (the assignment inside its parentheses), in
+/// the order written: `key client server`.
+fn answers(source: &str) -> Vec<String> {
+    struct Ask;
+    impl Check for Ask {
+        fn rule(&self) -> &'static str {
+            "test/dead-runtime"
+        }
+        fn description(&self) -> &'static str {
+            "the dead-code fact at each marker"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let source = cx.source();
+            let mut found = Vec::new();
+            let mut at = 0;
+            while let Some(offset) = source[at..].find("(__s_") {
+                let start = at + offset;
+                let end = source[start..].find(')').unwrap() + start + 1;
+                if source[..start].ends_with("let ") {
+                    at = end;
+                    continue;
+                }
+                let key = &source[start + 5..source[start..].find(' ').unwrap() + start];
+                let span = Span::new(start as u32 + 1, end as u32 - 1);
+                let dead = |build| if cx.dead(span, build) { "D" } else { "-" };
+                found.push(format!(
+                    "{key} {} {}",
+                    dead(Build::Client),
+                    dead(Build::Server)
+                ));
+                at = end;
+            }
+            for message in found {
+                cx.report(Span::new(0, 0), message, Vec::new());
+            }
+        }
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    static ASK: Ask = Ask;
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(&ASK, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect()
+}
+
+const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development", "ours+dev=true")];
+
+/// The markers each run logged, per environment.
+#[derive(Debug, Default)]
+struct Ran {
+    client: Vec<String>,
+    hydrate: Vec<String>,
+    rehydrate: Vec<String>,
+    server: Vec<String>,
+    ssr: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
+    let mut input: Vec<serde_json::Value> = Vec::new();
+    for (name, source, keys) in probes {
+        let marks: String = keys
+            .iter()
+            .map(|key| format!("if (__s_{key}) m(\"s:{key}\"); "))
+            .collect();
+        let client = CLIENT_FOOTER.replace("@MARKS@", &marks);
+        let fresh = client.replace("@RENDER@", "__render(() => __cc(App, {}), document.body)");
+        let hydrate = client.replace(
+            "@RENDER@",
+            "__hydrate(() => __cc(App, {}), document.getElementById(\"root\"))",
+        );
+        let server = SERVER_FOOTER.replace("@MARKS@", &marks);
+        for (env, side) in ENVIRONMENTS {
+            let backend = Backend::parse(side).unwrap();
+            let compile =
+                |mode: Mode, footer: &str| match backend.compile(name, "probe.tsx", source, mode) {
+                    Ok(code) => format!("{code}{footer}"),
+                    Err(error) => panic!("{name}: compile: {error}"),
+                };
+            input.push(serde_json::json!({
+                "key": name,
+                "env": env,
+                "client": compile(Mode::Dom, &fresh),
+                "hydrate": compile(Mode::DomHydratable, &fresh),
+                "server": compile(Mode::Ssr, &server),
+                "ssr": compile(Mode::SsrHydratable, &server),
+                "rehydrate": compile(Mode::DomHydratable, &hydrate),
+            }));
+        }
+    }
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("modes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
+        value[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_owned())
+            .collect()
+    };
+    results
+        .iter()
+        .map(|result| Ran {
+            client: strings(result, "client"),
+            hydrate: strings(result, "hydrate"),
+            rehydrate: strings(result, "rehydrate"),
+            server: strings(result, "server"),
+            ssr: strings(result, "ssr"),
+            errors: strings(result, "errors"),
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn dead_holds_at_runtime() {
+    let prepared: Vec<(String, String, Vec<String>)> = PROBES
+        .iter()
+        .map(|(name, body, _)| {
+            let (source, keys) = source(body);
+            ((*name).to_owned(), source, keys)
+        })
+        .collect();
+    let ran = run(&prepared);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut dead = 0;
+    for (index, ((name, _, declared), (_, source, keys))) in
+        PROBES.iter().zip(&prepared).enumerate()
+    {
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        for run in runs {
+            let marks = [
+                &run.client,
+                &run.hydrate,
+                &run.rehydrate,
+                &run.server,
+                &run.ssr,
+            ];
+            let thrown = marks
+                .iter()
+                .flat_map(|marks| marks.iter())
+                .find(|mark| mark.starts_with("error:"));
+            if let Some(error) = thrown {
+                failures.push(format!("{name}: a run threw: {error}"));
+            }
+            if run.errors.iter().any(|error| {
+                error.starts_with("bundle") || error.contains("compile:") || error.contains("eval:")
+            }) {
+                failures.push(format!("{name}: {:?}", run.errors));
+            }
+        }
+        let found = answers(source);
+        if found != *declared {
+            failures.push(format!(
+                "{name}: the fact says {found:?}, declared {declared:?}"
+            ));
+        }
+        for (key, answer) in keys.iter().zip(&found) {
+            let mark = format!("s:{key}");
+            let hit = |marks: &[String]| marks.contains(&mark);
+            let client_runs =
+                |run: &Ran| [hit(&run.client), hit(&run.hydrate), hit(&run.rehydrate)];
+            let server_runs = |run: &Ran| [hit(&run.server), hit(&run.ssr)];
+            let client: Vec<bool> = runs.iter().flat_map(client_runs).collect();
+            let server: Vec<bool> = runs.iter().flat_map(server_runs).collect();
+            let fields: Vec<&str> = answer.split(' ').collect();
+            for (build, fact, ran) in [
+                ("client", fields[1], &client),
+                ("server", fields[2], &server),
+            ] {
+                if fact == "D" {
+                    dead += 1;
+                    if ran.iter().any(|ran| *ran) {
+                        failures.push(format!(
+                            "{name} `{key}`: dead in the {build} build, which ran it: {ran:?} (production then development: client, hydrate, rehydrate / server, ssr)"
+                        ));
+                    }
+                } else if !ran.iter().all(|ran| *ran) {
+                    failures.push(format!(
+                        "{name} `{key}`: a twin, not run in every {build} run: {ran:?}"
+                    ));
+                }
+            }
+            table.push(format!(
+                "{name} `{key}` | fact client {} server {} | runtime client {:?} server {:?}",
+                fields[1], fields[2], client, server,
+            ));
+        }
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    assert!(dead >= 40, "{dead} dead answers");
+}

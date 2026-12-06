@@ -44,9 +44,10 @@
 //!
 //! # Cost
 //!
-//! Read only for a module where the mode facts answer [`Run::Never`] somewhere (no other site
-//! can be ruled out), once per module: per build, one pass over the functions and their sites,
-//! each function and each site visited once. Kept only where it claims more than the mode facts
+//! [`Called::find`] reads only a module where the mode facts answer [`Run::Never`] somewhere;
+//! [`Called::find_every`] reads any (a function with no site needs no `Never`). Once per
+//! module: per build, one pass over the functions and their sites, each function and each site
+//! visited once. Kept only where it claims more than the mode facts
 //! do at a function's creation; a query is then a binary search ([`Calls::enclosing`]) and one
 //! look-up.
 
@@ -120,9 +121,23 @@ impl Called {
         calls: &Calls,
         directive: Known<Option<&str>>,
     ) -> Option<Called> {
+        if !modes.any_never() {
+            return None;
+        }
+        Called::find_every(program, modes, calls, directive)
+    }
+
+    /// [`Called::find`] in a module the mode facts rule nothing out in too: a function that
+    /// does not escape and has no site is never run (research D0). Asked on demand, for a
+    /// question that needs it (`solid_check`'s `CheckCx::dead`).
+    pub fn find_every(
+        program: &Program<'_>,
+        modes: &Modes,
+        calls: &Calls,
+        directive: Known<Option<&str>>,
+    ) -> Option<Called> {
         let source = program.source_text;
-        if calls.opaque() || !modes.any_never() || CROSSING.iter().any(|text| source.contains(text))
-        {
+        if calls.opaque() || CROSSING.iter().any(|text| source.contains(text)) {
             return None;
         }
         let crossing = match directive {

@@ -101,6 +101,31 @@
 //! [`Why::Component`], entangled). A call made in only one
 //! build is not followed (what it changes is the callee's), nor is another module's state.
 //!
+//! **Literal control flow** ([`Modes::find_with_control`] only: [`Modes::find_with`]'s answers
+//! keep a component element's parts [`Why::Component`]). For a JSX element the caller proves
+//! renders one of Solid 2.0.4's components (its identity under the host, in a module Solid's
+//! transform compiles), with no spread attribute, where its only `when` or `each` is a literal
+//! (`false`, `null`, `0`, `""`, `undefined` unbound, `void x`, `!lit`, `[]`; a `when` with no
+//! value is `true`), in both builds, development and production (`solid-js`'s `Show`, `Switch`,
+//! `Match` and `For`, client and server entries; a `<Show>` `lowerShow` rewrites is
+//! `when ? children : fallback`, the same):
+//!
+//! - `<Show when={falsy}>`: its children (JSX children and a `children` attribute) never run:
+//!   `Show` reads `children` only in its memo's truthy branch. Its `fallback` does.
+//! - `<Show when={truthy}>`: its `fallback` attribute never runs (read only in the falsy
+//!   branch).
+//! - `<Match when={falsy}>` written directly among the JSX children of a proven `Switch` with
+//!   no `children` attribute: its children never run (`Switch` reads a `Match`'s `children`
+//!   only once its `when` is selected). A `Match` anywhere else hands its props to whoever
+//!   holds the element, which may read them.
+//! - `<For each={[]}>`: a function literal written as its child (`{(row) => …}`, or the
+//!   `children` attribute) is never called: `mapArray` calls it once per item. It is created
+//!   (the getter runs), so its head keeps the element's reach; its parameters and body never
+//!   run. Any other child is created when `For` reads `children`, and keeps its reach.
+//!
+//! The answers are the parts' own: what a function written there calls is the call graph's
+//! ([`crate::called`] on these answers).
+//!
 //! # Cost
 //!
 //! At most two walks of the module, each node visited once, with one condition stack: no fixed
@@ -124,6 +149,7 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::calls::SolidComponent;
 use crate::evaluation::HOST_GLOBALS;
 use crate::imports::{Import, Imports, is_solid_module};
 use crate::jsx::is_component_tag;
@@ -359,6 +385,44 @@ impl Modes {
         outside: Option<&dyn Outside>,
         env: MetaEnv,
     ) -> Modes {
+        Modes::find_inner(program, scoping, imports, values, outside, env, None)
+    }
+
+    /// [`Modes::find_with`], with Solid's control flow written with a literal condition read
+    /// as well ([`Control`], see the module documentation, "Literal control flow"):
+    /// `component` answers which of Solid's components a JSX element (by node) renders, where
+    /// that is proven, and only where Solid's transform compiles the module's JSX. The answers
+    /// add [`Run::Never`] where such an element never renders a part; every other answer is
+    /// [`Modes::find_with`]'s.
+    pub fn find_with_control(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        values: Option<&Values>,
+        outside: Option<&dyn Outside>,
+        env: MetaEnv,
+        component: &dyn Fn(NodeId) -> Option<SolidComponent>,
+    ) -> Modes {
+        Modes::find_inner(
+            program,
+            scoping,
+            imports,
+            values,
+            outside,
+            env,
+            Some(component),
+        )
+    }
+
+    fn find_inner(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        values: Option<&Values>,
+        outside: Option<&dyn Outside>,
+        env: MetaEnv,
+        control: Option<&dyn Fn(NodeId) -> Option<SolidComponent>>,
+    ) -> Modes {
         // The imports another module's `isServer` is re-exported to, asked once.
         let reexported: FxHashSet<SymbolId> = match outside {
             Some(outside) => imports
@@ -428,6 +492,10 @@ impl Modes {
             pending: Vec::new(),
             optional: None,
             components: Vec::new(),
+            control,
+            parts: Vec::new(),
+            held: false,
+            uncalled: None,
             heads: Vec::new(),
             entangled: flow.entangled,
             cuts: 0,
@@ -1226,6 +1294,32 @@ struct Finally {
     jumps: Vec<(usize, bool, Reach)>,
 }
 
+/// The parts a JSX element of Solid's control flow, written with a literal condition, never
+/// renders (see the module documentation, "Literal control flow"). The default: none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Control {
+    /// Its children, as JSX children or a `children` attribute: `<Show when={falsy}>`, and
+    /// `<Match when={falsy}>` written directly among a proven `Switch`'s children.
+    children: bool,
+    /// Its `fallback` attribute: `<Show when={truthy}>`.
+    fallback: bool,
+    /// A function literal written as its child (a JSX child's `{…}` or the `children`
+    /// attribute) is never called: `<For each={[]}>`.
+    callbacks: bool,
+    /// A proven `Switch`: the `Match` elements written directly among its children are held.
+    switch: bool,
+}
+
+/// The start of the function literal a JSX child or attribute holds (`{(row) => …}`), through
+/// parentheses.
+fn function_start(expression: &JSXExpression<'_>) -> Option<u32> {
+    match expression.as_expression()?.without_parentheses() {
+        Expression::ArrowFunctionExpression(arrow) => Some(arrow.span.start),
+        Expression::FunctionExpression(function) => Some(function.span.start),
+        _ => None,
+    }
+}
+
 /// What a condition decides of its operand's value.
 #[derive(Clone, Copy)]
 enum Want {
@@ -1263,6 +1357,18 @@ struct Walk<'s> {
     optional: Option<Reach>,
     /// The reach and the recorded answer around each component element the walk is in.
     components: Vec<(Reach, Reach)>,
+    /// Which of Solid's components a JSX element renders, proven ([`Modes::find_with_control`]);
+    /// `None`: literal control flow is not read.
+    control: Option<&'s dyn Fn(NodeId) -> Option<SolidComponent>>,
+    /// With `control`: for each JSX element and fragment the walk is in, the parts it never
+    /// renders ([`Control`]).
+    parts: Vec<Control>,
+    /// The JSX element the walk enters next is written directly among a proven `Switch`'s
+    /// children.
+    held: bool,
+    /// The start of the function literal the walk enters next when it is never called (a
+    /// `<For each={[]}>`'s child).
+    uncalled: Option<u32>,
     /// Each function's start and its body's ([`Modes::in_body`]).
     heads: Vec<(u32, u32)>,
     entangled: bool,
@@ -1595,6 +1701,134 @@ impl Walk<'_> {
                 .seen
                 .contains(&self.scoping.symbol_scope_id(symbol))
     }
+
+    /// Runs `walk` over `span`, which never runs in either build; the walk's reach is
+    /// unchanged after.
+    fn never(&mut self, span: Span, walk: impl FnOnce(&mut Self)) {
+        let reach = self.reach;
+        self.with_reach(span, Reach::NEVER, walk);
+        self.reach = reach;
+    }
+
+    /// The truthiness of a literal: [`literal_truthiness`], and `undefined` where no binding
+    /// declares it in a module (in a classic script, a `with` could).
+    fn literal_truth(&self, expression: &Expression<'_>) -> Option<bool> {
+        literal_truthiness(expression).or_else(|| match expression.without_parentheses() {
+            Expression::Identifier(identifier)
+                if identifier.name == "undefined"
+                    && !self.unreferenced.script
+                    && identifier.reference_id.get().is_some_and(|reference| {
+                        self.scoping.get_reference(reference).symbol_id().is_none()
+                    }) =>
+            {
+                Some(false)
+            }
+            _ => None,
+        })
+    }
+
+    /// The truthiness of the literal an element's only `when` attribute holds (`<Show when>`:
+    /// `true`); `None` for any other value, or with no `when`, a second one or a spread.
+    fn literal_when(&self, attributes: &[JSXAttributeItem<'_>]) -> Option<bool> {
+        let mut found = None;
+        for item in attributes {
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                return None;
+            };
+            if !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "when")
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(match &attribute.value {
+                None => Some(true),
+                Some(JSXAttributeValue::StringLiteral(literal)) => Some(!literal.value.is_empty()),
+                Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                    .expression
+                    .as_expression()
+                    .and_then(|expression| self.literal_truth(expression)),
+                Some(_) => None,
+            });
+        }
+        found.flatten()
+    }
+
+    /// Whether an element's only `each` attribute is an empty array literal (`each={[]}`).
+    fn empty_each(attributes: &[JSXAttributeItem<'_>]) -> bool {
+        let mut each = attributes.iter().filter_map(|item| match item {
+            JSXAttributeItem::Attribute(attribute)
+                if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "each") =>
+            {
+                Some(attribute)
+            }
+            _ => None,
+        });
+        let (Some(attribute), None) = (each.next(), each.next()) else {
+            return false;
+        };
+        matches!(
+            &attribute.value,
+            Some(JSXAttributeValue::ExpressionContainer(container))
+                if matches!(
+                    container.expression.as_expression().map(Expression::without_parentheses),
+                    Some(Expression::ArrayExpression(array)) if array.elements.is_empty()
+                )
+        )
+    }
+
+    /// What `element` never renders ([`Control`]): `held` when it is written directly among a
+    /// proven `Switch`'s children. Only for a proven component of Solid's ([`Walk::control`])
+    /// with no spread attribute (a spread may override any prop).
+    fn control_of(&self, element: &JSXElement<'_>, held: bool) -> Control {
+        let Some(component) = self.control.and_then(|control| control(element.node_id())) else {
+            return Control::default();
+        };
+        let attributes = &element.opening_element.attributes;
+        if attributes
+            .iter()
+            .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)))
+        {
+            return Control::default();
+        }
+        match component {
+            SolidComponent::Show => match self.literal_when(attributes) {
+                Some(false) => Control {
+                    children: true,
+                    ..Control::default()
+                },
+                Some(true) => Control {
+                    fallback: true,
+                    ..Control::default()
+                },
+                None => Control::default(),
+            },
+            SolidComponent::Match if held && self.literal_when(attributes) == Some(false) => {
+                Control {
+                    children: true,
+                    ..Control::default()
+                }
+            }
+            SolidComponent::For if Self::empty_each(attributes) => Control {
+                callbacks: true,
+                ..Control::default()
+            },
+            // Its JSX children are its `children` only without a `children` attribute.
+            SolidComponent::Switch
+                if !attributes.iter().any(|item| {
+                    matches!(item, JSXAttributeItem::Attribute(attribute)
+                        if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "children"))
+                }) =>
+            {
+                Control {
+                    switch: true,
+                    ..Control::default()
+                }
+            }
+            _ => Control::default(),
+        }
+    }
 }
 
 /// Whether a statement is a loop or a `switch`, through labels: its labels go on its target.
@@ -1632,6 +1866,17 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
         self.descend();
+        if self.control.is_some() {
+            match kind {
+                AstKind::JSXElement(element) => {
+                    let held = std::mem::take(&mut self.held);
+                    let control = self.control_of(element, held);
+                    self.parts.push(control);
+                }
+                AstKind::JSXFragment(_) => self.parts.push(Control::default()),
+                _ => {}
+            }
+        }
         // A component's props and children run when the component reads them.
         if let AstKind::JSXElement(element) = kind
             && is_component_tag(&element.opening_element.name)
@@ -1665,6 +1910,11 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn leave_node(&mut self, kind: AstKind<'a>) {
         self.depth -= 1;
+        if self.control.is_some()
+            && matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_))
+        {
+            self.parts.pop();
+        }
         if let AstKind::JSXElement(element) = kind
             && is_component_tag(&element.opening_element.name)
             && let Some((reach, scope)) = self.components.pop()
@@ -1675,6 +1925,63 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     crate::depth::pruned!(walk_stop);
+
+    /// Literal control flow ([`Control`]): children never rendered, `Match` elements held, the
+    /// function literals a `<For each={[]}>` never calls.
+    fn visit_jsx_children(&mut self, children: &oxc_allocator::Vec<'a, JSXChild<'a>>) {
+        let control = self.parts.last().copied().unwrap_or_default();
+        if control.children
+            && let (Some(first), Some(last)) = (children.first(), children.last())
+        {
+            let span = Span::new(first.span().start, last.span().end);
+            self.never(span, |walk| walk::walk_jsx_children(walk, children));
+            return;
+        }
+        if !control.callbacks && !control.switch {
+            walk::walk_jsx_children(self, children);
+            return;
+        }
+        for child in children {
+            self.held = control.switch && matches!(child, JSXChild::Element(_));
+            self.uncalled = match child {
+                JSXChild::ExpressionContainer(container) if control.callbacks => {
+                    function_start(&container.expression)
+                }
+                _ => None,
+            };
+            self.visit_jsx_child(child);
+            self.held = false;
+            self.uncalled = None;
+        }
+    }
+
+    /// Literal control flow ([`Control`]): a `children` or `fallback` attribute never read, a
+    /// function literal a `<For each={[]}>` never calls.
+    fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
+        let control = self.parts.last().copied().unwrap_or_default();
+        let name = match &attribute.name {
+            JSXAttributeName::Identifier(name) => name.name.as_str(),
+            JSXAttributeName::NamespacedName(_) => "",
+        };
+        match &attribute.value {
+            Some(value)
+                if (control.children && name == "children")
+                    || (control.fallback && name == "fallback") =>
+            {
+                self.never(value.span(), |walk| {
+                    walk::walk_jsx_attribute(walk, attribute)
+                });
+            }
+            Some(JSXAttributeValue::ExpressionContainer(container))
+                if control.callbacks && name == "children" =>
+            {
+                self.uncalled = function_start(&container.expression);
+                walk::walk_jsx_attribute(self, attribute);
+                self.uncalled = None;
+            }
+            _ => walk::walk_jsx_attribute(self, attribute),
+        }
+    }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
         if self.deeper {
@@ -2152,7 +2459,11 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         let exported = std::mem::take(&mut self.exporting);
-        let start = if !exported && self.never_called(function) {
+        let uncalled = self
+            .uncalled
+            .take_if(|start| *start == function.span.start)
+            .is_some();
+        let start = if uncalled || (!exported && self.never_called(function)) {
             Reach::NEVER
         } else {
             self.reach
@@ -2170,6 +2481,18 @@ impl<'a> Visit<'a> for Walk<'_> {
         // to the parameters).
         let body = arrow.params.span.start.max(arrow.span.start + 1);
         self.heads.push((arrow.span.start, body));
+        // Never called (literal control flow): created where it is written, its parameters
+        // and body never run.
+        if self
+            .uncalled
+            .take_if(|start| *start == arrow.span.start)
+            .is_some()
+        {
+            self.function(Reach::NEVER, Span::new(body, arrow.span.end), |walk| {
+                walk::walk_arrow_function_expression(walk, arrow);
+            });
+            return;
+        }
         self.function(start, arrow.span, |walk| {
             walk::walk_arrow_function_expression(walk, arrow);
         });

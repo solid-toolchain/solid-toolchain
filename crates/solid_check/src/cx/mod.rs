@@ -7,6 +7,7 @@ mod calls;
 mod comments;
 mod component_props;
 mod components;
+mod dead;
 mod depth;
 mod effects;
 mod escapes;
@@ -60,6 +61,7 @@ pub struct Shared {
     imports: imports::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
+    dead: dead::Cells,
     origins: origins::Cells,
     server: server::Cells,
     styles: styles::Cells,

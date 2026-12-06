@@ -102,13 +102,22 @@ impl CheckCx<'_, '_> {
                 if !modes.any_never() {
                     return None;
                 }
-                let directive = match &self.render_config().server_directive {
-                    Known::Known(directive) => Known::Known(directive.as_deref()),
-                    Known::Unknown => Known::Unknown,
-                };
-                Called::find(&self.module.program, modes, self.calls(), directive)
+                Called::find(
+                    &self.module.program,
+                    modes,
+                    self.calls(),
+                    self.server_directive(),
+                )
             })
             .as_ref()
+    }
+
+    /// The host's server-function directive, as `Called::find` reads it.
+    pub(crate) fn server_directive(&self) -> Known<Option<&str>> {
+        match &self.render_config().server_directive {
+            Known::Known(directive) => Known::Known(directive.as_deref()),
+            Known::Unknown => Known::Unknown,
+        }
     }
 
     /// Whether the node at `span` runs in each build: [`CheckCx::modes`]' answer, `Never` in a
