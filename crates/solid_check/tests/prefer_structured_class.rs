@@ -1267,3 +1267,22 @@ fn derived_classes_cost_linear_time() {
         |source| reports(source),
     );
 }
+
+/// F2-b's shapes as plain sources (the delta gate reads string literals, not `format!`): the
+/// class the template's only read, a class built with `+`, a comparison in the accessor; each
+/// reported, its twin one token apart (the value written back, a disabled button) silent. Each
+/// is a `solid_equiv` `writes` consumer probe, its class recomputed in all six builds.
+#[test]
+fn f2b_literal_sources() {
+    const ONLY_READ: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={`btn ${on() ? 'active' : ''}`}><button id=\"t\" onClick={() => setO(true)}>x</button></div>;\n}\n";
+    const ONLY_READ_HELD: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={`btn ${on() ? 'active' : ''}`}><button id=\"t\" onClick={() => setO(false)}>x</button></div>;\n}\n";
+    const PLUS: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={'btn ' + (on() ? 'active' : '')}><button id=\"t\" onClick={() => setO(true)}>x</button></div>;\n}\n";
+    const PLUS_DISABLED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [o, setO] = createSignal(false);\nconst on = () => o();\nreturn <div class={'btn ' + (on() ? 'active' : '')}><button id=\"t\" disabled onClick={() => setO(true)}>x</button></div>;\n}\n";
+    const COMPARED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [o, setO] = createSignal(false);\nconst on = () => o() === false;\nreturn <div class={`btn ${on() ? 'off' : 'on'}`}><button id=\"t\" onClick={() => setO(true)}>x</button></div>;\n}\n";
+    for source in [ONLY_READ, PLUS, COMPARED] {
+        assert_eq!(reports(source), 1, "{source}");
+    }
+    for source in [ONLY_READ_HELD, PLUS_DISABLED] {
+        assert_eq!(reports(source), 0, "{source}");
+    }
+}

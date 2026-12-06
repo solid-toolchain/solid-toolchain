@@ -2317,3 +2317,25 @@ fn derived_guards_cost_linear_time() {
         |source| check(RULE, source).len(),
     );
 }
+
+/// F2-b's shapes as plain sources (the delta gate reads string literals, not `format!`): a
+/// `!!` test, and `+` and `===` in the template taken; each reported, its twin one token apart
+/// (the same truthiness written) silent. Each is a `solid_equiv` `writes` consumer probe, stale
+/// in all six builds.
+#[test]
+fn f2b_literal_sources() {
+    const DOUBLE_NOT: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (!!open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const DOUBLE_NOT_SAME: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (!!open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(0)}>no</b>;\n}\n";
+    const PLUS: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" title={'n: ' + (b() === false)} onClick={() => setB(true)}>no</b>;\n}\n";
+    const PLUS_SAME: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" title={'n: ' + (b() === false)} onClick={() => setB(0)}>no</b>;\n}\n";
+    for source in [DOUBLE_NOT, PLUS] {
+        assert_eq!(
+            spans(source, &check(RULE, source)),
+            ["return <i>yes</i>;"],
+            "{source}"
+        );
+    }
+    for source in [DOUBLE_NOT_SAME, PLUS_SAME] {
+        assert!(check(RULE, source).is_empty(), "{source}");
+    }
+}
