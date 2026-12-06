@@ -27,7 +27,8 @@
   nothing writes are not; or a derived accessor's call, `const on = () => open()`, fact C7's
   `Slots::derived`, whose plain signal fact F2 proves flips after the component's run read it,
   `CheckCx::flips`: a lone pointer listener of its calm returned template or a timer it
-  registers, nothing in the module able to stop the write) and the printed text (FACTS2 P: each piece's result leaves,
+  registers, nothing in the module able to stop the write; a component creating at most 16
+  signals, `writes::SIGNALS`) and the printed text (FACTS2 P: each piece's result leaves,
   `Values::leaves`, every one known; `print::class_item`: each outcome's token sequence, the
   same as a class array's item prints in the DOM and on the server, no inherited name, index
   or repeat; `print::class_array`: the array's writes keep that order, one piece changing, the

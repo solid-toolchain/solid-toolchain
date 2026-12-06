@@ -1153,7 +1153,8 @@ fn a_derived_accessors_call_re_runs_the_class() {
 /// Fact F2's questions share one visit of the module (`solid_semantic::writes::Module`), and
 /// each reads only its component's code: asked once per signal and component (memoized), with
 /// no bound on the module's primitive calls. n exported components each with such a class,
-/// each reported; one component with n classes reading one signal: asked once.
+/// each reported; one component with n signals, each read by a class (F2 declines a component
+/// creating more than 16); one component with n classes reading one signal: asked once.
 #[test]
 fn derived_classes_cost_linear_time() {
     let components = |n: usize| {
@@ -1172,6 +1173,31 @@ fn derived_classes_cost_linear_time() {
         "prefer-structured-class: derived classes, one per component",
         32,
         components,
+        |source| reports(source),
+    );
+    // One component with n signals, each read by a class (the review of #293's B1): F2
+    // answers only for a component creating at most `writes::SIGNALS` (16) signals.
+    let signals = |n: usize| {
+        let declared: String = (0..n)
+            .map(|k| {
+                format!("const [s{k}, set{k}] = createSignal(false);\nconst g{k} = () => s{k}();\n")
+            })
+            .collect();
+        let items: String = (0..n)
+            .map(|k| {
+                format!(
+                    "<p class={{`btn ${{g{k}() ? 'a' : ''}}`}} onClick={{() => set{k}(true)}}>x</p>"
+                )
+            })
+            .collect();
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\n{declared}return <div>{items}</div>;\n}}\n"
+        )
+    };
+    support::scaling::assert_linear(
+        "prefer-structured-class: one component, n signals read by classes",
+        32,
+        signals,
         |source| reports(source),
     );
     let classes = |n: usize| {

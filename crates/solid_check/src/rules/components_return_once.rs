@@ -89,7 +89,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use oxc_syntax::symbol::SymbolId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 use solid_semantic::snapshots::Captures;
@@ -184,8 +184,9 @@ impl<'a> Scan<'_, '_, 'a> {
             found: Vec::new(),
             conditions: Vec::new(),
             derived: Vec::new(),
-            flip_candidates: Vec::new(),
+            flip_candidates: FxHashSet::default(),
             getters: Vec::new(),
+            asked: FxHashSet::default(),
             evidence: &evidence,
         };
         for statement in live {
@@ -270,10 +271,10 @@ impl<'a> Scan<'_, '_, 'a> {
         &self,
         component: ComponentFn<'_, 'a>,
         statements: &[Statement<'a>],
-        candidates: &[Span],
+        candidates: &FxHashSet<Span>,
         getters: &[SymbolId],
-    ) -> Vec<Span> {
-        let mut flipped = Vec::new();
+    ) -> FxHashSet<Span> {
+        let mut flipped = FxHashSet::default();
         if candidates.is_empty() {
             return flipped;
         }
@@ -1726,8 +1727,10 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     derived: Vec<SymbolId>,
     /// The returns under such an `if` ([`Returns::derived`]) and no changing condition, and
     /// the signals read there: F2's candidates ([`Scan::flipped`]).
-    flip_candidates: Vec<Span>,
+    flip_candidates: FxHashSet<Span>,
     getters: Vec<SymbolId>,
+    /// [`Returns::getters`], as a set: each signal asked once, in the order first met.
+    asked: FxHashSet<SymbolId>,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
 }
 
@@ -1796,9 +1799,9 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         let changes = self.conditions.iter().any(|changes| *changes);
         if !changes && !self.derived.is_empty() {
-            self.flip_candidates.push(statement.span);
+            self.flip_candidates.insert(statement.span);
             for &getter in &self.derived {
-                if !self.getters.contains(&getter) {
+                if self.asked.insert(getter) {
                     self.getters.push(getter);
                 }
             }

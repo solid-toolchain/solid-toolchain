@@ -13,7 +13,7 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes};
 use solid_semantic::modes::Modes;
-use solid_semantic::writes::{Module, Via, Writes, branches_differ, decides};
+use solid_semantic::writes::{self, Module, Via, Writes, branches_differ, decides};
 use solid_semantic::{Imports, build_scoping};
 
 const IMPORTS: &str =
@@ -1924,6 +1924,56 @@ fn a_module_of_components_is_linear() {
     };
     assert_eq!(answered(&components(3)), 6);
     scaling::assert_linear("writes: a module of components", 64, components, answered);
+}
+
+/// An owner creating more than `writes::SIGNALS` signals is declined, whatever is asked first:
+/// 16 answer, 17 do not (the cost bound, read from the source).
+#[test]
+fn an_owner_of_more_than_sixteen_signals_is_declined() {
+    let with = |extra: usize| {
+        let more: String = (0..extra)
+            .map(|k| format!("const [x{k}, setX{k}] = createSignal(0);\n"))
+            .collect();
+        app(&more, BUTTON)
+    };
+    assert_eq!(writes::SIGNALS, 16);
+    assert_eq!(answer(&with(15)), 'L');
+    assert_eq!(answer(&with(16)), '-');
+}
+
+/// One component with n signals, each asked both questions: past `writes::SIGNALS` each
+/// question stops before the owner's code. Linear.
+#[test]
+fn a_component_of_many_signals_is_linear() {
+    let component = |n: usize| {
+        let mut source = format!("{IMPORTS}export function App() {{\n");
+        for k in 0..n {
+            source.push_str(&format!(
+                "const [s{k}, set{k}] = createSignal(false);\nconst g{k} = () => s{k}();\n"
+            ));
+        }
+        for k in 0..n {
+            source.push_str(&format!("if (g{k}()) return <i>{k}</i>;\n"));
+        }
+        let writes: String = (0..n).map(|k| format!("set{k}(true);")).collect();
+        source.push_str(&format!(
+            "return <b onClick={{() => {{{writes}}}}}>no</b>;\n}}\n"
+        ));
+        (source, n)
+    };
+    let answered = |(source, n): &(String, usize)| {
+        questions(source, |writes, module, symbol, calls| {
+            let owner = calls.bound(symbol("App")).expect("App");
+            (0..*n)
+                .filter(|k| {
+                    let getter = symbol(&format!("s{k}"));
+                    writes.flips(module, getter, owner).is_some()
+                        | writes.flips_choice(module, getter, owner).is_some()
+                })
+                .count()
+        })
+    };
+    scaling::assert_linear("writes: one component, n signals", 32, component, answered);
 }
 
 /// [`ask`]'s answers as a letter and whether `flips_choice` answered.

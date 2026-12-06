@@ -2206,7 +2206,8 @@ fn a_derived_accessor_silent_where_f2_declines() {
 /// each reads only its component's code: asked once per signal and component (memoized), with
 /// no bound on the module's primitive calls or a component's accessors. n exported components
 /// each with a derived guard, each reported; n components each with four accessors over three
-/// signals, each signal asked; one component with n guards on one signal: asked once.
+/// signals, each signal asked; one component with n signals, each in a guard (F2 declines a
+/// component creating more than 16); one component with n guards on one signal: asked once.
 #[test]
 fn derived_guards_cost_linear_time() {
     let components = |n: usize| {
@@ -2246,6 +2247,32 @@ fn derived_guards_cost_linear_time() {
         "components-return-once: four accessors, three signals per component",
         32,
         accessors,
+        |source| check(RULE, source).len(),
+    );
+    // One component with n signals, each in a guard (the review of #293's B1): F2 reads the
+    // component once per signal it is asked of, and answers only for a component creating at
+    // most `writes::SIGNALS` (16) signals, so the questions past it stop before its code.
+    let signals = |n: usize| {
+        let mut source =
+            String::from("import { createSignal } from 'solid-js';\nexport function App() {\n");
+        for k in 0..n {
+            source.push_str(&format!(
+                "const [s{k}, set{k}] = createSignal(false);\nconst g{k} = () => s{k}();\n"
+            ));
+        }
+        for k in 0..n {
+            source.push_str(&format!("if (g{k}()) return <i>{k}</i>;\n"));
+        }
+        let writes: String = (0..n).map(|k| format!("set{k}(true);")).collect();
+        source.push_str(&format!(
+            "return <b onClick={{() => {{{writes}}}}}>no</b>;\n}}\n"
+        ));
+        source
+    };
+    support::scaling::assert_linear(
+        "components-return-once: one component, n signals in guards",
+        32,
+        signals,
         |source| check(RULE, source).len(),
     );
     let guards = |n: usize| {

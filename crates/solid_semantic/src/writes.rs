@@ -27,7 +27,8 @@
 //!    attribute). A use in dead code (`if (false) on()`) is no read.
 //! 2. **The owner**: an exported component held by a plain binding whose only use is the export
 //!    (the importer renders it and keeps it mounted: the owner's premise; a parent unmounting
-//!    it is the unseen caller's). A component this module calls, renders or passes on (a local
+//!    it is the unseen caller's), whose own code calls `createSignal` at most [`SIGNALS`]
+//!    times (a cost bound, read from the source: "Cost"). A component this module calls, renders or passes on (a local
 //!    one above all) may be run unmounted or under a condition: not proven. The `return` its
 //!    first run takes (or its expression body) gives a native element or a fragment of them
 //!    whose template is calm ([`Template`]: no `ref`, spread, namespaced attribute, component,
@@ -143,8 +144,9 @@
 //! setter and derived accessors, plus `executes` and `completes` at a few points: linear in
 //! the owner (the skipped branches sorted and searched, the derived accessors keyed by
 //! binding, each inlined accessor proven once, the setter's uses grouped by function), never
-//! in the rest of the module. Every question asks of a signal its own owner creates, so a
-//! module's questions together read each owner once per signal it creates and asks about.
+//! in the rest of the module. Every question asks of a signal its own owner creates, and an
+//! owner creating more than [`SIGNALS`] is declined before its code is read, so a module's
+//! questions together read each owner at most [`SIGNALS`] times: linear in the module.
 //! [`Writes::unshared`] answers as F2 did before [`Module`] (every premise found again per
 //! question): the reference the shared answers are tested against.
 
@@ -251,6 +253,12 @@ pub const QUIET_TAGS: &str = "br hr img input wbr";
 pub const QUIET_ATTRIBUTES: &str = "alt class classname dir for htmlfor id lang name open placeholder role src tabindex title \
     type value";
 
+/// The most `createSignal` calls an owner's own code may hold for F2 to answer of it (point
+/// 2): each question reads the owner's code once, and every question asks of a signal the
+/// owner creates, so an owner is read at most this many times ([module documentation](self),
+/// "Cost"). Read from the source, the same answer whichever question is asked first.
+pub const SIGNALS: usize = 16;
+
 /// The longest literal delay a [`Via::Timer`] write may wait, in milliseconds: a write due
 /// later than that is the page lifetime's to see.
 pub const DELAY: f64 = 10_000.0;
@@ -337,6 +345,8 @@ pub struct Module {
     /// Each getter's primitive call (the first `Calls::primitive_calls` lists of a getter):
     /// the primitive, the function whose code holds the call, the call's span.
     signals: FxHashMap<SymbolId, (SolidPrimitive, FnId, Span)>,
+    /// How many `createSignal` calls each function's own code holds ([`SIGNALS`]).
+    created: FxHashMap<FnId, usize>,
     /// The functions some plain binding holds (`Calls::plainly_bound`).
     plain: FxHashSet<FnId>,
     /// The functions a binding holds that has a use other than the export (a call, a tag, an
@@ -360,8 +370,12 @@ impl<'a> Writes<'_, 'a> {
             return Module::default();
         }
         let mut signals = FxHashMap::default();
+        let mut created = FxHashMap::default();
         for (_, call) in calls.primitive_calls() {
             solid_kernel::work::tick();
+            if call.primitive == SolidPrimitive::CreateSignal {
+                *created.entry(call.from).or_default() += 1;
+            }
             if let Some(getter) = call.getter {
                 signals
                     .entry(getter)
@@ -400,6 +414,7 @@ impl<'a> Writes<'_, 'a> {
         let (touched, passes) = (sweep.touched, sweep.passes);
         Module {
             signals,
+            created,
             plain,
             used,
             intact,
@@ -453,6 +468,19 @@ impl<'a> Writes<'_, 'a> {
                 .find(|(_, call)| call.getter == Some(getter))
                 .map(|(_, call)| (call.primitive, call.from, call.span))?,
         };
+        // At most [`SIGNALS`] signals created by the owner: it is read once per question.
+        let created = match module {
+            Some(module) => module.created.get(&owner).copied().unwrap_or(0),
+            None => calls
+                .primitive_calls()
+                .filter(|(_, call)| {
+                    call.primitive == SolidPrimitive::CreateSignal && call.from == owner
+                })
+                .count(),
+        };
+        if created > SIGNALS {
+            return None;
+        }
         let info = calls.get(owner);
         let plainly_bound = match module {
             Some(module) => module.plain.contains(&owner),

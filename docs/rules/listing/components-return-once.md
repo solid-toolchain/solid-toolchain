@@ -73,7 +73,8 @@
   not evidence: nothing local proves it changes after the component read it.
   A derived accessor's call in an `if`'s test (`const on = () => open(); if (on()) return …`,
   fact C7's `Slots::derived`) is evidence only through fact F2 (`CheckCx::flips_choice`): the
-  plain signal it reads is created by the exported component with a literal, a write of the
+  plain signal it reads is created by the exported component with a literal (a component
+  creating at most 16 signals, `writes::SIGNALS`: F2 reads it once per signal), a write of the
   other truthiness provably commits after the run read it (a lone pointer listener of the calm
   template the run returns, or a timer it registers right before that `return`, nothing in the
   module able to stop it), and the run would then take another `return`; each of the two that
