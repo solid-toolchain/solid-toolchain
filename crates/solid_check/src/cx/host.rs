@@ -139,9 +139,12 @@ impl<'c> CheckCx<'c, '_> {
                 },
             }
         };
-        self.out
-            .pending
-            .push(crate::types::Pending::new(questions, yes, no, Vec::new()));
+        self.push(crate::Case::Asked {
+            questions,
+            yes,
+            no,
+            unknown: Vec::new(),
+        });
     }
 
     /// Reports `diagnostic` only where the host proves that a server build renders, per
@@ -152,12 +155,12 @@ impl<'c> CheckCx<'c, '_> {
         if self.server_code().holds(diagnostic.span) {
             return;
         }
-        self.out.pending.push(crate::types::Pending::new(
-            vec![crate::types::Question::rendered(function)],
-            vec![diagnostic],
-            Vec::new(),
-            Vec::new(),
-        ));
+        self.push(crate::Case::Asked {
+            questions: vec![crate::types::Question::rendered(function)],
+            yes: vec![diagnostic],
+            no: Vec::new(),
+            unknown: Vec::new(),
+        });
     }
 }
 

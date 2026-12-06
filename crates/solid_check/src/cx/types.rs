@@ -123,7 +123,7 @@ impl CheckCx<'_, '_> {
                 Some(diagnostic.clone()),
                 Some(diagnostic),
             ),
-            _ => self.out.diagnostics.push(diagnostic),
+            _ => self.push(crate::Case::Reported(diagnostic)),
         }
     }
 
@@ -179,7 +179,7 @@ impl CheckCx<'_, '_> {
         diagnostic: Diagnostic,
     ) {
         if self.type_scope() == TypeScope::Unchecked {
-            self.out.diagnostics.push(diagnostic);
+            self.push(crate::Case::Reported(diagnostic));
             return;
         }
         if let Some(question) = Question::rejected(codes, span)
@@ -193,7 +193,7 @@ impl CheckCx<'_, '_> {
     /// Adds `diagnostic` as reported, unless it lies in server-only code.
     fn push_reported(&mut self, diagnostic: Diagnostic) {
         if !self.server_code().holds(diagnostic.span) {
-            self.out.diagnostics.push(diagnostic);
+            self.push(crate::Case::Reported(diagnostic));
         }
     }
 }

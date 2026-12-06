@@ -100,6 +100,32 @@ impl Needs {
     /// the host cannot know the workspace's programs (no repository bounds them), such a check
     /// reports less, and the host's notice names it. The analysis computes nothing for it.
     pub const COVERAGE: Self = Self(16384);
+    /// Not a fact: a check whose every report is dropped unless the reported node is proven to
+    /// run in the client build (`executes`, research F1; `solid_check`'s `CheckCx::executes`).
+    /// The analysis computes nothing for it. [`Needs::executes`].
+    pub const EXECUTES_CLIENT: Self = Self(32768);
+    /// [`Needs::EXECUTES_CLIENT`], in the server build.
+    pub const EXECUTES_SERVER: Self = Self(65536);
+
+    /// A check silent unless what it reports is proven to run in `build`
+    /// ([`Needs::EXECUTES_CLIENT`], [`Needs::EXECUTES_SERVER`]).
+    pub const fn executes(build: host::Build) -> Self {
+        match build {
+            host::Build::Client => Self::EXECUTES_CLIENT,
+            host::Build::Server => Self::EXECUTES_SERVER,
+        }
+    }
+
+    /// The build [`Needs::executes`] names, if any (the client's when both are set).
+    pub fn executes_build(self) -> Option<host::Build> {
+        if self.contains(Self::EXECUTES_CLIENT) {
+            Some(host::Build::Client)
+        } else if self.contains(Self::EXECUTES_SERVER) {
+            Some(host::Build::Server)
+        } else {
+            None
+        }
+    }
 
     /// Both sets of flags (`|`, usable in constants).
     pub const fn union(self, other: Self) -> Self {
