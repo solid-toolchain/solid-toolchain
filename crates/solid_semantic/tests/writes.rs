@@ -1036,11 +1036,27 @@ fn choices_the_review_tried() {
             '-',
             false,
         ),
+        // F2-b: `!` converts and runs no code, however many.
         (
             "`!!open()`",
             ret("if (!!open()) return <p>a</p>;"),
+            'L',
+            true,
+        ),
+        (
+            "twin: `!!open(1)`",
+            ret("if (!!open(1)) return <p>a</p>;"),
             '-',
             false,
+        ),
+        (
+            "`!!!on()`, the accessor `!!`",
+            ret("if (!!!on()) return <p>a</p>;")
+                .replace("() => open()", "() => !!open()")
+                .replace("createSignal(false)", "createSignal(true)")
+                .replace("setOpen(true)", "setOpen(false)"),
+            'L',
+            true,
         ),
         (
             "a snapshot",
@@ -1603,11 +1619,191 @@ fn the_review_repros() {
             '-',
             false,
         ),
+        // F2-b: an attribute's expression is computed as the element is created, in the run.
         (
             "a read only in an attribute",
             early(
                 "return <button title={open() ? \"a\" : \"b\"} onClick={() => setOpen(true)}>x</button>;",
             ),
+            'L',
+            false,
+        ),
+        (
+            "twin: a read only in an attribute's `?:` branch",
+            early(
+                "return <button title={props.x ? open() : \"b\"} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            '-',
+            false,
+        ),
+        // Attributes the compiler drops, never evaluated (`writes::EVALUATED` leaves them out).
+        (
+            "twin: a read only in `_hk`",
+            early(
+                "return <button _hk={open() ? \"a\" : \"b\"} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in `children` beside JSX children",
+            early(
+                "return <div><p children={open() ? \"a\" : \"b\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in `textContent` beside JSX children",
+            early(
+                "return <div><p textContent={open() ? \"a\" : \"b\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        // The review of #297 (B1): the compiler drops every attribute but the last of a name.
+        (
+            "twin: a read only in a repeated `title`",
+            early(
+                "return <div><p title={open() ? \"a\" : \"b\"} title=\"x\">t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in a repeated `data-a`",
+            early(
+                "return <div><p data-a={open() ? \"a\" : \"b\"} data-a=\"x\">t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in the first of two classes",
+            early(
+                "return <div><p class={open() ? \"a\" : \"b\"} class={\"c\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read in the last of two titles",
+            early(
+                "return <div><p title=\"x\" title={open() ? \"a\" : \"b\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "a read in `class` beside `className` (two names)",
+            early(
+                "return <div><p class={open() ? \"a\" : \"b\"} className=\"x\">t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        // Content the template never creates as written.
+        (
+            "twin: a read only in a `noscript`'s element",
+            early(
+                "return <div><noscript><p title={open() ? \"a\" : \"b\"}>t</p></noscript><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in a `template`'s element",
+            early(
+                "return <div><template><p title={open() ? \"a\" : \"b\"}>t</p></template><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read only in a class template",
+            early(
+                "return <div class={`btn ${open() ? \"on\" : \"\"}`}><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "a derived read only in a nested element's class",
+            early(
+                "return <div><p class={on() ? \"on\" : \"off\"}>a</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "twin: the element in a `?:` branch",
+            early(
+                "return <div>{props.x ? <p class={on() ? \"on\" : \"off\"}>a</p> : null}<button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: the read only in a listener",
+            early("return <button onClick={() => { open(); setOpen(true); }}>x</button>;"),
+            '-',
+            false,
+        ),
+        // F2-b: `+` and comparisons of primitives run no code.
+        (
+            "`+` of a string and a read",
+            early("return <button onClick={() => setOpen(true)}>{\"x\" + open()}</button>;"),
+            'L',
+            false,
+        ),
+        (
+            "`+` in a class",
+            early(
+                "return <button class={\"btn \" + (on() ? \"on\" : \"\")} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "twin: `+` of an element",
+            early("return <button onClick={() => setOpen(true)}>{<b>x</b> + open()}</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "twin: `+` of a prop",
+            early("return <button onClick={() => setOpen(true)}>{props.x + open()}</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "`===` of a read",
+            early(
+                "return <button onClick={() => setOpen(true)}>{open() === false ? \"no\" : \"yes\"}</button>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "`<` in an accessor's body",
+            early(
+                "return <button onClick={() => setOpen(true)}>{on() ? \"no\" : \"yes\"}</button>;",
+            )
+            .replace("() => open()", "() => open() < 1"),
+            'L',
+            false,
+        ),
+        (
+            "twin: `in`",
+            early(
+                "return <button onClick={() => setOpen(true)}>{\"a\" in open() ? \"no\" : \"yes\"}</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: `-`",
+            early("return <button onClick={() => setOpen(true)}>{1 - open()}</button>;"),
             '-',
             false,
         ),
@@ -1897,6 +2093,65 @@ fn both_questions_are_linear() {
     };
     assert_eq!(choice_letter(&inlined(4)), ('L', false));
     scaling::assert_linear("writes: inlined bodies", 256, inlined, |module| ask(module));
+    // F2-b: n elements whose only reads are their attributes (each a derived call in a `+`):
+    // each attribute's first read found once, the accessor's body walked once.
+    let attributes = |n: usize| {
+        let elements: String = (0..n)
+            .map(|i| {
+                format!(
+                    "<p class={{\"c{i} \" + (on() ? \"on\" : \"\")}} title={{`t${{open()}}`}}>a</p>"
+                )
+            })
+            .collect();
+        early(&format!(
+            "return <div>{elements}<button onClick={{() => setOpen(true)}}>x</button></div>;"
+        ))
+    };
+    assert_eq!(
+        choice_letter(&attributes(4)),
+        ('L', false),
+        "{}",
+        attributes(4)
+    );
+    scaling::assert_linear("writes: attribute reads", 256, attributes, |module| {
+        ask(module)
+    });
+    // One element of n attributes of one name, the last reading: each name's last found once.
+    let repeated = |n: usize| {
+        let titles: String = (0..n).map(|i| format!(" title=\"t{i}\"")).collect();
+        early(&format!(
+            "return <div><p{titles} title={{open() ? \"a\" : \"b\"}}>t</p><button onClick={{() => setOpen(true)}}>x</button></div>;"
+        ))
+    };
+    assert_eq!(choice_letter(&repeated(4)), ('L', false), "{}", repeated(4));
+    scaling::assert_linear("writes: repeated attributes", 256, repeated, |module| {
+        ask(module)
+    });
+    // n elements, each with a title of 8 `+` and comparisons, the read last: each operand
+    // walked once, its primitiveness found bottom-up in the same walk. Fixed-length chains:
+    // one chain's length is bounded by the checker's depth gate (`MAX_PLANNED_DEPTH`, past
+    // which F2 answers nothing), and its first 16 terms ramp F4's per-attribute fold up to its
+    // budget (`intrinsics::FOLD_BUDGET`, constant per attribute), which a growing single chain
+    // shows as curvature.
+    let chains = |n: usize| {
+        let terms: String = (0..8).map(|i| format!("\"{i}\" + ({i} < 1) + ")).collect();
+        let elements: String = (0..n)
+            .map(|_| format!("<p title={{{terms}(open() === false)}}>t</p>"))
+            .collect();
+        early(&format!(
+            "return <div>{elements}<button onClick={{() => setOpen(true)}}>x</button></div>;"
+        ))
+    };
+    assert_eq!(choice_letter(&chains(4)), ('L', false), "{}", chains(4));
+    scaling::assert_linear("writes: `+` chains", 64, chains, |module| ask(module));
+    // One chain as long as the depth gate lets F2 answer.
+    let chain = |n: usize| {
+        let terms: String = (0..n).map(|i| format!("\"{i}\" + ({i} < 1) + ")).collect();
+        early(&format!(
+            "return <button title={{{terms}(open() === false)}} onClick={{() => setOpen(true)}}>x</button>;"
+        ))
+    };
+    assert_eq!(choice_letter(&chain(24)), ('L', false), "{}", chain(24));
 }
 
 /// n exported components, each with its signal and its listener, each asked both questions:
