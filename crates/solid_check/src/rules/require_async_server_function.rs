@@ -176,16 +176,16 @@ impl Frame {
     fn closed(&self, scoping: &Scoping) -> bool {
         self.returned.is_empty()
             || self.returned.iter().all(|&symbol| {
-                    scoping.symbol_redeclarations(symbol).is_empty()
-                        && scoping
-                            .get_resolved_reference_ids(symbol)
-                            .iter()
-                            .all(|&reference| {
-                                solid_kernel::work::tick();
-                                !scoping.get_reference(reference).is_write()
-                                    && self.inert.contains(&reference)
-                            })
-                })
+                scoping.symbol_redeclarations(symbol).is_empty()
+                    && scoping
+                        .get_resolved_reference_ids(symbol)
+                        .iter()
+                        .all(|&reference| {
+                            solid_kernel::work::tick();
+                            !scoping.get_reference(reference).is_write()
+                                && self.inert.contains(&reference)
+                        })
+            })
     }
 }
 
@@ -294,7 +294,9 @@ impl Find<'_> {
                     work.push(&conditional.consequent);
                     work.push(&conditional.alternate);
                 }
-                Expression::SequenceExpression(sequence) => work.extend(sequence.expressions.iter()),
+                Expression::SequenceExpression(sequence) => {
+                    work.extend(sequence.expressions.iter())
+                }
                 Expression::ParenthesizedExpression(inner) => work.push(&inner.expression),
                 Expression::TSAsExpression(inner) => work.push(&inner.expression),
                 Expression::TSSatisfiesExpression(inner) => work.push(&inner.expression),
