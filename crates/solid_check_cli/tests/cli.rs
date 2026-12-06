@@ -555,8 +555,9 @@ fn checks_tsrx_files() {
         (
             "src/View.tsrx",
             // Rendered here, passed a signal's read: the parameter fix needs every render
-            // site seen (#192, #195).
-            "import { createSignal } from 'solid-js';\nconst [name, setName] = createSignal('x');\nexport { setName };\nfunction View({ title }) @{\n  @if (title) {\n    <h1>{title}</h1>\n  }\n}\nexport function Page() @{\n  <View title={name()} />\n}\n",
+            // site seen (#192, #195), and the local read where only a literal renders (#224:
+            // an `@if` is a `<Show>`, a component that may read its `when` later).
+            "import { createSignal } from 'solid-js';\nconst [name, setName] = createSignal('x');\nexport { setName };\nfunction View({ title }) @{\n  <h1>{typeof title}</h1>\n}\nexport function Page() @{\n  <View title={name()} />\n}\n",
         ),
         ("src/Broken.tsrx", "export function B() @{\n  @if (x) {\n"),
     ];

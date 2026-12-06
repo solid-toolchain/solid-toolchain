@@ -405,7 +405,7 @@ fn a_destructured_call_keeps_its_receiver() {
     // rendered by this module alone, passed values the same at every read (the parameter fix's
     // premise, #192/#195): `show` forwarded plain from the exported `App`'s own local, `label` a
     // signal's read.
-    let source = "import { createSignal } from 'solid-js';\nconst [label, setLabel] = createSignal('x');\nexport { setLabel };\nfunction Spinner({ show, label }) { return <i>{show()}{label}</i>; }\nexport function App({ show }) { return <Spinner show={show} label={label()} />; }\n";
+    let source = "import { createSignal } from 'solid-js';\nconst [label, setLabel] = createSignal('x');\nexport { setLabel };\nfunction Spinner({ show, label }) { return <i>{show()}{label ? 'l' : '-'}</i>; }\nexport function App({ show }) { return <Spinner show={show} label={label()} />; }\n";
     let (case, offer) = offer(
         source,
         "solid/no-destructure",
@@ -894,7 +894,7 @@ fn absent_props_reach_else_branches_and_defaults() {
     // (The offer's template: a component its module renders with a signal's read, where the
     // parameter fix is offered.)
     let (_, template) = fix_of(
-        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal('x');\nexport { setS };\nfunction A({ a }) { return <i>{a}</i>; }\nexport const App = () => <A a={s()} />;\n",
+        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal('x');\nexport { setS };\nfunction A({ a }) { return <i>{a ? 'y' : 'n'}</i>; }\nexport const App = () => <A a={s()} />;\n",
         "solid/no-destructure",
         "Use `props` and read each prop where it is used",
     );

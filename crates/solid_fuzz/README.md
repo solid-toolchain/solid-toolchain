@@ -76,7 +76,12 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    unless the contract declares `reads`, and, unless it declares `order`, in order; the client
    once more with no props), which must find no other difference. Under a first-render
    contract that declares `after_events`, the DOM the events leave (every handler run on the
-   first render's state, the runtime's updates applied) is compared too;
+   first render's state, the runtime's updates applied) is compared too; under one that
+   declares `dom-reads`, each handler reads the attributes and text the first render left (the
+   runtime's updates to them set back before each event), all else as updated (a fix may
+   change what code that reads the updated DOM after an update observes, including state
+   derived from it, and the platform's behaviour that follows from a now reactive attribute;
+   inserted or removed nodes and the order of a removed attribute are not restored);
 4. **the types**: where the input is a TypeScript file (`.ts`, `.tsx`; not one opening with
    the canonical `// @ts-nocheck` line: any other spelling, which TypeScript versions may read
    apart, is left to the type half's TypeScript), every configuration that accepts the original accepts the fixed source too

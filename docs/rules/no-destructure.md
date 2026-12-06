@@ -142,7 +142,14 @@ data properties down to a stable value (`PropConstancy::literal`):
   setter, method, spread, computed key or `__proto__`, and the key given once at the tag;
 - the last key's value is stable: the compiler passes the attribute plain (evaluated once when
   the tag runs), or the value is a constant the evaluation fact proves that builds no object
-  (not a literal, a call, `new`, a function or JSX).
+  (not a literal, a call, `new`, a function or JSX), a bare read of a signal holding a value,
+  or such reads and constants combined by operators that run no code (`!`, `typeof`, `void`,
+  `===`, `!==`, `?:`, `&&`, `||`, `??`);
+- behind a getter (the attribute is not passed plain), every value the literal holds, at any
+  depth, is a nested literal of data or stable as above: the whole literal is built again at
+  each moved read, its siblings of the path included. On main before C1's consumer, `inbox={{
+  value: "x", id: next() }}` kept the fix, and each moved read of `props.inbox.value` called
+  `next()` once more (probe `literal-sibling-call`, a different render in every mode).
 
 The objects the moved read goes through are then built by the parent's JSX and held by no code
 but the component's own, which the hand-off and write checks above already watch. They run no
@@ -163,11 +170,20 @@ hands on its props, and every tag passes every key the pattern takes one of
 - a bare read of a signal holding a value (`inbox={box()}`, with `const [box, setBox] =
   createSignal(…)` imported from Solid, never written, its initial value not a function:
   `Origins::value_signal`). It returns the same value, the same object, until its setter runs:
-  the reactive write the fix is meant to follow.
+  the reactive write the fix is meant to follow;
+- such reads and constants that build no object, combined by operators that run no code
+  whatever their operands hold: `!`, `typeof`, `void`, `===`, `!==`, `?:`, `&&`, `||`, `??`
+  (`open={!closed()}`, `active={mode() === "edit"}`, `tone={on() ? "a" : "b"}`,
+  `inbox={box() ?? NONE}`). The value follows the signals and nothing else (research C1's
+  render-site values: a getter that is not fresh, narrowed to these).
 
 Not stable: `ref`, JSX, a child that is not text or plain, a call, a member read of plain data,
 a memo or a derived signal (computed, and possibly pending where the destructuring read was
-not), a signal read inside a larger expression (`box() ?? {}`), a prop the parent forwards (its
+not), a signal read inside an expression that builds an object or converts
+(`box() ?? {}`; `` `${box()}` `` and `n() + 1` run the value's `toString` or `valueOf` at each
+read), an operator over a call that is no signal's read (`next() * 1`: C1 calls the getter not
+fresh, yet it is a new value at each read; probe `unfresh-call-per-read`), a binding a call may
+reassign (`on() ? TONE : "c"` with `let TONE`), a prop the parent forwards (its
 own parent may compute it at each read), a literal spread at the tag that computes any of its
 values anew (the compiler passes it as a function source, evaluated again at the read of every
 key), and any key a spread of a binding gives (`<A {...P} />`: the moved read runs `P.inbox`
@@ -176,6 +192,101 @@ again, after a call may have written it; probe `site-spread-binding`).
 Where every key is constant, the pattern is not reported at all (the constancy exception), so
 the parameter fix remains only where some key is a signal's read; in practice it nearly
 disappears (below). That is the cost of the principle, accepted.
+
+**A key that follows a signal is read at render only (#224).** A signal's read, alone or under
+operators that run no code, is the same until the signal is written, and a handler runs after
+that: the local keeps what the component read, the moved read returns what the signal holds
+then (`open={!closed()}`, one button calling `setClosed(true)`, another logging `open`: `true`
+before the fix, `false` after). So for such a key the fix is kept only where every use of the
+local is read while the component renders (its own code, not a function written in it) or where
+a native element reads it (once when built, or in the effect the compiler writes, which reads
+it again at each change: the update the fix is for). Withheld for a use in a function written
+in the component (a handler, a callback, an effect, `onSettled`, a timer, a `.then`, a `ref`
+callback, a row or a render prop, a function returned or handed on, even one called at once),
+in a component element's attribute or child (`<Child x={open} />`, `<Show>{open}</Show>`: the
+component may read it in a handler of its own), in a native element's spread, in a class body,
+and in an `async` or generator component. A key passed plain or constant is the same forever:
+its local may be read anywhere. The member fix holds a signal's read at the end of its literal
+path to the same rule. Before this, main offered the fix for a bare read used in a handler
+(`open={closed()}`); the fix gate's reproductions `no-destructure-handler-*.tsx` keep these
+withheld, and `no-destructure-handler-tracked.tsx` and `no-destructure-handler-given.tsx` (the
+local given as a native element's handler, read once when the element is built) keep the fix
+where the reads are at render.
+
+The same holds for a use the compiler reads in an effect (a native element's attribute or
+child, a fragment's child) unless that expression is on a whitelist: it only reads local
+bindings through operators that run no code and renders only primitive literals
+(`open ? "a" : "b"`, `typeof open`, `{open ? 1 : 0}`, `class={{ on: !open }}`,
+`style={{ color: open ? "red" : "blue" }}`, `class={["a", open ? "b" : "c"]}`). No call, the
+globals' `String`, `Number` and `Math.*` included, no member read (a getter), no conversion
+(`+`, `` `${open}` ``), no `new`, assignment or JSX. No global or imported binding, even in a
+test or under `typeof`: `typeof BigInt64Array` may run a getter (`-typeof-global.tsx`), and a
+bundler reads an import from a CommonJS module through its interop, a getter at each read
+(`-cjs-getter-import.tsx`, through `export *`: `-export-star-typeof.tsx`). No binding where
+its value can become what is rendered (`open`, `open ? left : right`, `open || "x"`): an
+attribute's write converts an object again (`Symbol.toPrimitive`, `toString`:
+`-title-coercion.tsx`), a child's insert calls a function again. No object or array literal
+but the direct value of a `class` or `style`, with static keys and primitive items, not nested
+(`title={open ? "a" : {}}` runs `Object.prototype.toString` again,
+`-object-literal-title.tsx`; `{ __proto__: null }` throws, `-null-prototype-title.tsx`;
+`style={{ color: open ? "red" : {} }}`, `-style-nested-object.tsx`). An attribute's values
+keep it present (not `false`, `null`, `undefined`, `!open`, `open && "x"`), a child's render
+text (a non-empty string or a number: not `open && "shown"`, `""`, `null` or a bigint, which
+insert no text node, so an update adds or removes one). The effect runs again at each change
+of the moved read, and that code with it, where it
+ran once with the local: `{Child({ x: open })}` creates
+a new `Child` at each write (`no-destructure-call-child.tsx`); `title={(saved = open, "x")}`
+writes `saved` again (`-seq-assign.tsx`); `Math.random()` draws again, a conversion's
+`valueOf` runs again (`-math-random.tsx`, `-math-coercion.tsx`). The compiler reads every
+dynamic attribute of a template (an element and the native elements in it) in one effect, so
+an attribute needs every other attribute of its template quiet too, and no spread there:
+`title={open ? "a" : "b"} data-other={make()}` calls `make` again (`-sibling-attribute-call.tsx`).
+An event handler's value is read once, when the element is built: `onClick={make(open)}` keeps
+the fix (`-handler-call.tsx`).
+
+Withheld too, for such a key, in an attribute the runtime sets as a live property or whose
+write starts the element's own work (`value`, `checked`, `selected`, `muted`, `indeterminate`,
+`open`, `src`, `href`, `textContent`, any `prop:` or namespaced attribute:
+`-input-value.tsx`), and anywhere in a custom element (a name with `-`, or `is=`: its
+`attributeChangedCallback` runs at each write, `-custom-element-callback.tsx`) or a native
+element given a `ref` (its code may wrap what the runtime calls, `-wrapped-setter.tsx`).
+
+A handler that reads a native element's attribute or text the fix now updates
+(`title={open ? "a" : "b"}` and `e.currentTarget.title`, a stored element's `textContent`)
+reads the new value after a write, where the original kept the first one. That is the update
+the fix is for, and the fix gate's contract declares it (`dom-reads`: before each event, what
+the runtime's updates wrote to a native element's attribute or text node is set back to what
+the first render left, through the DOM's own methods; never on or in a custom element, for a
+live or working attribute, or where the program made a `MutationObserver`; the reproductions
+`no-destructure-title-read.tsx`, `-stored-element-read.tsx`). A fix may change what code that
+reads the updated DOM after an update observes, including state derived from it, and the
+platform's behaviour that follows from an attribute it makes reactive (`disabled`, `hidden`,
+`type`: which handlers run after the update). The restore does not put back a node an update
+inserts or removes, nor an attribute's place in the order once an update removes it: the rule
+withholds those shapes (`{open && "shown"}`, `title={open && "x"}`). Everything
+else a handler reads, the prop itself or a local computed from it, is compared exactly.
+
+**A `ref` given the local withholds the fix, for every key.** The compiler assigns a `ref`
+whose value is not a function: `ref={r}` compiles to `r = el` (on a component, `ref(r$) { … r
+= r$ }`). After the fix that is `props.r = el`, a write to the getter the compiler defines for
+the key, which drops it: the element is never stored, and a later read differs on the first
+render (`r={on() ? keep : undefined}`, `r={el()}` with `createSignal(null)`: the reproductions
+`no-destructure-ref-*.tsx`; the bare read was on main since #212). Any use of a local in a
+`ref`'s value refuses the fix, whatever wraps it (`r!`, `r as T`, `(r)`, a callback), on a
+native element or a component, in `<Show>` or `<For>` children too. A spread
+(`{...{ ref: r }}`) gives the `ref` to the runtime, which calls it or drops it and never
+assigns it: a constant key keeps its fix there (`no-destructure-ref-spread-constant.tsx`).
+
+**What C1 does not change.** Aliasing between keys (`<A inbox={BOX} target={BOX} />`) does not
+matter to the parameter fix: each key is the same object at every read, so a mutation through
+one local, or a closure of the parent's called (#195), is seen alike by the local and the moved
+read. It would matter to the member fix, which reads below the key at each use, but there a
+value the parent names is not enough even when C1 proves the keys disjoint and no function of
+the props is called: a call of the module's own may change the object
+(`plain-disjoint-module-call`: `inbox={BOX}`, then `swap()` writes `BOX.value`). So the member
+fix keeps needing object literals at every site, and C1's `Constant` is not enough for the
+parameter fix either: a constant behind a getter may build an equal object at each read
+(`item={[LABELS.a]}`, probe `constant-new-object`).
 
 What the fix may still change, by design: a reactive write before the moved read. A component
 that sets the signal in its setup (`setBox("after")`, then `{inbox}`) renders the new value

@@ -228,18 +228,23 @@ export function View(props) @{
 /// opening (`solid_tsrx::spelling`); the result compiles and clears the diagnostic.
 #[test]
 fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
-    // Rendered here, passed a string and a signal's read: the parameter fix needs every
-    // render site seen, each key the same at every read (#192, #195).
+    // Rendered here, passed strings and a signal's read: the parameter fix needs every
+    // render site seen, each key the same at every read (#192, #195); the signal's local
+    // read where only a literal renders, outside the dynamic tag (a component), a
+    // constant's anywhere (#224).
     let source = "import { createSignal } from 'solid-js';
 const [name, setName] = createSignal('x');
 export { setName };
-function View({ as, value }) @{
-  <{as} class=\"x\">
-    <input {value} />
-  </{as}>
+function View({ as, title, label }) @{
+  <section>
+    <{as} class=\"x\">
+      <input {title} />
+    </{as}>
+    <p>{label ? \"on\" : \"off\"}</p>
+  </section>
 }
 export function Page() @{
-  <View as=\"div\" value={name()} />
+  <View as=\"div\" title=\"t\" label={name()} />
 }
 ";
     let p = checked(&[("/src/view.tsrx", source)]);
@@ -257,12 +262,15 @@ export function Page() @{
 const [name, setName] = createSignal('x');
 export { setName };
 function View(props) @{
-  <{props.as} class=\"x\">
-    <input value={props.value} />
-  </{props.as}>
+  <section>
+    <{props.as} class=\"x\">
+      <input title={props.title} />
+    </{props.as}>
+    <p>{props.label ? \"on\" : \"off\"}</p>
+  </section>
 }
 export function Page() @{
-  <View as=\"div\" value={name()} />
+  <View as=\"div\" title=\"t\" label={name()} />
 }
 "
     );
