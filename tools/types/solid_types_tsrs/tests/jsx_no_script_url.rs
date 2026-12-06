@@ -78,12 +78,14 @@ const ROWS: &[Row] = &[
         tsc: "none",
         reported: &[RUNS],
     },
-    // An imported constant (#115/#125): `./urls` exports `L = "javascript:void(0)"`.
+    // An imported constant (#115/#125): `./urls` exports `L = "javascript:void(0)"`. Silent
+    // since #244: TypeScript may reject the value at its declaration in the other module, where
+    // no question about this file reaches (`BAD` in `DECLARED`).
     Row {
         name: "imported",
         jsx: "<a href={L}>x</a>",
         tsc: "none",
-        reported: &[RUNS],
+        reported: &[],
     },
     Row {
         name: "upper",
@@ -176,6 +178,114 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// A module of its own (#244): a value read from a declaration, which TypeScript may reject
+/// there, outside the element. `./urls` also exports `SafeUrl` (`` `https://${string}` ``) and
+/// `BAD: SafeUrl = "javascript:x"` (TS2322 in that module).
+struct Declared {
+    name: &'static str,
+    module: &'static str,
+    tsc: &'static str,
+    reported: &'static [&'static str],
+}
+
+const DECLARED: &[Declared] = &[
+    // TypeScript rejects the value where it is declared: its error, not the rule's.
+    Declared {
+        name: "const_annotated_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nconst U: SafeUrl = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "TS2322 (at U)",
+        reported: &[],
+    },
+    Declared {
+        name: "const_satisfies_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nconst U = \"javascript:x\" satisfies SafeUrl;\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "TS1360 (at the type)",
+        reported: &[],
+    },
+    Declared {
+        name: "const_after_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nexport const v = () => <a href={U}>x</a>;\nconst U: SafeUrl = \"javascript:x\";\n",
+        tsc: "TS2322 (at U)",
+        reported: &[],
+    },
+    Declared {
+        name: "satisfies_in_element",
+        module: "import type { SafeUrl } from \"./urls\";\nexport const v = () => <a href={\"javascript:x\" satisfies SafeUrl}>x</a>;\n",
+        tsc: "TS1360 (at the type)",
+        reported: &[],
+    },
+    // TypeScript accepts the declaration: the rule's.
+    Declared {
+        name: "const_plain",
+        module: "const U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "none",
+        reported: &[RUNS],
+    },
+    Declared {
+        name: "const_string",
+        module: "const U: string = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "none",
+        reported: &[RUNS],
+    },
+    Declared {
+        name: "const_accepting",
+        module: "const U: `javascript:${string}` = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "none",
+        reported: &[RUNS],
+    },
+    // An `as` to a type the value's widened `string` is comparable with: no TS2352.
+    Declared {
+        name: "const_as",
+        module: "import type { SafeUrl } from \"./urls\";\nconst U = \"javascript:x\" as SafeUrl;\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "none",
+        reported: &[RUNS],
+    },
+    Declared {
+        name: "const_as_const",
+        module: "const U = \"javascript:x\" as const;\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "none",
+        reported: &[RUNS],
+    },
+    // A TypeScript error elsewhere (the S10 shapes): each declaration the rule does not follow
+    // is silent, whether TypeScript rejects it or not.
+    Declared {
+        name: "let_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nlet U: SafeUrl = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "TS2322 (at U)",
+        reported: &[],
+    },
+    Declared {
+        name: "imported_rejected",
+        module: "import { BAD } from \"./urls\";\nexport const v = () => <a href={BAD}>x</a>;\n",
+        tsc: "none (TS2322 in ./urls)",
+        reported: &[],
+    },
+    Declared {
+        name: "destructured_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nconst { U }: { U: SafeUrl } = { U: \"javascript:x\" };\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "TS2322 (at the property)",
+        reported: &[],
+    },
+    Declared {
+        name: "enum_member",
+        module: "enum E { U = \"javascript:x\" }\nexport const v = () => <a href={E.U}>x</a>;\n",
+        tsc: "none",
+        reported: &[],
+    },
+    Declared {
+        name: "as_const_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nconst U: SafeUrl = \"javascript:x\" as const;\nexport const v = () => <a href={U}>x</a>;\n",
+        tsc: "TS2322 (at U)",
+        reported: &[],
+    },
+    Declared {
+        name: "namespace_rejected",
+        module: "import type { SafeUrl } from \"./urls\";\nnamespace N { export const U: SafeUrl = \"javascript:x\"; }\nexport const v = () => <a href={N.U}>x</a>;\n",
+        tsc: "TS2322 (at U)",
+        reported: &[],
+    },
+];
+
 /// The repository's installed package `name` (`packages/compiler/node_modules`), resolved.
 fn installed(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -232,7 +342,7 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
         &root.join("node_modules/@solidjs/web"),
     );
     let mut files: Vec<(String, String)> = Vec::new();
-    let urls = "export const L = \"javascript:void(0)\";\n";
+    let urls = "export const L = \"javascript:void(0)\";\nexport type SafeUrl = `https://${string}`;\nexport const BAD: SafeUrl = \"javascript:x\";\n";
     let path = root.join("src/urls.ts");
     std::fs::write(&path, urls).unwrap();
     files.push((path.to_string_lossy().into_owned(), urls.to_owned()));
@@ -270,6 +380,14 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
                 "import {{ L }} from \"./urls\";\nexport const v = (code: string, c: boolean) => {};\nvoid L;\n",
                 row.jsx
             ),
+            row.tsc,
+            row.reported.to_vec(),
+        );
+    }
+    for row in DECLARED {
+        add(
+            row.name,
+            row.module.to_owned(),
             row.tsc,
             row.reported.to_vec(),
         );
@@ -482,12 +600,12 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
             "TS2322 at U, outside the element",
             vec![],
         ),
-        // The native path's own limit (#244, filed): a duplicate there, not a forwarded site.
+        // The native path asks from the attribute through the `const` read (#244): silent.
         (
             "r4_const_annot_native",
             "type SafeUrl = `https://${string}`;\nconst U: SafeUrl = \"javascript:x\";\nexport const A = () => <a href={U}>x</a>;\n",
             "TS2322 at U, outside the element",
-            vec![RUNS],
+            vec![],
         ),
         (
             "r4_const_satisfies",
@@ -572,6 +690,160 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
             "import type { VoidComponent } from \"solid-js\";\nconst Link: VoidComponent<{ to: string }> = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\">hi</Link>;\n",
             "TS2747 at the child",
             vec![],
+        ),
+    ] {
+        add(name, text.to_owned(), tsc, reported);
+    }
+    // Unchecked, a `const` TypeScript would reject is folded as before (#244).
+    add(
+        "nocheck_const",
+        "// @ts-nocheck\nimport type { SafeUrl } from \"./urls\";\nconst U: SafeUrl = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n".to_owned(),
+        "none (unchecked)",
+        vec![RUNS],
+    );
+    for (name, text, tsc, reported) in [
+        // A type written in a comment, or nested in the element's value (#244): TypeScript's error
+        // starts outside the declarator, or under a code other than TS2322 inside the attribute.
+        // The `tsc` column: `typescript@7.0.2`, the same options (line, column).
+        (
+            "r2_jsdoc_satisfies_const.jsx",
+            "/** @typedef {`https://${string}`} SafeUrl */\n/** @satisfies {SafeUrl} */\nconst U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "TS1360 at the @satisfies tag (2,6), before the const",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_satisfies_alone.jsx",
+            "/** @satisfies {SafeUrl} */\nconst U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n/** @typedef {`https://${string}`} SafeUrl */\n",
+            "TS1360 at the @satisfies tag (1,6), before the const",
+            vec![],
+        ),
+        (
+            "r2_template_satisfies",
+            "import type { SafeUrl } from \"./urls\";\nexport const v = () => <a href={`${\"javascript:x\" satisfies SafeUrl}`}>x</a>;\n",
+            "TS1360 at the type (2,51), in a template",
+            vec![],
+        ),
+        (
+            "r2_plus_satisfies",
+            "import type { SafeUrl } from \"./urls\";\nexport const v = () => <a href={\"\" + (\"javascript:x\" satisfies SafeUrl)}>x</a>;\n",
+            "TS1360 at the type (2,54), in a `+`",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_paren.jsx",
+            "/** @typedef {`https://${string}`} SafeUrl */\nexport const v = () => <a href={/** @satisfies {SafeUrl} */ (\"javascript:x\")}>x</a>;\n",
+            "TS1360 at the @satisfies tag (2,38)",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_paren_template.jsx",
+            "/** @typedef {`https://${string}`} SafeUrl */\nexport const v = () => <a href={`${/** @satisfies {SafeUrl} */ (\"javascript:x\")}`}>x</a>;\n",
+            "TS1360 at the @satisfies tag (2,41)",
+            vec![],
+        ),
+        // The self-review's shapes: a comment before or inside the declaration, a directive.
+        (
+            "r2_jsdoc_type_init.jsx",
+            "const U = /** @type {SafeUrl} */ (\"javascript:x\");\nexport const v = () => <a href={U}>x</a>;\n/** @typedef {`https://${string}`} SafeUrl */\n",
+            "none (a JSDoc cast)",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_on_export.jsx",
+            "/** @typedef {`https://${string}`} SafeUrl */\n/** @satisfies {SafeUrl} */\nexport const U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "TS1360 at the @satisfies tag (2,6), before the export",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_type_let.jsx",
+            "/** @typedef {`https://${string}`} SafeUrl */\n/** @type {SafeUrl} */\nlet U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "TS2322 at U (3,5)",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_second_declarator.jsx",
+            "const A = 1, /** @type {SafeUrl} */ U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\nvoid A;\n/** @typedef {`https://${string}`} SafeUrl */\n",
+            "TS2322 at U (1,37)",
+            vec![],
+        ),
+        (
+            "r2_jsdoc_after_export.jsx",
+            "export /** @satisfies {SafeUrl} */ const U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n/** @typedef {`https://${string}`} SafeUrl */\n",
+            "none",
+            vec![],
+        ),
+        (
+            "r2_trailing_jsdoc.jsx",
+            "const U = \"javascript:x\"; /** @satisfies {SafeUrl} */\nexport const v = () => <a href={U}>x</a>;\n/** @typedef {`https://${string}`} SafeUrl */\n",
+            "none (a comment after `;` on its line is that statement's trailing one)",
+            vec![RUNS],
+        ),
+        (
+            "r2_expect_error_rejected",
+            "import type { SafeUrl } from \"./urls\";\n// @ts-expect-error\nconst U: SafeUrl = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "none (TS2322 at U suppressed)",
+            vec![],
+        ),
+        (
+            "r2_expect_error_unused",
+            "// @ts-expect-error\nconst U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "TS2578 at the directive (1,1)",
+            vec![],
+        ),
+        (
+            "r2_plain_comment",
+            "// the link\nconst U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "none",
+            vec![],
+        ),
+        (
+            "r2_comment_in_element",
+            "export const v = () => <a href={/* the link */ \"javascript:x\"}>x</a>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r2_non_null_nested",
+            "export const v = (u: string | undefined) => <a href={`javascript:${u!}`}>x</a>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r2_jsdoc_before_attribute.jsx",
+            "export const v = () => <a /** @satisfies {SafeUrl} */ href=\"javascript:x\">x</a>;\n/** @typedef {`https://${string}`} SafeUrl */\n",
+            "none (no JSDoc on an attribute)",
+            vec![RUNS],
+        ),
+        // Controls: no comment, no wrapper: the rule's.
+        (
+            "r2_const_plain.jsx",
+            "const U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r2_template_plain",
+            "export const v = () => <a href={`${\"javascript:\"}x`}>x</a>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r2_template_plain.jsx",
+            "export const v = () => <a href={`${\"javascript:\"}x`}>x</a>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r2_trailing_line_comment",
+            "const U = \"javascript:x\"; // the link\nexport const v = () => <a href={U}>x</a>;\n",
+            "none",
+            vec![RUNS],
+        ),
+        (
+            "r2_comment_elsewhere",
+            "// the module\n\nexport const w = 1;\nconst U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n",
+            "none",
+            vec![RUNS],
         ),
     ] {
         add(name, text.to_owned(), tsc, reported);
