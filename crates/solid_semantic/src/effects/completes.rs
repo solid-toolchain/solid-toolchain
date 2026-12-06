@@ -553,14 +553,21 @@ impl Oracle<'_> {
     /// [`Oracle::first_abrupt`] once the module has loaded (ruling L): the first step, among
     /// those not rooted in a foreign import ([`Oracle::foreign`]), that may complete abruptly.
     /// A step rooted in one reads that import, or reads a member of, calls, constructs, tags a
-    /// template with, converts or destructures a value of that module's (the walk's `Items::root`): what
-    /// it runs is the other module's code, which behaves normally (ruling I), and its binding is
-    /// initialized wherever the importer's evaluation reaches this module (an import cycle is the
-    /// premise's gap). Everything this module evaluates for such a step (an argument, a local
-    /// callee's own steps, a computed key) is a step of its own, judged as ever: a visible throw,
-    /// a local helper that throws, a temporal dead zone, a global a build lacks still stop it.
-    /// For an importer rendering the module's export: the module completed, by the premise, where
-    /// nothing visible stops it.
+    /// template with, converts or destructures a value of that module's (the walk's
+    /// `Items::root`): what it runs is the other module's code, and its binding is initialized
+    /// wherever the importer's evaluation reaches this module (an import cycle is the premise's
+    /// gap). Everything this module evaluates for such a step in its own order (an argument's
+    /// steps, a local callee's own steps, a computed key) is a step of its own, judged as ever: a
+    /// visible throw, a local helper that throws, a temporal dead zone, a global a build lacks
+    /// still stop it. What the other module does with what it is handed (calls a function
+    /// literal, reads a getter, converts an object) is not judged: if the export renders, the
+    /// module loaded (ruling L), so where that throws the answer is vacuous, not wrong.
+    ///
+    /// It never contradicts the dead-code fact: whatever `Modes::find_dead` (D2,
+    /// `Modes::load`) proves is a certain load-time throw (a member of a literal `null` or
+    /// `undefined`, a `throw`, a call of a local function that never completes) is a local
+    /// step, never rooted in an import, so this declines there too
+    /// (`solid_check/tests/executes.rs`, `ruling_l_agrees_with_dead_code`).
     pub fn first_abrupt_loaded(
         &self,
         completion: &Completion,

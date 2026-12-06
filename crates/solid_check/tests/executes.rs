@@ -816,6 +816,77 @@ fn section_s_rows_against_executes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Ruling L never contradicts the dead-code fact (D2, `Modes::load`): where the module's top
+/// level certainly throws at load (a member of a literal `null`, a `throw`, a call of a local
+/// function that never completes), after a foreign call or not, the dead-code fact says its
+/// exports never run, and `executes` does not prove them; without the throw, neither claims.
+#[test]
+fn ruling_l_agrees_with_dead_code() {
+    struct Agree;
+    impl Check for Agree {
+        fn rule(&self) -> &'static str {
+            "test/executes-dead"
+        }
+        fn description(&self) -> &'static str {
+            "dead and executes at the marker"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let start = cx.source().find("\"@a\"").unwrap() as u32;
+            let span = Span::new(start, start + 4);
+            let mut found = Vec::new();
+            for build in [Build::Client, Build::Server] {
+                let dead = if cx.dead(span, build) { "dead" } else { "-" };
+                let proven = if cx.executes(span, build) == Exec::Proven {
+                    "P"
+                } else {
+                    "U"
+                };
+                found.push(format!("{dead} {proven}"));
+            }
+            cx.report(span, found.join(" | "), Vec::new());
+        }
+    }
+    let head = "import { createX } from './x';\nexport function App() { void \"@a\"; return <p />; }\nexport const R = createX('/r')({ path: 1 });\n";
+    let cases = [
+        ("null.x", "null.x;", "dead U | dead U"),
+        ("throw", "throw new Error('load');", "dead U | dead U"),
+        (
+            "a local function that never completes",
+            "function boom() { throw new Error('load'); }\nboom();",
+            "dead U | dead U",
+        ),
+        ("control: nothing throws", "", "- P | - P"),
+    ];
+    let mut failures = Vec::new();
+    for (name, tail, expected) in cases {
+        for source in [
+            format!("{IMPORTS}{head}{tail}"),
+            // The throw before the foreign call too.
+            format!("{IMPORTS}{tail}\n{head}"),
+        ] {
+            let allocator = Allocator::default();
+            let module =
+                solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+            let options = AnalysisOptions::default();
+            let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+            let found: Vec<String> = solid_check::run(
+                &module,
+                &facts,
+                None,
+                &options,
+                &[RuleSetting::new(&Agree, Severity::Warning)],
+            )
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+            if found != [expected] {
+                failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The answers never depend on the order they are asked in: the same span asked server first,
 /// then client, then again.
 #[test]

@@ -188,9 +188,11 @@ impl CheckCx<'_, '_> {
                 && (self.imports().from_solid(symbol)
                     || self.imported(symbol) == Some(Exported::IsServer))
         };
-        // Ruling L: an import of another module than Solid's is unseen code. Only where the host
-        // proves Solid's identity: otherwise any specifier may resolve to Solid's packages, whose
-        // own calls at the top of a module may throw (`useContext` with no owner, in development).
+        // Ruling L: an import of another module than Solid's is unseen code. Leaving Solid's own
+        // packages (and every import, where the host proves no Solid identity) out is caution,
+        // not what makes this sound: a barrel of the project's re-exporting `useContext` is
+        // foreign all the same, and its top-level call that throws (no owner) makes the module
+        // fail to load, so nothing renders the export and its `Proven` is vacuous (ruling L).
         let foreign = |symbol: SymbolId| {
             solid_proven
                 && self
