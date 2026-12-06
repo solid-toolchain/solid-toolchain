@@ -23,6 +23,7 @@ pub mod executes;
 pub mod host;
 pub mod imports;
 pub mod in_place;
+pub mod intrinsics;
 pub mod jsx;
 pub mod lazy;
 pub mod modes;
@@ -63,6 +64,7 @@ pub use refresh::{Component, RefreshFacts, RefreshMode, RefreshOptions, Registra
 pub use server::{ServerFacts, ServerOnly, ServerOptions};
 pub mod source_names;
 pub mod stamps;
+pub use intrinsics::{Builtin, Intrinsics};
 pub use shadowing::{BuiltinShadowing, Shadowing};
 pub use show::{Fallback, ShowChildren, ShowFacts, ShowForm, ShowLowering};
 pub use source_names::{OptionsSlot, SourceName, SourceNames};
