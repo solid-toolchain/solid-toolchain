@@ -187,13 +187,17 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   anything but a fresh literal, holds one of those writers other than as a direct callee
   (`const d = Object.defineProperty`, `.call`, `.bind`), holds `Object`, `Reflect` or a
   built-in prototype as a value, or (timers) names a canceller or writes or holds `Promise`, or
-  (the DOM) names an observer or a custom element. `opaque()` (nothing intact): the module
+  (the DOM) names an observer or a custom element; a computed key that is a `const` string
+  counts as the name it spells. `opaque()` (nothing intact): the module
   reaches the global object (`globalThis`, `window`, `defaultView`, `Function`, `eval`,
   `.constructor`, sloppy `this`, `with`, ...; a destructuring key counts as a member) or runs
-  code from a string (markup sinks, a string handler, `setTimeout` held other than as a direct
-  callee or given anything but a function it proves, a `javascript:` URL, an unspelled
-  navigation, an `import()` it does not spell). `CheckCx::intrinsics` caches it. A replacement in another module, or by fake timers, is the
-  unseen caller's premise. One walk and one pass over the symbols.
+  code from a string (markup sinks, a string handler, an `on…` attribute value the compiler
+  folds into the markup or `setAttribute` writes, `setTimeout` held other than as a direct
+  callee or given anything but a function it proves (a `new Promise` resolver included), a
+  `javascript:` URL, folded or not, an unspelled navigation, an `import()` it does not spell).
+  `CheckCx::intrinsics` caches it. A replacement in another module, or by fake timers, is the
+  unseen caller's premise. Two walks (the declarators, then the routes) and one pass over the
+  symbols.
   And `values` (`Values::find`, FACTS.md C: constants, folded once): what JavaScript computes
   for an expression at compile time, `Value::{Known, OneOf, Dynamic(Source), Unknown}`. One walk
   translates every `const` initializer into a small owned form (the foldable shapes only), and

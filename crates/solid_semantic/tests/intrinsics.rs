@@ -4,6 +4,9 @@
 //! `fix/241-reactivity-custom-element`'s exposed module) is not intact for the matching group,
 //! and the self-review's attempts (checklist S9) are each pinned.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::build_scoping;
@@ -1083,4 +1086,583 @@ fn a_prop_namespace_writes_the_member() {
     ] {
         assert!(all_intact(source), "intact expected:\n{source}");
     }
+}
+
+/// Whether `source` is opaque (any group not intact otherwise does not count).
+fn opaque(source: &str) -> bool {
+    find(source).opaque()
+}
+
+/// Follow-up 1: an `on…` attribute's value the compiler folds into the markup is an inline
+/// handler, code from a string (#274's string half); one written at runtime under a name that
+/// is not Solid's event (`onerror`, `ONCLICK`) is `setAttribute`'s. Each row's one-token twin
+/// is the same module the compiler writes as a listener, or nothing.
+#[test]
+fn a_folded_on_attribute_is_code() {
+    for (code, twin) in [
+        // #274: `<img onerror={"…clear" + "Timeout(i)"} />`, both spellings.
+        (
+            "export const A = () => <img src=\"data:,x\" onerror={\"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\"} />;",
+            "export const A = (p) => <img src=\"data:,x\" onError={p.for + \"Timeout(i)\"} />;",
+        ),
+        (
+            "export const A = (p) => <img onError={\"go\" + \"()\"} />;",
+            "export const A = (p) => <img onError={p.go + \"()\"} />;",
+        ),
+        (
+            "export const A = () => <img onClick={\"go()\"} />;",
+            "export const A = () => <img onClick={go} />;",
+        ),
+        (
+            "const c = \"go()\"; export const A = () => <img onClick={c} />;",
+            "const c = go(); export const A = () => <img onClick={c} />;",
+        ),
+        // A binding the walk reaches later, a chain of bindings, a `let` never written.
+        (
+            "export const A = () => <img onClick={c} />; const c = \"go()\";",
+            "export const A = () => <img onClick={c} />; const c = go;",
+        ),
+        (
+            "const a = \"go\"; const c = a + \"()\"; export const A = () => <img onClick={c} />;",
+            "const a = p.go; const c = a + \"()\"; export const A = () => <img onClick={c} />;",
+        ),
+        (
+            "let c = \"go()\"; export const A = () => <img onClick={c} />;",
+            "let c = \"go()\"; c = f; export const A = () => <img onClick={c} />;",
+        ),
+        (
+            "export const A = () => <img onClick={`go${\"()\"}`} />;",
+            "export const A = (p) => <img onClick={`go${p}`} />;",
+        ),
+        (
+            "export const A = (p) => <img onClick={true ? \"go()\" : p.f} />;",
+            "export const A = (p) => <img onClick={p.on ? \"go()\" : p.f} />;",
+        ),
+        // The left side decides: unknown, nothing folds, and `addEvent` gets the value.
+        (
+            "export const A = (p) => <img onClick={false || \"go()\"} />;",
+            "export const A = (p) => <img onClick={p.f || \"go()\"} />;",
+        ),
+        (
+            "export const A = () => <img onClick={NaN} />;",
+            "export const A = () => <img onClick={undefined} />;",
+        ),
+        (
+            "export const A = () => <img onClick={1} />;",
+            "export const A = () => <img onClick={null} />;",
+        ),
+        (
+            "const n = +1; export const A = () => <img onClick={n} />;",
+            "const n = +f; export const A = () => <img onClick={n} />;",
+        ),
+        // A component's prop and a spread are folded the same way, as strings.
+        (
+            "export const A = () => <Img onError={\"go\" + \"()\"} />;",
+            "export const A = (p) => <Img onError={p.go + \"()\"} />;",
+        ),
+        (
+            "export const A = (p) => <img {...p} onError={\"go\" + \"()\"} />;",
+            "export const A = (p) => <img {...p} onError={p.go + \"()\"} />;",
+        ),
+        // Written at runtime: `setAttribute("onerror", v)`, against Solid's `addEvent`.
+        (
+            "export const A = (p) => <img onerror={p.x} />;",
+            "export const A = (p) => <img onError={p.x} />;",
+        ),
+        (
+            "export const A = (p) => <img ONCLICK={p.x} />;",
+            "export const A = (p) => <img onClick={p.x} />;",
+        ),
+        // A function's string is its own source, which only makes the function, unless the
+        // module may replace its `toString`.
+        (
+            "const f = () => go(); f.toString = () => \"go()\"; export const A = () => <img onerror={f} />;",
+            "const f = () => go(); f.toStrin = () => \"go()\"; export const A = () => <img onerror={f} />;",
+        ),
+        (
+            "let f = () => go(); export const A = () => <img onerror={f} />;",
+            "const f = () => go(); export const A = () => <img onerror={f} />;",
+        ),
+        (
+            "export const A = (p) => <img onerror={g} />;",
+            "export const A = (p) => <img onerror={undefined} />;",
+        ),
+        // A binding the compiler knows with the TypeScript type of the same name.
+        (
+            "const c = \"go()\"; type c = string; export const A = () => <img onClick={c} />;",
+            "const c = go(); type c = string; export const A = () => <img onClick={c} />;",
+        ),
+        // A component may spread it onto an element.
+        (
+            "export const A = (p) => <MyEl onerror={p.x} />;",
+            "export const A = (p) => <MyEl onError={p.x} />;",
+        ),
+        // An element's or a fragment's string (`<Comp />` may return one).
+        (
+            "export const A = () => <img onerror=<Go /> />;",
+            "export const A = () => <img onError=<Go /> />;",
+        ),
+        (
+            "export const A = () => <img onerror=<>{\"go()\"}</> />;",
+            "export const A = () => <img onError=<>{\"go()\"}</> />;",
+        ),
+        (
+            "export const A = (p) => <svg onload={p.x} />;",
+            "export const A = (p) => <svg onLoad={p.x} />;",
+        ),
+    ] {
+        assert!(opaque(code), "opaque expected:\n{code}");
+        assert!(all_intact(twin), "intact expected (twin):\n{twin}");
+    }
+    // Nothing written, or a property (`el.onerror = "…"` sets no handler).
+    for source in [
+        "export const A = () => <img onerror={null} />;",
+        "export const A = () => <img onerror={undefined} />;",
+        "export const A = () => <img onerror={void 0} />;",
+        "export const A = (p) => <img onerror={() => p.x} />;",
+        "export const A = (p) => <img onclick={function () { p.x(); }} />;",
+        "export function A() { return <img onclick={go} />; function go() {} }",
+        // `on` alone names no event (`<Match on={…}>`).
+        "export const A = (p) => <Match on={p.value}><div on={p.x} /></Match>;",
+        "const M = [\"a\"] as const; type M = (typeof M)[number]; export const A = () => <For each={M}>{(m) => m}</For>;",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    let property = find("export const A = () => <img prop:onerror={\"go\" + \"()\"} />;");
+    assert!(!property.opaque() && !property.intact(Listener));
+}
+
+/// Follow-up 2: a URL the compiler folds into the markup (`<a href={"javasc" + "ript:…"}>`,
+/// #274), on any element and any attribute; a JSX string's character references decoded as the
+/// compiler decodes them.
+#[test]
+fn a_folded_script_url_is_code() {
+    for (code, twin) in [
+        (
+            "export const A = () => <a href={\"javasc\" + \"ript:go()\"}>x</a>;",
+            "export const A = () => <a href={\"javasc\" + \"ript/go()\"}>x</a>;",
+        ),
+        (
+            "export const A = () => <iframe src={\"javasc\" + \"ript:go()\"} />;",
+            "export const A = () => <iframe src={\"javasc\" + \"ript/go()\"} />;",
+        ),
+        (
+            "const s = \"javasc\"; export const A = () => <a href={s + \"ript:go()\"} />;",
+            "const s = \"javasc\"; export const A = (p) => <a href={p.s + \"ript:go()\"} />;",
+        ),
+        (
+            "export const A = () => <a href={`javasc${\"ript\"}:go()`} />;",
+            "export const A = () => <a href={`javasc${\"ript\"}/go()`} />;",
+        ),
+        (
+            "export const A = () => <a href={\" JavaSc\" + \"RIPT:go()\"} />;",
+            "export const A = () => <a href={\" JavaSc\" + \"RIPT/go()\"} />;",
+        ),
+        (
+            "export const A = () => <a href={\"\\tjava\\nsc\" + \"ript:go()\"} />;",
+            "export const A = () => <a href={\"\\tjava\\nsc\" + \"ript/go()\"} />;",
+        ),
+        (
+            "export const A = () => <form action={\"javasc\" + \"ript:go()\"} />;",
+            "export const A = () => <form action={\"javasc\" + \"ript/go()\"} />;",
+        ),
+        (
+            "export const A = () => <svg><a href={\"javasc\" + \"ript:go()\"} /></svg>;",
+            "export const A = () => <svg><a href={\"javasc\" + \"ript/go()\"} /></svg>;",
+        ),
+        (
+            "export const A = () => <Link href={\"javasc\" + \"ript:go()\"} />;",
+            "export const A = () => <Link href={\"javasc\" + \"ript/go()\"} />;",
+        ),
+        // A JSX string's references: the compiler decodes `&#97;`, never `&colon;`.
+        (
+            "export const A = () => <a href=\"jav&#97;script:go()\" />;",
+            "export const A = () => <a href=\"javascript&colon;go()\" />;",
+        ),
+        (
+            "export const A = () => <a href=\"javascript&#58;go()\" />;",
+            "export const A = () => <a href=\"javascript&#47;go()\" />;",
+        ),
+    ] {
+        assert!(opaque(code), "opaque expected:\n{code}");
+        assert!(all_intact(twin), "intact expected (twin):\n{twin}");
+    }
+}
+
+/// Follow-up 3: a computed key that is a `const` initialized with a string counts as the name it
+/// spells, read or written.
+#[test]
+fn a_const_string_key_is_spelled() {
+    for (source, twin) in [
+        // Recall: the name touches no group (the twin's `let` may hold anything).
+        (
+            "const key = \"count\"; export const f = (state) => { state[key] = 1; };",
+            "let key = \"count\"; export const f = (state) => { state[key] = 1; };",
+        ),
+        (
+            "export const f = (state) => { state[key] = 1; }; const key = `count`;",
+            "export const f = (state) => { state[key] = 1; }; const key = `${count}`;",
+        ),
+        (
+            "const key = \"count\" as const; export const f = (state) => { delete state[key]; };",
+            "const key = count as const; export const f = (state) => { delete state[key]; };",
+        ),
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+        let found = find(twin);
+        assert!(
+            Builtin::ALL.iter().all(|&group| !found.intact(group)),
+            "every group not intact expected (twin):\n{twin}"
+        );
+    }
+    // The name counts as written: a group's member, a prototype, code, a navigation.
+    check(
+        &[
+            ("const k = \"map\"; x[k] = f;", Intact(ArrayProto)),
+            ("const k = \"then\"; x[k] = f;", Intact(Timer)),
+            ("const k = \"__proto__\"; o[k] = p;", Every),
+            ("const k = \"textContent\"; el[k] = s;", Opaque),
+            ("const k = \"href\"; a[k] = u;", Opaque),
+            ("const k = \"constructor\"; const F = f[k];", Opaque),
+            ("const k = \"setAttribute\"; el[k](\"onclick\", s);", Opaque),
+            ("const k = \"setTimeout\"; w[k](s);", Opaque),
+            ("const k = \"setTimeout\"; const { [k]: t } = w;", Opaque),
+            (
+                "const k = \"defaultView\"; let v; ({ [k]: v } = document);",
+                Opaque,
+            ),
+            ("const k = \"location\"; document[k].assign(u);", Opaque),
+            (
+                "const k = \"prototype\"; Array[k].map = f;",
+                Intact(ArrayProto),
+            ),
+            // `var` shadowing: the inner `key` is not the `const`.
+            (
+                "const key = \"count\"; export function f(state) { var key = g(); state[key] = 1; }",
+                Every,
+            ),
+            // A `const` holding anything else.
+            ("const k = \"co\" + \"unt\"; s[k] = 1;", Every),
+            ("const k = g(); s[k] = 1;", Every),
+        ],
+        find,
+    );
+    for source in [
+        "const k = \"mop\"; x[k] = f;",
+        "const k = \"constructer\"; const F = f[k];",
+        "const k = \"getAttribute\"; el[k](\"onclick\", s);",
+        "const k = \"hreg\"; a[k] = u;",
+        "const k = \"href\"; a[k] = \"/home\";",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+}
+
+/// Follow-up 4: `new Promise((r) => setTimeout(r, ms))`: the executor's first two parameters
+/// are the resolving functions, never a string, unless the module writes them or `Promise`.
+#[test]
+fn a_promise_resolver_is_a_function() {
+    for (source, twin) in [
+        (
+            "export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));",
+            "export const sleep = (ms) => new Promises((r) => setTimeout(r, ms));",
+        ),
+        (
+            "export const fail = (ms) => new Promise((resolve, reject) => setTimeout(reject, ms));",
+            "export const fail = (ms) => new Promise((resolve, reject, x) => setTimeout(x, ms));",
+        ),
+        (
+            "export const tick = () => new Promise(((r) => { setInterval(r, 9); }));",
+            "export const tick = () => new Promise(((r) => { setInterval(r = r, 9); }));",
+        ),
+        (
+            "import g from \"global\"; g.Promis = P; new Promise((r) => setTimeout(r));",
+            "import g from \"global\"; g.Promise = P; new Promise((r) => setTimeout(r));",
+        ),
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+        assert!(opaque(twin), "opaque expected (twin):\n{twin}");
+    }
+    for source in [
+        // Written, redeclared, defaulted, passed on, or the executor not an arrow in place.
+        "new Promise((r) => { r = \"go()\"; setTimeout(r); });",
+        "new Promise((r) => { var r = \"go()\"; setTimeout(r); });",
+        "new Promise((r = \"go()\") => setTimeout(r));",
+        "new Promise(({ r }) => setTimeout(r));",
+        "new Promise((r) => go(r)); function go(cb) { setTimeout(cb); }",
+        "const ex = (r) => setTimeout(r); new Promise(ex);",
+        "new Promise(function (r) { setTimeout(r); });",
+        "new Promise((r) => { const f = (r) => setTimeout(r); f(\"go()\"); });",
+        // `Promise` written or shadowed: its executor may be given anything.
+        "Promise = class { constructor(f) { f(\"go()\"); } }; new Promise((r) => setTimeout(r));",
+        "class Promise { constructor(f) { f(\"go()\"); } } new Promise((r) => setTimeout(r));",
+        "new Promise((r) => setTimeout(r)); export function P(f) { Promise = f; }",
+        // Through an alias of the global object, or a key the module does not spell.
+        "import g from \"global\"; g.Promise = P; new Promise((r) => setTimeout(r));",
+        "import g from \"global\"; g[k] = P; new Promise((r) => setTimeout(r));",
+        "import g from \"global\"; Object.assign(g, patch); new Promise((r) => setTimeout(r));",
+        "import g from \"global\"; Reflect.set(g, \"Promise\", P); new Promise((r) => setTimeout(r));",
+        "export const A = (p) => <div prop:Promise={p.P} />; new Promise((r) => setTimeout(r));",
+    ] {
+        assert!(opaque(source), "opaque expected:\n{source}");
+    }
+}
+
+/// Follow-up 5: `x instanceof Promise` reads `Promise.prototype` through the non-writable,
+/// non-configurable `Function.prototype[Symbol.hasInstance]`: `Promise` is not held.
+#[test]
+fn instanceof_promise_holds_nothing() {
+    for (source, twin) in [
+        (
+            "export const isP = (x) => x instanceof Promise;",
+            "export const isP = (x) => x in Promise;",
+        ),
+        (
+            "export const isP = (x) => x instanceof (Promise as any);",
+            "export const isP = (x) => x === (Promise as any);",
+        ),
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+        assert!(
+            !find(twin).intact(Timer),
+            "Timer not intact expected (twin):\n{twin}"
+        );
+    }
+    check(
+        &[
+            (
+                "Promise[Symbol.hasInstance] = f; x instanceof Promise;",
+                Intact(Timer),
+            ),
+            (
+                "Object.defineProperty(Promise, Symbol.hasInstance, { value: f }); x instanceof Promise;",
+                Every,
+            ),
+            ("Function.prototype[Symbol.hasInstance] = f;", Every),
+            (
+                "class P extends Promise { static [Symbol.hasInstance]() { return true; } }",
+                Every,
+            ),
+        ],
+        find,
+    );
+}
+
+/// Review of the follow-ups, B1: a navigating name written in any position (a pattern, a loop's
+/// head, an update, a compound assignment), through a `const` key or spelled, is a navigation
+/// to a URL the module does not spell. Each row's twin names nothing that navigates.
+#[test]
+fn a_navigation_in_every_write_position() {
+    for (code, twin) in [
+        (
+            "const k = \"href\"; export function f(link) { [link[k]] = [\"javasc\" + \"ript:void 0\"]; }",
+            "const k = \"hreg\"; export function f(link) { [link[k]] = [\"javasc\" + \"ript:void 0\"]; }",
+        ),
+        (
+            "const k = \"href\"; export function f(link) { for (link[k] of [\"javasc\" + \"ript:void 0\"]) {} }",
+            "const k = \"hreg\"; export function f(link) { for (link[k] of [\"javasc\" + \"ript:void 0\"]) {} }",
+        ),
+        (
+            "const k = \"href\"; export function f(link, u) { ({ a: link[k] } = { a: u }); }",
+            "const k = \"hreg\"; export function f(link, u) { ({ a: link[k] } = { a: u }); }",
+        ),
+        (
+            "const k = \"src\"; export function f() { const fr = document.createElement(\"iframe\"); [fr[k]] = [\"javasc\" + \"ript:go()\"]; document.body.append(fr); }",
+            "const k = \"srd\"; export function f() { const fr = document.createElement(\"iframe\"); [fr[k]] = [\"javasc\" + \"ript:go()\"]; document.body.append(fr); }",
+        ),
+        (
+            "const k = \"href\"; export function f(u) { [location[k]] = [u]; }",
+            "const k = \"hreg\"; export function f(u) { [location[k]] = [u]; }",
+        ),
+        (
+            "const k = \"href\"; export function f(o) { for (location[k] in o); }",
+            "const k = \"hreg\"; export function f(o) { for (location[k] in o); }",
+        ),
+        // Spelled names, which main answered intact.
+        (
+            "export function f(u) { [location.href] = [u]; }",
+            "export function f(u) { [location.hreg] = [u]; }",
+        ),
+        (
+            "export function f(fr, u) { [fr.src] = [u]; }",
+            "export function f(fr, u) { [fr.srd] = [u]; }",
+        ),
+        (
+            "export function f(u) { [location] = [u]; }",
+            "export function f(u) { [locatio] = [u]; }",
+        ),
+        (
+            "export function f(o) { for (location in o); }",
+            "export function f(o) { for (locatio in o); }",
+        ),
+        (
+            "export function f(u) { location.href += u; }",
+            "export function f(u) { location.hreg += u; }",
+        ),
+        (
+            "export function f(u) { (location.href as any) = u; }",
+            "export function f(u) { (location.hreg as any) = u; }",
+        ),
+    ] {
+        assert!(opaque(code), "opaque expected:\n{code}");
+        assert!(all_intact(twin), "intact expected (twin):\n{twin}");
+    }
+    // A string the module spells, given directly (or by a logical assignment).
+    for source in [
+        "const k = \"href\"; export function f(link) { link[k] = \"/home\"; }",
+        "export function f(link) { link.href ||= \"/home\"; location.href = `/x`; }",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+}
+
+/// Review of the follow-ups, B2: a local `undefined` read inside an initializer is its binding,
+/// as the compiler's binding table reads it, not `undefined`.
+#[test]
+fn a_local_undefined_is_its_binding() {
+    for (code, twin) in [
+        (
+            "const undefined = \"go()\"; const handler = undefined; export const Image = () => <img onError={handler} />;",
+            "const undefined = go(); const handler = undefined; export const Image = () => <img onError={handler} />;",
+        ),
+        (
+            "const undefined = 1; const flag = undefined; export const A = () => <a href={flag ? \"javasc\" + \"ript:void 0\" : \"/\"} />;",
+            "const undefined = 0; const flag = undefined; export const A = () => <a href={flag ? \"javasc\" + \"ript:void 0\" : \"/\"} />;",
+        ),
+    ] {
+        assert!(opaque(code), "opaque expected:\n{code}");
+        assert!(all_intact(twin), "intact expected (twin):\n{twin}");
+    }
+}
+
+/// A folded string's summary (its names and its ends) finds what the whole string would, across
+/// any seam: a long string, and names split at every position.
+#[test]
+fn a_long_folded_string_is_summarized() {
+    let long = "a".repeat(5_000);
+    for (code, twin) in [
+        (
+            format!(
+                "const s = \"{long}javasc\"; export const A = () => <a href={{s + \"ript:go()\"}} />;"
+            ),
+            format!(
+                "const s = \"{long}javasc\"; export const A = () => <a href={{s + \"ript/go()\"}} />;"
+            ),
+        ),
+        (
+            format!(
+                "const s = \"javasc\"; export const A = () => <a href={{s + \"ript:{long}\"}} />;"
+            ),
+            format!(
+                "const s = \"javasc\"; export const A = () => <a href={{s + \"ript/{long}\"}} />;"
+            ),
+        ),
+        (
+            format!(
+                "export const A = () => <a href={{`{long}java${{\"\\n  \\n  sc\"}}ript:go()`}} />;"
+            ),
+            format!(
+                "export const A = () => <a href={{`{long}java${{\"\\n  \\n  sc\"}}ript/go()`}} />;"
+            ),
+        ),
+        // A string that ends in `:script`, or is `script` (a tag name), only once folded.
+        (
+            format!(
+                "const s = \"{long}\"; export const A = () => <a href={{s + \":SCR\" + \"IPT\"}} />;"
+            ),
+            format!(
+                "const s = \"{long}\"; export const A = () => <a href={{s + \"/SCR\" + \"IPT\"}} />;"
+            ),
+        ),
+        (
+            "export const A = () => <i id={\"scr\" + \"ipt\"} />;".to_owned(),
+            "export const A = () => <i id={\"scr\" + \"ipz\"} />;".to_owned(),
+        ),
+    ] {
+        assert!(opaque(&code), "opaque expected:\n{code}");
+        assert!(all_intact(&twin), "intact expected (twin):\n{twin}");
+    }
+    // Every split of a timer's name and of `javascript:` across two folded parts.
+    for (name, group) in [
+        ("requestAnimationFrame", Some(Timer)),
+        ("javascript:", None),
+    ] {
+        for at in 1..name.len() {
+            let (left, right) = name.split_at(at);
+            let source = format!(
+                "const a = \"{long}{left}\"; const b = \"{right}{long}\"; export const A = () => <i title={{a + b}} />;"
+            );
+            let found = find(&source);
+            match group {
+                Some(group) => assert!(!found.intact(group), "{name} split at {at}"),
+                None => assert!(found.opaque(), "{name} split at {at}"),
+            }
+        }
+    }
+}
+
+/// The follow-ups' work is linear (review B3): a binding folded once however often it is read,
+/// a reference scan once per binding, a long folded string summarized once.
+fn measure(source: &str) -> bool {
+    find(source).opaque()
+}
+
+fn reads_in_jsx(init: &str, n: usize) -> String {
+    let mut source = format!("const value = {init};\nexport const A = () => <div>");
+    for _ in 0..n {
+        source.push_str("<i id={value} />");
+    }
+    source + "</div>;\n"
+}
+
+#[test]
+fn a_binding_read_by_n_attributes_is_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, a binding read by n JSX attributes",
+        1_000,
+        |n| reads_in_jsx("\"a\"", n),
+        |source: &String| measure(source),
+    );
+}
+
+#[test]
+fn a_long_binding_read_by_n_attributes_is_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, a binding of n×20 characters read by n JSX attributes",
+        500,
+        |n| reads_in_jsx(&format!("\"{}\"", "a".repeat(20 * n)), n),
+        |source: &String| measure(source),
+    );
+}
+
+#[test]
+fn a_resolver_given_to_n_timers_is_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, a Promise resolver given to n timers",
+        1_000,
+        |n| {
+            let mut source = String::from("export const wait = () => new Promise((resolve) => {\n");
+            for _ in 0..n {
+                source.push_str("setTimeout(resolve, 1);\n");
+            }
+            source + "});\n"
+        },
+        |source: &String| measure(source),
+    );
+}
+
+#[test]
+fn a_function_given_to_n_timers_is_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find, a function given to n timers",
+        1_000,
+        |n| {
+            let mut source = String::from("function cb() {}\n");
+            for _ in 0..n {
+                source.push_str("setTimeout(cb, 1);\n");
+            }
+            source
+        },
+        |source: &String| measure(source),
+    );
 }
