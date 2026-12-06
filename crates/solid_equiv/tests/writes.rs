@@ -1,0 +1,494 @@
+//! Effective writes (research F2, `CheckCx::flips`) against Solid 2.0.4.
+//!
+//! Each probe is a module whose component (`App`, or the probe's owner) declares the signal
+//! `open` and renders `{open() ? "yes" : "no"}`. The harness compiles it with this compiler for
+//! the DOM (`client`) and DOM hydratable (`hydrate`) builds, renders `App` into the document,
+//! flushes and reads the text, then does what the browser, a user's mouse and the host's event
+//! loop do: fires `error` for each `<img src="data:,">` (jsdom loads no image); on `#t`, when
+//! there is one, `pointerdown`, `mousedown` unless `pointerdown` was canceled (Pointer Events
+//! §11.1), a task, then `pointerup`, `mouseup` and `click` (`HTMLElement.click()`: none on a
+//! disabled control) only while `#t` is connected and drawn; lets a timer task run, flushes,
+//! and reads the text again. The branch flipped when the first read says `no` and the second
+//! `yes`. "Drawn" is the footer's model of layout, which jsdom has none of: not `hidden`, and
+//! not inside `canvas`, `meter` or `progress` (fallback or widget content, never drawn).
+//!
+//! Wherever the fact answers yes, the branch must flip in every build and environment (the
+//! premise holds in the harness: the component stays mounted and receives the click). The
+//! `None` traps show why the fact declines: the branch never flips (a value held, a disabled
+//! control, a listener stopped by a `ref`, a replaced timer, a callback that throws first, a
+//! write netted back, a component never mounted), or flips before the read (a write first,
+//! through the body or a non-root element's `ref` and `flush`). The calibration pairs differ by
+//! one token. What jsdom cannot show (layout: `hidden`, `inert`, a closed `<dialog>`; inline
+//! string handlers, which `runScripts: "outside-only"` never runs) is the unit tests' only
+//! (`solid_semantic/tests/writes.rs`).
+//!
+//! Needs Node and `pnpm install`, like the harness's other tests.
+#![cfg(feature = "harness")]
+
+use oxc_allocator::Allocator;
+use solid_check::{Check, CheckCx, RuleSetting};
+use solid_equiv::{Backend, Mode, runner_dir};
+use solid_kernel::{Document, Severity, Span};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
+use solid_semantic::writes::Via;
+
+const HEADER: &str = "import { createSignal, flush, Show } from \"solid-js\";\n";
+
+/// Before the compiled probe: the host's timer, kept for the harness's own wait (a probe may
+/// replace the global one).
+const PRELUDE: &str = "const __wait = ((timer) => (ms) => new Promise((resolve) => timer(resolve, ms)))(globalThis.setTimeout);\n";
+
+/// After the compiled probe: render `App`, read, click `#t`, let a task run, read again.
+const FOOTER: &str = r#"
+import { createComponent as __cc, flush as __fl } from "solid-js";
+import { render as __render } from "@solidjs/web";
+globalThis.done = (async () => {
+  try {
+    __render(() => __cc(App, {}), document.body);
+    __fl();
+    m("before:" + document.body.textContent);
+    // The browser fails to load each <img src="data:,"> and fires `error` (jsdom loads none).
+    document.querySelectorAll("img").forEach((i) => i.dispatchEvent(new Event("error")));
+    await __wait(0);
+    const t = document.getElementById("t");
+    // Layout jsdom lacks: no pointer reaches an element not drawn.
+    const drawn = () => t.isConnected && !t.closest("[hidden], canvas, meter, progress");
+    if (t) {
+      // What a mouse does on t, in order: pointerdown; mousedown unless pointerdown was
+      // canceled; pointerup, mouseup and click on t only while t is drawn.
+      const opts = { bubbles: true, cancelable: true, composed: true, button: 0 };
+      const pd = new MouseEvent("pointerdown", opts);
+      if (drawn()) t.dispatchEvent(pd);
+      if (!pd.defaultPrevented && drawn()) t.dispatchEvent(new MouseEvent("mousedown", opts));
+      await __wait(0);
+      if (drawn()) {
+        t.dispatchEvent(new MouseEvent("pointerup", opts));
+        if (!pd.defaultPrevented) t.dispatchEvent(new MouseEvent("mouseup", opts));
+        t.click();
+      }
+    }
+    await __wait(10);
+    __fl();
+    m("after:" + document.body.textContent);
+  } catch (error) {
+    m("error:" + (error && error.message));
+  }
+})();
+"#;
+
+/// A probe: its name, the owner's name, the module after [`HEADER`], the fact's answer (`L`,
+/// `T` or `-`), and whether the branch flips after the read.
+struct Probe {
+    name: &'static str,
+    owner: &'static str,
+    module: String,
+    fact: char,
+    flips: bool,
+}
+
+/// `App` declaring `open`, `before` in its body, returning `template` (`OPEN`: the decision).
+fn app(before: &str, template: &str) -> String {
+    let template = template.replace("OPEN", "{open() ? \"yes\" : \"no\"}");
+    format!(
+        "export function App() {{\nconst [open, setOpen] = createSignal(false);\n{before}\nreturn {template};\n}}"
+    )
+}
+
+const BUTTON: &str =
+    "<div><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>";
+
+const SPAN: &str = "<div><span id=\"t\" onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>";
+
+fn probes() -> Vec<Probe> {
+    let probe = |name, module: String, fact, flips| Probe {
+        name,
+        owner: "App",
+        module,
+        fact,
+        flips,
+    };
+    let timer = |before: &str| app(before, "<p>OPEN</p>");
+    vec![
+        // Yes: the branch flips after the read.
+        probe("a click listener", app("", BUTTON), 'L', true),
+        probe(
+            "a listener's block body",
+            app("", "<div><button id=\"t\" onClick={function () { setOpen(true); }}>x</button><p>OPEN</p></div>"),
+            'L',
+            true,
+        ),
+        probe(
+            "on the root",
+            app("", "<button id=\"t\" onClick={() => setOpen(true)}>OPEN</button>"),
+            'L',
+            true,
+        ),
+        probe(
+            "in a fragment",
+            app("", "<><p>OPEN</p><span id=\"t\" onClick={() => setOpen(true)}>x</span></>"),
+            'L',
+            true,
+        ),
+        probe(
+            "numbers",
+            app("", BUTTON)
+                .replace("createSignal(false)", "createSignal(0)")
+                .replace("setOpen(true)", "setOpen(1)"),
+            'L',
+            true,
+        ),
+        probe("setTimeout", timer("setTimeout(() => setOpen(true));"), 'T', true),
+        probe("setTimeout with 0", timer("setTimeout(() => setOpen(true), 0);"), 'T', true),
+        probe("queueMicrotask", timer("queueMicrotask(() => { setOpen(true); });"), 'T', true),
+        // Calibration: one token apart.
+        probe(
+            "calibration: the value held",
+            app("", BUTTON).replace("setOpen(true)", "setOpen(false)"),
+            '-',
+            false,
+        ),
+        probe(
+            "calibration: disabled",
+            app("", BUTTON).replace("<button ", "<button disabled "),
+            '-',
+            false,
+        ),
+        probe(
+            "calibration: the same truthiness",
+            app("", BUTTON).replace("setOpen(true)", "setOpen(0)"),
+            '-',
+            false,
+        ),
+        // Traps: never flips.
+        probe(
+            "an ancestor's ref stops the click",
+            app("", BUTTON).replace(
+                "<div>",
+                "<div ref={(el) => el.addEventListener(\"click\", (e) => e.stopPropagation(), true)}>",
+            ),
+            '-',
+            false,
+        ),
+        probe(
+            "a descendant stops the click",
+            app("", "<div><button onClick={() => setOpen(true)}><span id=\"t\" onClick={(e) => e.stopPropagation()}>x</span></button><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "netted back",
+            app("", "<div><button id=\"t\" onClick={() => { setOpen(true); setOpen(false); }}>x</button><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "setTimeout replaced",
+            format!("globalThis.setTimeout = () => 0;\n{}", timer("setTimeout(() => setOpen(true));")),
+            '-',
+            false,
+        ),
+        probe(
+            "a callback that throws first",
+            timer("setTimeout(() => { missing(); setOpen(true); });"),
+            '-',
+            false,
+        ),
+        probe(
+            "a cleared handle",
+            timer("const h = setTimeout(() => setOpen(true)); clearTimeout(h);"),
+            '-',
+            false,
+        ),
+        Probe {
+            name: "a component never mounted",
+            owner: "Panel",
+            module: format!(
+                "{}\nexport function App() {{ const p = <Panel />; return <p>out</p>; }}",
+                app("", BUTTON).replace("export function App()", "function Panel()")
+            ),
+            fact: '-',
+            flips: false,
+        },
+        Probe {
+            name: "the module's own condition the write falsifies",
+            owner: "Panel",
+            module: format!(
+                "let peek = () => false;\n{}\nexport function App() {{ const p = <Panel />; return <Show when={{!peek()}}>{{p}}</Show>; }}",
+                app("peek = open;", BUTTON).replace("export function App()", "function Panel()")
+            ),
+            fact: '-',
+            flips: false,
+        },
+        // Round 1's review: another listener of the template stops the write's (R1–R6), content
+        // never drawn (C1), a write due in 24.8 days (T1); each with its live twin.
+        probe("control: a span", app("", SPAN), 'L', true),
+        probe(
+            "R1 an ancestor's pointerdown removes the target",
+            app("", "<div onPointerDown={(e) => e.target.remove()}><span id=\"t\" onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "R2 the element's own pointerdown removes it",
+            app("", "<div><span id=\"t\" onPointerDown={(e) => e.currentTarget.remove()} onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "R3 an ancestor's pointerdown hides the target",
+            app("", "<div onPointerDown={(e) => { e.target.hidden = true; }}><span id=\"t\" onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "R4 a canceled pointerdown, the write on mousedown",
+            app("", "<div onPointerDown={(e) => e.preventDefault()}><span id=\"t\" onMouseDown={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "R4 twin: mousedown alone",
+            app("", "<div><span id=\"t\" onMouseDown={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            'L',
+            true,
+        ),
+        probe(
+            "R5 an ancestor's mousedown disables the button",
+            app("", "<div onMouseDown={(e) => { e.target.disabled = true; }}><button id=\"t\" onClick={() => setOpen(true)}>x</button><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "R6 a sibling img's error removes the parent",
+            app("", "<div><img src=\"data:,\" onError={(e) => e.currentTarget.parentNode.remove()} /><span id=\"t\" onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "R6 twin: the img without its listener",
+            app("", "<div><img src=\"data:,\" /><span id=\"t\" onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            'L',
+            true,
+        ),
+        probe(
+            "C1 canvas fallback",
+            app("", "<div><canvas><span id=\"t\" onClick={() => setOpen(true)}>x</span></canvas><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+        probe(
+            "C1 twin: the span after the canvas",
+            app("", "<div><canvas></canvas><span id=\"t\" onClick={() => setOpen(true)}>x</span><p>OPEN</p></div>"),
+            'L',
+            true,
+        ),
+        probe(
+            "T1 a write due in 24.8 days",
+            timer("setTimeout(() => setOpen(true), 2147483647);"),
+            '-',
+            false,
+        ),
+        // Traps: written before the read.
+        probe("a write first, flushed", app("setOpen(true); flush();", BUTTON), '-', false),
+        probe(
+            "a non-root element writes first, with flush",
+            // `mouseenter` is bound on the element itself (not delegated): a dispatch reaches it
+            // while the element is still detached, before the read below it.
+            app("", "<div><button onMouseEnter={() => setOpen(true)} ref={(el) => { el.dispatchEvent(new MouseEvent(\"mouseenter\")); flush(); }}>x</button><p>OPEN</p></div>"),
+            '-',
+            false,
+        ),
+    ]
+}
+
+/// The fact's answer for `open` and the owner `owner` of `source`.
+fn answer(source: &str, owner: &'static str) -> char {
+    struct Ask(&'static str);
+    impl Check for Ask {
+        fn rule(&self) -> &'static str {
+            "test/writes"
+        }
+        fn description(&self) -> &'static str {
+            "the effective-writes answer for `open`"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let scoping = &cx.facts.scoping;
+            let symbol = |name: &str| {
+                scoping
+                    .symbol_ids()
+                    .find(|&symbol| scoping.symbol_name(symbol) == name)
+            };
+            let found = match (
+                symbol("open"),
+                symbol(self.0).and_then(|s| cx.calls().bound(s)),
+            ) {
+                (Some(getter), Some(owner)) => match cx.flips(getter, owner).map(|flip| flip.via) {
+                    Some(Via::Listener) => "L",
+                    Some(Via::Timer) => "T",
+                    Some(Via::ArrayNow) => "A",
+                    None => "-",
+                },
+                _ => "?",
+            };
+            cx.report(Span::new(0, 0), found.to_owned(), Vec::new());
+        }
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check: &'static Ask = Box::leak(Box::new(Ask(owner)));
+    let found = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(check, Severity::Warning)],
+    );
+    found
+        .first()
+        .and_then(|diagnostic| diagnostic.message.chars().next())
+        .unwrap_or('?')
+}
+
+const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development", "ours+dev=true")];
+
+/// Each build's marks (client, hydrate) and errors, per probe and environment.
+fn run(probes: &[(String, String)]) -> Vec<(Vec<String>, Vec<String>, Vec<String>)> {
+    let mut input: Vec<serde_json::Value> = Vec::new();
+    for (name, source) in probes {
+        for (env, side) in ENVIRONMENTS {
+            let backend = Backend::parse(side).unwrap();
+            let compile = |mode: Mode| match backend.compile(name, "probe.tsx", source, mode) {
+                Ok(code) => format!("{PRELUDE}{code}{FOOTER}"),
+                Err(error) => panic!("{name}: compile: {error}"),
+            };
+            input.push(serde_json::json!({
+                "key": name,
+                "env": env,
+                "client": compile(Mode::Dom),
+                "hydrate": compile(Mode::DomHydratable),
+                // The server build renders nothing a user clicks: not asked.
+                "server": "0;",
+            }));
+        }
+    }
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("modes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let strings = |value: &serde_json::Value, field: &str| -> Vec<String> {
+        value[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_owned())
+            .collect()
+    };
+    results
+        .iter()
+        .map(|result| {
+            (
+                strings(result, "client"),
+                strings(result, "hydrate"),
+                strings(result, "errors"),
+            )
+        })
+        .collect()
+}
+
+/// Whether a build's marks show the branch flipping after the read.
+fn flipped(marks: &[String]) -> bool {
+    let read = |prefix: &str| {
+        marks
+            .iter()
+            .find_map(|mark| mark.strip_prefix(prefix).map(str::to_owned))
+    };
+    matches!((read("before:"), read("after:")), (Some(before), Some(after))
+        if before.contains("no") && !before.contains("yes") && after.contains("yes") && !after.contains("no"))
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn flips_hold_at_runtime() {
+    let probes = probes();
+    let prepared: Vec<(String, String)> = probes
+        .iter()
+        .map(|probe| (probe.name.to_owned(), format!("{HEADER}{}", probe.module)))
+        .collect();
+    let ran = run(&prepared);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut yes = 0;
+    for (index, (probe, (_, source))) in probes.iter().zip(&prepared).enumerate() {
+        let fact = answer(source, probe.owner);
+        yes += usize::from(fact != '-');
+        if fact != probe.fact {
+            failures.push(format!(
+                "{}: the fact says {fact}, declared {}",
+                probe.name, probe.fact
+            ));
+        }
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        let mut flips = Vec::new();
+        for (client, hydrate, errors) in runs {
+            if errors.iter().any(|error| error.starts_with("bundle")) {
+                failures.push(format!("{}: {errors:?}", probe.name));
+            }
+            flips.push(flipped(client));
+            flips.push(flipped(hydrate));
+        }
+        let always = flips.iter().all(|&flip| flip);
+        let never = flips.iter().all(|&flip| !flip);
+        if (probe.flips && !always) || (!probe.flips && !never) {
+            failures.push(format!(
+                "{}: flips {flips:?}, declared {}: {runs:?}",
+                probe.name, probe.flips
+            ));
+        }
+        if fact != '-' && !always {
+            failures.push(format!(
+                "{}: proven, and the branch did not flip",
+                probe.name
+            ));
+        }
+        table.push(format!(
+            "{} | fact {fact} | runtime {} | client {:?}",
+            probe.name,
+            if always { "flips" } else { "no flip" },
+            runs[0].0
+        ));
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(yes >= 12, "{yes} yes answers");
+}

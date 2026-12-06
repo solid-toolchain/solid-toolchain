@@ -21,18 +21,24 @@
 //! lifetime premise, a local component's render site that runs, a compute function written in
 //! place to a proven memo or effect that runs). Built lazily per build, on first ask; the
 //! completion record once per module, for it and for `no-write-in-pure-computation`.
+//!
+//! Effective writes (research F2, `solid_semantic::writes`): [`CheckCx::flips`] — a plain
+//! signal provably flips its truthiness after a component's run read it, in the client build,
+//! through a listener or a timer. No rule reads it yet.
 
 use std::cell::OnceCell;
 
 use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
+use solid_semantic::calls::FnId;
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes, Why};
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{MetaEnv, Modes, Reach};
 use solid_semantic::values::Exported;
+use solid_semantic::writes::{Flip, Writes};
 
 use crate::CheckCx;
 
@@ -195,6 +201,31 @@ impl CheckCx<'_, '_> {
         self.completes_oracle(build, |oracle, ask| {
             let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
             executes.of(calls, completion, oracle, span)
+        })
+    }
+
+    /// Whether the plain signal `getter` provably flips its truthiness after `owner`'s run read
+    /// it, in the client build (`solid_semantic::writes`, fact F2): `Some` with the way its
+    /// write runs, `None` unless proven. The DOM lays out a tag unless a universal renderer may
+    /// own it; `executes` is [`CheckCx::executes`] in the client build.
+    pub fn flips(&self, getter: SymbolId, owner: FnId) -> Option<Flip> {
+        let completion = self.completion()?;
+        let calls = self.calls();
+        let executes = |span: Span| self.executes(span, Build::Client) == Exec::Proven;
+        let render = self.render_config();
+        let native = |tag: &str| !self.options.universal_tag(tag) && !render.may_be_universal(tag);
+        self.completes_oracle(Build::Client, |oracle, ask| {
+            Writes {
+                program: &self.module.program,
+                scoping: &self.facts.scoping,
+                calls,
+                completion,
+                oracle,
+                ask,
+                executes: &executes,
+                native: &native,
+            }
+            .flips(getter, owner)
         })
     }
 
