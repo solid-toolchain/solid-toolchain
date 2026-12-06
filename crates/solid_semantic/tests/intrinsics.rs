@@ -1985,6 +1985,48 @@ fn a_prototype_reached_by_reflection() {
             // A read alone: the reflective call's result is not followed.
             ("Reflect.get(Array, \"prototype\");", Every),
             ("Reflect.get(Array, \"prototype\").map.call(xs, f);", Every),
+            // Review B1: a prototype reached through an optional chain.
+            ("const p = []?.__proto__; p.extra = 1;", Every),
+            ("const p = x?.__proto__; p.extra = 1;", Every),
+            ("const p = Array?.prototype; p.extra = 1;", Every),
+            ("(Array?.prototype).extra = 1;", Every),
+            ("(Object?.prototype).polluted = 1;", Every),
+            ("([]?.__proto__).extra = 1;", Every),
+            ("(Object?.getPrototypeOf([])).extra = 1;", Every),
+            ("(Object.getPrototypeOf?.({})).polluted = 1;", Every),
+            ("const p = Object?.getPrototypeOf([]); p.extra = 1;", Every),
+            ("export const f = (y) => (y?.__proto__).x = 1;", Every),
+            ("const p = Array?.[\"prototype\"]; p.extra = 1;", Every),
+            ("const p = []?.[\"__proto__\"]; p.extra = 1;", Every),
+            ("(Array?.prototype!).extra = 1;", Every),
+            ("(Object?.getPrototypeOf)([]).extra = 1;", Every),
+            ("(Array?.prototype).push(f);", Every),
+            // Review B2: the key spelled as an identifier: a key, a method's, a class member's
+            // or a binding's name, an export's, an enum member's, a component's prop.
+            (
+                "for (const k in { prototype: 0 }) Reflect.get(Array, k).extra = 1;",
+                Every,
+            ),
+            (
+                "Reflect.get(Array, Object.keys({ prototype: 0 })[0]).extra = 1;",
+                Every,
+            ),
+            (
+                "function prototype() {} Reflect.get(Array, prototype.name).extra = 1;",
+                Every,
+            ),
+            ("const o = { prototype() {} };", Every),
+            ("const o = { get __proto__() { return 1; } };", Every),
+            ("class A { prototype() {} }", Every),
+            ("class A { static Reflect = 1; }", Every),
+            ("const prototype = () => {};", Every),
+            ("export const f = (prototype) => prototype;", Every),
+            ("const Reflect = {};", Every),
+            ("const f = () => {}; export { f as prototype };", Every),
+            ("enum E { prototype }", Every),
+            ("export const A = (p) => <B prototype={p.x} />;", Every),
+            ("prototype = function () {};", Every),
+            ("const o = { Object: 1 };", Every),
             // The statics by reflection, spread or held in a `const` (round 3's note 1).
             ("Reflect.get(g, ...['Reflect']).set(g, 'x', 1);", Every),
             (
@@ -2022,6 +2064,14 @@ fn a_prototype_reached_by_reflection() {
         "const slice = Array.prototype.slice.call(list, 1); Object.getPrototypeOf(x).map;",
         "const description = \"A prototype of the Object page\";",
         "x.__lookupGetter__(\"value\"); const { proto } = o; const prototypes = 1;",
+        // Review B1's twins: a chained prototype read through a name.
+        "const n = Array?.prototype.slice.call(xs, 1); x?.__proto__?.hasOwnProperty; Object.getPrototypeOf?.(x)?.map;",
+        "const p = Array?.prototyp; p.extra = 1; const q = x?.[\"__proto\"]; q.extra = 1;",
+        // Review B2's twins: `__proto__` setting a literal's prototype names no key; a letter
+        // short.
+        "const dict = { __proto__: null, a: 1 }; const o = { \"__proto__\": base };",
+        "const o = { prototyp: 0, protos() {} }; function prototyp() {} class Objects {}",
+        "export const A = (p) => <B proto={p.x} objects={1} />;",
     ] {
         assert!(all_intact(source), "intact expected:\n{source}");
     }

@@ -42,13 +42,21 @@
 //!    initialized with one, a concatenation or a template the module folds to one, spread or
 //!    in an argument list: `Reflect.get(Array, "prototype")`, `x.__lookupGetter__("__proto__")`,
 //!    `Object.getOwnPropertyDescriptor(A, "prototype")`, `Reflect.get(g, ...["Reflect"])`),
-//!    other than an operand of `===`, `!==`, `==`, `!=` or `in`, a `case`'s test or the key of
-//!    a followed prototype (`Array["prototype"]`); a member `prototype` of anything but a global
+//!    or spelled as an identifier the program turns into that string: an object's or a class
+//!    member's key (`for (k in { prototype: 0 })`), a method's, a binding's, an export's or an
+//!    enum member's name (`function prototype() {}`'s `name`), a component's prop (`<B
+//!    prototype={…} />`); other than an operand of `===`, `!==`, `==`, `!=` or `in`, a `case`'s
+//!    test (a comparison narrows nothing the premise does not already leave to the caller), an
+//!    object literal's `__proto__:` (it sets the literal's prototype: no key) or the key of a
+//!    followed prototype (`Array["prototype"]`); a member `prototype` of anything but a global
 //!    or a class or function the module declares, never written nor redeclared (`const A =
 //!    Array; A.prototype`, an import's, `Object.getOwnPropertyDescriptors(Array).prototype`); a
 //!    destructuring key `prototype` or `__proto__`; `getPrototypeOf`, `__lookupGetter__` or
 //!    `__lookupSetter__` held other than as a direct callee (`Object.getPrototypeOf.call(…)`,
-//!    an alias, a destructuring key).
+//!    an alias, a destructuring key). A prototype is followed through an optional chain too
+//!    (`Array?.prototype`, `Object.getPrototypeOf?.(x)`). Left to the premise, as a computed read
+//!    is: a key built at runtime from no string the module spells (`["proto", "type"].join("")`,
+//!    `/prototype/.source`, `Object.values(Object.getOwnPropertyDescriptors(Array))`).
 //! 6. **Timers only**: a canceller named anywhere (`clearTimeout`, as a global, a member, a key
 //!    or in a string): its handle is guessable (`for (let i = 0; i < 99; i++) clearTimeout(i)`);
 //!    a timer's name in a string; `Promise` written or shadowed, a member of it written
@@ -736,6 +744,15 @@ struct Scan<'s, 'a> {
     texts: FxHashMap<Span, Text>,
 }
 
+/// The member `expression` is, through parentheses, TypeScript's wrappers and an optional chain
+/// (`(Object?.getPrototypeOf)`).
+fn unchained_member<'t, 'a>(expression: &'t Expression<'a>) -> Option<&'t MemberExpression<'a>> {
+    match expression.get_inner_expression() {
+        Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+        expression => expression.as_member_expression(),
+    }
+}
+
 /// The member a simple assignment target writes, through TypeScript's wrappers.
 fn target_member<'t, 'a>(
     target: &'t SimpleAssignmentTarget<'a>,
@@ -990,18 +1007,30 @@ impl<'a> Scan<'_, 'a> {
 
     /// A built-in prototype as a value: `G.prototype` (`G` a global), `x.__proto__`,
     /// `Object.getPrototypeOf(x)`, `Reflect.getPrototypeOf(x)`.
+    /// An optional chain's too (`Array?.prototype`, `Object.getPrototypeOf?.(x)`, review of
+    /// #290, B1).
     fn is_prototype(&self, expression: &Expression<'a>) -> bool {
-        match expression.get_inner_expression() {
-            Expression::CallExpression(call) => call
-                .callee
-                .get_inner_expression()
-                .as_member_expression()
+        let prototype_call = |call: &CallExpression<'a>| {
+            unchained_member(&call.callee)
                 .and_then(|member| self.member_name(member))
-                .is_some_and(|name| name == "getPrototypeOf"),
-            expression => expression.as_member_expression().is_some_and(|member| {
-                self.member_name(member)
-                    .is_some_and(|name| self.prototype_member(member.object(), name.as_str()))
-            }),
+                .is_some_and(|name| name == "getPrototypeOf")
+        };
+        let prototype_member = |member: &MemberExpression<'a>| {
+            self.member_name(member)
+                .is_some_and(|name| self.prototype_member(member.object(), name.as_str()))
+        };
+        match expression.get_inner_expression() {
+            Expression::CallExpression(call) => prototype_call(call),
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => prototype_call(call),
+                ChainElement::TSNonNullExpression(non_null) => {
+                    self.is_prototype(&non_null.expression)
+                }
+                element => element.as_member_expression().is_some_and(prototype_member),
+            },
+            expression => expression
+                .as_member_expression()
+                .is_some_and(prototype_member),
         }
     }
 
@@ -1411,6 +1440,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             return;
         }
         let name = identifier.name.as_str();
+        // `prototype = function () {}`: the function's `name` (review of #290, B2).
+        if reference.is_write() {
+            self.reflected(identifier.span, name);
+        }
         if listed(CODE_ROUTES, name)
             || (listed(EVALUATORS, name) && !self.callees.contains(&identifier.span))
         {
@@ -1816,7 +1849,35 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         self.text(cooked.unwrap_or(element.value.raw.as_str()));
     }
 
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        // A binding's name is a function's or a class's `name` (`function prototype() {}`,
+        // `const prototype = () => {}`), or a namespace's key (review of #290, B2).
+        self.reflected(identifier.span, identifier.name.as_str());
+        walk::walk_binding_identifier(self, identifier);
+    }
+
+    fn visit_module_export_name(&mut self, name: &ModuleExportName<'a>) {
+        if let ModuleExportName::IdentifierName(identifier) = name {
+            self.reflected(identifier.span, identifier.name.as_str());
+        }
+        walk::walk_module_export_name(self, name);
+    }
+
+    fn visit_ts_enum_member_name(&mut self, name: &TSEnumMemberName<'a>) {
+        // `enum E { prototype }`: `E[0]` is the string.
+        if let TSEnumMemberName::Identifier(identifier) = name {
+            self.reflected(identifier.span, identifier.name.as_str());
+        }
+        walk::walk_ts_enum_member_name(self, name);
+    }
+
     fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        // A key spelled as an identifier is the same string (`{ prototype: 0 }`, a method's or a
+        // shorthand's name, a class member's): enumerated or a function's `name` (review of
+        // #290, B2).
+        if let PropertyKey::StaticIdentifier(identifier) = key {
+            self.reflected(identifier.span, identifier.name.as_str());
+        }
         if let Some(name) = self.key_name(key)
             && let Some(name) = name.as_str()
         {
@@ -1830,6 +1891,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        // `{ __proto__: v }` sets the literal's prototype: no key, no name.
+        let proto = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => identifier.name == "__proto__",
+            PropertyKey::StaticStringLiteral(literal) => literal.value == "__proto__",
+            _ => false,
+        };
+        if proto && !property.shorthand {
+            self.inert.insert(property.key.span());
+        }
         self.key(&property.key);
         walk::walk_object_property(self, property);
     }
@@ -1918,6 +1988,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 (Some(name.namespace.name.as_str()), name.name.name.as_str())
             }
         };
+        // A component's prop is a key of its props object (`<A prototype={…} />`).
+        if namespace.is_none() {
+            self.reflected(attribute.span, name);
+        }
         let string = matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_)));
         if listed(CODE_MEMBERS, name)
             || listed(CODE_WRITES, name)
