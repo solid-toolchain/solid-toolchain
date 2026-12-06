@@ -24,6 +24,13 @@
 //! literals without spreads, computed keys, `then` or `__proto__`, and `&&`/`||`/`??`/`? :`/`,`
 //! over those). Reported at the function's head, in server-only code too.
 //!
+//! **Silent where the client never creates the reference** (ruling M on the client build, #265):
+//! only a client call returns the Promise, so nothing is reported where the function's head is
+//! in code that never runs in the client build ([`CheckCx::dead`] at the head: a condition the
+//! build folds, an abrupt predecessor, a function never called, a callback of an empty array, an
+//! `isServer` branch), nor where it is created in a helper only server code references
+//! (`ServerOnly`, #287 P-2: the client build drops it with the server code).
+//!
 //! **Only a value the client receives** (#287 P-1): Solid's runtime encodes the result with
 //! seroval, which rejects a function or a symbol anywhere in it, and then the client's call
 //! *rejects* ("could not be encoded"): no Promise of the value. So every `return` must also give
@@ -74,6 +81,7 @@ use oxc_syntax::{
 };
 use rustc_hash::FxHashSet;
 use solid_semantic::Needs;
+use solid_semantic::host::Build;
 
 use crate::{Check, CheckCx};
 
@@ -161,6 +169,18 @@ impl Check for RequireAsyncServerFunction {
                 return;
             }
         }
+        // Ruling M on the client build: only the client's reference returns a Promise, so a
+        // head the client never creates (`CheckCx::dead` at the creation), or creates in a
+        // helper only server code references, which the client drops (#287 P-2), has no client
+        // call. The server-only set is read only under the directive the sites are found by.
+        let only = (cx.options.server.directive == directive.as_str())
+            .then(|| cx.server_code())
+            .filter(|only| !only.is_module());
+        let dropped = |head: Span| only.is_some_and(|only| only.holds(head));
+        let heads: Vec<Span> = heads
+            .into_iter()
+            .filter(|&head| !dropped(head) && !cx.dead(head, Build::Client))
+            .collect();
         for head in heads {
             cx.report_in_server_code(head, MESSAGE);
         }
