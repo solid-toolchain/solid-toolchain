@@ -289,6 +289,21 @@ impl Chains {
         self.first[function.index()].as_ref()
     }
 
+    /// The first step of a reached function's own code that may complete abruptly on its chain
+    /// and that `admit` does not admit ([`Oracle::first_abrupt_unless`]: the caller's claim
+    /// that each step it admits completes normally where it stands).
+    pub fn first_unless(
+        &self,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        function: FnId,
+        admit: &dyn Fn(&Runs) -> bool,
+    ) -> Option<Runs> {
+        let chain = |function: FnId| self.via[function.index()];
+        oracle.first_abrupt_unless(completion, function, Some(&chain), ask, admit)
+    }
+
     /// `function` is reached, and its own code runs to the node at `span` with nothing before
     /// it that may complete abruptly, outside its loops and `catch` clauses.
     pub fn runs_to(

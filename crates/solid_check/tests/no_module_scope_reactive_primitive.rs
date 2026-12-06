@@ -301,11 +301,6 @@ fn a_prop_every_site_passes_as_one_constant() {
         ("setA(props.v);", "<Child v={{ n: 1 }} />"),
         ("setA(props.v);", "<Child v={[1]} />"),
         ("setA(props.v);", "<Child v={props.on ? \"a\" : \"b\"} />"),
-        // A literal spread with a getter: not followed.
-        (
-            "setA(props.v);",
-            "<Child {...{ get v() { return String(Math.random()); } }} />",
-        ),
         // A spread of the caller's props, before or after.
         ("setA(props.v);", "<Child {...props} v=\"seen\" />"),
         ("setA(props.v);", "<Child v=\"seen\" {...props} />"),
@@ -322,6 +317,13 @@ fn a_prop_every_site_passes_as_one_constant() {
         let source = module(child, app);
         assert_eq!(reported(&source), ["createSignal(\"none\")"], "{source}");
     }
+    // A literal spread with a getter: not followed by C1, and silent since #276: a spread in
+    // the writer's tag is built before the component runs, and only one of the export's own
+    // props is the premise's (a recall loss: it writes).
+    silent(&module(
+        "setA(props.v);",
+        "<Child {...{ get v() { return String(Math.random()); } }} />",
+    ));
     // The props object written, merged or reassigned before the write, or read through a
     // parameter's pattern: C1 does not follow them, but silent now (research F1, #267): a step
     // before the write that the shared completion list does not prove completes (a call, a
@@ -458,28 +460,55 @@ fn many(n: usize, item: impl Fn(usize) -> String, separator: &str) -> String {
     (0..n).map(item).collect::<Vec<_>>().join(separator)
 }
 
-/// n top-level signals, each written by its own component, all rendered by one export; n
-/// writes of one setter in one component rendered at n tags (each component's sites are read
-/// once, not once per write).
+/// n top-level signals, each written by its own component, all rendered by one export (the
+/// first reported: each later tag follows a writer, a component whose body the completion list
+/// does not prove returns, #276), or each by its own export (all reported); n tags of a
+/// component proven to return before one writer; n writes of one setter in one component
+/// rendered at n tags (each component's sites are read once, not once per write; an export's
+/// own code is scanned once, whatever the number of tags in it).
 #[test]
 fn many_signals_writes_and_tags_cost_linear_work() {
+    let signals = |n: usize| {
+        format!(
+            "{SIGNAL}{}\n{}\n",
+            many(
+                n,
+                |i| format!("const [a{i}, setA{i}] = createSignal({i});"),
+                "\n"
+            ),
+            many(
+                n,
+                |i| format!("function C{i}(props) {{ setA{i}(props.v); return <p />; }}"),
+                "\n"
+            ),
+        )
+    };
     support::scaling::assert_linear(
         "signals, each with a writer",
         32,
         |n| {
             format!(
-                "{SIGNAL}{}\n{}\nexport const App = (props) => <div>{}</div>;\n",
-                many(
-                    n,
-                    |i| format!("const [a{i}, setA{i}] = createSignal({i});"),
-                    "\n"
-                ),
-                many(
-                    n,
-                    |i| format!("function C{i}(props) {{ setA{i}(props.v); return <p />; }}"),
-                    "\n"
-                ),
+                "{}export const App = (props) => <div>{}</div>;\n",
+                signals(n),
                 many(n, |i| format!("<C{i} v={{props.v}} />"), "")
+            )
+        },
+        |source| assert_eq!(reported(source), ["createSignal(0)"]),
+    );
+    support::scaling::assert_linear(
+        "signals, each with a writer and an export",
+        32,
+        |n| {
+            format!(
+                "{}{}\n",
+                signals(n),
+                many(
+                    n,
+                    |i| format!(
+                        "export const App{i} = (props) => <div><C{i} v={{props.v}} /></div>;"
+                    ),
+                    "\n"
+                )
             )
         },
         |source| {
@@ -488,6 +517,19 @@ fn many_signals_writes_and_tags_cost_linear_work() {
                 source.matches("createSignal(").count()
             )
         },
+    );
+    support::scaling::assert_linear(
+        "tags proven to return before the writer",
+        32,
+        |n| {
+            format!(
+                "{}{}\nexport const App = (props) => <div>{}<C0 v={{props.v}} /></div>;\n",
+                signals(1),
+                many(n, |i| format!("function P{i}() {{ return <i />; }}"), "\n"),
+                many(n, |i| format!("<P{i} /><P{i} />"), "")
+            )
+        },
+        |source| assert_eq!(reported(source), ["createSignal(0)"]),
     );
     support::scaling::assert_linear(
         "writes and tags of one component",
@@ -792,6 +834,141 @@ fn section_s_rows_are_silent() {
             reported(&format!("{head}{rest}\n")),
             Vec::<String>::new(),
             "{row}"
+        );
+    }
+}
+
+/// Issue #276: the export does not run to the writer's tag. Each step the module shows stops it
+/// first, and none writes at runtime (`solid_equiv`'s `tests/no_module_scope_reactive_primitive.rs`,
+/// "#276"): silent, each beside a live twin the rule reports (the same export with the step
+/// completing), so the silence is the row's.
+#[test]
+fn a_step_before_the_writer_s_tag_is_silent() {
+    let head = format!(
+        "{SIGNAL}import {{ Imported }} from \"./imported\";\nconst [a, setA] = createSignal(\"none\");\nconst read = () => a();\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction pass() {{ return 1; }}\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nfunction Reader() {{ return <i>{{read()}}</i>; }}\nfunction Child(props) {{ setA(props.v); return <p />; }}\n"
+    );
+    let export = |body: &str| format!("{head}export function App(props) {{ {body} }}\n");
+    for (row, dead, live) in [
+        (
+            "E1 a throwing IIFE",
+            "let x; try { (() => { throw 0; })(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+            "let x; try { (() => {})(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        (
+            "E2 a sibling component that throws, caught",
+            "let x; try { x = <div><Boom /><Child v={props.v} /></div>; } catch {} return x;",
+            "let x; try { x = <div><Pass /><Child v={props.v} /></div>; } catch {} return x;",
+        ),
+        (
+            "E2 a sibling component that throws, uncaught",
+            "return <div><Boom /><Child v={props.v} /></div>;",
+            "return <div><Pass /><Child v={props.v} /></div>;",
+        ),
+        (
+            "E3 a throwing helper",
+            "let x; try { fail(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+            "let x; try { pass(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        (
+            "E4 null.x",
+            "let x; try { null.x; x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+            "let x; try { null; x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        (
+            "E5 a temporal dead zone",
+            "let x; try { late; x = <Child v={props.v} />; } catch {} const late = 1; return <div>{x}</div>;",
+            "const late = 1; let x; try { late; x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        (
+            "E7 a prop getter that throws",
+            "let x; try { x = <Child v={null.x} />; } catch {} return <div>{x}</div>;",
+            "let x; try { x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        (
+            "E7 another prop that throws",
+            "return <div><Child v={props.v} w={null.x} /></div>;",
+            "return <div><Child v={props.v} w={props.w} /></div>;",
+        ),
+        (
+            "E8 a spread that throws",
+            "let x; try { x = <Child {...null.x} v={props.v} />; } catch {} return <div>{x}</div>;",
+            "let x; try { x = <Child {...props} v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        // Not proven to complete, though each does: a sibling reading a signal (the list has
+        // no entry for an accessor's call), an imported one, one given a prop, a spread of a
+        // member, a member of a member, the props parameter written, defaulted or destructured
+        // (recall losses).
+        (
+            "a sibling reading a signal",
+            "return <div><Reader /><Child v={props.v} /></div>;",
+            "return <div><Child v={props.v} /><Reader /></div>;",
+        ),
+        (
+            "an imported sibling",
+            "return <div><Imported /><Child v={props.v} /></div>;",
+            "return <div><Child v={props.v} /><Imported /></div>;",
+        ),
+        (
+            "a sibling given a prop",
+            "return <div><Pass v={props.v} /><Child v={props.v} /></div>;",
+            "return <div><Pass /><Child v={props.v} /></div>;",
+        ),
+        (
+            "a spread of a member",
+            "return <div><Child {...props.s} /></div>;",
+            "return <div><Child {...props} /></div>;",
+        ),
+        (
+            "a member of a member",
+            "return <div><Child v={props.v.w} /></div>;",
+            "return <div><Child v={props.v ? \"a\" : props.w} /></div>;",
+        ),
+        (
+            "the props parameter written",
+            "props = { v: null }; return <div><Child v={props.v} /></div>;",
+            "return <div><Child v={props.v} /></div>;",
+        ),
+        (
+            "a native element's dynamic child before the tag",
+            "return <div>{props.v}<Child v={props.v} /></div>;",
+            "return <div><Child v={props.v} />{props.v}</div>;",
+        ),
+    ] {
+        assert_eq!(reported(&export(dead)), Vec::<String>::new(), "{row}");
+        assert_eq!(
+            reported(&export(live)),
+            ["createSignal(\"none\")"],
+            "{row}: twin"
+        );
+    }
+    for (row, dead, live) in [
+        (
+            "a defaulted props parameter",
+            "export function App(props = {}) { return <div><Child v={props.v} /></div>; }",
+            "export function App(props) { return <div><Child v={props.v} /></div>; }",
+        ),
+        (
+            "a destructured props parameter",
+            "export function App({ v }) { return <div><Child v={v} /></div>; }",
+            "export function App(props) { return <div><Child v={props.v} /></div>; }",
+        ),
+        // The writer's holder exported and called by another export: what that one renders
+        // before it is not the holder's code (the premise: the holder is rendered per request).
+        (
+            "a sibling reading a signal, in another export",
+            "export function App(props) { return <div><Reader /><Child v={props.v} /></div>; }",
+            "export function Page(props) { return <div><Child v={props.v} /></div>; }\nexport function App(props) { return <div><Reader />{Page(props)}</div>; }",
+        ),
+    ] {
+        assert_eq!(
+            reported(&format!("{head}{dead}\n")),
+            Vec::<String>::new(),
+            "{row}"
+        );
+        assert_eq!(
+            reported(&format!("{head}{live}\n")),
+            ["createSignal(\"none\")"],
+            "{row}: twin"
         );
     }
 }

@@ -45,7 +45,10 @@
 //!   `proven_run`). One of its tags must be proven to run in the server build within its
 //!   holder (not in a foreign component's props), and that holder is an exported function
 //!   (`Unrun::Escapes(Escape::Exported)`): one step, since a component between is not proven
-//!   to run (a dead branch, a handler, a detached cycle). The value
+//!   to run (a dead branch, a handler, a detached cycle). The export's own code is proven to
+//!   run to the tag, its props and spreads included (#276: a throwing step, an earlier
+//!   sibling component the list does not prove returns, `<Child v={null.x} />`: silent;
+//!   `proven_run`). The value
 //!   written is a parameter or a member read (`CheckCx::value`'s source: a component's props),
 //!   never a constant, a call (`a()`, a helper returning it), a function (an updater may
 //!   return the current value) or anything else the facts do not trace. A read of `props.key`
@@ -77,18 +80,29 @@
 //! more); then the call graph's
 //! primitive calls (computed once per module), each candidate's setter uses (a slice), each
 //! using function's sites once (kept by function, whatever the number of writes in it), and M's
-//! reach (computed once, then a binary search). One walk of the module, only when a write
-//! survives, to read its argument. Linear: `tests/no_module_scope_reactive_primitive.rs`
+//! reach (computed once, then a binary search). With a candidate, one walk of the module for
+//! the premise's reads in its tag, and each export's own code scanned once (each component it
+//! tags proven once). One walk of the module, only when a write survives, to read its
+//! argument. Linear: `tests/no_module_scope_reactive_primitive.rs`
 //! (`*_cost_linear_work`).
 
-use oxc_ast::ast::{CallExpression, Expression};
-use oxc_ast_visit::{Visit, walk};
-use oxc_span::Span;
-use oxc_syntax::node::NodeId;
-use rustc_hash::FxHashMap;
-use solid_semantic::calls::{
-    Escape, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Unrun, UseKind, When,
+use std::cell::RefCell;
+
+use oxc_ast::ast::{
+    ArrowFunctionExpression, BindingPattern, CallExpression, Expression, FormalParameters,
+    Function, JSXAttributeItem, JSXElement, StaticMemberExpression,
 };
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::node::NodeId;
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_semantic::calls::{
+    Calls, Escape, FnId, FunctionKind, Role, Scheduled, Site, SiteKind, SolidPrimitive, Unrun,
+    UseKind, When,
+};
+use solid_semantic::effects::{Ask, Completion, Kind, Oracle, Runs, before};
 use solid_semantic::executes::Chains;
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::Run;
@@ -212,33 +226,38 @@ struct Candidate {
 }
 
 /// The tag rendering a component on the server ([`rendered_on_server`]): the exported function
-/// holding it, that function's node's span, and the tag's name.
+/// holding it, that function's node's span, and the tag's site (its name).
 #[derive(Clone, Copy)]
 struct Tag {
     holder: FnId,
     holder_span: Span,
-    site: Span,
+    site: Site,
 }
 
-/// The candidates whose write the server build is proven to reach once the component runs
-/// (research F1), by their call's node, with the creation each writes and the exported
-/// function rendering its component: everything the component's own code evaluates before the
-/// setter's name completes normally, and the write is in no loop or `catch` clause of its own
-/// (a throwing IIFE, a throwing helper, `null.x`, a read in its temporal dead zone before it:
-/// silent). `executes`' chains and completion oracle (`solid_semantic::executes::Chains`,
-/// `CheckCx::completes_oracle`), the component entered from its tag in the export and the
-/// export from the module once its own code completes normally (as `executes`' entries: an
-/// importer renders the export only then, its bindings initialized; a module that may throw at
-/// load, after the signal too: silent), neither `async`, a generator nor in a derived class's
-/// constructor.
+/// The candidates whose write the server build is proven to reach (research F1), by their
+/// call's node, with the creation each writes and the exported function rendering its
+/// component: `executes`' chains and completion oracle (`solid_semantic::executes::Chains`,
+/// `CheckCx::completes_oracle`), the export entered from the module once its own code completes
+/// normally (as `executes`' entries: an importer renders the export only then, its bindings
+/// initialized; a module that may throw at load, after the signal too: silent), and the
+/// component from its tag in the export, neither `async`, a generator nor in a derived class's
+/// constructor. Two runs, each proven:
 ///
-/// That the export runs to the tag stays the premise's, with M's reach of the tag: not
-/// `CheckCx::executes` at the write, which also judges, before the component runs, every
-/// component tag before its tag (`<Header />` before `<Profile />`: a component may throw), the
-/// component's own props (`v={props.v}`, a getter the compiler
-/// defers) and the write's argument (`props.v`, a member read): every write this rule reports
-/// reads a prop, so it proves none. The props read is the premise's too (a component's props
-/// are the request's data), as it is for the value written.
+/// - **The export to the tag** (#276): everything the export evaluates before the component
+///   is called, its tag's props and spreads included (`Completion::site_end`), completes
+///   normally on its chain, and the tag is in no loop or `catch` clause of the export's own (a
+///   throwing IIFE or helper, `null.x`, a temporal dead zone, `<Child v={null.x} />`,
+///   `<Child {...null.x} />`: silent). Past the list, two kinds of step are counted as
+///   completing ([`admitted`]): an earlier component tag whose component is a function of the
+///   module the list proves returns, called anywhere (`<Pass />`, `Pass` returning `<i />`; an
+///   imported, unknown or throwing one, `<Boom />`, is not, nor one reading a signal: the list
+///   has no entry for an accessor's call); and, in the writer's tag, a static member read of
+///   the export's own props parameter, or a spread of it, the premise's request data (that
+///   parameter a plain name, without a default, never written).
+/// - **The component to the write**: everything the component's own code evaluates before the
+///   setter's name completes normally, and the write is in no loop or `catch` clause of its
+///   own. The props read in the write's argument is the premise's (a component's props are the
+///   request's data), as it is for the value written.
 fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<NodeId, (Span, Span)> {
     let mut writes = FxHashMap::default();
     if candidates.is_empty() {
@@ -248,6 +267,7 @@ fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<Nod
         return writes;
     };
     let calls = cx.calls();
+    let premise = premise_reads(cx, &candidates);
     cx.completes_oracle(Build::Server, |oracle, ask| {
         let mut chains = Chains::new(calls);
         // An importer renders the export only once the module's own code completed (a module
@@ -260,6 +280,13 @@ fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<Nod
             let info = calls.get(function);
             !info.deferred && !info.derived
         };
+        // Each local component's proof that it returns, asked once.
+        let returns: RefCell<FxHashMap<FnId, bool>> = RefCell::default();
+        // Each export's first step not proven or admitted, found once: the admitted steps do
+        // not depend on the tag asked about (a member read or spread admitted in another tag's
+        // props runs only where that tag's component is one admitted before, which never reads
+        // its props: a member read is no step the list proves).
+        let mut stops: FxHashMap<FnId, Option<Span>> = FxHashMap::default();
         for candidate in candidates {
             solid_kernel::work::tick();
             let Tag {
@@ -279,11 +306,39 @@ fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<Nod
                     ask,
                 );
             }
+            let stop = *stops.entry(holder).or_insert_with(|| {
+                // The export's component tags, by the end of their element.
+                let tags: FxHashMap<u32, (u32, FnId)> = calls
+                    .sites_from(holder)
+                    .filter(|site| site.kind == SiteKind::Callback(Role::Render))
+                    .map(|site| (completion.site_end(site), (site.span.start, site.to)))
+                    .collect();
+                let admits = Admits {
+                    calls,
+                    completion,
+                    premise: &premise,
+                    tags,
+                    returns: &returns,
+                };
+                let admit = |runs: &Runs| admits.admits(oracle, ask, runs);
+                chains
+                    .first_unless(completion, oracle, ask, holder, &admit)
+                    .map(|runs| runs.span)
+            });
+            // The tag's whole evaluation: its name, then its props and spreads, before the
+            // component is called.
+            let evaluated = Span::new(site.span.start, completion.site_end(&site));
+            if stop.is_some_and(|stop| before(stop, evaluated))
+                || completion.looped(calls, site.span.start)
+                || completion.reordered(site.span)
+            {
+                continue;
+            }
             // One tag per component ([`rendered_on_server`]): entered by it, once.
             if !chains.reached(candidate.component) {
                 chains.enter(
                     candidate.component,
-                    Some((holder, site.start)),
+                    Some((holder, site.span.start)),
                     completion,
                     oracle,
                     ask,
@@ -295,6 +350,167 @@ fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<Nod
         }
     });
     writes
+}
+
+/// The steps of an export's own code the completion list does not prove but that count as
+/// completing normally ([`proven_run`]).
+struct Admits<'r> {
+    calls: &'r Calls,
+    completion: &'r Completion,
+    /// The premise's reads: a member read or spread of the export's own props in a writer's
+    /// tag ([`premise_reads`]).
+    premise: &'r FxHashSet<Span>,
+    /// The export's render sites by their element's end, each with its start and component.
+    tags: FxHashMap<u32, (u32, FnId)>,
+    /// Each component's proof that it returns, asked once.
+    returns: &'r RefCell<FxHashMap<FnId, bool>>,
+}
+
+impl Admits<'_> {
+    /// Whether `runs` counts as completing normally: the element of a component tag whose
+    /// component is a function of the module the list proves returns wherever it is called,
+    /// or a premise read.
+    fn admits(&self, oracle: &Oracle<'_>, ask: Ask, runs: &Runs) -> bool {
+        match runs.kind {
+            Kind::Getter => self.premise.contains(&runs.span),
+            // A component element's own step (its whole span: the component is called once
+            // its props are built), or a spread in a writer's tag.
+            Kind::Jsx => {
+                if self.premise.contains(&runs.span) {
+                    return true;
+                }
+                let Some(&(start, to)) = self.tags.get(&runs.span.end) else {
+                    return false;
+                };
+                if start <= runs.span.start {
+                    return false;
+                }
+                let (calls, completion) = (self.calls, self.completion);
+                *self.returns.borrow_mut().entry(to).or_insert_with(|| {
+                    let info = calls.get(to);
+                    info.kind == FunctionKind::Function
+                        && !info.deferred
+                        && !info.derived
+                        && !completion.lazy(to)
+                        && oracle.first_abrupt(completion, to, None, ask).is_none()
+                })
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The steps in the candidates' tags the premise vouches for ([`proven_run`]): in each tag's
+/// props and children, a static member read of its export's props parameter (`v={props.v}`,
+/// `v={props.on ? "a" : "b"}`), and a spread of that parameter itself (`{...props}`), where
+/// the parameter is a plain name without a default, never written. One walk of the module.
+fn premise_reads(cx: &CheckCx<'_, '_>, candidates: &[Candidate]) -> FxHashSet<Span> {
+    let mut tags: FxHashMap<FnId, FxHashSet<u32>> = FxHashMap::default();
+    for candidate in candidates {
+        tags.entry(candidate.tag.holder)
+            .or_default()
+            .insert(candidate.tag.site.span.start);
+    }
+    let mut reads = PremiseReads {
+        cx,
+        tags: &tags,
+        functions: Vec::new(),
+        tag: None,
+        reads: FxHashSet::default(),
+    };
+    reads.visit_program(&cx.module.program);
+    reads.reads
+}
+
+/// The walk behind [`premise_reads`].
+struct PremiseReads<'c, 't, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    tags: &'t FxHashMap<FnId, FxHashSet<u32>>,
+    /// The functions the walk is in, innermost last: the tags' starts in each holder, and its
+    /// props parameter.
+    functions: Vec<Option<(&'t FxHashSet<u32>, Option<SymbolId>)>>,
+    /// In a candidate's tag (its props and children): its export's props parameter.
+    tag: Option<SymbolId>,
+    reads: FxHashSet<Span>,
+}
+
+impl<'t> PremiseReads<'_, 't, '_, '_> {
+    fn enter(&mut self, node: NodeId, params: &FormalParameters<'_>) {
+        let holder = self
+            .cx
+            .calls()
+            .function(node)
+            .and_then(|function| self.tags.get(&function));
+        let props = params.items.first().and_then(|item| match &item.pattern {
+            BindingPattern::BindingIdentifier(id) if item.initializer.is_none() => {
+                id.symbol_id.get().filter(|symbol| {
+                    !self
+                        .cx
+                        .facts
+                        .scoping
+                        .get_resolved_references(*symbol)
+                        .any(|reference| reference.is_write())
+                })
+            }
+            _ => None,
+        });
+        self.functions.push(holder.map(|tags| (tags, props)));
+    }
+
+    /// `expression` is the props parameter `props` itself.
+    fn is_props(&self, expression: &Expression<'_>, props: SymbolId) -> bool {
+        matches!(expression.without_parentheses(), Expression::Identifier(object)
+            if object.reference_id.get().and_then(|reference| {
+                self.cx.facts.scoping.get_reference(reference).symbol_id()
+            }) == Some(props))
+    }
+}
+
+impl<'a> Visit<'a> for PremiseReads<'_, '_, '_, '_> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.enter(function.node_id(), &function.params);
+        walk::walk_function(self, function, flags);
+        self.functions.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.enter(arrow.node_id(), &arrow.params);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.functions.pop();
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        solid_kernel::work::tick();
+        let opening = &element.opening_element;
+        let Some(Some((tags, Some(props)))) = self.functions.last() else {
+            walk::walk_jsx_element(self, element);
+            return;
+        };
+        if !tags.contains(&opening.name.span().start) {
+            walk::walk_jsx_element(self, element);
+            return;
+        }
+        let props = *props;
+        for attribute in &opening.attributes {
+            if let JSXAttributeItem::SpreadAttribute(spread) = attribute
+                && self.is_props(&spread.argument, props)
+            {
+                self.reads.insert(spread.span);
+            }
+        }
+        let outer = self.tag.replace(props);
+        walk::walk_jsx_element(self, element);
+        self.tag = outer;
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if let Some(props) = self.tag
+            && self.is_props(&member.object, props)
+        {
+            self.reads.insert(member.span);
+        }
+        walk::walk_static_member_expression(self, member);
+    }
 }
 
 /// The exported function (its node's span) rendering `function`, when `function` is a component
@@ -325,9 +541,15 @@ fn rendered_on_server(cx: &CheckCx<'_, '_>, function: FnId) -> Option<Tag> {
         .map(|site| Tag {
             holder: site.from,
             holder_span: calls.get(site.from).span,
-            site: site.span,
+            site: *site,
         })
-        .min_by_key(|tag| (tag.holder_span.start, tag.holder_span.end, tag.site.start))
+        .min_by_key(|tag| {
+            (
+                tag.holder_span.start,
+                tag.holder_span.end,
+                tag.site.span.start,
+            )
+        })
 }
 
 /// Whether the value written can differ between requests: one the facts trace ([`written`]) to

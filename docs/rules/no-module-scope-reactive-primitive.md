@@ -62,12 +62,18 @@ what the facts prove, and is silent elsewhere:
   runs in the server build, directly in an export. Premise (an SSR compile, which has no
   graph): the export is rendered by the server for each request; and props can differ
   between renders.
-- **Not judged** (#276): that the export's own code runs to the tag (a component tag or a
-  throwing call, prop or spread before it in the export, which the module shows, is not
-  judged; F1's `executes` judges both, and so proves no write of this shape: every one reads a
-  prop, which it judges too). The module's own code must be proven to complete normally, after
-  the signal too (an importer renders the export only then): a top-level step the list does
-  not prove (`createContext(…)`, an imported call, a member read) is silent.
+- **The export runs to the tag** (#276): everything the export's own code evaluates before it
+  calls the writer, the tag's props and spreads included, is proven to complete normally in the
+  server build (the same list): a throwing IIFE or helper, `null.x` or a temporal dead zone
+  before the tag, `<Child v={null.x} />`, `<Child {...null.x} />`, an earlier sibling the list
+  does not prove returns (`<Boom />`; an imported one): silent. Past the list, an earlier
+  component tag counts as completing when its component is a function of the module the list
+  proves returns wherever it is called (`<Pass />`, `Pass` returning `<i />`), and, in the
+  writer's tag, a static member read of the export's own props parameter (`v={props.v}`) or a
+  spread of it (`{...props}`) is the premise's request data (that parameter a plain name,
+  without a default, never written). The module's own code must be proven to complete
+  normally, after the signal too (an importer renders the export only then): a top-level step
+  the list does not prove (`createContext(…)`, an imported call, a member read) is silent.
 - **Host**: the Vite plugin forwards another plugin's `resolveId` hook as an opaque alias (it
   may redirect `solid-js`), and a compile of a test runner's file (by its path) knows no
   server render: silent in both.
@@ -77,14 +83,18 @@ No fix: moving state into a component or a context provider is a design change.
 ## Evidence
 
 - `crates/solid_check/tests/no_module_scope_reactive_primitive.rs`: every condition above, both
-  ways, and two linear-work tests (n signals and writers; n writes and n tags of one component).
-- `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`: 57 probes compiled in SSR
-  mode and run as two requests on one module evaluation (production and development): every
-  report leaks; guarded writes do not; the listed misses leak and are silent; checklist
-  section S's dead forms (`if (false)`, after a `return`, a dead `else if`, a throwing helper
-  or IIFE, `null.x`, a temporal dead zone, a function never called, a generator, `forEach` on
-  `[]`, `<Show when={false}>`, a wrapper that drops its children) never write and are silent,
-  each live twin leaks and is reported.
+  ways, and linear-work tests (n signals and writers, in one export or one export each; n
+  components proven to return before a writer; n writes and n tags of one component).
+- `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`: 72 probes compiled in SSR
+  mode and run as two requests on one module evaluation (production and development), each
+  request rendering a `Reader` of the signal before the export: every report leaks; guarded
+  writes do not; the listed misses leak and are silent; checklist section S's dead forms
+  (`if (false)`, after a `return`, a dead `else if`, a throwing helper or IIFE, `null.x`, a
+  temporal dead zone, a function never called, a generator, `forEach` on `[]`,
+  `<Show when={false}>`, a wrapper that drops its children) never write and are silent, each
+  live twin leaks and is reported; so are #276's steps in the export before the writer's tag
+  (a throwing IIFE or helper, `null.x`, a temporal dead zone, a sibling that throws, a prop
+  getter or a spread that throws), each beside a twin that leaks and is reported.
 - `crates/solid_equiv/tests/no_module_scope_reactive_primitive.rs`'s
   `a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile`: the same probes as the module a
   Vite SSR app's server entry renders (`build.ssr`, `renderToString` from `@solidjs/web`),
@@ -107,5 +117,10 @@ export (sol-pr11: the component between is not proven to run), a store, a write 
 effect or a flow's children, a writer exported or rendered from another module, state created
 through a helper or an IIFE, code after a `switch` on data (M), a write after a step the
 completion list does not prove completes (a call such as `merge(…)`, a member read or write,
-an operator, a loop, a destructured parameter: research F1, #267), and every project-host module
+an operator, a loop, a destructured parameter: research F1, #267), a writer's tag after a
+step of the export the list does not prove completes (a sibling component reading a signal,
+since the list has no entry for an accessor's call; an imported sibling; a sibling given a
+prop; a native element's dynamic child or attribute; a prop or spread other than the export's
+own props; a call before the tree, `createEffect(() => …)` included, whose callback the server
+runs: #276), and every project-host module
 whose holder the build fact does not prove a server build renders per request (above).

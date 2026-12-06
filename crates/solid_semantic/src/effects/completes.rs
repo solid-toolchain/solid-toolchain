@@ -390,6 +390,20 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
+        self.first_abrupt_unless(completion, function, via, ask, &|_| false)
+    }
+
+    /// [`Oracle::first_abrupt`], past the steps `admit` admits: the caller's claim, each, that
+    /// the step completes normally where it stands (a premise of its own, or a proof the list
+    /// does not hold). Asked only of a step the list does not prove.
+    pub fn first_abrupt_unless(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+        admit: &dyn Fn(&Runs) -> bool,
+    ) -> Option<Runs> {
         if !completion.walked[function.index()] {
             return Some(Runs {
                 span: Span::empty(0),
@@ -399,7 +413,7 @@ impl Oracle<'_> {
         let mut proving = Vec::new();
         completion.items[function.index()]
             .iter()
-            .find(|item| {
+            .filter(|item| {
                 solid_kernel::work::tick();
                 self.abrupt(completion, function, item, via, ask, &mut proving)
                     .unwrap_or(true)
@@ -408,6 +422,7 @@ impl Oracle<'_> {
                 span: item.span,
                 kind: item.kind(),
             })
+            .find(|runs| !admit(runs))
     }
 
     /// `item` of `function`'s own code may complete abruptly: on a chain (`via`), or wherever

@@ -8,7 +8,8 @@
 //
 // - `shared`: the module bundled for Node (its `node` entries: `isServer` true) and evaluated
 //   once, then request A (`App({ v: "alice" })`) and request B (`App({ v: "bob" })`) rendered
-//   with `renderToString`, one after the other, as one server process serves them;
+//   with `renderToString`, one after the other, as one server process serves them; where the
+//   probe exports a `Reader` too, each request renders it first, then `App`;
 // - `fresh`: a fresh evaluation of the module rendering request B alone;
 // - `leaked`: request B's HTML differs from the fresh one's: B saw what A left behind.
 
@@ -41,6 +42,7 @@ function evaluate(code) {
 }
 
 function request(exports, v) {
+  if (exports.Reader) return exports.__render(() => [exports.Reader({}), exports.App({ v })]);
   return exports.__render(() => exports.App({ v }));
 }
 

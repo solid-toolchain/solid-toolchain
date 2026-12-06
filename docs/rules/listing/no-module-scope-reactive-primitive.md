@@ -2,11 +2,11 @@
 
 ## check-readme
 
-| `solid/no-module-scope-reactive-primitive` | a proven `createSignal(value)` (not a derived signal) in the module's own body, run there by the server build (M), in an SSR compile (the host's `module_build` and `server_render`), or, in a project host, where the build fact proves a server build renders the export holding the tag per request (`CheckCx::loads`, gated on `Ask::Rendered` at that export: from an SSR entry's `render` or default export calling `@solidjs/web`'s renderer, through the tags each run evaluates), whose setter's only use is a call by name with a parameter or member read (props), in a component the module renders by a tag that M proves runs in the server build directly in an export: every render the server runs shares it (`docs/rules/no-module-scope-reactive-primitive.md`) | none (a design change) |
+| `solid/no-module-scope-reactive-primitive` | a proven `createSignal(value)` (not a derived signal) in the module's own body, run there by the server build (M), in an SSR compile (the host's `module_build` and `server_render`), or, in a project host, where the build fact proves a server build renders the export holding the tag per request (`CheckCx::loads`, gated on `Ask::Rendered` at that export: from an SSR entry's `render` or default export calling `@solidjs/web`'s renderer, through the tags each run evaluates), whose setter's only use is a call by name with a parameter or member read (props), in a component the module renders by a tag that M proves runs in the server build directly in an export, the export's own code and the component's proven to run to the tag and the write (research F1's completion list; an earlier sibling component counts where the list proves it returns, the export's own props in the tag are the premise's, #276): every render the server runs shares it (`docs/rules/no-module-scope-reactive-primitive.md`) | none (a design change) |
 
 ## check-readme-facts
 
-- `no-module-scope-reactive-primitive`: the host's build (`loads`, `server_render`; the project's per-request render fact through `Ask::Rendered`), the call graph (`Calls::primitive`, `Calls::uses`, `Calls::runs`, `Calls::sites`), the mode facts (`reach`, for a candidate only), the constants (`value`), server code.
+- `no-module-scope-reactive-primitive`: the host's build (`loads`, `server_render`; the project's per-request render fact through `Ask::Rendered`), the call graph (`Calls::primitive`, `Calls::uses`, `Calls::runs`, `Calls::sites`), the mode facts (`reach`, for a candidate only), the completion oracle and `executes`' chains (`completes_oracle`, for a candidate only), the constants (`value`), server code.
 
 ## compiler-readme
 

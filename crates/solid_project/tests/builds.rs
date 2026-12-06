@@ -207,6 +207,26 @@ export const onlyInDeadCode = 1;",
     ]
 }
 
+/// The app `solid/no-module-scope-reactive-primitive`'s tests render: [`ssr_files`]'s, its
+/// effect after the tree. #276: the export must be proven to run to the writer's tag, and the
+/// server runs a `createEffect`'s callback, which research F1 does not prove completes
+/// (`console.log`): with the effect first ([`ssr_files`]'s `App`), silent, a recall loss.
+fn module_scope_files() -> Vec<(&'static str, &'static str)> {
+    let mut files = ssr_files();
+    files[3].1 = "// @ts-nocheck
+import { createEffect, createSignal } from 'solid-js';
+import { Counter } from './components/Counter.jsx';
+import { save } from './lib/actions.js';
+const [name, setName] = createSignal('');
+function Greeting(props) { setName(props.who); return <p>{name()}</p>; }
+export function App(props) {
+  const view = <main><Greeting who={props.who} /><Counter /><button onClick={() => save(1)}>s</button></main>;
+  createEffect(() => console.log('app'));
+  return view;
+}";
+    files
+}
+
 fn ssr_disk() -> Vec<(&'static str, &'static str)> {
     vec![
         ("/ssr/package.json", SSR_PACKAGE),
@@ -279,10 +299,19 @@ fn single_arg_effects_where_the_client_build_loads_them() {
 
 #[test]
 fn module_scope_state_where_a_rendering_server_build_loads_it() {
-    let project = load(&ssr_files(), &ssr_disk());
+    let project = load(&module_scope_files(), &ssr_disk());
     assert_eq!(
         reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
         vec!["createSignal('')"]
+    );
+    // #276: the effect before the tree ([`module_scope_files`]): silent, a recall loss.
+    assert_eq!(
+        reported(
+            &load(&ssr_files(), &ssr_disk()),
+            "/ssr/src/App.jsx",
+            MODULE_SCOPE
+        ),
+        Vec::<String>::new()
     );
     // A server entry that does not render with `@solidjs/web` (Solid 1's `solid-js/web`, or
     // nothing): no server render proven, the client build still is.
@@ -295,7 +324,7 @@ export function render() { return renderToString(() => <App />); }",
 import { App } from './App.jsx';
 export const app = App;",
     ] {
-        let mut files = ssr_files();
+        let mut files = module_scope_files();
         files[2] = ("/ssr/src/entry-server.jsx", server);
         let project = load(&files, &ssr_disk());
         assert_eq!(loaded(&project, "/ssr/src/App.jsx"), (true, false));
@@ -303,13 +332,16 @@ export const app = App;",
             reported(&project, "/ssr/src/App.jsx", MODULE_SCOPE),
             Vec::<String>::new()
         );
+        // The effect where it runs first ([`ssr_files`]'s `App`).
+        let mut files = ssr_files();
+        files[2] = ("/ssr/src/entry-server.jsx", server);
         assert_eq!(
-            reported(&project, "/ssr/src/App.jsx", EFFECT),
+            reported(&load(&files, &ssr_disk()), "/ssr/src/App.jsx", EFFECT),
             vec!["createEffect(() => console.log('app'))"]
         );
     }
     // The SSR entry in `environments.ssr` (Vite 6+): the same.
-    let mut files = ssr_files();
+    let mut files = module_scope_files();
     files[0] = (
         "/ssr/vite.config.ts",
         "export default { environments: { ssr: { build: { rollupOptions: { input: { index: './src/entry-server.jsx' } } } } } };",
@@ -1087,7 +1119,7 @@ fn module_scope_with(
     server: &'static str,
     extra: &[(&'static str, &'static str)],
 ) -> Project<Disk> {
-    let mut files = ssr_files();
+    let mut files = module_scope_files();
     files[2] = ("/ssr/src/entry-server.jsx", server);
     files.extend(extra.iter().copied());
     load(&files, &ssr_disk())
@@ -1338,7 +1370,7 @@ export function render(url) { return renderToString(() => <Shell who={url} />); 
 #[test]
 fn the_rendered_walk_is_linear() {
     fn sources(n: usize) -> Vec<(String, String)> {
-        let mut files: Vec<(String, String)> = ssr_files()
+        let mut files: Vec<(String, String)> = module_scope_files()
             .into_iter()
             .map(|(path, text)| (path.to_owned(), text.to_owned()))
             .collect();
@@ -1509,7 +1541,7 @@ fn only_the_entry_s_one_rendering_handler_counts() {
 #[test]
 fn export_aliases_are_linear() {
     fn sources(n: usize) -> Vec<(String, String)> {
-        let mut files: Vec<(String, String)> = ssr_files()
+        let mut files: Vec<(String, String)> = module_scope_files()
             .into_iter()
             .map(|(path, text)| (path.to_owned(), text.to_owned()))
             .collect();
@@ -1596,7 +1628,7 @@ fn the_output_mode_a_vite_config_declares() {
 /// render chain again (only the edited module, when it is on it).
 #[test]
 fn the_render_chain_is_read_once_per_text() {
-    let mut files: Vec<(String, String)> = ssr_files()
+    let mut files: Vec<(String, String)> = module_scope_files()
         .into_iter()
         .map(|(path, text)| (path.to_owned(), text.to_owned()))
         .collect();

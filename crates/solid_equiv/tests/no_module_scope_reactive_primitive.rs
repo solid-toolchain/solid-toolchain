@@ -9,7 +9,11 @@
 //! constant, an exported writer, a component between the export and the writer, a flow's
 //! children). A store's value write is no probe: Solid
 //! 2.0.4's server setter throws on it (`fn is not a function`).
-//! Each probe renders a `Reader` before the writer, so what request A left is printed in B.
+//! Each request renders a `Reader` before the writer, so what request A left is printed in B:
+//! the runner renders the module's exported `Reader`, then `App` (a probe whose app renders
+//! `<Reader />` itself keeps it unexported, and the runner renders `App` alone). `App`'s own
+//! code, which the rule judges up to the writer's tag (#276), then holds no `Reader`: a
+//! sibling reading a signal is no component the completion list proves returns.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -25,7 +29,8 @@ const RULE: &str = "solid/no-module-scope-reactive-primitive";
 const HEAD: &str = "import { createSignal, createStore, createEffect, Show, merge } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\n";
 
 /// `(name, state, writer's body, app, leaks, reported)`: the module is `HEAD`, the state, a
-/// `Reader` printing it, `Child` (its body the writer's), then the app.
+/// `Reader` printing it (exported unless the app renders it), `Child` (its body the writer's),
+/// then the app.
 type Probe = (
     &'static str,
     &'static str,
@@ -41,8 +46,8 @@ const STORE: &str =
 const CONST_SIGNAL: &str =
     "const [a, setA] = createSignal(\"none\");\nconst read = () => a();\nconst K = \"seen\";";
 const OBJECT_SIGNAL: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => (typeof a() === \"object\" ? \"object\" : a());";
-const APP: &str =
-    "export function App(props) { return <div><Reader /><Child v={props.v} /></div>; }";
+const APP: &str = "export function App(props) { return <div><Child v={props.v} /></div>; }";
+const SIBLINGS: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => a();\nfunction Boom() { throw new Error(\"boom\"); }\nfunction Pass() { return <i />; }";
 const HELPERS: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => a();\nfunction fail() { throw new Error(\"x\"); }\nfunction pass() { return 1; }";
 
 const PROBES: &[Probe] = &[
@@ -144,7 +149,7 @@ const PROBES: &[Probe] = &[
         "under a dead branch, two levels",
         SIGNAL,
         "setA(props.v);",
-        "function Parent(props) { return <Child v={props.v} />; }\nexport function App(props) { return <div><Reader />{false && <Parent v={props.v} />}</div>; }",
+        "function Parent(props) { return <Child v={props.v} />; }\nexport function App(props) { return <div>{false && <Parent v={props.v} />}</div>; }",
         false,
         false,
     ),
@@ -212,7 +217,7 @@ const PROBES: &[Probe] = &[
         "exported writer (not followed)",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader />{Child(props)}</div>; }\nexport { Child };",
+        "export function App(props) { return <div>{Child(props)}</div>; }\nexport { Child };",
         true,
         false,
     ),
@@ -220,7 +225,7 @@ const PROBES: &[Probe] = &[
         "two levels (sol-pr11 1: the component between is not proven to run)",
         SIGNAL,
         "setA(props.v);",
-        "function Middle(props) { return <section><Child v={props.v} /></section>; }\nexport default function Root(props) { return <div><Reader /><Middle v={props.v} /></div>; }\nexport const App = Root;",
+        "function Middle(props) { return <section><Child v={props.v} /></section>; }\nexport default function Root(props) { return <div><Middle v={props.v} /></div>; }\nexport const App = Root;",
         true,
         false,
     ),
@@ -228,7 +233,7 @@ const PROBES: &[Probe] = &[
         "a flow's children (M: data)",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Show when={true}><Child v={props.v} /></Show></div>; }",
+        "export function App(props) { return <div><Show when={true}><Child v={props.v} /></Show></div>; }",
         true,
         false,
     ),
@@ -236,7 +241,7 @@ const PROBES: &[Probe] = &[
         "constant at three sites (not followed)",
         CONST_SIGNAL,
         "setA(\"seen\");",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} /></div>; }",
         true,
         false,
     ),
@@ -257,7 +262,7 @@ const PROBES: &[Probe] = &[
         "a constant prop at the one site",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" /></div>; }",
         true,
         false,
     ),
@@ -265,7 +270,7 @@ const PROBES: &[Probe] = &[
         "one constant at three sites (a string, a literal, a const)",
         CONST_SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" /><Child v={\"seen\"} /><Child v={K} /></div>; }",
         true,
         false,
     ),
@@ -281,7 +286,7 @@ const PROBES: &[Probe] = &[
         "a key Object.prototype holds, passed at the site",
         SIGNAL,
         "setA(props.toString);",
-        "export function App(props) { return <div><Reader /><Child toString=\"seen\" /></div>; }",
+        "export function App(props) { return <div><Child toString=\"seen\" /></div>; }",
         true,
         false,
     ),
@@ -290,7 +295,7 @@ const PROBES: &[Probe] = &[
         "two sites, two constants",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"a\" /><Child v=\"b\" /></div>; }",
+        "export function App(props) { return <div><Child v=\"a\" /><Child v=\"b\" /></div>; }",
         true,
         true,
     ),
@@ -298,7 +303,7 @@ const PROBES: &[Probe] = &[
         "a constant and a request's value",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /><Child v={props.v} /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" /><Child v={props.v} /></div>; }",
         true,
         true,
     ),
@@ -306,7 +311,7 @@ const PROBES: &[Probe] = &[
         "a constant before the caller's props spread",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" {...props} /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" {...props} /></div>; }",
         true,
         true,
     ),
@@ -314,7 +319,7 @@ const PROBES: &[Probe] = &[
         "an object literal: a new object each render",
         OBJECT_SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v={{ n: 1 }} /></div>; }",
+        "export function App(props) { return <div><Child v={{ n: 1 }} /></div>; }",
         true,
         true,
     ),
@@ -323,7 +328,7 @@ const PROBES: &[Probe] = &[
         "a constant prop, the component exported too (sites unseen)",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }\nexport { Child };",
+        "export function App(props) { return <div><Child v=\"seen\" /></div>; }\nexport { Child };",
         true,
         true,
     ),
@@ -333,7 +338,7 @@ const PROBES: &[Probe] = &[
         "a constant prop plus one",
         SIGNAL,
         "setA(props.v + 1);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" /></div>; }",
         true,
         true,
     ),
@@ -344,7 +349,7 @@ const PROBES: &[Probe] = &[
         "a constant prop through a merged default",
         SIGNAL,
         "const p = merge({ v: \"default\" }, props); setA(p.v);",
-        "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
+        "export function App(props) { return <div><Child v=\"seen\" /></div>; }",
         true,
         false,
     ),
@@ -352,7 +357,7 @@ const PROBES: &[Probe] = &[
         "a value isServer chooses (not folded)",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Child v={isServer ? \"seen\" : \"client\"} /></div>; }",
+        "export function App(props) { return <div><Child v={isServer ? \"seen\" : \"client\"} /></div>; }",
         true,
         true,
     ),
@@ -483,7 +488,7 @@ const PROBES: &[Probe] = &[
         "S3 under <Show when={false}>",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><Show when={false}><Child v={props.v} /></Show></div>; }",
+        "export function App(props) { return <div><Show when={false}><Child v={props.v} /></Show></div>; }",
         false,
         false,
     ),
@@ -491,7 +496,7 @@ const PROBES: &[Probe] = &[
         "S3 a wrapper that drops its children",
         SIGNAL,
         "setA(props.v);",
-        "function Wrap() { return <i />; }\nexport function App(props) { return <div><Reader /><Wrap><Child v={props.v} /></Wrap></div>; }",
+        "function Wrap() { return <i />; }\nexport function App(props) { return <div><Wrap><Child v={props.v} /></Wrap></div>; }",
         false,
         false,
     ),
@@ -501,7 +506,7 @@ const PROBES: &[Probe] = &[
         "S3 in a <template>",
         SIGNAL,
         "setA(props.v);",
-        "export function App(props) { return <div><Reader /><template><Child v={props.v} /></template></div>; }",
+        "export function App(props) { return <div><template><Child v={props.v} /></template></div>; }",
         true,
         true,
     ),
@@ -509,7 +514,132 @@ const PROBES: &[Probe] = &[
         "S8 an alias (not followed)",
         SIGNAL,
         "setA(props.v);",
-        "const Alias = Child;\nexport function App(props) { return <div><Reader /><Alias v={props.v} /></div>; }",
+        "const Alias = Child;\nexport function App(props) { return <div><Alias v={props.v} /></div>; }",
+        true,
+        false,
+    ),
+    // Issue #276: a step the export's own code evaluates before the writer's tag stops it
+    // first, and the write never runs (no leak): silent. Each live twin leaks and is reported.
+    (
+        "#276 E1 a throwing IIFE before the tag",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { (() => { throw 0; })(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E1 a returning IIFE (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { (() => {})(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E2 a sibling that throws",
+        SIBLINGS,
+        "setA(props.v);",
+        "export function App(props) { let x; try { x = <div><Boom /><Child v={props.v} /></div>; } catch {} return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E2 a sibling that returns (twin)",
+        SIBLINGS,
+        "setA(props.v);",
+        "export function App(props) { let x; try { x = <div><Pass /><Child v={props.v} /></div>; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E3 a throwing helper before the tag",
+        HELPERS,
+        "setA(props.v);",
+        "export function App(props) { let x; try { fail(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E3 a returning helper (twin)",
+        HELPERS,
+        "setA(props.v);",
+        "export function App(props) { let x; try { pass(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E4 null.x before the tag",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { null.x; x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E4 a bare null (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { null; x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E5 a temporal dead zone before the tag",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { late; x = <Child v={props.v} />; } catch {} const late = 1; return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E5 initialized (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { const late = 1; let x; try { late; x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E7 a prop getter that throws",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { x = <Child v={null.x} />; } catch {} return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E7 the export's prop (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { x = <Child v={props.v} />; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E8 a spread that throws",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { x = <Child {...null.x} v={props.v} />; } catch {} return <div>{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E8 a spread of the export's props (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { x = <Child {...props} v={props.v} />; } catch {} return <div>{x}</div>; }",
+        true,
+        true,
+    ),
+    // A sibling that reads a signal before the writer: it returns, and the write leaks, but
+    // the completion list has no entry for an accessor's call, so its body is not proven to
+    // return (#276's recall loss).
+    (
+        "#276 a sibling reading a signal (not proven)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child v={props.v} /></div>; }",
         true,
         false,
     ),
@@ -535,8 +665,14 @@ const TWINS: &[(&str, &str)] = &[
 
 fn source(probe: &Probe) -> String {
     let (_, state, body, app, ..) = probe;
+    // The runner renders an exported `Reader` before `App` (`runner/requests.cjs`).
+    let export = if app.contains("<Reader />") {
+        ""
+    } else {
+        "export "
+    };
     format!(
-        "{HEAD}{state}\nfunction Reader() {{ return <i>{{read()}}</i>; }}\nfunction Child(props) {{\n  {body}\n  return <p />;\n}}\n{app}\n"
+        "{HEAD}{state}\n{export}function Reader() {{ return <i>{{read()}}</i>; }}\nfunction Child(props) {{\n  {body}\n  return <p />;\n}}\n{app}\n"
     )
 }
 
