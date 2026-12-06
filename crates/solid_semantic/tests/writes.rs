@@ -1629,6 +1629,31 @@ fn the_review_repros() {
             '-',
             false,
         ),
+        // Attributes the compiler drops, never evaluated (`writes::EVALUATED` leaves them out).
+        (
+            "twin: a read only in `_hk`",
+            early(
+                "return <button _hk={open() ? \"a\" : \"b\"} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in `children` beside JSX children",
+            early(
+                "return <div><p children={open() ? \"a\" : \"b\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read only in `textContent` beside JSX children",
+            early(
+                "return <div><p textContent={open() ? \"a\" : \"b\"}>t</p><button onClick={() => setOpen(true)}>x</button></div>;",
+            ),
+            '-',
+            false,
+        ),
         (
             "a read only in a class template",
             early(

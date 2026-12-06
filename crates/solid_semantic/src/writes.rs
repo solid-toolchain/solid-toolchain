@@ -22,7 +22,7 @@
 //!    depend on it. **One read runs in the first run** ([`Scan::read`]): a certain call
 //!    (`Use::certain`) of the getter, or of a derived accessor whose body certainly calls it,
 //!    in `owner`'s own code before the `return` taken and outside the branches skipped; or one
-//!    at the top of a child expression, or of an attribute's expression (not a listener's), of
+//!    at the top of a child expression, or of an attribute's expression ([`EVALUATED`]), of
 //!    an element of the returned template that every evaluation of the template creates
 //!    (`{open() ? … : …}`, ``class={`btn ${open() ? … : …}`}``; not in a `?:` branch or the
 //!    right of `&&`). The compiler evaluates both during the run, in every build: in the DOM
@@ -257,6 +257,15 @@ pub const QUIET_TAGS: &str = "br hr img input wbr";
 /// an element. An allowlist.
 pub const QUIET_ATTRIBUTES: &str = "alt class classname dir for htmlfor id lang name open placeholder role src tabindex title \
     type value";
+
+/// The attributes whose expression the compiler evaluates as the element is created, in every
+/// build ([`Template::reads`]), as written (an allowlist; besides `aria-…` and `data-…`): each
+/// a plain attribute or property write in the template's one render `effect` (DOM and
+/// hydratable; `value` of a `textarea` its content's `insert`), or the server's markup. Not
+/// the ones the compiler drops or moves (`_hk`, `$ServerOnly`, a `children` attribute beside
+/// JSX children, `textContent`...), nor a listener, `ref`, `style` or namespaced one.
+pub const EVALUATED: &str = "alt autofocus checked class className dir for hidden htmlFor id \
+    lang name open placeholder role src tabindex title type value";
 
 /// The most `createSignal` calls an owner's own code may hold for F2 to answer of it (point
 /// 2): each question reads the owner's code once, and every question asks of a signal the
@@ -1565,7 +1574,7 @@ struct Template<'t, 'w, 'a> {
     /// What is being visited is evaluated whenever the template is: in no branch of a `?:`,
     /// and not the right side of `&&`, `||` or `??`.
     sure: bool,
-    /// A child expression, or an attribute's expression (not a listener's), evaluated
+    /// A child expression, or an attribute's expression ([`EVALUATED`]), evaluated
     /// whenever the template is calls the getter first thing ([`Template::first_read`]): Solid
     /// 2.0.4 computes each child's and each attribute's value as it creates the template, in
     /// the owner's run (module documentation, point 1; `solid_equiv`'s `writes` shows the value
@@ -1653,8 +1662,12 @@ impl<'a> Template<'_, '_, 'a> {
                         }
                     } else {
                         // The attribute's own first read counts where the element is always
-                        // created ([`Template::reads`]); JSX inside its value does not.
-                        self.reads |= self.sure && self.first_read(value);
+                        // created and the compiler evaluates it there ([`EVALUATED`]); JSX
+                        // inside its value does not.
+                        let evaluated = listed(EVALUATED, name)
+                            || name.starts_with("aria-")
+                            || name.starts_with("data-");
+                        self.reads |= self.sure && evaluated && self.first_read(value);
                         let sure = std::mem::replace(&mut self.sure, false);
                         self.expression(value);
                         self.sure = sure;
