@@ -1319,6 +1319,116 @@ fn the_review_repros() {
             '-',
             false,
         ),
+        // Round 2 (`opus-f2-extension-round2.md`): a callback's parameters run as Solid calls
+        // it at the first flush: a default, a pattern, a rest; each beside its plain twin.
+        (
+            "an effect's parameter default throws",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect(() => 0, (v, x = boom()) => {});")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a plain second parameter",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect(() => 0, (v, x) => {});")
+            ),
+            'L',
+            true,
+        ),
+        (
+            "an effect's parameter destructures null",
+            with_before("createEffect(() => null, ({ a }) => {});"),
+            '-',
+            false,
+        ),
+        (
+            "twin: the value bound plainly",
+            with_before("createEffect(() => null, (a) => {});"),
+            'L',
+            true,
+        ),
+        (
+            "a tagged template in a parameter default",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect(() => 0, (v, x = boom`x`) => {});")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: no default beside the tag's function",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect(() => 0, (v, x) => {});")
+            ),
+            'L',
+            true,
+        ),
+        (
+            "a compute half's parameter default throws",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect((x = boom()) => 0, () => {});")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: the compute half's plain parameter",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect((x) => 0, () => {});")
+            ),
+            'L',
+            true,
+        ),
+        (
+            "a function literal's parameter default throws",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect(() => 0, function (v, x = boom()) {});")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a function literal's plain parameters",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("createEffect(() => 0, function (v, x) {});")
+            ),
+            'L',
+            true,
+        ),
+        (
+            "a rest parameter",
+            with_before("createEffect(() => 0, (...xs) => {});"),
+            '-',
+            false,
+        ),
+        (
+            "a memo's parameter default",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("const m = createMemo((x = boom()) => 0);")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a memo's plain parameter",
+            format!(
+                "function boom() {{ throw Error(\"boom\"); }}\n{}",
+                with_before("const m = createMemo((x) => 0);")
+            ),
+            'L',
+            true,
+        ),
         (
             "an onSettled callback throws",
             with_before("onSettled(() => { throw Error(\"x\"); });"),

@@ -116,8 +116,17 @@
 //!   ([`Scan::passes`]: it may render `owner` through an import of itself).
 //! - Another module installing Solid's hooks (`setReadWatch`, `setWriteHook`) or replacing a
 //!   built-in, a test runner's fake timers, a page's stylesheet hiding or covering an element.
-//! - The code of another module the module calls or renders (an import's function or
-//!   component): it is that module's, as the page's is.
+//! - Solid's code imported under another specifier: a relative path into
+//!   `node_modules/solid-js/dist/…` or a bundler alias is no Solid package to
+//!   [`Writes::solid_imports`], so a hook imported that way counts as another module's.
+//! - The owner's ruling I (2026-12-06): a function imported from another module, called by
+//!   this module outside `owner`'s own render path, is unseen code that behaves normally (it
+//!   installs no Solid hook and removes no element of `owner`'s), since the module cannot hand
+//!   it the signal, the setter, an element or a Solid import: the getter or setter as a value,
+//!   an element (`ref`, `this`, an event's `target`, [`HANDLES`]) and a Solid import passed on
+//!   are declined, and the owner's binding has the export as its only use. On `owner`'s own
+//!   path F1 declines the call (an import's code is not proven to complete).
+//!   `export const go = () => install();` answers yes.
 //!
 //! What a consumer then needs, outside this fact: a test that reads the getter directly
 //! ([`decides`]: `getter()` or `!getter()`; every other test declined), and two branches whose
@@ -1033,10 +1042,12 @@ impl<'a> Scan<'_, '_, 'a> {
     }
 
     /// An argument of a call of one of Solid's imports that does nothing, when or wherever
-    /// Solid runs it: a function literal (neither `async` nor a generator) whose body is pure
-    /// (`Oracle`, F1: no call, no member read, no global; `() => 0`, `() => {}`), or a data
-    /// literal ([`data`]). An effect's halves, a memo's compute, an `onSettled` callback: none
-    /// can install a hook, reach an element or throw at the first flush.
+    /// Solid runs it: a function literal (neither `async` nor a generator) whose parameters
+    /// are plain names ([`plain_parameters`]: no default, pattern or rest, which run code or
+    /// throw as Solid calls it) and whose body is pure (`Oracle`, F1: no call, no member read,
+    /// no global; `() => 0`, `(v) => {}`), or a data literal ([`data`]). An effect's halves, a
+    /// memo's compute, an `onSettled` callback: none can install a hook, reach an element or
+    /// throw at the first flush.
     fn harmless(&self, argument: &Argument<'a>) -> bool {
         let Some(expression) = argument.as_expression() else {
             return false;
@@ -1045,6 +1056,7 @@ impl<'a> Scan<'_, '_, 'a> {
         match expression.get_inner_expression() {
             Expression::ArrowFunctionExpression(arrow) => {
                 !arrow.r#async
+                    && plain_parameters(&arrow.params)
                     && match arrow.get_expression() {
                         Some(body) => oracle.expression(body).is_pure(),
                         None => arrow
@@ -1056,6 +1068,7 @@ impl<'a> Scan<'_, '_, 'a> {
             Expression::FunctionExpression(function) => {
                 !function.r#async
                     && !function.generator
+                    && plain_parameters(&function.params)
                     && function
                         .body
                         .as_ref()
@@ -1221,6 +1234,19 @@ impl<'a> Scan<'_, '_, 'a> {
         path.pop();
         fired
     }
+}
+
+/// Parameters that bind the arguments as they are and run nothing: each a plain name, with no
+/// default (`x = boom()` runs when Solid passes no value), no pattern (`({ a })` throws on
+/// `null`), no rest and no decorator: an allowlist.
+fn plain_parameters(params: &FormalParameters<'_>) -> bool {
+    params.rest.is_none()
+        && params.items.iter().all(|param| {
+            solid_kernel::work::tick();
+            param.initializer.is_none()
+                && param.decorators.is_empty()
+                && matches!(param.pattern, BindingPattern::BindingIdentifier(_))
+        })
 }
 
 /// A data literal: a primitive literal, a template literal with no expression, a negated

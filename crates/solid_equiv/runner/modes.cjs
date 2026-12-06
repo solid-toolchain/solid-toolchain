@@ -117,9 +117,24 @@ async function runServer(code, errors) {
   return marks;
 }
 
+// An error no probe code catches (a microtask's or a timer's, in any build) is recorded
+// against the case being run, never the runner's crash.
+let current = null;
+const stray = (kind) => (error) => {
+  const message = kind + ": " + ((error && error.message) || String(error));
+  if (current) current.push(message);
+  else {
+    process.stderr.write(message + "\n");
+    process.exit(1);
+  }
+};
+process.on("uncaughtException", stray("uncaught"));
+process.on("unhandledRejection", stray("unhandled rejection"));
+
 async function run(testCase) {
   const env = testCase.env || "production";
   const out = { key: testCase.key, env, client: [], hydrate: [], server: [], errors: [] };
+  current = out.errors;
   Object.assign(out, { ssr: [], rehydrate: [] });
   try {
     const vite = Boolean(testCase.vite);

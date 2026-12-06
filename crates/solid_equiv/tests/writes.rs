@@ -45,15 +45,18 @@ const PRELUDE: &str = "const __wait = ((timer) => (ms) => new Promise((resolve) 
 
 /// After the compiled probe: call its `installReadHook` export when it has one (the importer's
 /// entry point, before the render), render `App` with the props `__PROPS__` (`{}` unless the
-/// probe gives a parent's), read, click `#t`, let a task run, read again.
+/// probe gives a parent's), read, click `#t`, let a task run, read again. A render or flush that
+/// throws is marked (`render:`, `flush:`) and the click still delivered: a probe that does not
+/// flip shows it is Solid's doing, not the harness's.
 const FOOTER: &str = r#"
 import { createComponent as __cc, flush as __fl } from "solid-js";
 import { render as __render, isServer as __isServer } from "@solidjs/web";
 globalThis.done = (async () => {
   try {
     if (typeof installReadHook === "function") installReadHook();
-    __render(() => __cc(App, __PROPS__), document.body);
-    __fl();
+    // A render or first flush that throws is recorded, and the click still delivered.
+    try { __render(() => __cc(App, __PROPS__), document.body); } catch (e) { m("render:" + (e && e.message)); }
+    try { __fl(); } catch (e) { m("flush:" + (e && e.message)); }
     m("before:" + document.body.textContent);
     // The browser fails to load each <img src="data:,"> and fires `error` (jsdom loads none).
     document.querySelectorAll("img").forEach((i) => i.dispatchEvent(new Event("error")));
@@ -76,7 +79,7 @@ globalThis.done = (async () => {
       }
     }
     await __wait(10);
-    __fl();
+    try { __fl(); } catch (e) { m("flush2:" + (e && e.message)); }
     m("after:" + document.body.textContent);
   } catch (error) {
     m("error:" + (error && error.message));
@@ -783,6 +786,107 @@ fn choices() -> Vec<Choice> {
             with("if (props.name) { const y = 1; }\nif (on()) return <b>early</b>;"),
             'L',
             true,
+            true,
+        ),
+        // Round 2 (`opus-f2-extension-round2.md`): a callback's parameters run as Solid calls it
+        // at the first flush; a default that throws halts the reactive system (no flip).
+        Choice {
+            name: "an effect's parameter default throws",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => 0, (v, x = boom()) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: Some(false),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "twin: a plain second parameter",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => 0, (v, x) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: 'L',
+            chooses: true,
+            flips: Some(true),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "an effect's parameter destructures null",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => null, ({ a }) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: Some(false),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "twin: the value bound plainly",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => null, (a) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: 'L',
+            chooses: true,
+            flips: Some(true),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "a tagged template in a parameter default",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect(() => 0, (v, x = boom`x`) => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: Some(false),
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "a compute half's parameter default throws",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect((x = boom()) => 0, () => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: '-',
+            chooses: false,
+            flips: None,
+            props: "{}",
+            premise: false,
+        },
+        Choice {
+            name: "twin: the compute half's plain parameter",
+            module: format!(
+                "import {{ createEffect }} from \"solid-js\";\nfunction boom() {{ throw Error(\"boom\"); }}\n{}",
+                with("createEffect((x) => 0, () => {});\nif (on()) return <b>early</b>;")
+            ),
+            fact: 'L',
+            chooses: true,
+            flips: Some(true),
+            props: "{}",
+            premise: false,
+        },
+        // A microtask that throws: recorded by the runner (`modes.cjs`), not its crash.
+        choice(
+            "a microtask throws",
+            with("queueMicrotask(() => { throw Error(\"mq\"); });\nif (on()) return <b>early</b>;"),
+            '-',
+            false,
+            true,
+        ),
+        choice(
+            "a promise reaction throws",
+            with("Promise.resolve().then(() => { throw Error(\"p\"); });\nif (on()) return <b>early</b>;"),
+            '-',
+            false,
             true,
         ),
         // 4: a dead derived call is no read: nothing reads the signal before the write.
