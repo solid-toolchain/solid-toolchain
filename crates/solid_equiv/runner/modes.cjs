@@ -4,12 +4,14 @@
 //
 // Input (stdin): a JSON array of cases `{ key, env, client, hydrate, server }`, each the probe
 // compiled by this compiler: `client` in DOM mode, `hydrate` in DOM mode with `hydratable`,
-// `server` in SSR mode; `env` is `production` or `development`, the package condition and
-// `NODE_ENV` the three are bundled under (Solid's `dev.js` entries and its development checks
-// in the latter); with `vite: true`, `import.meta.env.SSR`, `DEV` and `PROD` are replaced as
-// Vite replaces them (`SSR` true in the server build only, `DEV` in development). Output
-// (stdout): a JSON array of `{ key, env, client, hydrate, server, errors }`, each build's list
-// the names `m(name)` logged, in order.
+// `server` in SSR mode; optionally `ssr` (SSR mode with `hydratable`, marking `html:` and the
+// markup it renders) and `rehydrate` (DOM mode with `hydratable`, run on that markup); `env`
+// is `production` or `development`, the package condition and `NODE_ENV` the builds are bundled
+// under (Solid's `dev.js` entries and its development checks in the latter); with
+// `vite: true`, `import.meta.env.SSR`, `DEV` and `PROD` are replaced as Vite replaces them
+// (`SSR` true in the server build only, `DEV` in development). Output (stdout): a JSON array
+// of `{ key, env, client, hydrate, server, ssr, rehydrate, errors }`, each build's list the
+// names `m(name)` logged, in order.
 //
 // A probe that goes on after its module's evaluation (an `await`, a timer) sets
 // `globalThis.done` to a promise: the marks are read once it settles and one more task has run.
@@ -53,10 +55,15 @@ async function bundle(code, platform, env, vite) {
   return result.outputFiles[0].text;
 }
 
-async function runClient(code, errors, label) {
+// With `html`, the server's markup is in `#root` and the hydration bootstrap's state is set,
+// as a page that hydrates has them before the client's bundle runs.
+async function runClient(code, errors, label, html) {
   const marks = [];
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only" });
+  const body = html === undefined ? "" : `<div id="root">${html}</div>`;
+  const page = `<!doctype html><html><body>${body}</body></html>`;
+  const dom = new JSDOM(page, { runScripts: "outside-only" });
   const { window } = dom;
+  if (html !== undefined) window._$HY = { events: [], completed: new WeakSet(), r: {}, fe() {} };
   window.m = (name) => marks.push(name);
   window.console.error = (...args) => errors.push(label + " console.error: " + args.map(String).join(" "));
   window.addEventListener("error", (event) => errors.push(label + " uncaught: " + (event.message || event.error)));
@@ -110,14 +117,41 @@ async function runServer(code, errors) {
   return marks;
 }
 
+// An error no probe code catches (a microtask's or a timer's, in any build) is recorded
+// against the case being run, never the runner's crash.
+let current = null;
+const stray = (kind) => (error) => {
+  const message = kind + ": " + ((error && error.message) || String(error));
+  if (current) current.push(message);
+  else {
+    process.stderr.write(message + "\n");
+    process.exit(1);
+  }
+};
+process.on("uncaughtException", stray("uncaught"));
+process.on("unhandledRejection", stray("unhandled rejection"));
+
 async function run(testCase) {
   const env = testCase.env || "production";
   const out = { key: testCase.key, env, client: [], hydrate: [], server: [], errors: [] };
+  current = out.errors;
+  Object.assign(out, { ssr: [], rehydrate: [] });
   try {
     const vite = Boolean(testCase.vite);
     out.client = await runClient(await bundle(testCase.client, "browser", env, vite), out.errors, "client");
     out.hydrate = await runClient(await bundle(testCase.hydrate, "browser", env, vite), out.errors, "hydrate");
     out.server = await runServer(await bundle(testCase.server, "node", env, vite), out.errors);
+    // A real hydration: the SSR hydratable build renders (it marks `html:` and the markup), and
+    // the DOM hydratable build hydrates that markup.
+    if (testCase.ssr) {
+      out.ssr = await runServer(await bundle(testCase.ssr, "node", env, vite), out.errors);
+      const html = out.ssr.find((mark) => mark.startsWith("html:"));
+      if (html === undefined) out.errors.push("ssr: no html");
+      else {
+        const client = await bundle(testCase.rehydrate, "browser", env, vite);
+        out.rehydrate = await runClient(client, out.errors, "rehydrate", html.slice(5));
+      }
+    }
   } catch (error) {
     out.errors.push("bundle: " + (error && error.message || String(error)));
   }
