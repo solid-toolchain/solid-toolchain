@@ -91,6 +91,15 @@
 //!   shown (an optimistic or a derived signal) holding `false` before `||` (only a proof
 //!   folds), a derived signal's read beside a held one.
 //!
+//! - **Fact C7** (`c7-*`): a test calling one of the component's derived accessors whose body
+//!   reads a plain signal directly (`const open = () => b()`, or `!b()`) that a pointer
+//!   listener of each returned root flips (`rules::client_flip`; the runner clicks every
+//!   element): reported and stale. Silent and equal where the body may never flip (`b() ===
+//!   b()`, `b() === "on"`, a memo re-running to the same value, JSX in it) or no write flips
+//!   it after mount (`if (false) setB(true)`, `setB(true); flush()` first); silent and stale
+//!   where it is not proven (a timer's write, a comparison, a memo, a store, `untrack`, one
+//!   level).
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -109,6 +118,9 @@ const REACTIVITY: &str = "solid/reactivity";
 enum Shape {
     /// Side A returns early on it; side B decides the branch inside JSX.
     Return,
+    /// [`Shape::Return`] with these branches (`yes`, then `no`) in place of `<i>yes</i>` and
+    /// `<b>no</b>`.
+    ReturnJsx(&'static str, &'static str),
     /// Side A holds it in a `const` it renders; side B renders it in place.
     Snapshot,
     /// [`Shape::Return`] and [`Shape::Snapshot`] in a component `Inner` declared after `App`'s
@@ -131,6 +143,14 @@ enum Shape {
     ChildIn(&'static str, bool),
     ChildSnapshotIn(&'static str, bool),
 }
+
+/// The probes whose `App` throws by design, on both sides alike (the error is the case: a run
+/// that throws renders nothing, so no test of it is stale): their logged error is expected.
+const THROWS: &[&str] = &["c7-r3-throws-after-the-guard"];
+
+/// [`Shape::ReturnJsx`]'s branches for the C7 probes: each flips `b` (`false`) on a click.
+const FLIP_YES: &str = "<i onClick={() => setB(true)}>yes</i>";
+const FLIP_NO: &str = "<b onClick={() => setB(true)}>no</b>";
 
 /// A probe: its name, the module's declarations, `App`'s own, the expression `App` uses and
 /// how, the rule asked, whether it reports side A, and whether side A is stale: side B's DOM
@@ -2956,6 +2976,310 @@ const n = createMemo(() => b());"#,
         reported: true,
         stale: true,
     },
+    // Fact C7 (#65 item 9): a test calling one of the component's derived accessors whose body
+    // reads a plain signal directly, which a pointer listener of each returned root flips:
+    // reported, stale (the runner clicks every element). Not proven (silent): a body that may
+    // never flip, a write that never runs or runs first, a timer's write, a comparison, a
+    // memo, a store, `untrack`, one level.
+    Probe {
+        name: "c7-derived-signal",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-not",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => !b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-nested-listener",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"!open()"#,
+        shape: Shape::ReturnJsx(
+            r#"<i><u onClick={() => setB(true)}>yes</u></i>"#,
+            r#"<b><u onClick={() => setB(true)}>no</u></b>"#,
+        ),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    // The review's cases (Sol, C7): never flips after mount.
+    Probe {
+        name: "c7-review-compare-self",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b() === b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-review-compare-other-kind",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b() === "on";"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-review-memo-same-value",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const m = createMemo(() => { b(); return true; });
+const open = () => m();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-review-dead-write",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+if (false) setB(true);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // The body's write runs on the server too, where nothing flushes it before the test: the
+    // two builds render different branches, so hydration re-creates side B's (a difference,
+    // not a flip after mount). Silent.
+    Probe {
+        name: "c7-review-flushed-first",
+        declarations: r#"import { flush } from "solid-js";"#,
+        local: r#"const [b, setB] = createSignal(false);
+setB(true);
+flush();
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    // JSX in the body (the review's `<Audit />`, whose fix would run the component at another
+    // time, is the fix gate's: `solid_fuzz/fixes/components-return-once-derived-accessor.tsx`).
+    Probe {
+        name: "c7-review-jsx-body",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => (<i />, b() === b());"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // Self-review: a listener writing the truthiness held, on an element no pointer reaches,
+    // of an event a `<b>` never gets.
+    Probe {
+        name: "c7-self-same-truthiness",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(
+            r#"<i onClick={() => setB(0)}>yes</i>"#,
+            r#"<b onClick={() => setB(0)}>no</b>"#,
+        ),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-self-load-listener",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(
+            r#"<i onLoad={() => setB(true)}>yes</i>"#,
+            r#"<b onLoad={() => setB(true)}>no</b>"#,
+        ),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    // C7 round 3 (each reported on round 2's head, never stale): an ancestor's listener
+    // writing the value back while the click bubbles; a `ref` elsewhere in the template whose
+    // capture-phase listener stops the click; a run that throws after the guard, or returns
+    // from a block before it; a listener on a closed `<dialog>` (no pointer reaches it; the
+    // runner dispatches to it all the same: stale there, silent). One inside `<template>` is the
+    // rule test's only: Solid 2.0.4 throws binding a listener in a template's content.
+    Probe {
+        name: "c7-r3-bubble-revert",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(
+            FLIP_YES,
+            r#"<b onClick={() => setB(false)}><u onClick={() => setB(true)}>no</u></b>"#,
+        ),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-r3-ref-stops-the-click",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(
+            FLIP_YES,
+            r#"<b><u ref={(el) => el.parentElement.addEventListener("click", (e) => e.stopPropagation(), true)} /><i onClick={() => setB(true)}>no</i></b>"#,
+        ),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-r3-throws-after-the-guard",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();
+if (open()) return <i onClick={() => setB(true)}>yes</i>;
+throw new Error("off");"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-r3-returns-from-a-block-first",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();
+{ return <b onClick={() => setB(true)}>no</b>; if (open()) return <i onClick={() => setB(true)}>yes</i>; }"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-r3-closed-dialog",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(
+            FLIP_YES,
+            r#"<dialog onClick={() => setB(true)}>no</dialog>"#,
+        ),
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    // Not proven, stale: recall left.
+    Probe {
+        name: "c7-derived-timer",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const open = () => b();"#,
+        condition: r#"open()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-negated-compare",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(0);
+setTimeout(() => setB(1));
+const open = () => b() > 0;"#,
+        condition: r#"!open()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-memo",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const m = createMemo(() => b());
+const big = () => m();"#,
+        condition: r#"big()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-store",
+        declarations: r#""#,
+        local: r#"const [st, setSt] = createStore({ on: false });
+setTimeout(() => setSt((d) => { d.on = true; }));
+const on = () => st.on;"#,
+        condition: r#"on()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-unwritten",
+        declarations: r#""#,
+        local: r#"const [c] = createSignal(0);
+const open = () => c();"#,
+        condition: r#"open()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "c7-derived-untracked",
+        declarations: r#"import { untrack } from "solid-js";"#,
+        local: r#"const [b, setB] = createSignal(false);
+const open = () => b();
+untrack(open);"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
+    Probe {
+        name: "c7-derived-nested",
+        declarations: r#""#,
+        local: r#"const [b, setB] = createSignal(false);
+const inner = () => b();
+const open = () => inner();"#,
+        condition: r#"open()"#,
+        shape: Shape::ReturnJsx(FLIP_YES, FLIP_NO),
+        rule: CRO,
+        reported: false,
+        stale: true,
+    },
 ];
 
 /// Sides A and B ([`Shape`]).
@@ -2972,6 +3296,10 @@ fn sides(probe: &Probe) -> (String, String) {
         Shape::Return => (
             format!("{head}  if ({condition}) return <i>yes</i>;\n  return <b>no</b>;\n}}\n"),
             format!("{head}  return <>{{{condition} ? <i>yes</i> : <b>no</b>}}</>;\n}}\n"),
+        ),
+        Shape::ReturnJsx(yes, no) => (
+            format!("{head}  if ({condition}) return {yes};\n  return {no};\n}}\n"),
+            format!("{head}  return <>{{{condition} ? {yes} : {no}}}</>;\n}}\n"),
         ),
         Shape::Snapshot => (
             format!("{head}  const x = {condition};\n  return <p>{{x}}</p>;\n}}\n"),
@@ -3123,7 +3451,7 @@ fn a_source_changes_only_by_a_write_that_runs() {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
-        if logs.contains("\"error ") {
+        if logs.contains("\"error ") && !THROWS.contains(&probe.name) {
             failures.push(format!("{}: logged an error: {logs}", probe.name));
         }
         // Side B (in place) re-rendered: its DOM differs, or what hydration reused it created

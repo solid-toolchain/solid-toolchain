@@ -1969,3 +1969,318 @@ fn every_never_changing_signal_a_test_reads_counts_however_many() {
         }
     }
 }
+
+/// Fact C7 (#65 item 9): a test that calls one of the component's derived accessors reads what
+/// the accessor's body reads, whenever it runs (`Slots::derived`). Each test is held to the same
+/// answer as the body written in place: reported where the body is, silent where its
+/// truthiness never flips (`Calls::range`, read through the body by `settled_at`), where the
+/// read never changes, or on a branch the constants do not decide. Runtime: `solid_equiv`
+/// `evaluation` `D*` (the read re-runs the computation that evaluates the call).
+#[test]
+fn a_derived_accessor_reads_what_its_body_reads() {
+    // `b` is created here with `false`, and only the listeners of the elements returned write
+    // it: each root writes `true` (`rules::client_flip`).
+    let page = |accessors: &str, test: &str| {
+        format!(
+            "import {{ createSignal, createMemo, untrack }} from 'solid-js';\nexport function App(props) {{\nconst [b, setB] = createSignal(false);\nconst [t, setT] = createSignal(1);\nconst m = createMemo(() => b());\n{accessors}\nif ({test}) return <i onClick={{() => setB(true)}}>yes</i>;\nreturn <b onClick={{() => setB(true)}}>no</b>;\n}}"
+        )
+    };
+    // A direct read of the signal, or its `!` (the same test written in place is reported
+    // too).
+    for (accessors, test, inline) in [
+        ("const open = () => b();", "open()", "b()"),
+        ("const open = () => b();", "!open()", "!b()"),
+        ("const open = () => !b();", "open()", "!b()"),
+        ("const open = () => (b());", "open() && 1", "b() && 1"),
+    ] {
+        assert_eq!(check(RULE, &page("", inline)).len(), 1, "{inline} in place");
+        let source = page(accessors, test);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // Silent: a body that is not a direct read of a plain signal (a comparison may never flip,
+    // `b() === b()`; TypeScript reports `b() === "on"` of a boolean; a memo may re-run to the
+    // same value), JSX in it (`<Audit />` would run again), or `t`, which no listener writes.
+    for accessors in [
+        "const open = () => b() === b();",
+        "const open = () => b() === 'on';",
+        "const open = () => b() && t();",
+        "const open = () => m();",
+        "const open = () => `${b()}`;",
+        "const open = () => (<i />, b());",
+        "const open = () => t();",
+    ] {
+        assert_none(RULE, &page(accessors, "open()"));
+    }
+    // Not followed (silent): the accessor escapes, is not an arrow of that shape, is called
+    // before its declarator or through another accessor (one level), or reads a prop.
+    for (accessors, test) in [
+        ("const open = () => b(); untrack(open);", "open()"),
+        (
+            "const open = () => b(); const memo = createMemo(open);",
+            "open()",
+        ),
+        ("const open = () => b(); props.ref?.(open);", "open()"),
+        ("let open = () => b();", "open()"),
+        ("const open = function () { return b(); };", "open()"),
+        ("const open = () => { return b(); };", "open()"),
+        ("const open = async () => b();", "open()"),
+        ("const open = (n) => b();", "open()"),
+        ("const open = () => b();", "open(1)"),
+        ("const open = () => b();", "open?.()"),
+        (
+            "const inner = () => b(); const open = () => inner();",
+            "open()",
+        ),
+        ("const a1 = () => a2(); const a2 = () => a1();", "a1()"),
+        ("const open = () => props.open;", "open()"),
+    ] {
+        assert_none(RULE, &page(accessors, test));
+    }
+    // Silent: no write provably changes the signal after the component rendered.
+    let writes = |before: &str, yes: &str, no: &str| {
+        format!(
+            "import {{ createSignal, flush }} from 'solid-js';\nimport {{ Button }} from './button';\nexport function App(props) {{\nconst [b, setB] = createSignal(false);\n{before}\nconst open = () => b();\nif (open()) return {yes};\nreturn {no};\n}}"
+        )
+    };
+    let listener = "<i onClick={() => setB(true)}>yes</i>";
+    for (before, yes, no) in [
+        // The only write never runs, or runs before the test reads it.
+        ("if (false) setB(true);", "<i>yes</i>", "<b>no</b>"),
+        (
+            "setB(true); flush();",
+            listener,
+            "<b onClick={() => setB(true)}>no</b>",
+        ),
+        // A listener writes the signal's truthiness again.
+        ("", listener, "<b onClick={() => setB(0)}>no</b>"),
+        // The root rendered first has no such listener.
+        ("", listener, "<b>no</b>"),
+        ("", listener, "<b><Button onClick={() => setB(true)} /></b>"),
+        ("", listener, "<b>{<u onClick={() => setB(true)} />}</b>"),
+        // A component's `onClick` is a prop it may call while rendering; a spread may replace
+        // the listener; a `ref` may dispatch the event while the element is created.
+        ("", listener, "<Button onClick={() => setB(true)} />"),
+        (
+            "",
+            listener,
+            "<b {...props} onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            listener,
+            "<b ref={(el) => el.click()} onClick={() => setB(true)}>no</b>",
+        ),
+        // No pointer fires it: an event a `<b>` never gets, one nothing fires, an element a
+        // pointer does not reach.
+        ("", listener, "<b onLoad={() => setB(true)}>no</b>"),
+        ("", listener, "<b onClickCapture={() => setB(true)}>no</b>"),
+        (
+            "",
+            listener,
+            "<b disabled onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            listener,
+            "<b hidden><u onClick={() => setB(true)}>no</u></b>",
+        ),
+        // A run may render nothing.
+        ("", listener, "props.fallback"),
+    ] {
+        assert_none(RULE, &writes(before, yes, no));
+    }
+    assert_eq!(
+        check(
+            RULE,
+            &writes("", listener, "<b><u onClick={() => setB(true)}>no</u></b>")
+        )
+        .len(),
+        1
+    );
+    // Called before its declarator: the test runs before the binding is initialized.
+    assert_none(
+        RULE,
+        "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nif (open()) return <i onClick={() => setB(true)}>yes</i>;\nconst open = () => b();\nreturn <b onClick={() => setB(true)}>no</b>;\n}",
+    );
+    // Shadowed: the test's `open` is the inner one, which reads nothing.
+    assert_none(
+        RULE,
+        "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n{\nconst open = () => 1;\nif (open()) return <i onClick={() => setB(true)}>yes</i>;\n}\nreturn <b onClick={() => setB(true)}>no</b>;\n}",
+    );
+    // A signal of the module's top level: another run may have written it already.
+    assert_none(
+        RULE,
+        "import { createSignal } from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const App = () => {\nconst open = () => b();\nif (open()) return <i onClick={() => setB(true)}>yes</i>;\nreturn <b onClick={() => setB(true)}>no</b>;\n};",
+    );
+}
+
+#[test]
+fn a_derived_accessor_flips_only_through_a_clean_reachable_root() {
+    // `b` is `false`; `open = () => b()`; `{before}` in the body, then the guard and the final
+    // return (C7 round 3: each case was reported, and never stale under Solid 2.0.4).
+    let page = |before: &str, yes: &str, no: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nimport {{ Button }} from './button';\nexport function App(props) {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n{before}\nif (open()) return {yes};\nreturn {no};\n}}"
+        )
+    };
+    let yes = "<i onClick={() => setB(true)}>yes</i>";
+    let no = "<b onClick={() => setB(true)}>no</b>";
+    assert_eq!(check(RULE, &page("", yes, no)).len(), 1);
+    for (before, yes, no) in [
+        // 1. Bubble-revert: an ancestor's listener writes the value back before the flush.
+        (
+            "",
+            "<i onClick={() => setB(false)}><u onClick={() => setB(true)}>yes</u></i>",
+            no,
+        ),
+        // `onClickCapture` binds `clickcapture`; writing back is a second literal all the same.
+        (
+            "",
+            yes,
+            "<b onClickCapture={() => setB(false)}><u onClick={() => setB(true)}>no</u></b>",
+        ),
+        // A write outside a listener too (a timer).
+        ("setTimeout(() => setB(true));", yes, no),
+        // 2. Something else in the template may stop the event: a `ref`, a directive, a
+        // capture-phase listener, a spread, a component, a child that may render elements.
+        (
+            "",
+            yes,
+            "<b><u ref={(el) => el.parentElement.addEventListener('click', (e) => e.stopPropagation(), true)} /><i onClick={() => setB(true)}>no</i></b>",
+        ),
+        (
+            "",
+            yes,
+            "<b ref={props.ref}><i onClick={() => setB(true)}>no</i></b>",
+        ),
+        (
+            "",
+            yes,
+            "<b use:stop><i onClick={() => setB(true)}>no</i></b>",
+        ),
+        (
+            "",
+            yes,
+            "<b oncapture:click={(e) => e.stopPropagation()} onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            yes,
+            "<b on:click={(e) => e.stopPropagation()}><i onClick={() => setB(true)}>no</i></b>",
+        ),
+        (
+            "",
+            yes,
+            "<b {...props}><i onClick={() => setB(true)}>no</i></b>",
+        ),
+        (
+            "",
+            yes,
+            "<b><Button /><i onClick={() => setB(true)}>no</i></b>",
+        ),
+        (
+            "",
+            yes,
+            "<b>{props.icon}<i onClick={() => setB(true)}>no</i></b>",
+        ),
+        // A listener inside the one that flips: the click lands on it first.
+        (
+            "",
+            yes,
+            "<b onClick={() => setB(true)}><u onClick={(e) => e.stopPropagation()}>no</u></b>",
+        ),
+        // 4. No pointer reaches it.
+        (
+            "",
+            yes,
+            "<input type=\"hidden\" onClick={() => setB(true)} />",
+        ),
+        (
+            "",
+            yes,
+            "<input type={props.type} onClick={() => setB(true)} />",
+        ),
+        (
+            "",
+            yes,
+            "<b><template><u onClick={() => setB(true)}>no</u></template></b>",
+        ),
+        ("", yes, "<dialog onClick={() => setB(true)}>no</dialog>"),
+        (
+            "",
+            yes,
+            "<dialog open={props.open} onClick={() => setB(true)}>no</dialog>",
+        ),
+        (
+            "",
+            yes,
+            "<details><u onClick={() => setB(true)}>no</u></details>",
+        ),
+        (
+            "",
+            yes,
+            "<b hidden={props.hidden} onClick={() => setB(true)}>no</b>",
+        ),
+    ] {
+        assert_none(RULE, &page(before, yes, no));
+    }
+    // Reached, and nothing else in the template can stop it: reported.
+    for no in [
+        "<dialog open onClick={() => setB(true)}>no</dialog>",
+        "<details open><u onClick={() => setB(true)}>no</u></details>",
+        "<input type=\"button\" onClick={() => setB(true)} />",
+        "<b class=\"x\">{'label'}<i onClick={() => setB(true)}>no {`n`}</i></b>",
+    ] {
+        assert_eq!(check(RULE, &page("", yes, no)).len(), 1, "{no}");
+    }
+    // 3. Returns that cannot run, and a run that cannot render: a `throw` ends the body, a
+    // block a `return` leaves first, an endless loop before the final return or before all.
+    let body = |body: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => b();\n{body}\n}}"
+        )
+    };
+    for statements in [
+        format!("if (open()) return {yes};\nthrow new Error('off');\nreturn {no};"),
+        format!("{{ return {no}; if (open()) return {yes}; }}\nreturn {no};"),
+        format!("if (open()) return {yes};\nwhile (true) {{}}\nreturn {no};"),
+        format!("while (true) {{}}\nif (open()) return {yes};\nreturn {no};"),
+    ] {
+        assert_none(RULE, &body(&statements));
+    }
+    // The same on the certain-read path (a timer writes `b`): main is no precedent.
+    let timer = |statements: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport function App() {{\nconst [b, setB] = createSignal(0);\nsetTimeout(() => setB(1));\n{statements}\n}}"
+        )
+    };
+    assert_eq!(
+        check(
+            RULE,
+            &timer("if (b()) return <i>yes</i>;\nreturn <b>no</b>;")
+        )
+        .len(),
+        1
+    );
+    for statements in [
+        "if (b()) return <i>yes</i>;\nthrow new Error('off');\nreturn <b>no</b>;",
+        "{ return <b>no</b>; if (b()) return <i>yes</i>; }\nreturn <b>no</b>;",
+        "while (true) {}\nif (b()) return <i>yes</i>;\nreturn <b>no</b>;",
+    ] {
+        assert_none(RULE, &timer(statements));
+    }
+}
+
+#[test]
+fn a_derived_accessor_in_a_final_conditional() {
+    let source = "import { createSignal } from 'solid-js';\nexport function App() {\n  const [b, setB] = createSignal(0);\n  const open = () => b();\n  return open() ? <i onClick={() => setB(1)}>yes</i> : <b onClick={() => setB(1)}>no</b>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        spans(source, &diagnostics),
+        ["open() ? <i onClick={() => setB(1)}>yes</i> : <b onClick={() => setB(1)}>no</b>"]
+    );
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "import { createSignal, Show } from 'solid-js';\nexport function App() {\n  const [b, setB] = createSignal(0);\n  const open = () => b();\n  return <Show when={open()} fallback={<b onClick={() => setB(1)}>no</b>}><i onClick={() => setB(1)}>yes</i></Show>;\n}"
+    );
+}

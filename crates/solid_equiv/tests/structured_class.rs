@@ -10,7 +10,8 @@
 //! null, undefined`, the server from one and the client from another ([`INITIAL`]: `isServer`
 //! picks, so a hydrating client meets markup of a state it does not compute). A timer chain
 //! then writes them through [`STEPS`] (each signal on its own schedule, so one changes while
-//! another stays), the store's `on` with `read`, and logs the class after each write, with the
+//! another stays; the element is clicked once with the first, for fact C7's listeners), the
+//! store's `on` with `read`, and logs the class after each write, with the
 //! `<section>`'s `data-from` (`server` when the element is the server's, adopted).
 //!
 //! Both forms run in the fresh client (DOM), the server (SSR, read back through the HTML
@@ -65,6 +66,8 @@ const INITIAL: [(usize, usize); 5] = [(0, 0), (1, 1), (0, 1), (1, 0), (5, 1)];
 struct Probe {
     id: &'static str,
     declarations: &'static str,
+    /// `App`'s own code before it returns the element (fact C7's probes: a signal it creates).
+    local: &'static str,
     tag: &'static str,
     extra: &'static str,
     original: &'static str,
@@ -93,6 +96,7 @@ const fn probe(
     Probe {
         id,
         declarations: "",
+        local: "",
         tag: "div",
         extra: "",
         original,
@@ -718,14 +722,175 @@ const PROBES: &[Probe] = &[
         r#"["base ", read() ? "a\rb" : "off"]"#,
         Expect::Silent,
     ),
+    // ---- Fact C7 (#70 item 3): a derived accessor's call reads its body (`Slots::derived`),
+    // when its read is of a plain signal `App` creates that the element's own pointer listener
+    // provably changes (`rules::client_flip`). The module's signals are not (another run's
+    // write): silent, a missed report.
+    Probe {
+        local: "const [o, setO] = createSignal(false); const on = () => o();",
+        extra: "onClick={() => setO(true)}",
+        ..probe(
+            "derived-plus",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Reported,
+        )
+    },
+    Probe {
+        local: "const [c, setC] = createSignal(0); const many = () => c() > 0;",
+        extra: "onClick={() => setC(1)}",
+        ..probe(
+            "derived-compare-template",
+            r#"`btn ${many() ? "many" : ""}`"#,
+            r#"["btn ", many() ? "many" : ""]"#,
+            Expect::Reported,
+        )
+    },
+    Probe {
+        declarations: "const on = () => read();",
+        ..probe(
+            "derived-module-signal",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        declarations: "const big = () => memo();",
+        ..probe(
+            "derived-memo-template",
+            r#"`btn ${big() ? "on" : "off"}`"#,
+            r#"["btn ", big() ? "on" : "off"]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        declarations: "const st = () => store.on;",
+        ..probe(
+            "derived-store-join",
+            r#"["base", st() ? "on" : ""].join(" ")"#,
+            r#"["base", st() ? "on" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        declarations: "const ut = () => read(); untrack(ut);",
+        ..probe(
+            "derived-passed-to-untrack",
+            r#""btn " + (ut() ? "active" : "")"#,
+            r#"["btn ", ut() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        declarations: "const inner = () => read(); const outer = () => inner();",
+        ..probe(
+            "derived-nested",
+            r#""btn " + (outer() ? "active" : "")"#,
+            r#"["btn ", outer() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        declarations: "const [idle2] = createSignal(true); const off = () => idle2();",
+        ..probe(
+            "derived-never-written",
+            r#""btn " + (off() ? "active" : "")"#,
+            r#"["btn ", off() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    // The C7 review's cases: a memo whose value never changes, a write that never runs, one
+    // flushed before the first read; and the self-review's: a listener writing the value held,
+    // a sibling's listener, JSX in the body.
+    Probe {
+        local: "const [o, setO] = createSignal(false); const m2 = createMemo(() => { o(); return true; }); const on = () => m2();",
+        extra: "onClick={() => setO(true)}",
+        ..probe(
+            "derived-review-memo-same-value",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        local: "const [o, setO] = createSignal(false); if (false) setO(true); const on = () => o();",
+        ..probe(
+            "derived-review-dead-write",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        local: "const [o, setO] = createSignal(false); setO(true); flush(); const on = () => o();",
+        extra: "onClick={() => setO(true)}",
+        ..probe(
+            "derived-review-flushed-first",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        local: "const [o, setO] = createSignal(false); const on = () => o();",
+        extra: "onClick={() => setO(false)}",
+        ..probe(
+            "derived-self-same-value",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        local: "const [o, setO] = createSignal(false); const on = () => (<i />, o());",
+        extra: "onClick={() => setO(true)}",
+        ..probe(
+            "derived-self-jsx-body",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    // C7 round 3: a second literal written back (another listener of the element), and an
+    // element no pointer reaches (a hidden input).
+    Probe {
+        local: "const [o, setO] = createSignal(false); const on = () => o();",
+        extra: "onClick={() => setO(true)} onMouseUp={() => setO(false)}",
+        ..probe(
+            "derived-r3-written-back",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
+    Probe {
+        local: "const [o, setO] = createSignal(false); const on = () => o();",
+        tag: "input",
+        extra: r#"type="hidden" onClick={() => setO(true)}"#,
+        ..probe(
+            "derived-r3-hidden-input",
+            r#""btn " + (on() ? "active" : "")"#,
+            r#"["btn ", on() ? "active" : ""]"#,
+            Expect::Silent,
+        )
+    },
 ];
 
 /// The probe's module: the signals from the server's and the client's initial states, the
 /// timer chain, and the element writing `class={value}`.
 fn source(probe: &Probe, value: &str, (server, client): (usize, usize)) -> String {
     let tag = probe.tag;
+    let extra = probe.extra;
+    let element = format!(
+        r#"<section data-from={{isServer ? "server" : "client"}} ref={{(el: any) => (__el = el.firstChild)}}><{tag} class={{{value}}} {extra} /></section>"#
+    );
+    let app = match probe.local {
+        "" => element,
+        local => format!("{{ {local} return {element}; }}"),
+    };
     format!(
-        r#"import {{ createSignal, createMemo, createStore, untrack }} from "solid-js";
+        r#"import {{ createSignal, createMemo, createStore, untrack, flush }} from "solid-js";
 import {{ isServer }} from "@solidjs/web";
 import {{ log }} from "solid-equiv";
 const __states: any[] = {STATES};
@@ -741,6 +906,8 @@ let __el: any;
 let __i = 0;
 const __step = () => {{
   if (__el) log("cls " + JSON.stringify([__el.getAttribute("class"), __el.parentNode.getAttribute("data-from")]));
+  // One click, with the first write: fact C7's probes change on their element's listener.
+  if (__el && __i === 0 && typeof __el.click === "function") __el.click();
   if (__i < __steps.length) {{
     const [r, a, m] = __steps[__i++];
     setRead(__states[r]);
@@ -751,10 +918,9 @@ const __step = () => {{
   }}
 }};
 setTimeout(__step);
-export const App = () => <section data-from={{isServer ? "server" : "client"}} ref={{(el: any) => (__el = el.firstChild)}}><{tag} class={{{value}}} {extra} /></section>;
+export const App = () => {app};
 "#,
         declarations = probe.declarations,
-        extra = probe.extra,
     )
 }
 
@@ -1182,6 +1348,14 @@ fn reported_shapes_hold_in_other_placements_and_in_dev_output() {
     for backend in ["ours", "ours+dev=true"] {
         let ours = Backend::parse(backend).unwrap();
         for (name, place) in PLACEMENTS {
+            // Fact C7's probes need the element in `App`, which creates their signal: not at the
+            // top level (no `App` code there), and silent in a `<For>` callback (the class's
+            // function is not `App`: a missed report).
+            let probes: Vec<&Probe> = probes
+                .iter()
+                .copied()
+                .filter(|probe| !matches!(*name, "in-for" | "top-level") || probe.local.is_empty())
+                .collect();
             // The dev output of the plain placement is the first test's sources under `dev`.
             let mut sources = Vec::new();
             for probe in &probes {

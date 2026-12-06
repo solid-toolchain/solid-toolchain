@@ -6,7 +6,7 @@ use support::*;
 const RULE: &str = "solid/prefer-structured-class";
 
 /// Signals and a memo the evaluation fact proves (`Reruns::Yes`), as a module.
-const PRELUDE: &str = r#"import { createSignal, createMemo, createStore, untrack } from "solid-js";
+const PRELUDE: &str = r#"import { createSignal, createMemo, createStore, untrack, flush } from "solid-js";
 const [active, setActive] = createSignal(false);
 const [read, setRead] = createSignal(true);
 const [n, setN] = createSignal(0);
@@ -893,4 +893,92 @@ fn a_long_piece_is_declined_before_it_is_read() {
         },
         |source| assert_eq!(reports(source), 0),
     );
+}
+
+/// Fact C7 (#70 item 3): a call of a derived accessor whose body makes a changing read whenever
+/// it runs re-runs the class (`Slots::derived`); the shapes the fact declines stay silent.
+/// Runtime: `solid_equiv` `structured_class` `derived-*`.
+#[test]
+fn a_derived_accessors_call_re_runs_the_class() {
+    // `o` is created in the component with `false`; the element's own listener writes `true`
+    // (`rules::client_flip`).
+    let el = |accessors: &str, class: &str, listener: &str| {
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const [c, setC] = createSignal(0); {accessors} return <div class={{{class}}} {listener} />; }};"#
+        )
+    };
+    let flip = "onClick={() => setO(true)}";
+    let on = r#""btn " + (on() ? "active" : "")"#;
+    let reported = [
+        el("const on = () => o();", on, flip),
+        el("const on = () => !o();", on, flip),
+        el(
+            "const many = () => c() > 1;",
+            r#"`btn ${many() ? "many" : ""}`"#,
+            "onClick={() => setC(2)}",
+        ),
+        // A child of the element, in its static template.
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <div class={{{on}}}><p><button {flip}>x</button></p></div>; }};"#
+        ),
+        // The solid-devtools shape.
+        r#"export const El = () => { const [n, setN] = createSignal(0); const placeOnTop = () => n() > 2; return <div class={`name ${placeOnTop() ? "top" : "bottom"}`} onMouseEnter={() => setN(3)} />; };"#.to_string(),
+    ];
+    assert_reported(&reported.iter().map(String::as_str).collect::<Vec<_>>());
+    let silent = [
+        // Passed to `untrack` or `createMemo`, a `let`, a block body, one level only.
+        el("const on = () => o(); untrack(on);", on, flip),
+        el("const on = () => o(); const m2 = createMemo(on);", on, flip),
+        el("let on = () => o();", on, flip),
+        el("const on = () => { return o(); };", on, flip),
+        el("const inner = () => o(); const on = () => inner();", on, flip),
+        // A memo that re-runs to the same value; JSX in the body.
+        el(
+            "const m = createMemo(() => { o(); return true; }); const on = () => m();",
+            on,
+            flip,
+        ),
+        el("const on = () => (<i />, o());", on, flip),
+        // No write provably changes it once mounted: one that never runs, one before the
+        // first read, one of the value it holds, none on the element.
+        el("if (false) setO(true); const on = () => o();", on, ""),
+        el("setO(true); flush(); const on = () => o();", on, flip),
+        el("const on = () => o();", on, "onClick={() => setO(false)}"),
+        el("const on = () => o();", on, ""),
+        el("const on = () => o();", on, "onClick={() => setC(1)}"),
+        // C7 round 3: an ancestor in the template writes the value back while the click
+        // bubbles; a `ref` or a component elsewhere in it may stop the event; no pointer reaches
+        // the listener's element.
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <div class={{{on}}} onClick={{() => setO(false)}}><button {flip}>x</button></div>; }};"#
+        ),
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <div class={{{on}}}><p ref={{(el) => el.addEventListener("click", (e) => e.stopPropagation(), true)}} /><button {flip}>x</button></div>; }};"#
+        ),
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <div class={{{on}}}><Show when={{true}}>x</Show><button {flip}>x</button></div>; }};"#
+        ),
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <div class={{{on}}}><template><button {flip}>x</button></template></div>; }};"#
+        ),
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <input class={{{on}}} type="hidden" {flip} />; }};"#
+        ),
+        // A sibling's listener: not created with the element.
+        format!(
+            r#"export const El = () => {{ const [o, setO] = createSignal(false); const on = () => o(); return <><div class={{{on}}} /><button {flip}>x</button></>; }};"#
+        ),
+        // A signal of the module (`active`, `flip` in the prelude): another run's write.
+        r#"const on = () => active(); export const El = () => <div class={"btn " + (on() ? "active" : "")} onClick={() => setActive(true)} />;"#.to_string(),
+        // Its read on a branch the constants do not decide.
+        el(
+            "let x = Math.random() > 0.5; const on = () => (x ? o() : false);",
+            on,
+            flip,
+        ),
+        // Called with an argument, or through `?.`.
+        el("const on = () => o();", r#""btn " + (on(1) ? "active" : "")"#, flip),
+        el("const on = () => o();", r#""btn " + (on?.() ? "active" : "")"#, flip),
+    ];
+    assert_silent(&silent.iter().map(String::as_str).collect::<Vec<_>>());
 }
