@@ -73,7 +73,20 @@ Silence, never a guess:
   prove runs in the server build (any `Unknown`), or prove never runs;
 - a read in a nested function or class (a callback: whether and when it runs is the callee's),
   in JSX (when the server's markup reads it is the renderer's), in the parameters (a default runs
-  only without an argument), in a generator (its body runs when iterated);
+  only without an argument), in a generator (its body runs when iterated). One callback is
+  followed (#88, fact C4): where the body's first evaluation not proven to complete is the method
+  read of `[…].m(fn)` on a non-empty array literal with no spread or hole, `m` one of `forEach`,
+  `map`, `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `flatMap`, given only
+  `fn`, a function literal with at most two plain parameters (the third is the array) that the
+  call facts say runs now and surely at least once (`Calls::when`, `Calls::runs_once`), not a
+  named function expression: a `document` read that is `fn`'s first evaluation is reported.
+  This rests on the call facts' premise that the realm's array methods are intact: checked in
+  the module (one that writes `prototype`, `__proto__`, `getPrototypeOf`, `defineProperty`
+  and the like, names `Function`, `Reflect` or the global object, or uses `Array` as a value,
+  decides no array callback), assumed of every other module. `filter` (which the
+  constants already treat as replaceable, `Why::Builtins`), `reduce`, `reduceRight`, `sort`,
+  `toSorted` (nothing called for one element) and any receiver but a literal written there are
+  left out;
 - a helper the server function calls, a module-level `"use server"` file;
 - a project that does not attest the pass (no `serverDirective`) or a DOM-free server (a DOM
   installer or a preload in its manifests, a workspace, the Vite plugin, a compile);

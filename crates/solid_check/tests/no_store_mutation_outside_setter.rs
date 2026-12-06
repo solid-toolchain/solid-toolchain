@@ -233,9 +233,7 @@ const d = createProjection((draft) => { draft.n = 2; d.n = 3; }, { n: 0 });
 #[test]
 fn nested_functions_and_helpers_are_silent() {
     for callback in [
-        "() => [1].forEach(() => { state.count = 3; })",
         "() => helper()",
-        "named",
         "function f(n) { if (n) f(0); state.count = 4; }",
         "async () => { state.count = 5; }",
         "function* () { state.count = 7; }",
@@ -244,6 +242,188 @@ fn nested_functions_and_helpers_are_silent() {
         silent(&format!(
             "{STORE}function helper() {{ state.count = 1; }}\nconst named = () => {{ state.count = 2; }};\nsetTimeout({callback});\n"
         ));
+    }
+}
+
+/// Fact C4 (#83): an array method's callback a timer's own code runs on an array the realm
+/// made runs only while the timer's callback does, and a `const` function used only as a
+/// timer's callback, registered where it is declared, is that timer's callback.
+#[test]
+fn array_callbacks_and_by_name_timers() {
+    for (code, reported_at) in [
+        (
+            "setTimeout(() => [1].forEach(() => { state.count = 3; }));",
+            true,
+        ),
+        (
+            "setTimeout(() => { [1, 2].map((n) => { state.count = n; }); });",
+            true,
+        ),
+        (
+            "setTimeout(() => [1].forEach(() => [2].forEach(() => { state.count = 1; })));",
+            true,
+        ),
+        (
+            "setTimeout(() => { const xs = [1]; xs.forEach(() => { state.count = 1; }); });",
+            true,
+        ),
+        (
+            "setTimeout(() => [2, 1].sort((a, b) => { state.count = 1; return a - b; }));",
+            true,
+        ),
+        (
+            "setTimeout(() => [5].reduce((a, x) => { state.count = 1; return a; }, 0));",
+            true,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);",
+            true,
+        ),
+        (
+            "const named = function () { state.count = 2; };\nsetInterval(named, 10);",
+            true,
+        ),
+        // The callback may never run: a receiver of unknown length, one element for a
+        // comparator or a `reduce` without an initial value, an empty literal.
+        (
+            "setTimeout(() => Object.keys(state).forEach((k) => { state.count = 1; }));",
+            false,
+        ),
+        (
+            "setTimeout(() => { const rows = [1]; rows.sort((a, b) => { state.count = 7; return a - b; }); });",
+            false,
+        ),
+        (
+            "setTimeout(() => [5].reduce((a, x) => { state.count = 1; return a; }));",
+            false,
+        ),
+        (
+            "setTimeout(() => [].forEach(() => { state.count = 1; }));",
+            false,
+        ),
+        (
+            "setTimeout(() => [1].filter(Boolean).forEach(() => { state.count = 1; }));",
+            false,
+        ),
+        // The callback may hold its receiver, which a later run of the same call reads.
+        (
+            "const rows = [1];\nlet armed = false;\nsetTimeout(() => { for (let k = 0; k < 2; k++) rows.forEach((_i, _x, receiver) => { if (armed) state.count = 15; else { receiver.forEach = (cb) => setState(() => cb(1, 0, receiver)); armed = true; } }); });",
+            false,
+        ),
+        (
+            "setTimeout(() => [1].forEach((...xs) => { state.count = 1; }));",
+            false,
+        ),
+        (
+            "setTimeout(() => [1].forEach(function () { arguments[2]; state.count = 1; }));",
+            false,
+        ),
+        // A function that may reach itself: its own code may hand it to a setter.
+        (
+            "let armed = false;\nsetTimeout(() => [1].forEach(function callback() { if (armed) state.count = 16; else { armed = true; setState(() => callback()); } }));",
+            false,
+        ),
+        (
+            "let armed = false;\nconst fn = function tick() { if (armed) state.count = 17; else { armed = true; setState(() => tick()); } };\nsetTimeout(fn);",
+            false,
+        ),
+        (
+            "let armed = false;\nsetTimeout(function tick() { if (armed) state.count = 18; else { armed = true; setState(() => tick()); } });",
+            false,
+        ),
+        // A module that may replace an array method.
+        (
+            "const nativeForEach = Array.prototype.forEach;\nsetTimeout(() => [1].forEach(() => { state.count = 19; }));",
+            false,
+        ),
+        // Inside the setter: the write lands.
+        (
+            "setTimeout(() => setState(() => [1].forEach(() => { state.count = 3; })));",
+            false,
+        ),
+        (
+            "setTimeout(() => setState(() => { [1].forEach(() => { state.count = 3; }); }));",
+            false,
+        ),
+        // The by-name function also runs elsewhere, or may.
+        (
+            "const named = () => { state.count = 2; };\nsetTimeout(named);\nnamed();",
+            false,
+        ),
+        (
+            "export const named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "let named = () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nconst alias = named;\nsetTimeout(alias);",
+            false,
+        ),
+        (
+            "const named = () => { state.count = 2; };\nexport function start() { setTimeout(named); }",
+            false,
+        ),
+        (
+            "function named() { state.count = 2; }\nsetTimeout(named);",
+            false,
+        ),
+        (
+            "const named = async () => { state.count = 2; };\nsetTimeout(named);",
+            false,
+        ),
+        // The receiver may be anything, or touched.
+        (
+            "export function start(items) { setTimeout(() => items.forEach(() => { state.count = 1; })); }",
+            false,
+        ),
+        (
+            "setTimeout(() => { const xs = [1]; register(xs); xs.forEach(() => { state.count = 1; }); });",
+            false,
+        ),
+        (
+            "setTimeout(() => { const xs = [1]; xs.forEach = (f) => f(); xs.forEach(() => { state.count = 1; }); });",
+            false,
+        ),
+        (
+            "class List extends Array { forEach(f) { setState(() => f()); } }\nsetTimeout(() => new List(1).forEach(() => { state.count = 1; }));",
+            false,
+        ),
+        (
+            "setTimeout(() => (state.list as number[]).forEach(() => { state.count = 1; }));",
+            false,
+        ),
+        // Deferred, or in JSX.
+        (
+            "setTimeout(async () => { [1].forEach(() => { state.count = 1; }); });",
+            false,
+        ),
+        (
+            "setTimeout(() => [1].forEach(async () => { state.count = 1; }));",
+            false,
+        ),
+        (
+            "setTimeout(() => <i>{[1].map(() => { state.count = 1; })}</i>);",
+            false,
+        ),
+        // A handler's array callback: a handler is never one.
+        (
+            "export const B = () => <button onClick={() => [1].forEach(() => { state.count = 1; })} />;",
+            false,
+        ),
+    ] {
+        let source = format!("{STORE}{code}\n");
+        // A `.tsx` file (for `as` and JSX) TypeScript checks and accepts the write in.
+        let run = Run {
+            dialect: SourceType::tsx(),
+            programs: TypeScope::Unknown,
+            accepted: Some(Answer::Yes),
+            ..Run::default()
+        };
+        let found = run.go(&source);
+        assert_eq!(found.len(), usize::from(reported_at), "{code}: {found:?}");
     }
 }
 
