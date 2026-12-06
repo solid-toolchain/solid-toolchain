@@ -26,6 +26,12 @@
 //! early, `CheckCx::flips_choice`) also need the early return never rendered after the flip:
 //! Solid 2.0.4 runs a component once, so the `return` its first run took stays.
 //!
+//! The consumers' probes ([`consumers_hold_at_runtime`]): `solid/components-return-once` and
+//! `solid/prefer-structured-class` reading a derived accessor's call through F2 (fact C7). Each
+//! report there must hold in all six runs: an early return's text stays while the same
+//! decision written in JSX flips (stale), a class attribute's value changes after the click
+//! (computed again).
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
@@ -51,6 +57,8 @@ const PRELUDE: &str = "const __wait = ((timer) => (ms) => new Promise((resolve) 
 const FOOTER: &str = r#"
 import { createComponent as __cc, flush as __fl } from "solid-js";
 import { render as __render, isServer as __isServer } from "@solidjs/web";
+// Every element's class attribute, in document order (`prefer-structured-class`'s probes).
+const __classes = () => [...document.querySelectorAll("[class]")].map((e) => e.getAttribute("class")).join("|");
 globalThis.done = (async () => {
   try {
     if (typeof installReadHook === "function") installReadHook();
@@ -58,6 +66,7 @@ globalThis.done = (async () => {
     try { __render(() => __cc(App, __PROPS__), document.body); } catch (e) { m("render:" + (e && e.message)); }
     try { __fl(); } catch (e) { m("flush:" + (e && e.message)); }
     m("before:" + document.body.textContent);
+    m("before-class:" + __classes());
     // The browser fails to load each <img src="data:,"> and fires `error` (jsdom loads none).
     document.querySelectorAll("img").forEach((i) => i.dispatchEvent(new Event("error")));
     await __wait(0);
@@ -81,6 +90,7 @@ globalThis.done = (async () => {
     await __wait(10);
     try { __fl(); } catch (e) { m("flush2:" + (e && e.message)); }
     m("after:" + document.body.textContent);
+    m("after-class:" + __classes());
   } catch (error) {
     m("error:" + (error && error.message));
   }
@@ -987,6 +997,394 @@ fn choices_hold_at_runtime() {
                 "flips in some builds"
             },
             runs[0].rehydrate
+        ));
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A consumer's probe ([`consumers_hold_at_runtime`]): the rule, side A (the module as written),
+/// side B (`components-return-once`: the same decision written in JSX; none for a class),
+/// whether the rule reports side A, and the runtime verdict declared: stale (`Some(true)`:
+/// side A's text stays while side B flips; a class computed again), not (`Some(false)`), or
+/// mixed across builds (`None`).
+struct Consumer {
+    name: &'static str,
+    rule: &'static str,
+    module: String,
+    jsx: Option<String>,
+    reported: bool,
+    stale: Option<bool>,
+}
+
+const CRO: &str = "solid/components-return-once";
+const PSC: &str = "solid/prefer-structured-class";
+
+/// `App` declaring `b` and its derived accessor `open`, `body` its statements.
+fn derived(accessor: &str, body: &str) -> String {
+    format!(
+        "export function App() {{\nconst [b, setB] = createSignal(false);\nconst open = () => {accessor};\n{body}\n}}"
+    )
+}
+
+/// An early return on `test` (side A) and its decision in JSX (side B), `before` the final
+/// return in both.
+fn early_pair(
+    accessor: &str,
+    test: &str,
+    early: &str,
+    before: &str,
+    last: &str,
+) -> (String, String) {
+    (
+        derived(
+            accessor,
+            &format!("if ({test}) return {early};\n{before}\nreturn {last};"),
+        ),
+        derived(
+            accessor,
+            &format!("{before}\nreturn <>{{{test} ? {early} : {last}}}</>;"),
+        ),
+    )
+}
+
+/// `El` declaring `o` and its derived accessor `on`, returning a `div` whose class is `class`
+/// and whose children are `children`.
+fn classed(accessor: &str, class: &str, children: &str) -> String {
+    format!(
+        "export function App() {{\nconst [o, setO] = createSignal(false);\nconst on = () => {accessor};\nreturn <div class={{{class}}}>{children}</div>;\n}}"
+    )
+}
+
+fn consumers() -> Vec<Consumer> {
+    let cro = |name, (module, jsx): (String, String), reported, stale| Consumer {
+        name,
+        rule: CRO,
+        module,
+        jsx: Some(jsx),
+        reported,
+        stale,
+    };
+    let psc = |name, module: String, reported, stale| Consumer {
+        name,
+        rule: PSC,
+        module,
+        jsx: None,
+        reported,
+        stale,
+    };
+    let no = "<b id=\"t\" onClick={() => setB(true)}>no</b>";
+    let class = "`btn ${on() ? \"active\" : \"\"}`";
+    let button = "<button id=\"t\" onClick={() => setO(true)}>x</button>{on() ? \"y\" : \"n\"}";
+    vec![
+        // Reported: F2 proves the choice flips, the two returns render different tags.
+        cro(
+            "cro: a listener",
+            early_pair("b()", "open()", "<i>yes</i>", "", no),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: the accessor negates",
+            early_pair(
+                "!b()",
+                "open()",
+                "<i id=\"t\" onClick={() => setB(true)}>no</i>",
+                "",
+                "<b>yes</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: the test negates",
+            early_pair(
+                "b()",
+                "!open()",
+                "<i id=\"t\" onClick={() => setB(true)}>no</i>",
+                "",
+                "<b>yes</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a nested listener",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "",
+                "<b><u id=\"t\" onClick={() => setB(true)}>no</u></b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a timer",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "setTimeout(() => setB(true));",
+                "<b>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        // The fix gate's `Later`: a timer the early return's block registers (no fix).
+        cro(
+            "cro: a timer in the early return's block",
+            (
+                derived(
+                    "!b()",
+                    "if (open()) {\nsetTimeout(() => setB(true));\nreturn <p>no</p>;\n}\nreturn <section>yes</section>;",
+                ),
+                derived(
+                    "!b()",
+                    "setTimeout(() => setB(true));\nreturn <>{open() ? <p>no</p> : <section>yes</section>}</>;",
+                ),
+            ),
+            true,
+            Some(true),
+        ),
+        // Silent: F2 declines (each with its runtime).
+        cro(
+            "cro: the same truthiness written",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "",
+                "<b id=\"t\" onClick={() => setB(0)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: an ancestor writes it back",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "",
+                "<b onClick={() => setB(false)}><u id=\"t\" onClick={() => setB(true)}>no</u></b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: disabled",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "",
+                "<button id=\"t\" disabled onClick={() => setB(true)}>no</button>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: written and flushed first",
+            {
+                let (a, b) = early_pair("b()", "open()", "<i>yes</i>", "", no);
+                let first =
+                    |side: String| side.replace("const open", "setB(true);\nflush();\nconst open");
+                (first(a), first(b))
+            },
+            false,
+            Some(false),
+        ),
+        // Silent, stale: the two returns' output is not proven different (one tag), or F2
+        // does not prove a final conditional (recall).
+        cro(
+            "cro: one tag",
+            early_pair("b()", "open()", "<b>yes</b>", "", no),
+            false,
+            Some(true),
+        ),
+        // Prefer-structured-class: the class computed again after the click.
+        psc(
+            "psc: a listener",
+            classed("o()", class, button),
+            true,
+            Some(true),
+        ),
+        psc(
+            "psc: the accessor negates",
+            classed("!o()", class, button),
+            true,
+            Some(true),
+        ),
+        psc(
+            "psc: a direct child read",
+            classed(
+                "o()",
+                class,
+                "<button id=\"t\" onClick={() => setO(true)}>x</button>{o() ? \"y\" : \"n\"}",
+            ),
+            true,
+            Some(true),
+        ),
+        psc(
+            "psc: the value held",
+            classed("o()", class, &button.replace("setO(true)", "setO(false)")),
+            false,
+            Some(false),
+        ),
+        psc(
+            "psc: an ancestor writes it back",
+            classed("o()", class, button)
+                .replace("<div class", "<div onClick={() => setO(false)} class"),
+            false,
+            Some(false),
+        ),
+        // Silent, computed again: F2 counts no read in an attribute (recall).
+        psc(
+            "psc: no child read",
+            classed(
+                "o()",
+                class,
+                "<button id=\"t\" onClick={() => setO(true)}>x</button>",
+            ),
+            false,
+            Some(true),
+        ),
+    ]
+}
+
+/// How many diagnostics `rule` reports on `source`, under a DOM compile's host with the effect
+/// wrapper on (whether it hydrates not known).
+fn rule_reports(source: &str, rule: &str) -> usize {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        effect_wrapper: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(rule).expect("the rule");
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(check, Severity::Warning)],
+    )
+    .len()
+}
+
+/// A mark's value.
+fn mark<'m>(marks: &'m [String], prefix: &str) -> Option<&'m str> {
+    marks.iter().find_map(|mark| mark.strip_prefix(prefix))
+}
+
+/// Whether side A's text stayed (`no` before and after, never `yes`) in a build.
+fn held(marks: &[String]) -> bool {
+    matches!((mark(marks, "before:"), mark(marks, "after:")), (Some(before), Some(after))
+        if before == after && before.contains("no") && !before.contains("yes"))
+}
+
+/// Whether a class attribute changed between the two reads in a build.
+fn reclassed(marks: &[String]) -> bool {
+    matches!((mark(marks, "before-class:"), mark(marks, "after-class:")), (Some(before), Some(after))
+        if before != after && !before.is_empty())
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn consumers_hold_at_runtime() {
+    let consumers = consumers();
+    let mut prepared: Vec<(String, String, &str)> = Vec::new();
+    for probe in &consumers {
+        prepared.push((
+            format!("{} A", probe.name),
+            format!("{HEADER}{}", probe.module),
+            "{}",
+        ));
+        if let Some(jsx) = &probe.jsx {
+            prepared.push((format!("{} B", probe.name), format!("{HEADER}{jsx}"), "{}"));
+        }
+    }
+    // Every build: DOM, DOM hydratable rendering fresh, and the SSR hydratable build's markup
+    // hydrated; each in production and development.
+    let ran = run_with(&prepared, true);
+    let builds = |index: usize| &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut at = 0;
+    for probe in &consumers {
+        let source = &prepared[at].1;
+        let reported = rule_reports(source, probe.rule) > 0;
+        if reported != probe.reported {
+            failures.push(format!(
+                "{}: reported {reported}, declared {}",
+                probe.name, probe.reported
+            ));
+        }
+        let a = builds(at);
+        let mut verdicts = Vec::new();
+        for ran in a {
+            if ran.errors.iter().any(|error| error.starts_with("bundle")) {
+                failures.push(format!("{}: {:?}", probe.name, ran.errors));
+            }
+        }
+        if probe.jsx.is_some() {
+            let b = builds(at + 1);
+            for (a, b) in a.iter().zip(b) {
+                for (a, b) in [
+                    (&a.client, &b.client),
+                    (&a.hydrate, &b.hydrate),
+                    (&a.rehydrate, &b.rehydrate),
+                ] {
+                    verdicts.push(held(a) && flipped(b));
+                }
+            }
+            at += 2;
+        } else {
+            for ran in a {
+                for marks in [&ran.client, &ran.hydrate, &ran.rehydrate] {
+                    verdicts.push(reclassed(marks));
+                }
+            }
+            at += 1;
+        }
+        let always = verdicts.iter().all(|&stale| stale);
+        let never = verdicts.iter().all(|&stale| !stale);
+        let held = match probe.stale {
+            Some(true) => always,
+            Some(false) => never,
+            None => !always && !never,
+        };
+        if !held {
+            failures.push(format!(
+                "{}: stale {verdicts:?}, declared {:?}: {:?}",
+                probe.name,
+                probe.stale,
+                a.iter()
+                    .map(|ran| (&ran.client, &ran.hydrate, &ran.rehydrate, &ran.errors))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        if reported && !always {
+            failures.push(format!(
+                "{}: reported, and not stale in every build",
+                probe.name
+            ));
+        }
+        table.push(format!(
+            "{} | {} | reported {reported} | stale (client, hydrate, rehydrate) x (prod, dev) {verdicts:?}",
+            probe.name, probe.rule
         ));
     }
     eprintln!("{}", table.join("\n"));

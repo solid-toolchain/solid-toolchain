@@ -26,7 +26,9 @@
 //! signal provably flips its truthiness after a component's run read it, in the client build,
 //! through a listener or a timer. No rule reads it yet.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+
+use rustc_hash::FxHashMap;
 
 use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
@@ -51,6 +53,11 @@ pub(crate) struct Cells {
     completion: OnceCell<Option<Completion>>,
     /// The functions each build invokes (client, server).
     executes: [OnceCell<Executes>; 2],
+    /// Fact F2's answers, by question (`CheckCx::flips`, `CheckCx::flips_choice`): each visits
+    /// the module, so a question asked again (one signal read by many classes) is answered
+    /// once.
+    flips: RefCell<FxHashMap<(SymbolId, FnId), Option<Flip>>>,
+    choices: RefCell<FxHashMap<(SymbolId, FnId), Option<Choice>>>,
 }
 
 impl CheckCx<'_, '_> {
@@ -209,14 +216,26 @@ impl CheckCx<'_, '_> {
     /// write runs, `None` unless proven. The DOM lays out a tag unless a universal renderer may
     /// own it; `executes` is [`CheckCx::executes`] in the client build.
     pub fn flips(&self, getter: SymbolId, owner: FnId) -> Option<Flip> {
-        self.writes(|writes| writes.flips(getter, owner))
+        let cells = &self.shared.modes;
+        if let Some(&flip) = cells.flips.borrow().get(&(getter, owner)) {
+            return flip;
+        }
+        let flip = self.writes(|writes| writes.flips(getter, owner));
+        cells.flips.borrow_mut().insert((getter, owner), flip);
+        flip
     }
 
     /// [`CheckCx::flips`], and the choice of `return` the flip changes
     /// (`solid_semantic::writes::Writes::flips_choice`): the one `owner`'s first run takes, and
     /// the different one a run would take with the signal at its other literal.
     pub fn flips_choice(&self, getter: SymbolId, owner: FnId) -> Option<Choice> {
-        self.writes(|writes| writes.flips_choice(getter, owner))
+        let cells = &self.shared.modes;
+        if let Some(&choice) = cells.choices.borrow().get(&(getter, owner)) {
+            return choice;
+        }
+        let choice = self.writes(|writes| writes.flips_choice(getter, owner));
+        cells.choices.borrow_mut().insert((getter, owner), choice);
+        choice
     }
 
     /// Asks fact F2's question `ask` of this module, in the client build.
