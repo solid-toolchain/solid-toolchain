@@ -72,7 +72,19 @@
 //!   a reset, and `setN(n())` would do nothing. `untrack(() => n())` spells such a snapshot;
 //! - in a file TypeScript may check, a use in a function gets no fix when the source was
 //!   tested before the binding was declared (`if (!props.text) return null; const t =
-//!   props.text;`): the binding keeps the narrowed type, a property read in a closure does not.
+//!   props.text;`): the binding keeps the narrowed type, a property read in a closure does not;
+//! - the update the fix makes live changes only the text of a native element (#241,
+//!   [`CheckCx::update_reach`], a whitelist): the use is the whole expression of an allowed
+//!   attribute (`title`, `class`, `aria-*`, ...) or text child of an allowed native element in
+//!   the JSX the component returns, each other attribute and child of that element and each
+//!   tracked attribute of its template a literal or a read of a name nothing writes, in a
+//!   closed module (it cannot reach an element, run code because of an update, or replace a
+//!   built-in), of a calm source (the component's own props parameter's member, rendered only
+//!   by tags passing a literal, a name or a signal's call; or a signal's call; a child or
+//!   `class` needs a primitive). Anything else an update may set off (a sibling's code, a
+//!   conversion, a custom element's callback, an observer, a live property, a transition) is
+//!   not the fix's to change. A use in a function gets none: a handler, a timer or a cleanup
+//!   would read the new value, a computation would run again.
 //!
 //! **Derived functions** (eslint-plugin-solid's derived-signal area): a `const` holding a call
 //! of a derived function declared above it in the component's body (`const full = () =>
@@ -447,8 +459,9 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     }];
     let mut index: FxHashMap<SymbolId, usize> = FxHashMap::default();
     let mut constant: FxHashMap<SymbolId, bool> = FxHashMap::default();
-    // Each fix offered, where it sits: its group and place, the use, and its snapshot.
-    let mut fixes: Vec<(usize, usize, SymbolId, ReferenceId, bool)> = Vec::new();
+    // Each fix offered, where it sits: its group and place, the use, its snapshot, and where
+    // the use is stale.
+    let mut fixes: Vec<Offered> = Vec::new();
     // A snapshot whose read never changes as a whole (`Snapshot::never`: every leaf of its
     // initializer is invariant or a read of a plain signal proven never to change, `const x =
     // a()`, `const x = a() && b()` with `b` setterless; #162): it holds what the read in place
@@ -495,14 +508,32 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
                 })
         };
         if found.2.is_some() {
-            fixes.push((group, groups[group].found.len(), symbol, reference, top));
+            fixes.push(Offered {
+                group,
+                at: groups[group].found.len(),
+                symbol,
+                reference,
+                top,
+                kind,
+            });
         }
         groups[group].found.push(found);
     }
     if !fixes.is_empty() {
-        withhold_unsafe_fixes(cx, &captures, &mut groups, &fixes);
+        withhold_unsafe_fixes(cx, component, &captures, &mut groups, &fixes);
     }
     groups
+}
+
+/// A fix offered ([`withhold_unsafe_fixes`]): its group and place in it, the use, its snapshot,
+/// whether the use is at the component's top level, and where it is stale.
+struct Offered {
+    group: usize,
+    at: usize,
+    symbol: SymbolId,
+    reference: ReferenceId,
+    top: bool,
+    kind: Stale,
 }
 
 /// Takes back each fix that would not be the same program but for the read (#146, the third
@@ -524,25 +555,31 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
 ///   the read's signal or store, at any depth: `setN(start)`, `setForm((f) => { f.name = saved
 ///   })`): there the snapshot is the point (a reset), and reading the source there makes the
 ///   write a no-op. The message's advice stays; `untrack(() => n())` spells such a snapshot;
+/// - **the update the fix makes live may reach more than a native element's text** (#241): any
+///   use but one in the component's returned JSX at an inert position of a closed module, of a
+///   calm source ([`CheckCx::update_reach`]): a use in a function (a handler, a timer, a
+///   cleanup), in a computation's own code or in code a computation runs;
 /// - **TypeScript narrowed the source before the binding was declared, and the use is in a
 ///   function** (a file TypeScript may check, a member read: `if (!props.text) return null;
 ///   const t = props.text;` then `onClick={() => use(t)}`): the binding keeps the narrowed type,
 ///   the property read in a closure does not.
 fn withhold_unsafe_fixes(
     cx: &CheckCx<'_, '_>,
+    component: ComponentFn<'_, '_>,
     captures: &solid_semantic::snapshots::Captures,
     groups: &mut [Group],
-    fixes: &[(usize, usize, SymbolId, ReferenceId, bool)],
+    fixes: &[Offered],
 ) {
     // Past the depth gate: nothing is walked, no fix proven.
     if cx.depth().is_err() {
-        for &(group, at, ..) in fixes {
-            groups[group].found[at].2 = None;
+        for fix in fixes {
+            groups[fix.group].found[fix.at].2 = None;
         }
         return;
     }
     let scoping = &cx.facts.scoping;
     let calls = cx.calls();
+    let own = calls.function(component.node_id());
     let guards = cx.guards();
     let may_be_checked = cx.type_scope().may_be_checked();
     // A function's span (the module's: everything).
@@ -556,8 +593,34 @@ fn withhold_unsafe_fixes(
     };
     // Each binding's references, summed once (`Summary`): a use then costs a few lookups.
     let mut summaries: FxHashMap<SymbolId, Summary> = FxHashMap::default();
-    for &(group, at, symbol, reference, top) in fixes {
+    for &Offered {
+        group,
+        at,
+        symbol,
+        reference,
+        top,
+        kind,
+    } in fixes
+    {
         let snapshot = captures.snapshot(symbol).expect("wanted");
+        // What the update the fix makes live reaches (#241), a whitelist: a use in the JSX the
+        // component returns, at an inert position of a closed module, of a calm source. Never
+        // a use in a function (a handler reads the new value, a computation re-runs).
+        let inert = matches!(kind, Stale::Jsx)
+            && own.is_some_and(|own| {
+                let reach = cx.update_reach();
+                reach.inert(reference, own).is_some_and(|primitive| {
+                    snapshot.through.is_none()
+                        && !snapshot.derived
+                        && snapshot.member.is_none()
+                        && matches!(snapshot.source, Source::Props | Source::Signal)
+                        && reach.calm_source(scoping, own, symbol, primitive)
+                })
+            });
+        if !inert {
+            groups[group].found[at].2 = None;
+            continue;
+        }
         let Some(this) = guards.place(reference) else {
             groups[group].found[at].2 = None;
             continue;
