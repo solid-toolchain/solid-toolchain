@@ -5,6 +5,44 @@ What the rule reports, and when it fixes, is in its module documentation
 ([`listing/no-destructure.md`](listing/no-destructure.md)). This page holds what is the rule's
 alone.
 
+## Code that never runs (ruling M, #262)
+
+The report says the destructuring reads each prop once, when the component runs. That is true
+whenever it runs, so the rule is silent only where the facts prove it never does: reported
+unless the facts prove the component, or the destructuring, never runs (`CheckCx::dead`,
+research D0–D4). Then there is no report and no fix:
+
+```tsx
+<Show when={false}><C label={n()} /></Show>   // Solid's control flow, a literal condition
+{false && <C label={n()} />}                  // a path the build folds away
+const C = (props) => { return; const { label } = props; … };    // after `return`
+const C = (props) => { null.x; const { label } = props; … };    // after a certain throw
+const C = ({ label }) => …;  // rendered by no one, by a wrapper that drops its children,
+                             // in an empty `<For>`, in a function never called
+```
+
+Not "proven to run": a component handed to a router or a third-party component is rendered
+there, and requiring proof that it runs would lose those reports (97 of 168 in the corpus, all
+live). Silent only where **neither** build runs the destructuring: one the server alone runs
+(`{isServer ? <C label={n()} /> : null}`) still reads each prop once there, and Solid 2.0.4's
+server build runs a computation again when async data it read settles (`resetOwnerForRerun`),
+where `props.label` would read the settled value and the local keeps the first; one the client
+alone runs is the case the report describes.
+
+Each dead form beside its twin a token apart (`<Show when={true}>`, `if (false) return;`,
+`void null;`, a wrapper inserting `props.children`, `each={[1]}`, …) runs under Solid 2.0.4 in
+`crates/solid_equiv/tests/no_destructure.rs` (`dead_forms_never_destructure`), with the bank's
+reach markers, in the client DOM, SSR, hydratable SSR and hydration, production and
+development: the dead form's destructuring never runs, the twin's runs in every run and is
+reported.
+
+Still reported though it never runs, where no fact proves it (the bank audit's probes): a TDZ
+read before the destructuring (Vite's default build deletes it, so it may not throw), a sibling
+component that always throws (solid-refresh may register it and catch the throw in
+development), an event that is never delivered (a `disabled` button's handler), a component
+binding replaced before its render (S8), and a method the module replaces on the array that
+renders it (S9).
+
 ## Fixes withheld where an object above a local is handed on (#181)
 
 The member fix moves a read from the destructuring, which runs once when the component runs, to

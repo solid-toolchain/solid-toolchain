@@ -226,9 +226,9 @@ fn no_react_specific_props_invalid() {
 
 #[test]
 fn reactivity_invalid() {
-    let reported_here: [(usize, &str, &str); 4] = [
-        // `const { value: valueProp } = props`: destructuring props, `solid/no-destructure`'s.
-        (4, "solid/no-destructure", "{ value: valueProp }"),
+    // 4 (`const { value: valueProp } = props`, `solid/no-destructure`'s) is in an ES module that
+    // neither renders nor exports `Component`: it never runs (#262), not reported.
+    let reported_here: [(usize, &str, &str); 3] = [
         // A prop read once, then read in a memo's function: the memo tracks nothing there.
         (5, "solid/reactivity", "valueProp"),
         // A `merge` result's member read once and shown in JSX.

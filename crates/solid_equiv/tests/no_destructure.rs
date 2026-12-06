@@ -27,7 +27,7 @@
 
 use oxc_allocator::Allocator;
 use solid_diff::{Input, InputKind};
-use solid_equiv::{Backend, CaseInput, Config, run};
+use solid_equiv::{Backend, Build, CaseInput, Config, run, run_in};
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
@@ -1077,5 +1077,247 @@ fn a_value_handed_on_makes_the_fix_render_differently() {
             ));
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #262, ruling M: the rule's dead forms (`solid_check/tests/no_destructure.rs`, `DEAD_FORMS`:
+/// the same table) and their twins a token apart, each with the bank's reach markers
+/// (`bank::instrument`: `__reach_site = 1` right after the destructuring, `__reach_host = 1` at
+/// the module's end), run in the client DOM, SSR, hydratable SSR and hydration, production and
+/// development. Each dead form the rule leaves silent never reaches the site, each twin the rule
+/// reports reaches it in every run. Then the dead forms still reported, which no fact proves
+/// (their runs recorded: never, or in one build only).
+const DEAD_FORMS: &[(&str, [&str; 4], [&str; 4])] = &[
+    (
+        "PBM",
+        ["", "", "<Show when={false}>TAG</Show>", ""],
+        ["", "", "<Show when={true}>TAG</Show>", ""],
+    ),
+    (
+        "PBM",
+        ["", "", "{false && TAG}", ""],
+        ["", "", "{true && TAG}", ""],
+    ),
+    (
+        "P",
+        ["", "", "{false ? TAG : null}", ""],
+        ["", "", "{true ? TAG : null}", ""],
+    ),
+    (
+        "P",
+        [
+            "",
+            "",
+            "<Switch><Match when={false}>TAG</Match></Switch>",
+            "",
+        ],
+        [
+            "",
+            "",
+            "<Switch><Match when={true}>TAG</Match></Switch>",
+            "",
+        ],
+    ),
+    (
+        "BM",
+        ["", "return;", "TAG", ""],
+        ["", "if (false) return;", "TAG", ""],
+    ),
+    (
+        "B",
+        ["", "if (true) return null;", "TAG", ""],
+        ["", "if (false) return null;", "TAG", ""],
+    ),
+    (
+        "BM",
+        ["", "null.x;", "TAG", ""],
+        ["", "void null;", "TAG", ""],
+    ),
+    (
+        "B",
+        ["", "throw new Error(\"x\");", "TAG", ""],
+        ["", "if (false) throw new Error(\"x\");", "TAG", ""],
+    ),
+    (
+        "BM",
+        [
+            "const boom = () => { throw new Error(\"x\"); };",
+            "boom();",
+            "TAG",
+            "",
+        ],
+        [
+            "const boom = () => { if (false) throw new Error(\"x\"); };",
+            "boom();",
+            "TAG",
+            "",
+        ],
+    ),
+    ("P", ["", "", "APP_NULL", ""], ["", "", "APP_VOID", ""]),
+    (
+        "P",
+        ["", "", "TAG", "null.x;"],
+        ["", "", "TAG", "void null;"],
+    ),
+    ("PBM", ["", "", "", ""], ["", "", "TAG", ""]),
+    (
+        "PB",
+        ["const Wrap = (p) => <div />;", "", "<Wrap>TAG</Wrap>", ""],
+        [
+            "const Wrap = (p) => <div>{p.children}</div>;",
+            "",
+            "<Wrap>TAG</Wrap>",
+            "",
+        ],
+    ),
+    (
+        "PB",
+        ["", "", "<For each={[]}>{() => TAG}</For>", ""],
+        ["", "", "<For each={[1]}>{() => TAG}</For>", ""],
+    ),
+    (
+        "PB",
+        ["const make = () => TAG;", "", "", ""],
+        ["const make = () => TAG;", "", "{make()}", ""],
+    ),
+];
+
+/// The probe of [`DEAD_FORMS`] in `form`, `SITE` after the destructuring, `HOST` at the end.
+fn dead_form_probe(form: char, [module, pre, app, post]: [&str; 4]) -> String {
+    let tag = if form == 'M' {
+        "<C inbox={{ value: n() }} />"
+    } else {
+        "<C label={n()} />"
+    };
+    let component = match form {
+        'P' => "const C = ({ label }) => {\n  SITE\n  return <div>{label}</div>;\n};".to_owned(),
+        'B' => format!(
+            "const C = (props) => {{\n  {pre}\n  const {{ label }} = props;\n  SITE\n  return <div>{{label}}</div>;\n}};"
+        ),
+        _ => format!(
+            "const C = (props) => {{\n  {pre}\n  const {{ value }} = props.inbox;\n  SITE\n  return <div>{{value}}</div>;\n}};"
+        ),
+    };
+    let app = match app {
+        "APP_NULL" => {
+            "export const App = () => {\n  null.x;\n  return <main>TAG</main>;\n};".to_owned()
+        }
+        "APP_VOID" => {
+            "export const App = () => {\n  void null;\n  return <main>TAG</main>;\n};".to_owned()
+        }
+        app => format!(
+            "export const App = () => <main>{app}<button onClick={{() => setN(\"c\")}}>w</button></main>;"
+        ),
+    };
+    format!(
+        "// @ts-nocheck\nimport {{ createSignal, For, Match, Show, Switch }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst [n, setN] = createSignal(\"a\");\n{module}\n{component}\n{app}\n{post}\nHOST\n"
+    )
+    .replace("TAG", tag)
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn dead_forms_never_destructure() {
+    // (probe, reported, the site's runs per scenario: client, SSR, hydratable SSR, hydration).
+    let mut probes: Vec<(String, bool, [bool; 4])> = Vec::new();
+    for (forms, dead, twin) in DEAD_FORMS {
+        for form in forms.chars() {
+            probes.push((dead_form_probe(form, *dead), false, [false; 4]));
+            probes.push((dead_form_probe(form, *twin), true, [true; 4]));
+        }
+    }
+    // Still reported: a TDZ read before (Vite's default build deletes it), a sibling component
+    // that throws (solid-refresh may catch it), the server's alone, the client's alone.
+    let tdz = dead_form_probe('B', ["", "later;", "TAG", ""])
+        .replace("return <div>", "const later = 1;\n  return <div>");
+    let boom = dead_form_probe(
+        'P',
+        [
+            "const Boom = () => { throw new Error(\"x\"); };",
+            "",
+            "<Boom />TAG",
+            "",
+        ],
+    );
+    let server = dead_form_probe('P', ["", "", "{isServer ? TAG : null}", ""]);
+    let client = dead_form_probe('B', ["", "", "{!isServer ? TAG : null}", ""]);
+    probes.push((tdz, true, [false; 4]));
+    probes.push((boom, true, [false; 4]));
+    probes.push((server, true, [false, true, true, false]));
+    probes.push((client, true, [true, false, false, true]));
+
+    let mut failures = Vec::new();
+    for (source, reported, _) in &probes {
+        let plain = source.replace("  SITE\n", "").replace("HOST\n", "");
+        if rule(&plain).is_empty() == *reported {
+            failures.push(format!(
+                "the rule reports it: {}, the probe says {reported}\n{plain}",
+                !reported
+            ));
+        }
+    }
+    let cases: Vec<CaseInput> = probes
+        .iter()
+        .enumerate()
+        .map(|(at, (source, ..))| {
+            let marked = solid_equiv::bank::instrument(
+                &source
+                    .replace("SITE", "__reach_site = 1;")
+                    .replace("HOST", "__reach_host = 1;"),
+            );
+            pair(&format!("dead-{at}"), &marked, &marked)
+        })
+        .collect();
+    for (build, spec) in [
+        (Build::Production, "ours"),
+        (Build::Development, "ours+dev=true"),
+    ] {
+        let backend = Backend::parse(spec).unwrap();
+        let config = Config {
+            a: &backend,
+            b: &backend,
+            threads: 3,
+            save_a: None,
+            normalize_keys: false,
+            fix_check: None,
+            dump: true,
+            progress: false,
+        };
+        for ((source, _, expected), result) in probes.iter().zip(run_in(&cases, &config, build)) {
+            let logs = result.logs.as_ref().and_then(|logs| logs.as_object());
+            let Some(logs) = logs.filter(|_| result.crash.is_none()) else {
+                failures.push(format!("{build:?}: no runs ({:?})\n{source}", result.crash));
+                continue;
+            };
+            let mut runs = 0;
+            for (run, entries) in logs.iter().filter(|(run, _)| run.contains(" a:")) {
+                let reach = entries
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry.as_str()?.strip_prefix("order log reach "))
+                    .next()
+                    .unwrap_or("none");
+                let scenario = ["a:dom ", "a:ssr ", "a:ssrH ", "a:domH "]
+                    .iter()
+                    .position(|scenario| run.contains(scenario));
+                let Some(scenario) = scenario else {
+                    failures.push(format!("{build:?} {run}: an unknown run"));
+                    continue;
+                };
+                runs += 1;
+                if reach.ends_with("site=1") != expected[scenario] {
+                    failures.push(format!(
+                        "{build:?} {run}: {reach}, the probe says {}\n{source}",
+                        expected[scenario]
+                    ));
+                }
+            }
+            if runs != 5 {
+                failures.push(format!("{build:?}: {runs} runs, not 5\n{source}"));
+            }
+        }
+    }
+    eprintln!("no-destructure dead forms: {} probes", probes.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
