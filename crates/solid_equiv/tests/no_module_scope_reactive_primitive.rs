@@ -43,6 +43,7 @@ const CONST_SIGNAL: &str =
 const OBJECT_SIGNAL: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => (typeof a() === \"object\" ? \"object\" : a());";
 const APP: &str =
     "export function App(props) { return <div><Reader /><Child v={props.v} /></div>; }";
+const HELPERS: &str = "const [a, setA] = createSignal(\"none\");\nconst read = () => a();\nfunction fail() { throw new Error(\"x\"); }\nfunction pass() { return 1; }";
 
 const PROBES: &[Probe] = &[
     // Reported: each leaks.
@@ -336,13 +337,16 @@ const PROBES: &[Probe] = &[
         true,
         true,
     ),
+    // Silent since research F1 (#267): `merge(…)` before the write is a call the shared
+    // completion list does not prove returns, so the write is not proven to run. A recall loss:
+    // it leaks.
     (
         "a constant prop through a merged default",
         SIGNAL,
         "const p = merge({ v: \"default\" }, props); setA(p.v);",
         "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
         true,
-        true,
+        false,
     ),
     (
         "a value isServer chooses (not folded)",
@@ -351,6 +355,163 @@ const PROBES: &[Probe] = &[
         "export function App(props) { return <div><Reader /><Child v={isServer ? \"seen\" : \"client\"} /></div>; }",
         true,
         true,
+    ),
+    // Research F1, section S (#267): each dead form's write never runs (no leak) and is
+    // silent; its live twin leaks and is reported. S2 is `executes`' (M proves each write runs
+    // whenever the body does); the other rows M or the call graph already decided.
+    (
+        "S1 if (false)",
+        SIGNAL,
+        "if (false) setA(props.v);",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S1 after a return",
+        SIGNAL,
+        "return <p />;\n  setA(props.v);",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S1 a dead else if",
+        SIGNAL,
+        "if (true) {} else if (props.v) setA(props.v);",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S1 a live else (twin)",
+        SIGNAL,
+        "if (false) {} else setA(props.v);",
+        APP,
+        true,
+        true,
+    ),
+    (
+        "S2 a throwing helper",
+        HELPERS,
+        "try { fail(); setA(props.v); } catch {}",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S2 a returning helper (twin)",
+        HELPERS,
+        "try { pass(); setA(props.v); } catch {}",
+        APP,
+        true,
+        true,
+    ),
+    (
+        "S2 a throwing IIFE (#267)",
+        SIGNAL,
+        "try { (() => { throw 0; })(); setA(props.v); } catch {}",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S2 a returning IIFE (#267's twin)",
+        SIGNAL,
+        "try { (() => {})(); setA(props.v); } catch {}",
+        APP,
+        true,
+        true,
+    ),
+    (
+        "S2 null.x",
+        SIGNAL,
+        "try { null.x; setA(props.v); } catch {}",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S2 a bare null (twin)",
+        SIGNAL,
+        "try { null; setA(props.v); } catch {}",
+        APP,
+        true,
+        true,
+    ),
+    (
+        "S2 a temporal dead zone",
+        SIGNAL,
+        "try { late; setA(props.v); } catch {}\n  const late = 1;",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S2 initialized (twin)",
+        SIGNAL,
+        "const late = 1;\n  try { late; setA(props.v); } catch {}",
+        APP,
+        true,
+        true,
+    ),
+    (
+        "S3 a function never called",
+        SIGNAL,
+        "function never() { setA(props.v); }",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S3 a generator never iterated",
+        SIGNAL,
+        "function* rows() { setA(props.v); }\n  rows();",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S3 forEach on []",
+        SIGNAL,
+        "[].forEach(() => setA(props.v));",
+        APP,
+        false,
+        false,
+    ),
+    (
+        "S3 under <Show when={false}>",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Show when={false}><Child v={props.v} /></Show></div>; }",
+        false,
+        false,
+    ),
+    (
+        "S3 a wrapper that drops its children",
+        SIGNAL,
+        "setA(props.v);",
+        "function Wrap() { return <i />; }\nexport function App(props) { return <div><Reader /><Wrap><Child v={props.v} /></Wrap></div>; }",
+        false,
+        false,
+    ),
+    // Not a dead form in the server build: the component's output is printed inside the
+    // `<template>`, and its write runs (it leaks), reported.
+    (
+        "S3 in a <template>",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><template><Child v={props.v} /></template></div>; }",
+        true,
+        true,
+    ),
+    (
+        "S8 an alias (not followed)",
+        SIGNAL,
+        "setA(props.v);",
+        "const Alias = Child;\nexport function App(props) { return <div><Reader /><Alias v={props.v} /></div>; }",
+        true,
+        false,
     ),
 ];
 
