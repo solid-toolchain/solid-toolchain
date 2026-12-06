@@ -754,6 +754,63 @@ fn react_form() {
     );
 }
 
+/// #263, ruling M: reported unless the facts prove the element is never built
+/// (`CheckCx::dead`); the conflict where the client build never builds it, the other kinds
+/// where neither build does. Each dead form has a twin a token apart that runs, reported.
+/// `solid_equiv/tests/no_innerhtml.rs` (`dead_forms_never_build_the_sink`) runs each.
+#[test]
+fn code_that_never_runs_is_not_reported() {
+    const SINKS: [(&str, &str); 5] = [
+        ("dangerous", "<div innerHTML={props.html} />"),
+        ("dangerous", "<div prop:innerHTML={props.html} />"),
+        ("conflict", "<div innerHTML=\"<b>x</b>\"><i>kid</i></div>"),
+        ("not-html", "<div innerHTML=\"plain\" />"),
+        ("react", "<div dangerouslySetInnerHTML={{ __html: H }} />"),
+    ];
+    let kinds_in = |shape: &str, sink: &str| -> Vec<&'static str> {
+        let body = shape.replace("SINK", sink);
+        let source = format!(
+            "import {{ Show }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst H = \"<b>x</b>\";\n{body}\n"
+        );
+        reports(&JSX, &source)
+            .into_iter()
+            .map(|(kind, ..)| kind)
+            .collect()
+    };
+    let lets = |test: &str| {
+        format!(
+            "export const App = (props) => {{ let v = \"none\"; {test} v = SINK; return <main>{{v}}</main>; }};"
+        )
+    };
+    // (shape, the kinds it reports of [dangerous, `prop:` dangerous, conflict, not-html, react]).
+    let shapes: Vec<(String, [bool; 5])> = vec![
+        (lets("if (false)"), [false; 5]),
+        (lets("if (true)"), [true; 5]),
+        ("export const App = (props) => <main><Show when={false}>{SINK}</Show></main>;".into(), [false; 5]),
+        ("export const App = (props) => <main><Show when={true}>{SINK}</Show></main>;".into(), [true; 5]),
+        ("function unused(props) { return SINK; }\nexport const App = (props) => <main />;".into(), [false; 5]),
+        ("export function used(props) { return SINK; }\nexport const App = (props) => <main />;".into(), [true; 5]),
+        ("export const App = (props) => { let v = \"none\"; const f = () => { null.x; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), [false; 5]),
+        ("export const App = (props) => { let v = \"none\"; const f = () => { void null; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), [true; 5]),
+        // An empty array's callback (D4) needs `Array.prototype` intact (F4), which no module
+        // writing `innerHTML` is (markup may run code): only React's form is proven dead.
+        ("export const App = (props) => <main>{[].map(() => SINK)}</main>;".into(), [true, true, true, true, false]),
+        ("export const App = (props) => <main>{[1].map(() => SINK)}</main>;".into(), [true; 5]),
+        ("const W = (p) => <p />;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [false; 5]),
+        ("const W = (p) => <p>{p.children}</p>;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [true; 5]),
+        // Never built by the client: the conflict and `prop:innerHTML` (the browser's writes)
+        // are not reported, the rest is (the server prints it).
+        (lets("if (isServer)"), [true, false, false, true, true]),
+        (lets("if (!isServer)"), [true; 5]),
+    ];
+    for (shape, expected) in &shapes {
+        for ((kind, sink), reported) in SINKS.iter().zip(expected) {
+            let expected: &[&str] = if *reported { &[*kind] } else { &[] };
+            assert_eq!(kinds_in(shape, sink), expected, "{shape} with {sink}");
+        }
+    }
+}
+
 /// sol-pr20 (pragmas): TypeScript reads the last leading pragma, the whole name, only in line
 /// comments, before the first token (a directive prologue included).
 #[test]
