@@ -460,6 +460,34 @@ fn dead_in_server_function_modules() {
             format!("function helper() {{ void \"@a\"; }}\nconst never = () => {{ const f = async () => {{ \"use server\"; helper(); }}; }};\n{app}"),
             vec!["a D -"],
         ),
+        // The body of a server function the client alone creates: the server runs it on the
+        // client's fetch, whatever condition the creation sits under (review of #265/#266).
+        // `CheckCx::reach` keeps its own answer there (`Never` on the server: fact C).
+        (
+            "a body created under !isServer",
+            "export function App() { if (!isServer) { const f = async () => { \"use server\"; void \"@a\"; }; f(); } return <p />; }".to_owned(),
+            vec!["a D - (reach - D)"],
+        ),
+        (
+            "a nested function's body in a body created under !isServer",
+            "export function App() { if (!isServer) { const f = async () => { \"use server\"; const g = async () => { void \"@b\"; }; await g(); void \"@a\"; }; f(); } return <p />; }".to_owned(),
+            vec!["b D - (reach - D)", "a D - (reach - D)"],
+        ),
+        (
+            "twin a body created under isServer",
+            "export function App() { if (isServer) { const f = async () => { \"use server\"; void \"@a\"; }; f(); } return <p />; }".to_owned(),
+            vec!["a D - (reach D -)"],
+        ),
+        (
+            "twin a body created in neither build",
+            "export function App() { if (false) { const f = async () => { \"use server\"; void \"@a\"; }; f(); } return <p />; }".to_owned(),
+            vec!["a D D (reach D D)"],
+        ),
+        (
+            "twin a body created only in a function nothing calls",
+            format!("const never = () => {{ if (!isServer) {{ const f = async () => {{ \"use server\"; void \"@a\"; }}; f(); }} }};\n{app}"),
+            vec!["a D D (reach - D)"],
+        ),
         (
             "twin a module-level directive (not read)",
             "\"use server\";\nconst never = () => { void \"@a\"; };\nexport async function load() { return 1; }".to_owned(),

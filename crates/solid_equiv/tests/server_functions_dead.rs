@@ -398,3 +398,49 @@ fn dead_forms_never_run_and_their_twins_do() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `CheckCx::dead` in a server function's body (the review's probe, `solid_check`'s `dead`
+/// rows): created by the client alone (`if (!isServer)`), the server still runs the body, on the
+/// client's fetch; created in neither build, only the registry's own call (what a request with
+/// its id runs: ruling R) does. `count()` on the server: the runner's registry call, then each
+/// fetch.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_body_the_client_alone_creates_runs_on_the_server() {
+    let module = |condition: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ isServer }} from \"@solidjs/web\";\nlet hits = 0;\nexport async function run() {{ if ({condition}) {{ const f = async () => {{ \"use server\"; hits++; return 1; }}; await f(); }} return \"done\"; }}\nexport function count() {{ return hits; }}\n"
+        )
+    };
+    let probes = [("!isServer", "value:2"), ("false", "value:1")];
+    let mut cases = Vec::new();
+    for (condition, _) in probes {
+        for env in ["production", "development"] {
+            let source = module(condition);
+            cases.push(serde_json::json!({
+                "key": format!("{condition} ({env})"),
+                "server": compile(&source, "server", env),
+                "client": compile(&source, "client", env),
+                "call": "run",
+                "args": [],
+                "caller": "count",
+                "env": env,
+            }));
+        }
+    }
+    let results = run(&cases);
+    let mut failures = Vec::new();
+    for (result, (_, expected)) in results
+        .iter()
+        .zip(probes.iter().flat_map(|probe| [probe, probe]))
+    {
+        let key = result["key"].as_str().unwrap_or("");
+        assert!(result["error"].is_null(), "{key}: {}", result["error"]);
+        let hits = result["serverCaller"].as_str().unwrap_or("");
+        println!("{key}: server count {hits}, client {}", result["client"]);
+        if hits != *expected {
+            failures.push(format!("{key}: server count {hits}, expected {expected}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
