@@ -91,6 +91,13 @@
 //! - **The built-ins** (`Array.prototype.map`, `globalThis.*`, `Object.entries`) can be
 //!   replaced: a member read or a global lookup is never pure, whatever it names.
 //!
+//! # Completes normally, whatever runs
+//!
+//! [`Oracle::completes`] asks a looser question (research F1): from a function's entry to a
+//! point, does every evaluation complete normally, user code included where it is proven to
+//! return (a module function whose own code completes, Solid's primitives with literal
+//! arguments)? Its list and its per-module record ([`Completion`]) are in `effects/completes.rs`.
+//!
 //! # Cost
 //!
 //! One walk of the asked range, in evaluation order, that stops at the first evaluation not
@@ -113,6 +120,9 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::modes::{MAX_DEPTH, Run};
+
+mod completes;
+pub use completes::{Completes, Completion, DEEPEST, Upto, Via, before, plain_object};
 
 /// What evaluating a range does (module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
