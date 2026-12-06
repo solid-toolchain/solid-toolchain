@@ -30,8 +30,9 @@
 //! a value the runtime encodes (`solid_semantic::serializable`: literals, operator results and
 //! array and object literals of those; no method, getter, setter, function, call, member or
 //! unknown binding), where an identifier is accepted only as a parameter of the site that the
-//! module cannot have changed: a plain binding with no default, of a function that reads no
-//! `arguments`, never written or redeclared, no `with` in the body, and every reference to it
+//! module cannot have changed: in a strict module (no sloppy `f.arguments`) with no direct
+//! `eval`, a plain binding with no default, of a function that reads no `arguments`, never
+//! written or redeclared, and every reference to it
 //! either a part of a returned value or an operand of a primitive operator or a test (a binary
 //! operator but `instanceof`, a unary operator, an untagged template, the test of an `if`, a
 //! loop, a `switch` or a `? :`, a discarded expression statement, through parentheses,
@@ -114,6 +115,12 @@ impl Check for RequireAsyncServerFunction {
                 sites,
                 scoping: &cx.facts.scoping,
                 arguments: cx.reads_arguments(),
+                closable: cx.module.program.source_type.is_strict()
+                    && !cx
+                        .facts
+                        .scoping
+                        .root_unresolved_references()
+                        .contains_key("eval"),
                 uncontextual: None,
                 frame: None,
                 heads: Vec::new(),
@@ -145,8 +152,6 @@ struct Frame {
     /// References to those read where they neither alias nor change: a part of a returned
     /// value, an operand of a primitive operator, a test, a discarded value.
     inert: FxHashSet<ReferenceId>,
-    /// A `with` in the body: a name in it may be a member of any object.
-    with: bool,
 }
 
 impl Frame {
@@ -167,11 +172,10 @@ impl Frame {
     }
 
     /// Whether the module cannot have changed the returned parameters: each never written nor
-    /// redeclared, every reference inert, no `with`.
+    /// redeclared, every reference inert.
     fn closed(&self, scoping: &Scoping) -> bool {
         self.returned.is_empty()
-            || !self.with
-                && self.returned.iter().all(|&symbol| {
+            || self.returned.iter().all(|&symbol| {
                     scoping.symbol_redeclarations(symbol).is_empty()
                         && scoping
                             .get_resolved_reference_ids(symbol)
@@ -192,6 +196,10 @@ struct Find<'s> {
     scoping: &'s Scoping,
     /// The `function`s that read their `arguments` (`CheckCx::reads_arguments`).
     arguments: &'s FxHashSet<ScopeId>,
+    /// Whether a parameter can be closed at all: strict code (a sloppy function's
+    /// `f.arguments` lets any callee change it, `with` turns a name into a member) and no direct
+    /// `eval` (which may name it).
+    closable: bool,
     /// The function a variable declarator initializes directly, with no declarator type.
     uncontextual: Option<NodeId>,
     frame: Option<Frame>,
@@ -228,7 +236,9 @@ impl Find<'_> {
         own_arguments: Option<ScopeId>,
         body: &FunctionBody<'_>,
     ) {
-        let params = if own_arguments.is_some_and(|scope| self.arguments.contains(&scope)) {
+        let params = if !self.closable
+            || own_arguments.is_some_and(|scope| self.arguments.contains(&scope))
+        {
             FxHashSet::default()
         } else {
             params
@@ -249,7 +259,6 @@ impl Find<'_> {
             params,
             returned: FxHashSet::default(),
             inert: FxHashSet::default(),
-            with: false,
         });
         self.visit_function_body(body);
         if let Some(frame) = self.frame.take()
@@ -462,11 +471,6 @@ impl<'a> Visit<'a> for Find<'_> {
                 Statement::SwitchStatement(statement) => self.inert(&statement.discriminant),
                 // A value discarded.
                 Statement::ExpressionStatement(statement) => self.inert(&statement.expression),
-                Statement::WithStatement(_) => {
-                    if let Some(frame) = &mut self.frame {
-                        frame.with = true;
-                    }
-                }
                 _ => {}
             }
         }

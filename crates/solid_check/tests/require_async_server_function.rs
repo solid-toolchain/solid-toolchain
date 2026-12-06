@@ -201,13 +201,24 @@ fn parameters_the_module_cannot_change() {
     ] {
         assert_none(RULE, source);
     }
-    // `with` (a classic script): a name in it may be a member of any object.
-    let source = "function f(x) { \"use server\"; with (o) { m = () => 1; } return [x]; }";
-    assert!(
-        check_in(RULE, source, false, SourceType::cjs()).is_empty(),
-        "{source}"
+    // A direct `eval` may name it.
+    assert_none(
+        RULE,
+        "export function f(x: any) { \"use server\"; eval(\"x.m = () => 1\"); return [x]; }",
     );
-    let source = "function f(x) { \"use server\"; { m = () => 1; } return [x]; }";
+    // A classic script: a sloppy function's `f.arguments` lets any callee change it, and `with`
+    // turns a name into a member.
+    for source in [
+        "function f(x) { \"use server\"; helper(); return [x]; }\nfunction helper() { f.arguments[0].m = () => 1; }",
+        "function f(x) { \"use server\"; with (o) { m = () => 1; } return [x]; }",
+        "function f(x) { \"use server\"; return [x]; }",
+    ] {
+        assert!(
+            check_in(RULE, source, false, SourceType::cjs()).is_empty(),
+            "{source}"
+        );
+    }
+    let source = "function f() { \"use server\"; return [1]; }";
     assert_eq!(check_in(RULE, source, false, SourceType::cjs()).len(), 1);
 }
 

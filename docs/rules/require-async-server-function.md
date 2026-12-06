@@ -60,8 +60,9 @@ configured, as the table shows, so the message makes no claim about the server's
     and a value that qualifies;
   - `&&`, `||`, `??`, `? :` and `,` over values of these kinds;
   - inside an array or object literal, a parameter of the function that the module cannot have
-    changed. It must be a plain binding with no default, of a function that does not read
-    `arguments`, never written or redeclared, with no `with` in the body. Every reference to
+    changed. The module must be strict (a sloppy function's `f.arguments` lets any callee
+    change it) with no direct `eval`. The parameter must be a plain binding with no default, of
+    a function that does not read `arguments`, never written or redeclared. Every reference to
     it must be a part of a returned value or an operand of a primitive operator or a test: a
     binary operator but `instanceof`, a unary operator, an untagged template, the test of an
     `if`, a loop, a `switch` or a `? :`, or a discarded expression statement. A client call's

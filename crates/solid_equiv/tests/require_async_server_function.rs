@@ -185,6 +185,11 @@ fn probes() -> Vec<Probe> {
             Some("[{}]"),
         ),
         rejects(
+            "a parameter changed by a direct eval",
+            "export function f(x: any) { \"use server\"; eval(\"x.m = () => 1\"); return [x]; }",
+            Some("[{}]"),
+        ),
+        rejects(
             "a parameter's default",
             "export function f(n: number, x = () => n) { \"use server\"; return [x]; }",
             None,
