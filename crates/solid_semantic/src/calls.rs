@@ -113,7 +113,8 @@
 //!   the instance's `constructor`, or a `new.target` its body captures, hands it back), as does
 //!   every class, method and generator or `async` function ([`Escape::Deferred`]: its body runs
 //!   when its iterator or promise resumes, wherever that is).
-//! - **Rendered `Written`**: a tag (`<Row />`, an ASCII capital, `_` or `$` first, as Solid's
+//! - **Rendered `Written`**: a tag (`<Row />`, or `<Row>…</Row>`, whose closing tag is part of
+//!   its element: one site, no use; an ASCII capital, `_` or `$` first, as Solid's
 //!   compiler requires) naming the function's own binding (a function declaration or a
 //!   `const`, never reassigned; not a `let`, a `var` or an alias: those escape), when the host attests Solid's JSX transform ([`Host::solid_jsx`]:
 //!   no `@jsx…` pragma in the file but `@jsxImportSource @solidjs/web`, no alias of
@@ -1940,7 +1941,9 @@ impl Calls {
     ///   `tick.prototype`'s `constructor` holds it).
     ///
     /// A lowercase JSX tag (`<tick />`) is no use: every JSX transform makes it a native element
-    /// named by the string, not a read of the binding (scoping holds no reference for it).
+    /// named by the string, not a read of the binding (scoping holds no reference for it). A
+    /// closing tag is no use either, but scoping holds a reference for it: `<Kid>…</Kid>` has
+    /// two references and one use, and no sole use.
     /// What the receiver does with the function is the reader's question. Constant time, but
     /// for the binding's reference list.
     pub fn sole_use(&self, scoping: &Scoping, id: FnId) -> Option<NodeId> {
@@ -5115,6 +5118,13 @@ impl<'a> Visit<'a> for Walk<'_> {
         }
         walk::walk_export_default_declaration(self, export);
     }
+
+    /// A closing tag names the element its opening tag already counted (`<Kid>…</Kid>`, its
+    /// member chain's root for `<NS.Kid>…</NS.Kid>`): the compiler emits one component call, or
+    /// one element, per element, and reads nothing at the closing tag. Scoping still holds a
+    /// reference there, so a reader comparing [`Calls::uses`] with the reference list sees one
+    /// more reference than uses (and declines).
+    fn visit_jsx_closing_element(&mut self, _: &JSXClosingElement<'a>) {}
 
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         match &element.name {

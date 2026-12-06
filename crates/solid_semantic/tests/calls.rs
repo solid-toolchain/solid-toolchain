@@ -4519,3 +4519,114 @@ export function App() {
     reversed.reverse();
     assert_eq!(forward, reversed);
 }
+
+/// The uses `calls` records for every binding named `name`, in declaration order.
+fn uses_named(f: &Facts, name: &str) -> Vec<Vec<UseKind>> {
+    f.scoping
+        .symbol_ids()
+        .filter(|&symbol| f.scoping.symbol_name(symbol) == name)
+        .map(|symbol| f.calls.uses(symbol).iter().map(|(_, used)| used.kind).collect())
+        .collect()
+}
+
+/// A closing tag names the element its opening tag counted: `<Kid>…</Kid>` is one render
+/// site, not a render plus an escaping read, so a component given children is rendered only
+/// where its tags are written (the compiler emits one `createComponent(Kid, …)` per element).
+#[test]
+fn a_closing_tag_is_part_of_its_element() {
+    let f = facts(
+        r#"function Kid(props) { return <i>{props.children}</i>; }
+function Bare() { return <i />; }
+export function App() {
+  return <div><Kid>text</Kid><Kid><b /></Kid><Bare /></div>;
+}"#,
+    );
+    for name in ["Kid", "Bare"] {
+        let id = f.bound(name);
+        assert_eq!(f.calls.rendered(id), Rendered::Written, "{name}");
+        assert_eq!(f.calls.get(id).escape, None, "{name}");
+    }
+    assert_eq!(f.calls.sites(f.bound("Kid")).len(), 2);
+    let tag = UseKind::Tag { component: true };
+    assert_eq!(uses_named(&f, "Kid"), [vec![tag, tag]]);
+    // Scoping still holds the closing tags' references: one reference per use no longer holds,
+    // and `sole_use` declines.
+    assert_eq!(
+        f.scoping.get_resolved_reference_ids(f.symbol("Kid")).len(),
+        4
+    );
+    assert_eq!(f.calls.sole_use(&f.scoping, f.bound("Kid")), None);
+}
+
+/// Nested elements of the same component: each element is one site, its closing tag none.
+#[test]
+fn nested_same_name_elements_are_one_site_each() {
+    let f = facts(
+        r#"function Kid(props) { return <i>{props.children}</i>; }
+export function App() {
+  return <Kid><Kid><Kid /></Kid></Kid>;
+}"#,
+    );
+    let id = f.bound("Kid");
+    assert_eq!(f.calls.rendered(id), Rendered::Written);
+    assert_eq!(f.calls.get(id).escape, None);
+    assert_eq!(f.calls.sites(id).len(), 3);
+    assert_eq!(uses_named(&f, "Kid")[0].len(), 3);
+}
+
+/// A name shadowed inside the children: the inner element's closing tag is the inner
+/// binding's, and neither binding gains a use from it.
+#[test]
+fn a_closing_tag_under_a_shadowing_binding() {
+    let f = facts(
+        r#"function Kid(props) { return <i>{props.children}</i>; }
+function Other(props) { return <b>{props.children}</b>; }
+export function App() {
+  return <Kid>{((Kid) => <Kid>x</Kid>)(Other)}</Kid>;
+}"#,
+    );
+    let outer = f.bound("Kid");
+    assert_eq!(f.calls.rendered(outer), Rendered::Written);
+    assert_eq!(f.calls.get(outer).escape, None);
+    assert_eq!(f.calls.sites(outer).len(), 1);
+    let tag = UseKind::Tag { component: true };
+    assert_eq!(uses_named(&f, "Kid"), [vec![tag], vec![tag]]);
+    // `Other` is passed on, and renders through the parameter: it escapes.
+    assert_eq!(f.calls.rendered(f.bound("Other")), Rendered::Unknown);
+}
+
+/// A member tag (`<NS.Kid>…</NS.Kid>`): its root is read once, at the opening tag (as a
+/// member chain whose value is handed on); the closing tag adds no plain read of `NS`.
+#[test]
+fn a_closing_member_tag_reads_nothing() {
+    for (source, uses) in [
+        ("const NS = {}; <NS.Kid>x</NS.Kid>;", 1),
+        ("const NS = {}; <NS.Kid />;", 1),
+        ("const NS = {}; <NS.A.Kid>x</NS.A.Kid>;", 1),
+        ("const NS = {}; <NS.Kid><NS.Kid>x</NS.Kid></NS.Kid>;", 2),
+    ] {
+        let f = facts(source);
+        let kinds = &uses_named(&f, "NS")[0];
+        assert_eq!(kinds.len(), uses, "{source}");
+        assert!(
+            kinds.iter().all(|kind| *kind == UseKind::MemberEscape),
+            "{source}: {kinds:?}"
+        );
+    }
+}
+
+/// Lowercase, namespaced and fragment closing tags hold no reference: nothing to classify,
+/// and a local binding of the same name gains no use.
+#[test]
+fn closing_tags_without_references() {
+    let f = facts(
+        r#"function kid() { return 1; }
+function Kid() { return <i />; }
+export function App() {
+  return <><kid>x</kid><svg:g>y</svg:g><Kid /></>;
+}"#,
+    );
+    assert!(uses_named(&f, "kid")[0].is_empty());
+    assert_eq!(f.calls.rendered(f.bound("kid")), Rendered::Unused);
+    assert_eq!(f.calls.rendered(f.bound("Kid")), Rendered::Written);
+}
