@@ -15,14 +15,21 @@ import { createStore } from "solid-js";
 const [state, setState] = createStore({ count: 0, flag: true });
 
 setTimeout(() => { state.count = 0; }, 100);                 // reported in the client build
-queueMicrotask(() => { delete state.flag; });                // reported in the client build
+queueMicrotask(() => { delete state.flag; });                // silent: a microtask (#83)
 
 setTimeout(() => setState((s) => { s.count++; }));           // fine: the draft
 setTimeout(() => setState(() => { state.count++; }));        // fine: inside the setter
 setTimeout(() => { state.user.name = "b"; });                // silent: below the root
+const tick = () => { state.count = 1; };
+setTimeout(tick);                                            // silent here: a second registration
+setTimeout(function again() { state.count = 2; });           // silent: `again` may hand itself on
 setTimeout(() => helper());                                  // silent: helper may run anywhere
 <button onClick={() => state.count++} />;                    // silent: a dispatch may be synchronous
 ```
+
+Only the first registration of a module (or of a component's body) is reported: reading a
+global timer is not in executes' list of steps that complete, so what follows it may not run
+(research F1).
 
 ## What decides a report
 
@@ -44,13 +51,45 @@ setTimeout(() => helper());                                  // silent: helper m
   of that binding itself, one level deep. The root is always the proxy (a shallow store's
   too); below it a value may be raw (`{ shallow: true }`, a `Date`, `markRaw`), where a write
   works, so deeper paths are not reported.
-- **No setter can be open**: the write is in the own code of a timer's callback written in
-  place (`Scheduled::Timer`: `setTimeout`, `setInterval`, `requestAnimationFrame`,
-  `requestIdleCallback`, `queueMicrotask`; `Calls::runs`) that no site of the module calls
-  (`Calls::sites` empty), not `async` nor a generator, in a module that writes none of those
-  globals and names no global object (`globalThis`, `window`, `self`, `global`, `frames`,
-  `top`): a replaced timer (`globalThis.setTimeout = fn => fn()`) may run the callback
-  synchronously inside a setter.
+- **No setter can be open**: the write is in the own code of a global timer's callback, of a
+  registration the rule reads, in a module that may neither replace nor cancel a timer.
+  - **The registration**: `setTimeout(cb)`, `setTimeout(cb, 10)`, `setInterval(cb, 10)`, a whole
+    expression statement directly in its function's body or the module's; not optional; the
+    timer an unshadowed global (not a local, a parameter, a hoisted `var` or `function`, an
+    import); the delay, if any, a number literal up to 2^31 - 1 (past it the host wraps it).
+    `requestAnimationFrame` (a worker lacks it) and `requestIdleCallback` (Safari lacks it) are
+    not read: reading either may throw.
+  - **The callback**: written in place, or (fact C4, #83) a `const` function used nowhere but
+    as that registration's first argument, declared before it in the same function (no
+    temporal dead zone). Nothing of the module calls it (`Calls::sites` empty), not `async` nor
+    a generator, and never a function that may reach itself (`Calls::reaches_itself`): a named
+    function expression, whose own code may hand it to a setter by its name
+    (`setState(() => tick())`), or a function expression in a module that reads `arguments`.
+  - **Executes** (research F1, `Needs::executes`): the write is proven to run in the client
+    build. The rule vouches its registrations to executes (`CheckCx::vouch_invoked`): a
+    callback counts as invoked where its registration runs, from a function executes proves
+    invoked (the module body, an exported component once the module completes, a local
+    component it renders, a memo's compute function), with nothing before it that may complete
+    abruptly, outside loops and `catch` clauses; then the write must run in the callback's own
+    code, with nothing before it there that may complete abruptly.
+  - **The declines**, each silencing the whole rule in the module (a replaced timer may run the
+    callback synchronously inside a setter, or never; a cancelled one never runs it): a member,
+    key or string naming a timer or a canceller (`setTimeout`, `setInterval`,
+    `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`, `setImmediate`,
+    `clearTimeout`, `clearInterval`, `cancelAnimationFrame`, `cancelIdleCallback`,
+    `clearImmediate`), whatever the receiver; a write to such a global; any read of a
+    canceller; a key the module computes (`w[k]`, `{ [k]: c } = w`), but on a store's proxy; a
+    way to the global object or to code in a string (`globalThis`, `window`, `self`, `global`,
+    `frames`, `top`, `parent`, `opener`, `defaultView`, `Function`, `eval`, `Reflect`,
+    `.constructor`); `assign`, `defineProperty`, `defineProperties`, `setPrototypeOf`,
+    `getOwnPropertyDescriptor(s)`, `values`, `entries`; markup, a script's text or an inline
+    handler (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `srcdoc`,
+    `createContextualFragment`, `setHTMLUnsafe`, `write`, `writeln`, `setAttribute`,
+    `textContent`, `innerText`, `text`, `createElement`, a string mentioning `script`, a JSX
+    `on…` attribute given a string, `import()`).
+  - **The premise** left is main's, named by the owner: a timer the module does not replace is
+    the host's own, and runs its callback (another module may replace or cancel it; nothing
+    here can tell).
 
   A setter's callback, a projection's function, a draft parameter, and every helper a callback
   may call are never these: **the draft write stays silent**.
@@ -72,10 +111,21 @@ reported. `solid_equiv/tests/store_writes.rs` runs both.
 
 Deeper paths (`state.user.name = 1`, `state.list.push(1)`), aliases (`const s = state`),
 `Object.assign`/`Reflect.set`/destructuring targets, `as` casts on the receiver, every event
-handler, a root that is not a fresh literal, timers in a module that may replace them, every
-compile host's module, functions a timer calls, nested callbacks, effects, cleanups, component bodies, the
-module body, timers outside a known client build, a store reached through props or an import,
-and every write in a checked file with no type layer. Listed in the rule's follow-up issue.
+handler, a root that is not a fresh literal, every compile host's module, functions a timer
+calls (but a `const` passed by name only to it), named function expressions, nested callbacks,
+microtasks, effects, cleanups, component bodies, the module body, timers outside a known client
+build, a store reached through props or an import, and every write in a checked file with no
+type layer.
+
+With executes (research F1): a registration after another one, or after anything else not in
+`completes`' list (a call, a member read, a store created without its setter destructured,
+`createOptimisticStore`, `createProjection`, a derived or optioned `createStore`); in a
+function executes does not prove invoked (an event handler, `onMount`, an exported function that
+is not component-shaped, a component of a module that may throw first); a second write in the
+same callback (a store write is a proxy's trap); `requestAnimationFrame` and
+`requestIdleCallback`; a registration not written as a whole statement (`const id =
+setTimeout(…)`), or with a delay that is not a number literal; and every module the declines
+silence.
 
 ## Evidence
 
@@ -86,3 +136,8 @@ and every write in a checked file with no type layer. Listed in the rule's follo
 - `crates/solid_equiv/tests/store_writes.rs` (Node, `--include-ignored`): every reported shape
   ignored by Solid 2.0.4 in development (with its warning) and production, and the silent
   shapes' writes landing.
+- `crates/solid_equiv/tests/store_writes_timers.rs` (Node, `--include-ignored`): the C4 review's
+  40 probes and the revival's self-review: every report a write the runtime ignored, so every
+  write that never ran or landed silent.
+- `crates/solid_check/tests/dead_paths.rs`: every reporting literal of the rule's tests, each
+  reported statement moved where it never runs, silent.
