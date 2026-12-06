@@ -1678,6 +1678,11 @@ pub struct Calls {
     setters: FxHashMap<SymbolId, SymbolId>,
     /// Each alias's end of chain.
     canonical: FxHashMap<SymbolId, SymbolId>,
+    /// The bindings each function literal is written into, by `FnId` ([`Calls::sole_use`]):
+    /// the `const` declarator's (none elsewhere: an argument, a `let`, a `using`, whose scope's
+    /// end calls the value's `Symbol.dispose` with it as `this`), then its own name's (a
+    /// declaration's, or a named expression's inner name). Empty in an opaque module.
+    holders: Vec<[Option<SymbolId>; 2]>,
     uses: Vec<(SymbolId, Use)>,
     /// Offsets into `uses` by symbol index.
     uses_at: Vec<u32>,
@@ -1771,6 +1776,7 @@ impl Calls {
             sealing: None,
             members: Vec::new(),
             classes: Vec::new(),
+            declaring: VariableDeclarationKind::Var,
         };
         walk.visit_program(program);
         walk.finish()
@@ -1891,6 +1897,93 @@ impl Calls {
             (Some(&start), Some(&end)) => &self.uses[start as usize..end as usize],
             _ => &[],
         }
+    }
+
+    /// The only value use of function `id`, as the node of the one reference that reads it
+    /// (`setTimeout(tick)`'s `tick`, `<div onClick={h} />`'s `h`), when that is proven: `id` is
+    /// a plain `const` declarator's arrow or function expression, or a function declaration
+    /// (plain: one declaration, no write; [`Calls::bound`]), and the module reads it nowhere
+    /// else. `None` otherwise, and whenever a use may be unaccounted:
+    ///
+    /// - any second reference to the binding (counted from `scoping`, type positions included,
+    ///   and checked against [`Calls::uses`]): a read, `typeof`, `export`, `export default`, a
+    ///   re-export, a shorthand property, a destructuring default, a call before the
+    ///   declaration hoisting allows; any reference to a named expression's inner name (it
+    ///   reads itself);
+    /// - an opaque module (`eval`, `with`, a classic script), or one that reads `arguments`
+    ///   anywhere (a bundle that drops strict mode lets `arguments.callee` read the function);
+    /// - a module whose JSX Solid's transform does not compile ([`Calls::solid_jsx`]: a `@jsx` or
+    ///   `@jsxFrag` pragma, or a host that does not attest it): a classic transform calls its
+    ///   factory, and passes its fragment, at every element, with no reference there;
+    /// - an `async` function or a generator: its body runs wherever its promise or iterator is
+    ///   resumed, not at the one use;
+    /// - a `let`, a `var`, a `using` (its scope's end calls `tick[Symbol.dispose]` with `tick`
+    ///   as `this`), a parameter, a redeclared or reassigned binding, a method, getter or
+    ///   setter, an imported function (no `FnId` of this module), a literal written in place;
+    /// - one use that is not a hand-off to one receiver written there (a callee, an argument, a
+    ///   JSX attribute or tag, `typeof`): an alias (`const g = tick`, whose own uses are further
+    ///   uses), an export, a stored, returned or spread value (`{ tick }`, `[tick]`: whoever
+    ///   reads it back, a method's `this.m` included, uses it unseen), `new` (the instance's
+    ///   `constructor` and `new.target` hold it), or a member of it (`tick.call`, `tick.name`: a
+    ///   replaceable `Function.prototype` getter or method receives it as `this`, and
+    ///   `tick.prototype`'s `constructor` holds it).
+    ///
+    /// A lowercase JSX tag (`<tick />`) is no use: every JSX transform makes it a native element
+    /// named by the string, not a read of the binding (scoping holds no reference for it).
+    /// What the receiver does with the function is the reader's question. Constant time, but
+    /// for the binding's reference list.
+    pub fn sole_use(&self, scoping: &Scoping, id: FnId) -> Option<NodeId> {
+        let function = self.functions.get(id.index())?;
+        let &[placed, own] = self.holders.get(id.index())?;
+        // Another JSX transform (a `@jsx` pragma, a host without Solid's) calls its factory, and
+        // hands `@jsxFrag`'s value on, at sites that hold no reference. An `async` function or a
+        // generator (`deferred`) runs its body wherever its promise or iterator resumes.
+        if self.opaque
+            || !self.solid_jsx
+            || function.deferred
+            || function.kind != FunctionKind::Function
+            || scoping
+                .root_unresolved_references()
+                .contains_key("arguments")
+        {
+            return None;
+        }
+        // The binding that holds it, and the inner name only its own body sees.
+        let (binding, inner) = if function.hoisted {
+            (own?, None)
+        } else {
+            (placed?, own)
+        };
+        let unread = |symbol: SymbolId| {
+            scoping.get_resolved_reference_ids(symbol).is_empty() && self.uses(symbol).is_empty()
+        };
+        if self.bindings.get(&binding) != Some(&id) || !inner.is_none_or(unread) {
+            return None;
+        }
+        // One use, and it is the one reference (an export of a declaration is a use without a
+        // reference: rejected by its kind).
+        let [(_, used)] = self.uses(binding) else {
+            return None;
+        };
+        let &[reference] = scoping.get_resolved_reference_ids(binding) else {
+            return None;
+        };
+        let handed_on = match used.kind {
+            // Constructed: the only escape such a function can have had by now.
+            UseKind::Call { .. } => function.escape.is_some(),
+            UseKind::Argument { .. }
+            | UseKind::JsxAttribute
+            | UseKind::Tag { .. }
+            | UseKind::Typeof => false,
+            UseKind::Alias(_)
+            | UseKind::Other
+            | UseKind::Export
+            | UseKind::Write
+            | UseKind::Member { .. }
+            | UseKind::MemberEscape
+            | UseKind::MethodCall => true,
+        };
+        (!handed_on).then(|| scoping.get_reference(reference).node_id())
     }
 
     /// Whether the host attests its bundler ([`Host::bundled`]): the premise of every answer
@@ -2700,6 +2793,8 @@ struct Declarator {
     /// Inside a `try` block: a statement before it may throw and resume after the `try`, where
     /// a `var` it declares is still `undefined` (a `let` or `const` is out of scope there).
     tried: bool,
+    /// A `const` (not `let`, `var` nor `using`, which scoping also flags as constant).
+    constant: bool,
 }
 
 /// The control flow around the walk's position, in its function.
@@ -2855,6 +2950,8 @@ struct Walk<'s> {
     /// static block or static initializer, no computed key, no decorator, no `extends`), and
     /// their binding.
     classes: Vec<(FnId, SymbolId)>,
+    /// The kind of the variable declaration whose declarators the walk is in.
+    declaring: VariableDeclarationKind,
 }
 
 /// What the walk found that may hold a function nothing runs ([`Calls::dormant`]).
@@ -4407,12 +4504,19 @@ impl<'a> Visit<'a> for Walk<'_> {
         walk::walk_with_statement(self, statement);
     }
 
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let outer = std::mem::replace(&mut self.declaring, declaration.kind);
+        walk::walk_variable_declaration(self, declaration);
+        self.declaring = outer;
+    }
+
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         let at = Declarator {
             end: declarator.span.end,
             function: self.from(),
             certain: self.flow.certain() && self.flow.switches == 0,
             tried: self.flow.tries > 0,
+            constant: self.declaring == VariableDeclarationKind::Const,
         };
         for id in declarator.id.get_binding_identifiers() {
             if let Some(symbol) = id.symbol_id.get() {
@@ -6347,6 +6451,23 @@ impl Walk<'_> {
             kinds: std::sync::OnceLock::new(),
             setters,
             canonical: canonical_of,
+            holders: if opaque {
+                Vec::new()
+            } else {
+                let bound = |pending: Option<Pending>| match pending {
+                    Some(Pending::Bound(symbol)) => Some(symbol),
+                    _ => None,
+                };
+                let constant = |symbol: &SymbolId| {
+                    declarators
+                        .get(symbol)
+                        .is_some_and(|declarator| declarator.constant)
+                };
+                self.roles
+                    .iter()
+                    .map(|&[placed, own]| [bound(placed).filter(constant), bound(own)])
+                    .collect()
+            },
             uses,
             uses_at,
             primitives,

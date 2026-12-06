@@ -24,7 +24,7 @@
 #![cfg(feature = "harness")]
 
 use oxc_allocator::Allocator;
-use solid_check::types::TypeScope;
+use solid_check::types::{Answer, TypeScope};
 use solid_diff::{Input, InputKind};
 use solid_equiv::{Backend, CaseInput, Config, run};
 use solid_html::namespace::Namespace;
@@ -950,6 +950,87 @@ const Inner = () => <Link to={`${"javascript:"}void(0)`} />;"#,
     ),
 ];
 
+/// Probes run as a `.tsx` TypeScript checks (no pragma), with a type layer that answers that
+/// TypeScript reports nothing (#244): a value is judged as its own text says, through the local
+/// `const`s it is read from, and nothing else. The dead paths (S1) must stay silent; a value
+/// read through another declaration is a documented miss.
+const CHECKED: &[Probe] = &[
+    probe(
+        r#"const U = "javascript:void(0)"; const Inner = () => <a href={U}>x</a>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"function Inner() { const U: string = "javascript:void(0)"; return <a href={U}>x</a>; }"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const U = `javascript:${"void(0)"}` as const; const Inner = () => <a href={U}>x</a>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => <a href={U}>x</a>; const U = "javascript:void(0)";"#,
+        Reported(1),
+    ),
+    probe(
+        r#"let on = true; const U = "javascript:void(0)"; const Inner = () => <a href={on ? U : "/"}>x</a>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => <a href={"javascript:void(0)" as string}>x</a>;"#,
+        Reported(1),
+    ),
+    // S1: a path no build takes.
+    probe(
+        r#"const U = "javascript:void(0)"; const Inner = () => (false ? <a href={U}>x</a> : <b />);"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)"; const Inner = () => <b>{false && <a href={U}>x</a>}</b>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)"; function Inner() { return <b />; return <a href={U}>x</a>; }"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)"; function Dead() { return <a href={U}>x</a>; } const Inner = () => <b />;"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)"; const Inner = () => <a href={false ? U : "/"}>x</a>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const C = false; const U = "javascript:void(0)"; const Inner = () => <a href={C ? U : "/"}>x</a>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)"; const Inner = () => <a href={U && "/"}>x</a>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "/javascript:void(0)"; const Inner = () => <a href={U}>x</a>;"#,
+        Safe,
+    ),
+    // Read through a declaration the rule does not follow (#244): missed.
+    probe(
+        r#"let U = "javascript:void(0)"; const Inner = () => <a href={U}>x</a>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const V = "javascript:void(0)"; const U = V; const Inner = () => <a href={U}>x</a>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const { U } = { U: "javascript:void(0)" }; const Inner = () => <a href={U}>x</a>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const S = "java"; const Inner = () => <a href={`${S}script:void(0)`}>x</a>;"#,
+        Missed,
+    ),
+];
+
 /// What the probe module adds: the scan of every element's attributes, logged before the
 /// component renders (in the hydrating run: the server's markup as the parser built it) and
 /// after it mounted.
@@ -986,9 +1067,16 @@ fn source(probe: &Probe) -> String {
     format!("// @ts-nocheck\n{}\n{HARNESS}", probe.source)
 }
 
+/// [`source`] for a [`CHECKED`] probe: no pragma.
+fn checked_source(probe: &Probe) -> String {
+    format!("{}\n{HARNESS}", probe.source)
+}
+
 /// The rule on `source`, a `.tsx` TypeScript does not check (its pragma), compiled for the DOM,
-/// in a project that also renders on the server: the harness's hydrating run does.
-fn rule(source: &str) -> Vec<Diagnostic> {
+/// in a project that also renders on the server: the harness's hydrating run does. With
+/// `checked`, a `.tsx` TypeScript checks, every type question answered no: TypeScript reports
+/// nothing, anywhere.
+fn rule(source: &str, checked: bool) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     let render = RenderConfig {
@@ -998,7 +1086,11 @@ fn rule(source: &str) -> Vec<Diagnostic> {
     };
     let options = AnalysisOptions {
         host: Host {
-            programs: TypeScope::Unknown,
+            programs: if checked {
+                TypeScope::Checked
+            } else {
+                TypeScope::Unknown
+            },
             render: &render,
             ..Host::default()
         },
@@ -1006,13 +1098,23 @@ fn rule(source: &str) -> Vec<Diagnostic> {
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     let check = solid_check::rule("solid/jsx-no-script-url").unwrap();
-    solid_check::run(
+    let rules = [solid_check::RuleSetting::new(check, Severity::Error)];
+    if !checked {
+        return solid_check::run(&module, &facts, None, &options, &rules);
+    }
+    let typed = solid_check::run_typed(
         &module,
         &facts,
         None,
         &options,
-        &[solid_check::RuleSetting::new(check, Severity::Error)],
-    )
+        &rules,
+        &solid_check::Shared::default(),
+    );
+    let mut diagnostics = typed.diagnostics;
+    for case in &typed.pending {
+        diagnostics.extend(case.resolve(|_| Answer::No).iter().cloned());
+    }
+    diagnostics
 }
 
 fn input(name: &str, source: &str) -> Input {
@@ -1071,9 +1173,23 @@ fn the_rule_agrees_with_the_runtime() {
         progress: false,
     };
     let mut failures = Vec::new();
-    let sources: Vec<String> = PROBES.iter().map(source).collect();
-    for (probe, source) in PROBES.iter().zip(&sources) {
-        let found = rule(source);
+    let probes: Vec<(&Probe, bool)> = PROBES
+        .iter()
+        .map(|probe| (probe, false))
+        .chain(CHECKED.iter().map(|probe| (probe, true)))
+        .collect();
+    let sources: Vec<String> = probes
+        .iter()
+        .map(|&(probe, checked)| {
+            if checked {
+                checked_source(probe)
+            } else {
+                source(probe)
+            }
+        })
+        .collect();
+    for (&(probe, checked), source) in probes.iter().zip(&sources) {
+        let found = rule(source, checked);
         let expected = match probe.expect {
             Reported(count) => count,
             Safe | Missed => 0,
@@ -1098,7 +1214,7 @@ fn the_rule_agrees_with_the_runtime() {
         .map(|(at, source)| CaseInput::single(input(&format!("probe-{at}"), source)))
         .collect();
     let mut checked = 0usize;
-    for (probe, result) in PROBES.iter().zip(run(&cases, &config)) {
+    for (&(probe, _), result) in probes.iter().zip(run(&cases, &config)) {
         assert!(!result.crashed(), "{}: {:?}", probe.source, result.crash);
         let Some(logs) = result.logs.as_ref() else {
             failures.push(format!("{}: no run", probe.source));
@@ -1129,7 +1245,7 @@ fn the_rule_agrees_with_the_runtime() {
     }
     eprintln!(
         "jsx-no-script-url: {checked} of {} probes held to the runtime",
-        PROBES.len()
+        probes.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
