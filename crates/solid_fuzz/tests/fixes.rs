@@ -825,8 +825,9 @@ fn a_style_fix_changes_nothing_else() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_first_render_fix_keeps_its_handlers_and_calls() {
-    // The handler's call changes: seen when the element is clicked on the first render.
-    let source = "export function Row(props) { const v = props.v; return <i onClick={() => props.a(1)}>{v}</i>; }\n";
+    // The handler's call changes: seen when the element is clicked on the first render. (The
+    // fixed child on an element of its own: a handler beside it withholds the fix, #241.)
+    let source = "export function Row(props) { const v = props.v; return <i onClick={() => props.a(1)}><b>{v}</b></i>; }\n";
     let (case, offer) = fix_of(source, "solid/reactivity", "Read `props.v` here");
     assert!(
         runtime(&case, &offer).is_none(),
@@ -1056,7 +1057,7 @@ fn user_text_is_never_masked() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn late_errors_and_loops_hide_nothing() {
-    let source = "import { onCleanup } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\nexport function Row(props) { const v = props.v; if (!isServer) onCleanup(() => { throw Error(\"late\"); }); return <i>{v}</i>; }\n";
+    let source = "import { onCleanup } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\nexport function Row(props) { const v = props.v; if (!isServer) onCleanup(() => { throw new Error(\"late\"); }); return <i>{v}</i>; }\n";
     let (case, offer) = fix_of(source, "solid/reactivity", "Read `props.v` here");
     assert!(
         runtime(&case, &offer).is_none(),
@@ -1088,7 +1089,9 @@ fn late_errors_and_loops_hide_nothing() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_handler_is_observed_whole() {
-    let source = "export function Row(props) { const v = props.v; return <i onClick={(e) => { props.a(1); props.b(2); props.close(); props.pick({ id: 1 }, [1, 2]); console.log(\"original\"); e.currentTarget.setAttribute(\"title\", \"t\"); }}>{v}</i>; }\n";
+    // The fixed child on an element of its own, the handler's event unread: #241 keeps the fix
+    // only there.
+    let source = "export function Row(props) { const v = props.v; return <i onClick={() => { props.a(1); props.b(2); props.close(); props.pick({ id: 1 }, [1, 2]); console.log(\"original\"); }}><b>{v}</b></i>; }\n";
     let (case, offer) = fix_of(source, "solid/reactivity", "Read `props.v` here");
     assert!(
         runtime(&case, &offer).is_none(),
@@ -1141,9 +1144,26 @@ fn a_handler_is_observed_whole() {
         &tampered(&case, &offer, "\"original\"", "\"wrong\""),
         "console",
     );
+    // The handler's own DOM write, under another first-render fix (a handler that reaches its
+    // element keeps no `reactivity` fix, #241).
+    let source = "export function A(props) { if (!props.x) return <b>none</b>; return <i onClick={(e) => { e.currentTarget.setAttribute(\"title\", \"t\"); }}>{props.x}</i>; }\n";
+    let case = case_of(source);
+    let offer = fixes::offers(
+        &case,
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/components-return-once"),
+    )
+    .into_iter()
+    .find(|offer| offer.fix != "--fix")
+    .expect("a components-return-once fix");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
     behaviour_fails(
         &case,
-        &tampered(&case, &offer, "\"title\", \"t\"", "\"title\", \"u\""),
+        &rewritten(&case, &offer, "\"title\", \"t\"", "\"title\", \"u\""),
         "dom",
     );
 }
@@ -1851,16 +1871,19 @@ fn a_list_shows_after_an_update_what_map_shows() {
 }
 
 /// #146: the type half. A fix TypeScript rejects where it accepted the original fails
-/// (`Failure::Types`): FIX-1's read without the initializer's `!`, FP-PF3's annotated index.
+/// (`Failure::Types`): a read of the wrong type (a number where a string is due), FP-PF3's
+/// annotated index.
 #[test]
 #[ignore = "runs the type half's Node script (`pnpm install`): CI's solid-equiv job"]
 fn a_fix_typescript_rejects_fails() {
-    let source = "function Child(props: { text: string }) {\n  return <i>{props.text}</i>;\n}\n\nexport function Wrapped(props: { text?: string }) {\n  const a = props.text!;\n  return <b><Child text={a} /></b>;\n}\n";
+    // A native element's attribute: a component's prop or a handler gets no fix (#241). The
+    // attribute takes a string or `undefined`, so the fix TypeScript rejects writes a number.
+    let source = "export function Wrapped(props: { text?: string }) {\n  const a = props.text!;\n  return <b><i title={a} /></b>;\n}\n";
     let (case, offer) = offer(source, "solid/reactivity", "Read `props.text` here");
     assert!(fixes::type_checked(&case));
     let fixed = offer.apply(source);
-    assert!(fixed.contains("<Child text={(props.text!)} />"), "{fixed}");
-    let dropped = rewritten(&case, &offer, "(props.text!)", "props.text");
+    assert!(fixed.contains("title={(props.text!)}"), "{fixed}");
+    let dropped = rewritten(&case, &offer, "(props.text!)", "(props.text!.length)");
     let answers = fixes::typecheck(&[(&case, vec![fixed, dropped.apply(source)])]);
     assert_eq!(answers[0][0], fixes::Typed::Accepted);
     assert!(

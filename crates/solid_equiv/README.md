@@ -334,6 +334,21 @@ of `while`, `&&`, `<Show>` with a constant `when`, a called local function, `for
 or a reassigned function value (missed reports: its silence there says nothing). No false
 report found.
 
+**The bank audit** (`tests/review_bank/audit.rs`, report-only). The bank wired to every
+behavioural rule (one whose report claims something happens at runtime): `reactivity`,
+`components-return-once`, `jsx-no-script-url`, `no-destructure`, `no-innerhtml`,
+`prefer-structured-class`, `event-handlers`, `no-unassigned-vars`, `no-invalid-server-capture`,
+`require-async-server-function`, `valid-use-server`, `no-browser-globals-in-server-function`,
+`no-unused-signal`, `no-module-scope-reactive-primitive` (16 snippets from the rules' tests,
+438 probes). `every_audited_rule_reports_its_twins` (no Node) fails when a rule does not report
+its twin (the wiring is broken) and prints, per rule, which dead and live forms it reports;
+`the_runtime_confirms_the_audited_dead_forms` holds every probe to calibration and the reach gate
+(hard failures) and prints the same table with the runtime's verdict, then the findings: each
+dead form the rule reports, whether it still reports it without the bank's markers, and whether
+the rule's docs place the class out of scope (`Wiring::out_of_scope`) or, for
+`no-invalid-server-capture`, whether the server-function pass rejects the module too. A rule's
+report in dead code never fails the test. The bank's workers: `BANK_THREADS` (default 3).
+
 ## Validation
 
 ### The pairs (`pairs/`, `cargo test -p solid_equiv --release -- --include-ignored`)
@@ -461,7 +476,7 @@ as it says, and every function `When::Now` runs only while its holder does);
 `tests/review_bank.rs`: the review bank (above): every shape's dead and live forms calibrated
 on two rule-independent snippets (62 probes), the bank shown to fail a wrapper whose
 transformation is turned off and a probe whose markers never log, and the worked example on
-`solid/no-write-in-pure-computation`;
+`solid/no-write-in-pure-computation`; and the bank audit (`tests/review_bank/audit.rs`, above);
 `tests/pure_writes_reach.rs`: the same rule's build premise (#105) through `runner/modes.cjs`
 (its `vite` flag replaces `import.meta.env.SSR`, `DEV` and `PROD` as Vite does): 110 marked
 writes (`isServer` branches, its namespace and a proven re-export, Vite's flags, sites and
