@@ -124,6 +124,16 @@ configured, as the table shows, so the message makes no claim about the server's
   variable type, no overload signatures, and no JSDoc type tag (`@type`, `@return`,
   `@satisfies`, `@overload`) anywhere in the module. TypeScript then infers the return type
   from the same `return`s the rule read.
+- **Silent where the client never creates the reference** (ruling M on the client build,
+  #265): only the client's call returns the Promise, so a function whose head is in code that
+  never runs in the client build (`CheckCx::dead` at the head: `if (false)`, after a `return`
+  or a certain throw, in a function nothing calls or only dead code calls, in an empty array's
+  callback, under `if (isServer)`) is silent, and so is one created in a helper only server code
+  references (`ServerOnly`, #287 P-2: the client build drops the helper with the server code).
+  `crates/solid_equiv/tests/server_functions_dead.rs` runs each dead form and its twin in both
+  builds: no client call in the dead forms, a client Promise in every twin. A generator whose
+  result is discarded, a function value replaced before its call, or a replaced
+  `forEach`/`call` that never calls it, is still reported: no fact proves those dead yet.
 - Nothing is reported where a redirect of Solid's packages may apply (`CheckCx::solid_host`),
   because the generated reference imports `@solidjs/web/server-functions`.
 - **No fix.** Adding `async` turns a synchronous throw into a rejection: a caller's `try`

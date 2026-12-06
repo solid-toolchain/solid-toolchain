@@ -441,3 +441,31 @@ fn a_block_functions_name_read_outside_its_block_stops_the_walk() {
         assert!(reported(source).is_empty(), "{source}");
     }
 }
+
+/// Ruling M at the creation (#266): silent where neither build ever creates the server function,
+/// so no call exists (registering its body runs nothing, ruling R); each twin, a token apart,
+/// reported. `solid_equiv`'s `server_functions_dead` runs both builds.
+#[test]
+fn silent_where_neither_build_creates_the_function() {
+    let site = "async function get() { \"use server\"; return document.title; }";
+    let run = |wrap: &str| {
+        format!(
+            "function boom() {{ throw 1; }}\nexport function run() {{ let v; {} return v; }}",
+            wrap.replace("@", &format!("{{ {site} v = get(); }}"))
+        )
+    };
+    for (wrap, expected) in [
+        ("@", true),
+        ("try { (() => { throw 0; })(); @ } catch {}", false),
+        ("try { (() => {})(); @ } catch (e) { throw e; }", true),
+        ("try { boom(); @ } catch {}", false),
+        ("const never = () => { @ };", false),
+        ("const once = () => { @ }; once();", true),
+        ("const later = () => { @ }; if (false) later();", false),
+        ("[].forEach(() => { @ });", false),
+        ("[0].forEach(() => { @ });", true),
+    ] {
+        let source = run(wrap);
+        assert_eq!(!reported(&source).is_empty(), expected, "{source}");
+    }
+}

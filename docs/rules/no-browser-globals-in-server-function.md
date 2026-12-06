@@ -18,7 +18,19 @@ export async function saveTitle() {
 
 The pass registers the body on the server and replaces it on the client; Solid's runtime calls
 it there. No server runtime defines `document`, so the read throws, every time the body runs.
-Only the first such read of a body can run: it throws.
+Only the first such read of a body can run: it throws. The message claims only that: the body
+runs only on the server, and the read throws whenever it runs.
+
+**Silent where neither build creates the function** (ruling M at the creation, #266): the body
+runs when the server calls the function in process or the client's reference fetches it, and
+registering it runs nothing (ruling R). So a function whose head is in code that never runs in
+either build (`CheckCx::dead` at the head, both builds: after a certain throw, in a function
+nothing calls or only dead code calls, in an empty array's callback) is silent: no reference
+exists to call it. `crates/solid_equiv/tests/server_functions_dead.rs` runs each dead form and
+its twin in both builds: in the dead forms neither SSR nor the client calls it; every twin
+throws on the server. A generator whose result is discarded, a function value replaced before
+its call, or a replaced `forEach`/`call` that never calls it, is still reported: no fact proves
+those dead yet.
 
 ## What the host must attest
 
@@ -47,6 +59,7 @@ The rule reports only where the host says both premises hold; otherwise it is si
 | Is `document` the global? | Scoping: a reference with no symbol, read (a write such as `document = x` is not; `typeof document` looks nothing up) |
 | Does nothing before it stop the body? | Normal completion from the body's start (`solid_semantic::effects`): the read is the body's first evaluation not proven to complete normally. Proven: literals, function and arrow expressions, declarations of plain identifiers, `typeof` of a binding, `void`, `!`, `===`/`!==`, array and object literals without spread, `await` of a primitive literal, reads of parameters, `var`s, functions, `let`/`const` already declared and Solid's own imports, and a branch the mode facts decide. Not: a call (`await Promise.reject(1)`, a helper that throws), a member read, `await` of anything else (`await new Promise(() => {})`), a conversion, a loop, `try`, a `switch` past its first test, `typeof` of anything but a name and `delete` (their operand is not judged), a branch on runtime data, an earlier `document` read, a read of a top-level `var` or function (or, outside its block, of a function declared in a top-level block: Annex B) in a file that may be a classic script (the global object's property: an accessor may run), any read in a file with a `with` |
 | Does it run in the server build? | The mode facts (`CheckCx::reach`): `Run::Runs` only. Where the function is created, and every condition on the way: `typeof document` guards, `process.env`, request data are `Unknown`; code after an `isServer` exit (`@solidjs/web`) is `Never` |
+| Is the function ever created? | The dead-code fact at its head (`CheckCx::dead`), in both builds: silent where both are proven dead |
 | Is there no DOM shim? | The host's `server_installs_dom` (above); in the module: no reference to `global`, `globalThis` or `require`, no side-effect import, no import of a DOM installer, no `import()` |
 | Is it TypeScript's? | The gate (`Ask::Rejected` on TS2304, TS2349, TS2351, TS2552, TS2584 at the token): only where TypeScript is known to accept the token, or does not check the file |
 

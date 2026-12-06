@@ -518,3 +518,47 @@ fn linear() {
         |source| check(RULE, source).len(),
     );
 }
+
+/// Ruling M on the client build (#265): silent where the client never creates the reference
+/// (`CheckCx::dead` at the head), and where a helper only server code calls creates it (#287 P-2);
+/// each twin, a token apart, reported. `solid_equiv`'s `server_functions_dead` runs both builds.
+#[test]
+fn silent_where_the_client_never_creates_the_reference() {
+    let site = "function get() { \"use server\"; return 1; }";
+    let run = |wrap: &str| {
+        format!(
+            "import {{ isServer }} from \"@solidjs/web\";\nfunction boom() {{ throw 1; }}\nexport function run() {{ let v = 0; {} return v; }}",
+            wrap.replace("@", &format!("{{ {site} v = get(); }}"))
+        )
+    };
+    for (wrap, reported) in [
+        ("@", true),
+        ("if (false) { @ }", false),
+        ("if (true) { @ }", true),
+        ("false && (() => { @ })();", false),
+        ("true && (() => { @ })();", true),
+        ("return v; @", false),
+        ("try { throw 0; @ } catch {}", false),
+        ("try { (() => { throw 0; })(); @ } catch {}", false),
+        ("try { (() => {})(); @ } catch (e) { throw e; }", true),
+        ("try { boom(); @ } catch {}", false),
+        ("const never = () => { @ };", false),
+        ("const once = () => { @ }; once();", true),
+        ("const later = () => { @ }; if (false) later();", false),
+        ("[].forEach(() => { @ });", false),
+        ("[0].forEach(() => { @ });", true),
+        ("if (isServer) { @ }", false),
+        ("if (!isServer) { @ }", true),
+    ] {
+        let source = run(wrap);
+        assert_eq!(!heads(&source).is_empty(), reported, "{source}");
+    }
+    let helper = |caller: &str| {
+        format!(
+            "function helper() {{ function inner() {{ \"use server\"; return 1; }} return inner(); }}\nexport async function outer() {{ \"use server\"; return helper(); }}\n{caller}"
+        )
+    };
+    assert_eq!(heads(&helper("")), Vec::<&str>::new());
+    let shared = helper("export function run() { return helper(); }");
+    assert_eq!(heads(&shared), ["function inner() "], "{shared}");
+}
